@@ -7,6 +7,7 @@ import ssl
 import tempfile
 import threading
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -59,7 +60,9 @@ from mechanical_librarian.domain.metadata_report import ProviderStatus, canonica
 from mechanical_librarian.infrastructure.security.credentials import (
     target_client_token,
 )
+from tests.support.file_census import MountedLibrary
 from tests.support.listed_files import (
+    SERVICE,
     answering_reader,
     item_detail,
     recorded_details,
@@ -2791,6 +2794,46 @@ def test_a_library_s_paths_past_their_total_make_the_later_lists_unknown(
     }
     # Nothing is decided from a list that is not kept.
     assert all(entry.eligible for entry in read.entries)
+
+
+def test_paths_kept_from_earlier_scans_count_towards_the_library_s_total(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each scan reads another item again and reuses the rest."""
+    monkeypatch.setattr(audiobookshelf_catalogue, "MAX_LIBRARY_PATH_BYTES", 40)
+    library = MountedLibrary(tmp_path)
+
+    def holds(item: str, *names: str) -> None:
+        # Nine bytes a path in the mount: two for the accent.
+        library.details[item] = item_detail(
+            item,
+            f"{SERVICE}/{item}",
+            [(f"{SERVICE}/{item}/{name}.epub", 1) for name in names],
+            ebook=f"{SERVICE}/{item}/{names[0]}.epub",
+        )
+
+    def scanned(later: int) -> dict[str, bool]:
+        library.now += later
+        library.scan()
+        with closing(open_catalogue(library.catalogue)) as catalogue:
+            return {
+                entry.item_id: entry.files_known
+                for entry in catalogue.inspect(
+                    catalogue_fingerprint(library.configuration).digest
+                )
+            }
+
+    for item in "123":
+        holds(item, "\u00e9")
+    assert scanned(0) == {"1": True, "2": True, "3": True}
+    # Its own earlier nine bytes are replaced, so 36 are kept now.
+    holds("1", "\u00e9", "\u00e8")
+    assert scanned(300) == {"1": True, "2": True, "3": True}
+    holds("2", "\u00e9", "\u00e8")
+    assert scanned(300) == {"1": True, "2": False, "3": True}
+    # A day later every item is read again.
+    holds("1", "\u00e9")
+    assert scanned(86_400) == {"1": True, "2": True, "3": True}
 
 
 @pytest.mark.parametrize(

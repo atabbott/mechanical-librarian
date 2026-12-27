@@ -72,8 +72,8 @@ For each item in a mounted library the catalogue keeps the book files
 Audiobookshelf lists under it, as paths within the library's folder with their
 sizes, from the same details. The list is unknown when Audiobookshelf gives
 none, gives more than 1,152 files, or gives a file without a usable path or
-with one over 4,096 bytes, and when it would take the paths kept from one read
-of the library past 32 MiB; an item with an unknown list is prepared as before.
+with one over 4,096 bytes, and when it would take the paths kept for the
+library past 32 MiB; an item with an unknown list is prepared as before.
 For each library it keeps the library's folders, whether Audiobookshelf holds
 audiobooks only in it, when it was last read, and the folders of the
 connection's other libraries. [Files on disk](#files-on-disk) reads these.

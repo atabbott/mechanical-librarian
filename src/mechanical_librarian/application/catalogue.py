@@ -258,10 +258,13 @@ class CatalogueReader(Protocol):
         *,
         reusable: Mapping[str, CatalogueEntry] | None = None,
         read_at: int | None = None,
+        kept_path_bytes: Mapping[str, int] | None = None,
     ) -> LibraryRead:
         """Read one library. An entry in ``reusable`` (by item id) whose list
         digest still matches its row is returned as it is, without reading
-        the item's detail; every entry read now carries ``read_at``."""
+        the item's detail; every entry read now carries ``read_at``. The files
+        already kept for a reused entry count towards what the library's may
+        hold: ``kept_path_bytes`` says how much each item's do."""
         ...
 
 
@@ -304,6 +307,7 @@ class CatalogueRepository(Protocol):
         read_at: int | None = None,
     ) -> int: ...
     def abort_refresh(self) -> None: ...
+    def item_path_bytes(self, connection: str, library: str) -> dict[str, int]: ...
     def inspect(self, fingerprint: str) -> tuple[CatalogueEntry, ...]: ...
     def snapshot(self, fingerprint: str) -> CatalogueSnapshot: ...
     def current_entry(
@@ -470,6 +474,9 @@ class RefreshCurrentCatalogue:
                         read_again=read_again,
                     ),
                     read_at=now,
+                    kept_path_bytes=self._repository.item_path_bytes(
+                        library.connection, library.name
+                    ),
                 )
             return self._repository.publish(
                 fingerprint,

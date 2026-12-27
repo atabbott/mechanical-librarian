@@ -128,6 +128,7 @@ class AudiobookshelfCatalogueReader:
         *,
         reusable: Mapping[str, CatalogueEntry] | None = None,
         read_at: int | None = None,
+        kept_path_bytes: Mapping[str, int] | None = None,
     ) -> LibraryRead:
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise CatalogueLibraryError("library_too_large")
@@ -194,19 +195,28 @@ class AudiobookshelfCatalogueReader:
                 mount = None if library.mount is None else self._mounts[library.mount]
                 entries: list[CatalogueEntry] = []
                 files: dict[str, tuple[ItemFile, ...] | None] = {}
-                room = MAX_LIBRARY_PATH_BYTES
-                for summary in summaries:
-                    # The whole row, so any value Audiobookshelf changes in
-                    # it reads the item again: a library-wide rename changes
-                    # the row but not `updatedAt` (#2373). A lone surrogate,
-                    # half of an emoji, is hashed as it is, so one damaged
-                    # row leaves the library read (#2582).
-                    digest = hashlib.sha256(
+                # The whole row, so any value Audiobookshelf changes in it
+                # reads the item again: a library-wide rename changes the row
+                # but not `updatedAt` (#2373). A lone surrogate, half of an
+                # emoji, is hashed as it is, so one damaged row leaves the
+                # library read (#2582).
+                digests = {
+                    summary["id"]: hashlib.sha256(
                         canonical_json(summary).encode("utf-8", "surrogatepass")
                     ).hexdigest()
-                    previous = (reusable or {}).get(summary["id"])
-                    if previous is not None and previous.listing_digest == digest:
-                        entries.append(previous)
+                    for summary in summaries
+                }
+                reused = {
+                    item: entry
+                    for item, entry in (reusable or {}).items()
+                    if entry.listing_digest == digests.get(item)
+                }
+                room = MAX_LIBRARY_PATH_BYTES - sum(
+                    (kept_path_bytes or {}).get(item, 0) for item in reused
+                )
+                for summary in summaries:
+                    if summary["id"] in reused:
+                        entries.append(reused[summary["id"]])
                         continue
                     entry, listed = self._read_item(
                         client, connection, library, mount, summary, room
@@ -216,7 +226,7 @@ class AudiobookshelfCatalogueReader:
                     entries.append(
                         replace(
                             entry,
-                            listing_digest=digest,
+                            listing_digest=digests[summary["id"]],
                             read_at=read_at,
                             files_known=listed is not None,
                         )
@@ -788,7 +798,7 @@ def _item_path(
 MAX_ITEM_FILE_RECORDS = MAX_AUDIO_FILE_RECORDS + 128
 # Linux's own limit on a path.
 MAX_FILE_PATH_BYTES = 4_096
-# What the paths kept from one read of a library may hold together.
+# What the paths kept for one library may hold together.
 MAX_LIBRARY_PATH_BYTES = 32 * 1024 * 1024
 
 

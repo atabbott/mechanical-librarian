@@ -644,6 +644,20 @@ class SQLiteCatalogueRepository:
         except sqlite3.Error as error:
             raise _storage_failure(error) from error
 
+    def item_path_bytes(self, connection: str, library: str) -> dict[str, int]:
+        """What each item's listed paths hold together."""
+        try:
+            return dict(
+                self._connection.execute(
+                    "SELECT item_id,SUM(LENGTH(CAST(path AS BLOB))) "
+                    "FROM catalogue_item_files WHERE connection=? AND library=? "
+                    "GROUP BY item_id",
+                    (connection, library),
+                ).fetchall()
+            )
+        except sqlite3.Error as error:
+            raise _storage_failure(error) from error
+
     def abort_refresh(self) -> None:
         if self._connection.in_transaction:
             self._connection.execute("ROLLBACK")
