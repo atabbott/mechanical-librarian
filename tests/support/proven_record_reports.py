@@ -420,16 +420,19 @@ def _audiobook(
 
 
 def _own_asin_audiobook(
-    *,
+    *others: ProviderCandidate,
     target_title: str = "Ember Tide Protocol",
     record_title: str = "Ember Tide Protocol",
     asin_basis: str = "embedded_tag",
+    authors: tuple[str, ...] = ("Corin Halloway",),
 ) -> MetadataReport:
     """An audiobook whose ASIN lane looked up one ASIN and kept its recording.
 
     ``asin_basis`` is where the ASIN came from: read off the recording
     (``embedded_tag``) or the target's own assertion (``target_metadata``).
     The record states the series, description and genres the ebook does.
+    ``authors`` are the library's; each other record has no lane, as a
+    record a title search found is reported once no lane holds it.
     """
     from mechanical_librarian.application.metadata_report import (
         audiobook_asin_feed_plan,
@@ -459,7 +462,7 @@ def _own_asin_audiobook(
     target = (
         asserted_target(asin, title=target_title)
         if asin_basis == "target_metadata"
-        else audio_target(target_title)
+        else audio_target(target_title, authors)
     )
     plan = audiobook_discovery_plan(target, claims)
     if asin_basis == "target_metadata":
@@ -504,7 +507,18 @@ def _own_asin_audiobook(
         file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
         local_claims=claims,
         local_reasons=("embedded_tag_duration",),
-        providers=(recorded_dispatch(observation),),
+        providers=(
+            recorded_dispatch(observation),
+            *(
+                ProviderObservation(
+                    f"other-{index}",
+                    ProviderStatus.CANDIDATES,
+                    candidates=(other,),
+                    authority="inventaire",
+                )
+                for index, other in enumerate(others)
+            ),
+        ),
         audio=single_track_audio_facts(),
     )
 

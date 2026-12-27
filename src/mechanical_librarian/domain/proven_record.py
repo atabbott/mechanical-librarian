@@ -77,6 +77,7 @@ from mechanical_librarian.domain.work_identity import (
     comparison_author,
     decoration_names_volume,
     ebook_series_decoration,
+    series_position_title_agrees,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     creators_agree,
@@ -517,6 +518,45 @@ def _own_asin_lane(
     )
 
 
+def record_contradicts_book(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: LevelEvidence | None = None,
+) -> bool:
+    """Whether a record explicitly names another work than this book (#1311).
+
+    The work-identity contradiction, read three ways wider for an empty fill:
+    a record the book's own ISBN or ASIN lookup returned never contradicts
+    it; initials with or without full stops are one name ("George R R
+    Martin", "George R. R. Martin"); and a book title that is only a series
+    and a position ("Culture Book 8") agrees with a record whose own series
+    names that series at that position, by the same authors.
+    """
+    context = report_work_identity_context(report)
+    if context is None or own_identifier_lookup(report, provider, candidate):
+        return False
+    verdict = (
+        provider_candidate_work_identity_contradiction(
+            candidate, *context, fold_initials=True
+        )
+        if level is None
+        else level.contradiction(candidate, *context)
+    )
+    if verdict is not WorkIdentityContradiction.EXPLICIT:
+        return False
+    title, authors = context
+    claims = provider_candidate_identity_title_claims(candidate)
+    return not (
+        claims is not None
+        and series_position_title_agrees(title, _series_memberships(candidate))
+        and (
+            bool(creator_sequence_methods(claims[2], authors))
+            or creators_agree(authors, claims[2])
+        )
+    )
+
+
 def proven_record_refusal(
     report: MetadataReport,
     records: Iterable[Record],
@@ -542,17 +582,8 @@ def proven_record_refusal(
     if failed is not None:
         prefix = "series_" if field == "series" else ""
         return f"{prefix}provider_failure_{failed.value}"
-    context = report_work_identity_context(report)
-    # The book's own ISBN or ASIN lookup ties a record to it, so its title or
-    # creator spelling no longer contradicts the book (#1311).
-    if context is not None and any(
-        not own_identifier_lookup(report, provider, candidate)
-        and (
-            provider_candidate_work_identity_contradiction(candidate, *context)
-            if level is None
-            else level.contradiction(candidate, *context)
-        )
-        is WorkIdentityContradiction.EXPLICIT
+    if any(
+        record_contradicts_book(report, provider, candidate, level)
         for provider, candidate in held
     ):
         return "target_work_contradicted"
@@ -869,6 +900,7 @@ __all__ = [
     "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",
+    "record_contradicts_book",
     "record_proves_book",
     "source_language_differs",
 ]

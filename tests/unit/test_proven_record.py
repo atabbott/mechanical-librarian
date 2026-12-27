@@ -790,6 +790,119 @@ def test_a_stated_language_outside_the_books_still_refuses_a_series() -> None:
     assert _preview(report)["series"][:2] == ("abstain", "candidate_language_differs")
 
 
+# -------------------------- initials and a series-position library title
+
+
+def test_initials_with_or_without_full_stops_never_contradict_an_ebook() -> None:
+    """The owner's "George R R Martin" against "George R. R. Martin"."""
+    authors = ("Mick R R Herron",)
+    report = _ebook(
+        _candidate("catalogue", author=authors[0]),
+        _candidate("other-0", author="Mick R. R. Herron"),
+        authors=authors,
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+    other = _ebook(
+        _candidate("catalogue", author=authors[0]),
+        _candidate("other-0", author="Other Author"),
+        authors=authors,
+    )
+    assert _refusals(_preview(other), "target_work_contradicted")
+
+
+def _audio_other(**claims: object) -> ProviderCandidate:
+    values: dict[str, object] = {
+        "title": "Ember Tide Protocol",
+        "author": "Corin Halloway",
+    }
+    values.update(claims)
+    return _audio_record("other-0", **values)
+
+
+def test_initials_with_or_without_full_stops_never_contradict_an_audiobook() -> None:
+    authors = ("Corin R R Halloway",)
+    report = _own_asin_audiobook(
+        _audio_other(author="Corin R. R. Halloway"), authors=authors
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+    other = _own_asin_audiobook(_audio_other(author="Other Author"), authors=authors)
+    assert _refusals(_preview(other), "target_work_contradicted")
+
+
+@pytest.mark.parametrize(
+    "title",
+    ("Slough House Book 3", "Slough House, Book 3", "Slough House #3"),
+    ids=("book", "comma_book", "hash"),
+)
+def test_a_series_position_title_agrees_with_the_records_own_series(
+    title: str,
+) -> None:
+    """The owner's "Culture Book 8", which Audible calls "Matter"."""
+    report = _ebook(
+        _candidate("catalogue", title=title), _candidate("other-0"), title=title
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    "claims",
+    (
+        {"series": ("Slough House", "4")},
+        {"series": ("Other Series", "3")},
+        {"author": "Other Author"},
+    ),
+    ids=("other_position", "other_series", "other_author"),
+)
+def test_a_series_position_title_still_contradicts_another_record(
+    claims: dict[str, object],
+) -> None:
+    title = "Slough House Book 3"
+    series = claims.get("series", _SERIES)
+    report = _ebook(
+        _candidate("catalogue", title=title, series=series),
+        _candidate("other-0", **claims),  # type: ignore[arg-type]
+        title=title,
+    )
+
+    assert _refusals(_preview(report), "target_work_contradicted")
+
+
+def test_a_series_position_title_with_no_series_on_the_record_contradicts() -> None:
+    title = "Slough House Book 3"
+    report = _ebook(
+        _candidate("catalogue", title=title, series=None),
+        _candidate("other-0", series=None),
+        title=title,
+    )
+
+    fields = _preview(report)
+
+    assert fields["description_fill"][:2] == ("abstain", "target_work_contradicted")
+    assert fields["genres"][:2] == ("abstain", "target_work_contradicted")
+
+
+def test_an_audiobook_series_position_title_agrees_with_the_records_series() -> None:
+    title = "Slough House Book 3"
+
+    assert _filled(
+        _preview(_own_asin_audiobook(_audio_other(), target_title=title))
+    ) == (_ALL_FILLED)
+    other = _own_asin_audiobook(
+        _audio_other(series=("Slough House", "4")), target_title=title
+    )
+    fields = _preview(other)
+    assert fields["description_fill"][:2] == ("abstain", "target_work_contradicted")
+    assert fields["genres"][:2] == ("abstain", "target_work_contradicted")
+    unstated = _own_asin_audiobook(_audio_other(series=None), target_title=title)
+    assert _preview(unstated)["description_fill"][:2] == (
+        "abstain",
+        "target_work_contradicted",
+    )
+
+
 # ------------------------------------- a decorated title, its own ISBN (#2900)
 
 

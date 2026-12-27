@@ -92,9 +92,9 @@ from mechanical_librarian.domain.proven_record import (
     failed_lookup_kind,
     first_refusal,
     item_languages,
-    own_identifier_lookup,
     proof_records,
     proven_record_refusal,
+    record_contradicts_book,
     record_proves_book,
     source_language_differs,
 )
@@ -282,8 +282,8 @@ def _uncontradicted_genre_evidence(
 ) -> _AutomaticWorkEvidence:
     """Main's genre evidence: every list some record does not contradict.
 
-    With ``identifier_lookups``, for an empty field, a record the book's own
-    ISBN or ASIN lookup returned never contradicts (#1311).
+    With ``identifier_lookups``, for an empty field, the empty-fill reading
+    decides (`record_contradicts_book`, #1311).
     """
     context = report_work_identity_context(report)
     alternatives: list[ProposalAlternative] = []
@@ -297,19 +297,19 @@ def _uncontradicted_genre_evidence(
             or type(retained.candidate) is not ProviderCandidate
             or context is None
             or (
-                identifier_lookups
-                and own_identifier_lookup(
-                    report, retained.provider, retained.candidate
+                not record_contradicts_book(
+                    report, retained.provider, retained.candidate, level
                 )
-            )
-            or (
-                provider_candidate_work_identity_contradiction(
-                    retained.candidate, *context
+                if identifier_lookups
+                else (
+                    provider_candidate_work_identity_contradiction(
+                        retained.candidate, *context
+                    )
+                    if level is None
+                    else level.contradiction(retained.candidate, *context)
                 )
-                if level is None
-                else level.contradiction(retained.candidate, *context)
+                is not WorkIdentityContradiction.EXPLICIT
             )
-            is not WorkIdentityContradiction.EXPLICIT
         )
         if admitted:
             alternatives.append(alternative)

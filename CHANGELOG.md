@@ -1267,7 +1267,9 @@ brackets are GitHub issues.
   (#1311). A record the book's own ISBN lookup found also proves an ebook
   whose title adds only a decoration such as a series in brackets,
   "A Novel" or a blurb after a colon, when the authors are the same people
-  (proposed, #2900).
+  (#2900). Initials with or without full stops are one name, and a library
+  title such as "Culture Book 8" agrees with a record that names that series
+  and position.
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

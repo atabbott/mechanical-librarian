@@ -79,14 +79,16 @@ WORD_BUDGET = 6000
 # and 7,000 since the title group under Ignore (#2722, #2729) met bundle 30's
 # re-preparation sentence (#2735), and 7,100 since the full-width names rule
 # (#2823) took it 13 over, and 7,400 since the empty-fields rule (#1311),
-# which the owner accepted as drafted, took it 222 over, under the same word.
+# which the owner accepted as drafted, took it 222 over, and 7,410 since its
+# initials and series-position rules (#1311, accepted 2026-12-27) took it 9
+# over, under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6600,
     Path("docs") / "architecture" / "security.md": 6500,
     Path("docs") / "architecture" / "sqlite-topology.md": 6500,
-    Path("docs") / "product" / "automation-policy.md": 7400,
+    Path("docs") / "product" / "automation-policy.md": 7410,
 }
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the

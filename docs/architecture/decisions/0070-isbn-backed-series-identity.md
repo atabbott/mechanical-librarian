@@ -88,9 +88,13 @@ a value cites may fill it automatically.
 1. At least one cited record proves the book, and no cited record contradicts
    it (`WorkIdentityContradiction.EXPLICIT`). A record that agrees but proves
    nothing neither proves nor blocks. A record the book's own ISBN or ASIN
-   lookup returned never contradicts it (`own_identifier_lookup`): that lookup
-   ties it to the book, so a franchise name before the title, a surname-first
-   author or a library title such as "Culture Book 8" does not refuse it. The
+   lookup returned never counts as contradicting the book, whatever its title
+   or authors say (`own_identifier_lookup`), and it still proves nothing on
+   its own. For any other record, initials written with or without full stops
+   are one name ("George R R Martin", "George R. R. Martin"), and a library
+   title that is only a series and a position ("Culture Book 8", "Culture,
+   Book 8", "Culture #8") agrees with a record by the same authors whose own
+   series names that series at that position (`record_contradicts_book`). The
    lookup must be the book's own: an ISBN lane asked with the book's ISBNs of
    one family, whose record states only ISBNs of that family, or an ASIN lane
    asked with an ASIN read off the recording. A title search, a lookup fed by
@@ -140,7 +144,7 @@ word ("Part-Time") is not a part, unless that word is a number word or a
 roman numeral ("Part-Two", "Part-II"). A case none of the lists names is not
 detected, and the PR says so.
 
-Proposed, awaiting the owner's acceptance (#2900): item 2's proof also holds
+Accepted 2026-12-27 by the owner (#2900): item 2's proof also holds
 for an ebook record the book's own ISBN lookup returned (as item 1 reads that
 lookup) when the book's title is the record's title plus one decoration of
 ADR-0067's closed grammar, such as a series in brackets, "A Novel" or a blurb

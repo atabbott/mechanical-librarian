@@ -2683,6 +2683,30 @@ def band_stripped_series(
     return (name, Decimal(match.group("sequence"))) if name else None
 
 
+def series_position_title_agrees(
+    title: str, memberships: tuple[tuple[str, str | None], ...]
+) -> bool:
+    """Whether a title that is only a series and a position states a membership.
+
+    "Culture Book 8", "Culture, Book 8" and "Culture #8" are read by the
+    series-position grammar a parenthetical uses (`_PAREN_SERIES_POSITION`);
+    one membership must name that series (closed-equal) at that position as a
+    decimal number (#1311).
+    """
+    match = _PAREN_SERIES_POSITION.fullmatch(_normalized_query_text(title))
+    if match is None:
+        return False
+    name = _clean(match.group("series"))
+    position = Decimal(match.group("sequence"))
+    return bool(name) and any(
+        _closed_equal(stated_name, name)
+        and stated_sequence is not None
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", stated_sequence.strip()) is not None
+        and Decimal(stated_sequence.strip()) == position
+        for stated_name, stated_sequence in memberships
+    )
+
+
 def _band_decoration_corroborated(
     family: WorkTitleTransformationFamily,
     local_title: str,
@@ -2873,6 +2897,7 @@ __all__ = [
     "decoration_names_volume",
     "direct_work_title_election_matches",
     "ebook_series_decoration",
+    "series_position_title_agrees",
     "discovery_title_candidate",
     "fold_lone_apostrophes",
     "hardcover_query_spellings",
