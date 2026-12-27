@@ -36,12 +36,12 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
+from mechanical_librarian.adapters.providers.sdk import projection_text as _text
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
     claim_text,
     formatted_claim,
     projected_description,
-    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
@@ -56,10 +56,7 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
     qualify_provider_observation,
 )
-from mechanical_librarian.domain.evidence_bounds import (
-    EvidenceValueError,
-    validate_projection_text,
-)
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     MAX_PROVIDER_EVIDENCE,
@@ -981,12 +978,6 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             else FieldState.MALFORMED,
             None,
         )
-
-
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(
-        trimmed_text(value), "provider evidence value", maximum
-    )
 
 
 def _provider_error(

@@ -146,6 +146,19 @@ _OWNER_SELECTION_INSERT_SQL = (
     + ",? FROM selection "
     + _OWNER_SELECTION_COPY_JOIN_SQL
 )
+# The selection `retire_stale_cover_decision` retires for cover decision `?`:
+# its comparison is still its case's current one and it was not retired yet.
+_STALE_COVER_DECISION_SQL = (
+    "SELECT event.consideration_id,event.review_case_id "
+    "FROM cover_consideration_events event "
+    "JOIN current_cover_considerations current "
+    "ON current.consideration_id=event.consideration_id "
+    "WHERE event.decision_id=? AND event.kind='selected' "
+    "AND current.review_case_id=event.review_case_id "
+    "AND NOT EXISTS (SELECT 1 FROM cover_consideration_events stale "
+    "WHERE stale.consideration_id=event.consideration_id "
+    "AND stale.kind='stale' AND stale.decision_id=event.decision_id)"
+)
 
 
 def taste_switch_candidate(
@@ -962,16 +975,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         """Retire a selected cover whose case ceased to be current before planning."""
         with self._connection:
             row = self._connection.execute(
-                "SELECT event.consideration_id,event.review_case_id "
-                "FROM cover_consideration_events event "
-                "JOIN current_cover_considerations current "
-                "ON current.consideration_id=event.consideration_id "
-                "WHERE event.decision_id=? AND event.kind='selected' "
-                "AND current.review_case_id=event.review_case_id "
-                "AND NOT EXISTS (SELECT 1 FROM cover_consideration_events stale "
-                "WHERE stale.consideration_id=event.consideration_id "
-                "AND stale.kind='stale' AND stale.decision_id=event.decision_id)",
-                (decision_id,),
+                _STALE_COVER_DECISION_SQL, (decision_id,)
             ).fetchone()
             if row is None:
                 return False

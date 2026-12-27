@@ -206,10 +206,14 @@ PINNED: dict[int, tuple[str, int]] = {
     63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
     # Media health compares a recording with every edition (#1343).
     64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
+    # A manual revision: Automatic never writes an adviser's rewrite holding
+    # a link, an address or an invisible character no source holds, so one
+    # admitted before the upgrade is retired (#2771).
+    65: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 2771),
     # An empty subtitle one source offers no longer asks unless it comes from
     # splitting the title (#2766), and each AZW3 or MOBI whose header declares
     # encryption is a kind of file problem (#2845).
-    65: ("9eb0d39758b36a25e2572490710b9d7d440b54b17945a5cfc9fe7db24127b15c", 2766),
+    66: ("9eb0d39758b36a25e2572490710b9d7d440b54b17945a5cfc9fe7db24127b15c", 2766),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

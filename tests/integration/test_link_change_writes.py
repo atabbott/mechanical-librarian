@@ -14,7 +14,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -1095,3 +1095,69 @@ def test_a_chosen_cover_whose_file_is_lost_is_found_after_a_check(
         _library_check(work)
         _ten_minutes_on(work)
         assert (len(taken), retired()) == (2, 1)
+
+
+def _second_choice(work: _Work) -> str:
+    """The owner accepts another work's authors after the first work's cover;
+    returns that work's case."""
+    first, target = author_report(work.root / "second-media"), work.report.target
+    report = MetadataReport.create(
+        target=replace(
+            first.target,
+            connection=target.connection,
+            library=target.library,
+            item="second-item",
+        ),
+        file=first.file,
+        local_claims=first.local_claims,
+        local_reasons=first.local_reasons,
+        providers=first.providers,
+        cover_sources=first.cover_sources,
+    )
+    repository = work.repository
+    repository.publish(report, lambda: True)
+    proposal = current_proposal(repository, report)
+    repository.publish_proposal(proposal)
+    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+    repository.record_human_decision(
+        accept(_case(repository, case_id), "authors", "owner-authors-0002", 20)
+    )
+    return cast("str", case_id)
+
+
+@pytest.mark.parametrize(
+    "found",
+    ("announced", "unannounced", "restarted"),
+    ids=("announced", "unannounced", "restarted"),
+)
+def test_a_chosen_cover_whose_file_is_lost_holds_back_no_other_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """A chosen cover whose picture file is gone is retired once and stays
+    pending on its current case. Each later walk names it and goes on, so a
+    choice made after it is still written, whether the writer is told of it,
+    finds it at a library check or starts again after it (#2862).
+
+    Negative control (main at 1cc238b): every later check raises at the
+    cover, and only the announced choice is written."""
+    with _work(tmp_path, monkeypatch, "owner_cover") as work:
+        for path in (work.root / "artifacts").rglob("*"):
+            if path.is_file():
+                path.unlink()
+        _library_check(work)
+        _ten_minutes_on(work)
+        case_id = _second_choice(work)
+        if found == "announced":
+            work.application.case_changed(case_id)
+        elif found == "restarted":
+            # The app's own writer, built again over the same store.
+            work.__post_init__()
+        for _ in range(3):
+            _library_check(work)
+            _ten_minutes_on(work)
+        assert work.effects() == [("verified", None)]
+        assert len(work.library.writes) == 1
+        assert work.application._last_failure == "authority_binding"
+        assert work.repository._connection.execute(
+            "SELECT count(*) FROM cover_consideration_events WHERE kind='stale'"
+        ).fetchone() == (1,)

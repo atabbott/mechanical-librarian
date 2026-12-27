@@ -10486,7 +10486,8 @@ def test_activity_facts_refuse_commit_followed_by_raw_document_corruption(
     from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 
     fixture = OwnerResponsivenessFixture(tmp_path, 10)
-    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
+    # Its own file: the fixture's projector fills `activity-facts.sqlite`.
+    facts = ActivityFactStore(tmp_path / "reader-facts.sqlite")
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
@@ -10546,7 +10547,8 @@ def test_activity_facts_witness_document_sql_type_before_nonmatching_search(tmp_
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
-    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
+    # Its own file: the fixture's projector fills `activity-facts.sqlite`.
+    facts = ActivityFactStore(tmp_path / "reader-facts.sqlite")
     query = dict(
         search="no readable match",
         event_type="all",

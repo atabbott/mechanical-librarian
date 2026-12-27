@@ -129,40 +129,40 @@ jobs:
       # metadata here and from a signed GitHub attestation when publishing.
       # SOURCE_DATE_EPOCH is the commit's time, so a rebuild of the commit
       # makes the same image.
+      #
+      # Buildx runs here directly, not through its action: the metadata, with
+      # the full provenance in it, is larger than an environment variable may
+      # be, so it has to stay in a file.
       - name: Build the release image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
           BUILDX_METADATA_PROVENANCE: max
           SOURCE_DATE_EPOCH: ${{ steps.checks.outputs.source-date-epoch }}
-        with:
-          context: .
-          platforms: linux/amd64
-          no-cache: true
-          pull: false
-          provenance: false
-          sbom: false
-          labels: ${{ steps.checks.outputs.labels }}
-          outputs: |
-            type=oci,dest=${{ runner.temp }}/release/image.oci.tar,rewrite-timestamp=true
-            type=docker,dest=${{ runner.temp }}/image.docker.tar,rewrite-timestamp=true,name=${{ env.IMAGE }}:${{ steps.checks.outputs.version }}
+          VERSION: ${{ steps.checks.outputs.version }}
+        run: |
+          mapfile -t labels < <(jq -r '.labels | to_entries[] | "--label=\(.key)=\(.value)"' "$RUNNER_TEMP/release-checks.json")
+          test "${#labels[@]}" -gt 0
+          docker buildx build . \
+            --platform linux/amd64 \
+            --no-cache \
+            --provenance=false \
+            --sbom=false \
+            "${labels[@]}" \
+            --output "type=oci,dest=$RUNNER_TEMP/release/image.oci.tar,rewrite-timestamp=true" \
+            --output "type=docker,dest=$RUNNER_TEMP/image.docker.tar,rewrite-timestamp=true,name=$IMAGE:$VERSION" \
+            --metadata-file "$RUNNER_TEMP/build-metadata.json"
 
       # The digest is read back from the archive itself and must match what
       # Buildx reported, or the archive is not the build.
       - name: Record the image digest and build provenance
         id: digest
-        env:
-          REPORTED: ${{ steps.build.outputs.digest }}
-          METADATA: ${{ steps.build.outputs.metadata }}
         run: |
           mkdir "$RUNNER_TEMP/layout"
           tar -xf "$RUNNER_TEMP/release/image.oci.tar" -C "$RUNNER_TEMP/layout"
           digest="$(jq -r '.manifests | if length == 1 then .[0].digest else error("one manifest expected") end' "$RUNNER_TEMP/layout/index.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          test "$digest" = "$REPORTED"
+          test "$digest" = "$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")"
           printf '%s@%s\n' "$IMAGE" "$digest" > "$RUNNER_TEMP/release/image.txt"
-          printf '%s' "$METADATA" | jq '."buildx.build.provenance" // error("no provenance")' > "$RUNNER_TEMP/release/build-provenance.json"
+          jq '."buildx.build.provenance" // error("no provenance")' "$RUNNER_TEMP/build-metadata.json" > "$RUNNER_TEMP/release/build-provenance.json"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Generate the SBOM

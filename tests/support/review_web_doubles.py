@@ -19,7 +19,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Generic, Literal, NoReturn, TypeVar, cast
 
-from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.field_effect_authority import (
@@ -126,6 +125,7 @@ from mechanical_librarian.domain.review_field_classification import (
 from mechanical_librarian.domain.value_flags import report_source_titles, value_flags
 from mechanical_librarian.interfaces.web import StoreOwnerPassword
 from tests.support.activity_seed import seed_activity  # noqa: E402
+from tests.support.owner_verifier import owner_verifier
 from tests.support.review_cases import _report
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
@@ -1805,7 +1805,7 @@ def review_web_context(
 
     temporary = tempfile.TemporaryDirectory()
     hash_path = Path(temporary.name) / "owner.hash"
-    hash_path.write_text(PasswordHasher().hash("correct horse"), encoding="utf-8")
+    hash_path.write_text(owner_verifier("correct horse"), encoding="utf-8")
     os.chmod(hash_path, 0o600)
     report = _report()
     case = ReviewCase.create(evaluate_report(report), report)

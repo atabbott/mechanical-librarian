@@ -148,7 +148,6 @@ _OPEN_LIBRARY_KEY = re.compile(
 )
 _INVENTAIRE_URI = re.compile(r"(?:wd:Q[1-9][0-9]{0,11}|inv:[0-9a-f]{32})")
 _LINK_ROW_ID = re.compile(r"owner_link_[0-9a-f]{64}")
-OWNER_LINK_ROW_ID_PATTERN: Final = _LINK_ROW_ID
 
 
 def owner_link_anchors(scope: OwnerLinkScope) -> bool:

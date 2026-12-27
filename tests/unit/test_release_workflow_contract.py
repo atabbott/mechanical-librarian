@@ -233,11 +233,25 @@ def test_the_build_restores_no_cache_and_builds_one_platform() -> None:
     assert "cache-to" not in SOURCE
     assert "save-cache" not in SOURCE
     assert "enable-cache: false" in build
-    assert "          no-cache: true\n" in build
-    assert re.findall(r"platforms: (.*)", SOURCE) == ["linux/amd64"]
-    assert "          provenance: false\n          sbom: false\n" in build
-    assert "push: true" not in SOURCE
-    assert "load: true" not in SOURCE
+    (image,) = [
+        body
+        for name, body in workflow_steps(SOURCE)
+        if name == "Build the release image"
+    ]
+    assert SOURCE.count("buildx build ") == 1
+    assert "build-push-action" not in SOURCE
+    assert image.count(" --no-cache ") == 1
+    assert re.findall(r"--platform (\S+)", SOURCE) == ["linux/amd64"]
+    assert "--provenance=false" in image
+    assert "--sbom=false" in image
+    assert " --push" not in SOURCE
+    assert " --load" not in SOURCE
+
+
+def test_no_build_metadata_travels_through_an_environment_variable() -> None:
+    """Linux refuses a variable over 128 KiB, and the provenance is larger."""
+    assert "outputs.metadata" not in SOURCE
+    assert '--metadata-file "$RUNNER_TEMP/build-metadata.json"' in JOBS["build"]
 
 
 def test_the_build_signs_in_nowhere_and_signs_only_offline() -> None:

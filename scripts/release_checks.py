@@ -28,7 +28,6 @@ Everything but the label set uses the standard library only.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import re
@@ -587,13 +586,7 @@ def decide_mode(event: str, ref: str, repository: str, publish_variable: str) ->
 def _github_output(path: Path, values: Mapping[str, str]) -> None:
     with path.open("a", encoding="utf-8") as stream:
         for name, value in values.items():
-            if "\n" in value:
-                delimiter = (
-                    "RELEASE_CHECKS_" + base64.b32encode(os.urandom(10)).decode()
-                )
-                stream.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
-            else:
-                stream.write(f"{name}={value}\n")
+            stream.write(f"{name}={value}\n")
 
 
 def prepare(arguments: argparse.Namespace) -> int:
@@ -688,7 +681,6 @@ def prepare(arguments: argparse.Namespace) -> int:
                 "prerelease": str(plan.prerelease).lower(),
                 "publish": str(plan.publish).lower(),
                 "source-date-epoch": str(plan.source_date_epoch),
-                "labels": "\n".join(f"{name}={value}" for name, value in plan.labels),
             },
         )
     for refusal in plan.refusals:
