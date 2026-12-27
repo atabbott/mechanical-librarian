@@ -95,6 +95,8 @@ _PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
     "collections.abc": frozenset({"Awaitable", "Callable"}),
     # The user the page names as unable to use the database (#2285).
     "os": frozenset({"geteuid"}),
+    # The guide link, as the running version has it (#2904).
+    "mechanical_librarian._version": frozenset({"guide_url"}),
     "mechanical_librarian.interfaces.web": frozenset({"review_frontend"}),
     "mechanical_librarian.interfaces.web.app": frozenset(
         {

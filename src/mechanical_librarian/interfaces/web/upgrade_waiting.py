@@ -42,6 +42,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from mechanical_librarian._version import guide_url
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.application.regenerate_derived import ResetPending, Waiting
 from mechanical_librarian.application.review_web import ReviewWebError
@@ -182,10 +183,7 @@ COPY: dict[str, str] = {
 }
 # The refusals end by naming the upgrades guide; on the page that name links
 # to it, as the sign-in page links its guide.
-_GUIDE = (
-    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
-    "upgrades.md#the-waiting-page"
-)
+_GUIDE = guide_url("docs/operations/upgrades.md#the-waiting-page")
 
 _HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
 # The form's limits (#2156): its body, its three fields and the password's

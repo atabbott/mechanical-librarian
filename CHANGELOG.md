@@ -382,6 +382,11 @@ brackets are GitHub issues.
   the later changes are now written. The automatic title is not written alone:
   it waits until you withdraw your subtitle choice or choose the title. A title
   and subtitle that cannot be prepared hold back no other change (#2875).
+- When sources spelled the publisher a book already has in different small
+  and capital letters, Automatic decided to keep it but tried the decision
+  again on every pass, for ever. It is now settled once, and one left from
+  before settles on the first pass after the upgrade. Nothing is written
+  (#2916).
 - When the write of a title and its subtitle stopped and you chose only the
   subtitle, Activity did not say that the title was left unwritten. The change
   now says so, and to choose the title again from the work's page (#2270).
@@ -415,6 +420,9 @@ brackets are GitHub issues.
   that check does not end the refusal, the next one comes no sooner than 24
   hours later. The source's waiting line says so. The source stops counting as
   waiting on you as soon as it answers, and counts again if it refuses (#2676).
+- iTunes covers download again. Every one was reported unavailable, because
+  Apple's image servers repeat a header of their own. A book gets them the next
+  time its sources are searched (#2923).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -705,6 +713,8 @@ brackets are GitHub issues.
   after it waited too, until you decided that cover again or the book was read
   again. Activity also no longer says that writes are failing because of such
   a cover (#2862).
+- On Policy, a button pressed just as the page or a chapter opened could lose
+  keyboard focus to the chapter on a slow device. It now keeps it (#2922).
 
 ## 0.38.0 — Owner-directed matching
 
@@ -1555,7 +1565,11 @@ brackets are GitHub issues.
   each provider's lookups ended. Rebuild checks saves it as
   `settled-library-report.json` (#2340). It also counts as still to run a work
   that a written cover or a new book link marked to be prepared again, and a
-  chosen cover the scheduler is about to retire (#2665).
+  chosen cover the scheduler is about to retire (#2665). An item with no file,
+  one that could not be read or was too large, an audiobook of too many files
+  and a chosen cover in a library you have not let it write covers to now
+  count as waiting for you, so the install can still read as finished while
+  any of them is listed (#2913).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian

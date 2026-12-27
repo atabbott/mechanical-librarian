@@ -56,15 +56,9 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
-from tests.browser.test_review_browser import (
-    _DEFAULT_SETTINGS_DOCUMENT,
-    _PASSWORD,
-    _certificate,
-    _login,
-    _owner_search,
-)
 from tests.browser.text_size import set_root_text
 from tests.support import consent_upgrade
+from tests.support.browser_session import _PASSWORD, _certificate, _login
 from tests.support.confirmed_reset import _confirmed_start
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE
@@ -88,6 +82,7 @@ from tests.support.ports import ReservedPort
 from tests.support.restore_point_days import _KEPT_UNTIL, _TAKEN
 from tests.support.review_cases import _report as _policy_report
 from tests.support.review_web_doubles import idle_preparation
+from tests.support.seeded_review_server import _DEFAULT_SETTINGS_DOCUMENT, _owner_search
 from tests.unit.review_app_fixture import create_transport_test_app
 
 # 1_699_990_000 and the few seconds after it, in en-GB and UTC.

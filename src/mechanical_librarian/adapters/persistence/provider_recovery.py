@@ -3207,9 +3207,9 @@ class SQLiteProviderRecoveryStore:
                                 successor.next_eligible_at or 0
                             ):
                                 successor = deferred
-                    if successor.state == "dormant" and scope != recovery.scope:
-                        # The refused lookup was this scope's check too, so its
-                        # own history holds the next one for a day (#2676).
+                    if successor.state == "dormant":
+                        # The refused lookup was this scope's check too, so the
+                        # next one is held for a day from it (#2676).
                         _append_checking(self._connection, successor, now)
                     _settle_health(self._connection, successor)
                     _append_event(self._connection, successor, now, failure)

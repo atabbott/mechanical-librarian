@@ -2666,7 +2666,8 @@ class _EbookSource:
     """The real pipeline over ebooks, with a Google Books that refuses on request.
 
     ``books`` names every book as its library and ISBN; a book is listed when it
-    is first prepared. ``refuses`` says which ISBNs answer 401.
+    is first prepared. ``refuses`` says which ISBNs answer 401; any other
+    lookup finds ``results`` volumes of its book.
     """
 
     def __init__(
@@ -2712,7 +2713,10 @@ class _EbookSource:
 
 @contextmanager
 def _ebook_source(
-    books: Mapping[str, tuple[str, str]], refuses: Callable[[str], bool]
+    books: Mapping[str, tuple[str, str]],
+    refuses: Callable[[str], bool],
+    *,
+    results: int = 0,
 ) -> Iterator[_EbookSource]:
     libraries = tuple(sorted({library for library, _ in books.values()}))
     identities = {item: f"{index + 10:064x}" for index, item in enumerate(books)}
@@ -2783,17 +2787,24 @@ def _ebook_source(
 
     def answer(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        status = (
-            401
-            if any(isbn in url and refuses(isbn) for _, isbn in books.values())
-            else 200
-        )
+        asked = next((isbn for _, isbn in books.values() if isbn in url), "")
+        status = 401 if asked and refuses(asked) else 200
         sent.append(status)
+        volumes = [
+            {
+                "id": f"volume-{asked}-{index}",
+                "volumeInfo": {
+                    "title": f"Title {asked}",
+                    "industryIdentifiers": [{"type": "ISBN_13", "identifier": asked}],
+                },
+            }
+            for index in range(results)
+        ]
         return httpx.Response(
             status,
             json={"error": {"code": status}}
             if status == 401
-            else {"totalItems": 0, "items": []},
+            else {"totalItems": results, "items": volumes},
         )
 
     def google(name, _client, maximum_bytes, timeout_seconds, **kwargs):
@@ -2860,12 +2871,14 @@ def _ebook_source(
                 held.close()
 
 
-def test_a_refused_source_is_retried_once_it_answers_another_book() -> None:
+@pytest.mark.parametrize("results", (0, 6), ids=("no-match", "too-many-results"))
+def test_a_refused_source_is_retried_once_it_answers_another_book(results: int) -> None:
     """A Google Books 401 stops its lookup until Google answers a live one (#2676).
 
     An answer served from the held ones was asked before the refusal, so it
     wakes nothing. A live one does, with no Retry now and no generation change,
-    and the owner signal's incident goes with it.
+    and the owner signal's incident goes with it. Both hold for an answer with
+    too many results, which is kept too (#2879).
     """
     books = {
         "held": ("ebooks", "9780306406157"),
@@ -2875,7 +2888,7 @@ def test_a_refused_source_is_retried_once_it_answers_another_book() -> None:
         "live": ("ebooks", "9780131103627"),
     }
     key_refused = [False]
-    with _ebook_source(books, lambda _isbn: key_refused[0]) as source:
+    with _ebook_source(books, lambda _isbn: key_refused[0], results=results) as source:
         assert {200} == set(source.prepare("held", 10_000))
         assert [] == source.health()
         key_refused[0] = True
