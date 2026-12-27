@@ -164,6 +164,15 @@ const pickModel = async (
 const segment = (group: string, choice: string) =>
   within(screen.getByRole('group', { name: group })).getByRole('button', { name: choice })
 
+const ebooksTitle = 'Ebooks & Audiobooks: Collected Editions'
+// The library tick list in a source's record: each library and its tick.
+const sourceLibraries = (source: string): Record<string, boolean> =>
+  Object.fromEntries(
+    within(screen.getByRole('group', { name: `Libraries for ${source}` }))
+      .getAllByRole<HTMLInputElement>('checkbox')
+      .map((box): [string, boolean] => [box.closest('label')?.textContent ?? '', box.checked]),
+  )
+
 describe('settings API field validation vocabulary', () => {
   it('matches the generated boundary at exact and unusual values', () => {
     expect(settingsEndpointValid('not a URL but API-valid')).toBe(true)
@@ -220,8 +229,11 @@ describe('owner settings route', () => {
       add.click()
       add.click()
     })
-    expect(segment('Use Open Library', 'Off')).toHaveAttribute('aria-pressed', 'true')
+    // It starts on, its covers on, for the library it serves (#1495).
+    expect(segment('Use Open Library', 'On')).toHaveAttribute('aria-pressed', 'true')
+    expect(segment('Open Library cover evidence', 'On')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getAllByRole('group', { name: 'Use Open Library' })).toHaveLength(1)
+    expect(sourceLibraries('Open Library')).toEqual({ [ebooksTitle]: true })
     expect(screen.getByRole('textbox', { name: 'Contact email' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Add Open Library' })).not.toBeInTheDocument()
   })
@@ -271,10 +283,12 @@ describe('owner settings route', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Add Audible' }))
     await user.click(screen.getByRole('button', { name: 'Add iTunes' }))
-    await user.click(segment('Use Audible', 'On'))
-    // Switching a cover source on turns its cover evidence on (#2014).
-    expect(segment('Audible cover evidence', 'On')).toHaveAttribute('aria-pressed', 'true')
-    expect(segment('iTunes cover evidence', 'Off')).toHaveAttribute('aria-pressed', 'true')
+    // Each starts on with its cover evidence on (#2014, #1495).
+    for (const name of ['Audible', 'iTunes']) {
+      expect(segment(`Use ${name}`, 'On')).toHaveAttribute('aria-pressed', 'true')
+      expect(segment(`${name} cover evidence`, 'On')).toHaveAttribute('aria-pressed', 'true')
+    }
+    await user.click(segment('Use iTunes', 'Off'))
 
     // Keyless: no key, no email, and nothing to configure but enablement.
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
@@ -537,7 +551,7 @@ describe('owner settings route', () => {
     expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
   })
 
-  it('disables providers without clearing credentials and never restores associations', async () => {
+  it('disables providers without clearing credentials, and ticks each library served when on again', async () => {
     const user = userEvent.setup()
     const http = createHttp()
     let savedRequest: SettingsWrite | undefined
@@ -574,12 +588,12 @@ describe('owner settings route', () => {
         name: /Libraries/,
       }),
     )
-    expect(screen.getByRole('checkbox', { name: 'Hardcover' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Hardcover' })).toBeChecked()
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
 
     await waitFor(() => expect(http.writeSettings).toHaveBeenCalledOnce())
     expect(savedRequest?.secrets).toEqual([])
-    expect(savedRequest?.document.libraries[0]?.provider_connections).toEqual([])
+    expect(savedRequest?.document.libraries[0]?.provider_connections).toEqual(['hardcover'])
     expect(savedRequest?.document.providers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -4423,5 +4437,276 @@ describe('restore point offer after a replaced key or password', () => {
     expect(within(region).getByRole('status')).toHaveTextContent(keyLine)
     // The removed key's row keeps focus.
     await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
+  })
+})
+
+describe('the libraries a metadata source is used for (#1495)', () => {
+  const inventaire = {
+    adapter: 'inventaire' as const,
+    credential: 'none' as const,
+    label: 'Inventaire',
+    name: 'inventaire',
+  }
+  const google = {
+    adapter: 'google_books' as const,
+    credential: 'api_key' as const,
+    label: 'Google Books',
+    name: 'google_books',
+  }
+  const audible = {
+    adapter: 'audible_catalog' as const,
+    credential: 'none' as const,
+    label: 'Audible',
+    name: 'audible_catalog',
+  }
+  const openLibrary = {
+    adapter: 'open_library' as const,
+    credential: 'contact_email' as const,
+    label: 'Open Library',
+    name: 'open_library',
+  }
+  // The saved ebook library beside an audiobook one, both without sources.
+  const twoLibraries = (authority: 'file' | 'store' = 'store'): SettingsView => ({
+    ...view(authority),
+    document: {
+      ...document,
+      providers: [],
+      libraries: document.libraries.flatMap((library) => [
+        {
+          ...library,
+          name: 'audio',
+          display_name: 'Audiobooks',
+          media_kind: 'audiobook' as const,
+          provider_connections: [],
+        },
+        { ...library, provider_connections: [] },
+      ]),
+    },
+    provider_capabilities: [inventaire, google, audible, openLibrary],
+  })
+  const scanLine = 'Saving scans each newly ticked library. A large library takes hours or days.'
+  const pausedLine =
+    'Each newly ticked library is scanned when you resume preparation. A large library takes hours or days.'
+  const costLine = 'Each ebook that gains a cover costs one question to the cover reviewer.'
+  // What a source's own list says of its cost, read as its description.
+  const saysCost = (source: string) => {
+    const list = screen.getByRole('group', { name: `Libraries for ${source}` })
+    const notes = window.document.getElementById(list.getAttribute('aria-describedby') ?? '')
+    return notes?.textContent.includes(costLine) === true
+  }
+  const coverReviewer = labsAt(3, {
+    keys_configured: { anthropic: true, openai: false, openrouter: false },
+    mappings: {
+      ...(labsWire.body as ReviewerLabAccessView).mappings,
+      cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+    },
+  })
+  const openSources = (change: (http: ReviewHttp) => void = () => undefined) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => twoLibraries())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3))
+    change(http)
+    renderRoute('/settings?group=providers', http)
+    return http
+  }
+  const openSection = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) =>
+    user.click(
+      within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', {
+        name,
+      }),
+    )
+
+  it('adds a source on, ticked for each library it serves, and saves them in one write', async () => {
+    const user = userEvent.setup()
+    const http = openSources()
+    http.writeSettings = vi.fn(async (request: SettingsWrite) => ({
+      ...twoLibraries(),
+      document: savedDocument(request.document),
+    }))
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+
+    // The audiobook library is never asked of Inventaire, so it is not listed.
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(await screen.findByText(scanLine)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    await waitFor(() => expect(http.writeSettings).toHaveBeenCalledOnce())
+    const sent = vi.mocked(http.writeSettings).mock.calls[0]?.[0]
+    expect(sent?.document.providers).toEqual([
+      { adapter: 'inventaire', cover_enabled: true, enabled: true, name: 'inventaire' },
+    ])
+    expect(sent?.document.libraries.map((library) => library.provider_connections)).toEqual([
+      [],
+      ['inventaire'],
+    ])
+    // Saved, so nothing is newly ticked and no scan is still to come.
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('edits one value from both sections', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Open Library' }))
+    expect(sourceLibraries('Open Library')).toEqual({ Audiobooks: true, [ebooksTitle]: true })
+
+    await user.click(screen.getByRole('checkbox', { name: 'Audiobooks' }))
+    await openSection(user, /Libraries/u)
+    const sources = (title: string) =>
+      within(screen.getByRole('group', { name: `Sources for ${title}` })).getByRole('checkbox', {
+        name: 'Open Library',
+      })
+    expect(sources('Audiobooks')).not.toBeChecked()
+    expect(sources(ebooksTitle)).toBeChecked()
+
+    await user.click(sources('Audiobooks'))
+    await user.click(sources(ebooksTitle))
+    await openSection(user, /Metadata sources/u)
+    expect(sourceLibraries('Open Library')).toEqual({ Audiobooks: true, [ebooksTitle]: false })
+  })
+
+  it('lists a library the source cannot serve only while it is ticked', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      const held = twoLibraries()
+      http.getSettings = vi.fn(async () => ({
+        ...held,
+        document: {
+          ...held.document,
+          providers: [
+            {
+              adapter: 'inventaire' as const,
+              cover_enabled: true,
+              enabled: true,
+              name: 'inventaire',
+            },
+          ],
+          libraries: held.document.libraries.map((library) => ({
+            ...library,
+            provider_connections: ['inventaire'],
+          })),
+        },
+      }))
+    })
+    await screen.findByRole('group', { name: 'Libraries for Inventaire' })
+    expect(sourceLibraries('Inventaire')).toEqual({ Audiobooks: true, [ebooksTitle]: true })
+    await user.click(screen.getByRole('checkbox', { name: 'Audiobooks' }))
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+  })
+
+  it.each([
+    ['Google Books', () => screen.getByLabelText('New Google Books API key')],
+    ['Open Library', () => screen.getByRole('textbox', { name: 'Contact email' })],
+    ['Audible', () => segment('Use Audible', 'On')],
+  ])('moves focus to what %s still needs once it is added', async (label, target) => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: `Add ${label}` }))
+    await waitFor(() => expect(target()).toHaveFocus())
+  })
+
+  it('shows the list only while the source is on', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    await user.click(segment('Use Inventaire', 'Off'))
+    expect(screen.queryByRole('group', { name: 'Libraries for Inventaire' })).toBeNull()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('asks for a library while none is ticked, and promises no scan', async () => {
+    const user = userEvent.setup()
+    openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(screen.queryByText('Tick a library to use this source.')).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: ebooksTitle }))
+    expect(screen.getByText('Tick a library to use this source.')).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('says so when no library can use the source', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      const held = twoLibraries()
+      http.getSettings = vi.fn(async () => ({
+        ...held,
+        document: {
+          ...held.document,
+          libraries: held.document.libraries.filter((library) => library.name !== 'audio'),
+        },
+      }))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Audible' }))
+    expect(screen.getByText('None of your libraries can use this source.')).toBeVisible()
+    expect(screen.queryByText('Tick a library to use this source.')).toBeNull()
+  })
+
+  it('says a paused library is scanned on resume', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      http.getPreparation = vi.fn(async () => ({ ...idlePreparation, paused: true }))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(await screen.findByText(pausedLine)).toBeVisible()
+    expect(screen.queryByText(scanLine)).toBeNull()
+  })
+
+  it('gives no scan line until it knows whether preparation is paused', async () => {
+    const user = userEvent.setup()
+    openSources((http) => {
+      http.getPreparation = vi.fn(() => new Promise<PreparationView>(() => undefined))
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(sourceLibraries('Inventaire')).toEqual({ [ebooksTitle]: true })
+    expect(screen.queryByText(/newly ticked library/u)).toBeNull()
+  })
+
+  it('says what covers cost only for an ebook cover source while the cover reviewer is on', async () => {
+    const user = userEvent.setup()
+    const http = openSources((value) => {
+      value.getReviewerLabAccess = vi.fn(async () => coverReviewer)
+    })
+    await screen.findByRole('button', { name: 'Add Inventaire' })
+    // Nothing is read about the reviewer until a library gains a source.
+    expect(http.getReviewerLabAccess).not.toHaveBeenCalled()
+    for (const name of ['Inventaire', 'Google Books', 'Audible'])
+      await user.click(screen.getByRole('button', { name: `Add ${name}` }))
+    await waitFor(() => expect(saysCost('Inventaire')).toBe(true))
+    expect(saysCost('Google Books')).toBe(false)
+    expect(saysCost('Audible')).toBe(false)
+
+    await user.click(segment('Inventaire cover evidence', 'Off'))
+    expect(saysCost('Inventaire')).toBe(false)
+
+    // Open Library serves both libraries, and only the ebook one asks about covers.
+    await user.click(screen.getByRole('button', { name: 'Add Open Library' }))
+    await waitFor(() => expect(saysCost('Open Library')).toBe(true))
+    await user.click(
+      within(screen.getByRole('group', { name: 'Libraries for Open Library' })).getByRole(
+        'checkbox',
+        { name: 'Ebooks & Audiobooks: Collected Editions' },
+      ),
+    )
+    expect(saysCost('Open Library')).toBe(false)
+  })
+
+  it('names no cost while no cover reviewer is on', async () => {
+    const user = userEvent.setup()
+    const http = openSources()
+    await user.click(await screen.findByRole('button', { name: 'Add Inventaire' }))
+    expect(await screen.findByText(scanLine)).toBeVisible()
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    expect(screen.queryByText(costLine)).toBeNull()
+  })
+
+  it('shows no list in a file-managed deployment', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view('file'))
+    renderRoute('/settings?group=providers', http)
+    expect(await screen.findByText('Get a Hardcover key')).toBeVisible()
+    expect(screen.queryByRole('group', { name: /^Libraries for/u })).toBeNull()
+    expect(window.document.querySelector('.settings-sheet input')).toBeNull()
   })
 })

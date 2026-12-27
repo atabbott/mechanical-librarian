@@ -2299,6 +2299,9 @@
             "title": "Provider Capabilities",
             "type": "array"
           },
+          "running": {
+            "$ref": "#/components/schemas/_RunningBuild"
+          },
           "secrets": {
             "items": {
               "$ref": "#/components/schemas/SecretPresence"
@@ -2311,7 +2314,8 @@
           "document",
           "fields",
           "secrets",
-          "authority"
+          "authority",
+          "running"
         ],
         "title": "SettingsView",
         "type": "object"
@@ -14007,7 +14011,7 @@
             "items": {
               "$ref": "#/components/schemas/_PreparationTriggerRecord"
             },
-            "maxItems": 8,
+            "maxItems": 9,
             "minItems": 1,
             "title": "Triggers",
             "type": "array"
@@ -14522,7 +14526,8 @@
               "automatic_confirmed",
               "matching_changed",
               "book_linked",
-              "reviewer_changed"
+              "reviewer_changed",
+              "source_added"
             ],
             "title": "Trigger",
             "type": "string"
@@ -16703,6 +16708,50 @@
           "target_state"
         ],
         "title": "_RichFieldPreviewResponse",
+        "type": "object"
+      },
+      "_RunningBuild": {
+        "additionalProperties": false,
+        "description": "What Settings says is running: `version` only for a tagged release.",
+        "properties": {
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "licence_url": {
+            "title": "Licence Url",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "version",
+          "commit",
+          "source_url",
+          "licence_url"
+        ],
+        "title": "_RunningBuild",
         "type": "object"
       },
       "_SelectedDescriptionAdvice": {

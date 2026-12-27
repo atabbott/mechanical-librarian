@@ -1,4 +1,8 @@
 .git
+# The names of commits only, for the commit the image says it was built from.
+!.git/HEAD
+!.git/packed-refs
+!.git/refs/heads
 .github
 .private
 .codex

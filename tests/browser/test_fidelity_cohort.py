@@ -49,7 +49,7 @@ from tests.browser.fidelity_cohort import (
     finished_preparation,
     rich_payload,
 )
-from tests.browser.test_review_browser import _report
+from tests.support.seeded_review_server import _report
 from tests.unit.review_app_fixture import create_transport_test_app
 
 _ORIGIN = "https://testserver"

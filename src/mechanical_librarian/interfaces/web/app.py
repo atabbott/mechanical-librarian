@@ -68,6 +68,7 @@ from pydantic import (
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Message, Receive, Scope, Send
 
+from mechanical_librarian._version import REPOSITORY, release_tag, source_commit
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.contained_reviewer_contract import (
     CoverUnavailableReason,
@@ -517,9 +518,19 @@ class _OwnerSettingsBody(_ClosedModel):
         return self
 
 
+class _RunningBuild(_ClosedModel):
+    """What Settings says is running: `version` only for a tagged release."""
+
+    version: str | None
+    commit: str | None
+    source_url: str
+    licence_url: str
+
+
 if TYPE_CHECKING:
     # The checker reads each copy as its domain model, which has every field
-    # the copy has.
+    # the copy has but the Settings view's `running`, which `_settings_response`
+    # adds as a plain dictionary.
     _OwnerSettingsDocumentCopy = OwnerSettingsDocument
     _SettingsViewCopy = SettingsView
     _DescriptionCandidateCopy = DescriptionAdviceCandidate
@@ -529,7 +540,10 @@ else:
         OwnerSettingsDocument, _OwnerSettingsBody
     )
     _SettingsViewCopy = _browser_copy(
-        SettingsView, _ClosedModel, document=(_OwnerSettingsDocumentCopy, ...)
+        SettingsView,
+        _ClosedModel,
+        document=(_OwnerSettingsDocumentCopy, ...),
+        running=(_RunningBuild, ...),
     )
     _DescriptionCandidateCopy = _browser_copy(
         DescriptionAdviceCandidate, _StoredDocumentCopy
@@ -539,9 +553,26 @@ else:
     )
 
 
+def _running_build() -> _RunningBuild:
+    """The release this process runs, else its commit, and that source's address."""
+    tag = release_tag()
+    commit = source_commit()
+    source = tag or commit or "main"
+    return _RunningBuild(
+        version=None if tag is None else tag.removeprefix("v"),
+        commit=commit,
+        source_url=f"{REPOSITORY}/tree/{source}",
+        licence_url=f"{REPOSITORY}/blob/{source}/LICENSE",
+    )
+
+
 def _settings_response(view: object) -> dict[str, object]:
-    """A Settings view for the browser: the document without its version."""
-    return cast(SettingsView, view).model_dump(exclude={"document": {"schema_version"}})
+    """A Settings view for the browser: the document without its version, and
+    the build that is running (#2910)."""
+    return {
+        **cast(SettingsView, view).model_dump(exclude={"document": {"schema_version"}}),
+        "running": _running_build(),
+    }
 
 
 # Closed vocabularies the response models below state, so the generated
@@ -3413,6 +3444,7 @@ class _PreparationTriggerRecord(_ClosedModel):
         "matching_changed",
         "book_linked",
         "reviewer_changed",
+        "source_added",
     ]
     accepted_count: int = Field(ge=1)
     first_accepted_at: int = Field(ge=0)
@@ -3461,7 +3493,7 @@ class _PreparationPresentation(_ClosedModel):
         "dismissed",
     ]
     # One per trigger family, as the domain bounds it.
-    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=8)
+    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=9)
     passage: _PreparationPassage
     active_books: list[_PreparationActiveBook] = Field(max_length=5)
     active_overflow: int = Field(ge=0)

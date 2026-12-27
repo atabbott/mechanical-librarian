@@ -239,6 +239,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # decided as the same value (#2250; fixed-conservative-v64 and shadow
     # decision policy v39).
     70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A preparation run can record that a save added a metadata source to a
+    # library as its cause (#1495).
+    71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

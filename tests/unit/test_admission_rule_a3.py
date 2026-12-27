@@ -35,13 +35,13 @@ from tests.support.admission_ledgers import (
     _strings,
     _test_vocabulary,
 )
+from tests.support.admission_replays import _breakdown_run
 from tests.support.proposal_evidence import (
     bibliographic_report as _bibliographic_report,
 )
 from tests.support.proposal_evidence import (
     bibliographic_source as _bibliographic_source,
 )
-from tests.unit.test_admission_rule_a6 import _breakdown_run
 
 POLICY = "fixed-conservative-v12"
 SCALAR = ("authors", "language", "narrators", "publishedDate", "publisher", "title")

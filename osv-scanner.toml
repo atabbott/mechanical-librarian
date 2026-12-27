@@ -35,4 +35,4 @@
 [[IgnoredVulns]]
 id = "GHSA-rr9w-vmjp-9cg9"
 ignoreUntil = 2027-01-23
-reason = "No fixed Pillow release exists (13.0.0 is the latest and affected). The advisory is in ImageMath, which nothing in src, scripts or tests imports. Remove when a fixed release lands; tracked in #2335."
+reason = "No fixed Pillow release exists: 13.0.0 is the latest and affected, and the advisory names 13.1.0, due 2 January 2027, as the fix. The advisory is in ImageMath, which nothing in src, scripts or tests imports. Update Pillow and remove this entry when 13.1.0 is released; tracked in #2906."
