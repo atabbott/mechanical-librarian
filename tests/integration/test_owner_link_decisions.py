@@ -965,3 +965,121 @@ def test_a_linked_edition_with_no_author_still_describes_the_work(
     )
     assert decision["disposition"] == outcome
     assert ("description" in decided) is (outcome == "candidate")
+
+
+_FILE_ISBN = "9780140328721"
+
+
+@pytest.mark.parametrize(
+    ("anchored", "linked_title", "asks"),
+    [
+        pytest.param(True, LINKED_TITLE, True, id="anchor-read"),
+        pytest.param(False, LINKED_TITLE, True, id="no-anchor"),
+        pytest.param(
+            False, f"{prep.LOCAL_TITLE} (Saga, #2)", False, id="same-title-decorated"
+        ),
+    ],
+)
+def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
+    tmp_path: Path, anchored: bool, linked_title: str, asks: bool
+) -> None:
+    """The file carries another book's ISBN, title and author, so the lookup
+    by that ISBN finds the wrong book at two sources (#2250, #2893)."""
+    wrong = {
+        "id": 77,
+        "title": prep.LOCAL_TITLE,
+        "contributions": [
+            {
+                "id": 1,
+                "contribution": "Author",
+                "author": {"id": 8, "name": prep.LOCAL_AUTHOR},
+            }
+        ],
+    }
+    row = {"id": 901, "book_id": 77, "isbn_13": _FILE_ISBN, "title": prep.LOCAL_TITLE}
+
+    def hardcover(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        found = _FILE_ISBN in json.dumps(body.get("variables"))
+        return prep._json(
+            hardcover_answer(request, [row], [wrong])
+            if found and body["operationName"] == "MetadataEvidenceByIsbn"
+            else hardcover_answer(request, [], [])
+        )
+
+    def google(query: str) -> object:
+        for isbn, title, author in (
+            (_FILE_ISBN, prep.LOCAL_TITLE, prep.LOCAL_AUTHOR),
+            *(((prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),) if anchored else ()),
+        ):
+            if isbn in query:
+                answer: Any = _volume(title, author)
+                volume = answer["items"][0]
+                volume["id"] = f"volume_{isbn}"
+                volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
+                return answer
+        return {"totalItems": 0}
+
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "hardcover",
+                True,
+                lambda: HardcoverMetadataProvider(
+                    "hardcover",
+                    httpx.Client(transport=httpx.MockTransport(hardcover)),
+                    65_536,
+                    sleep=lambda _: None,
+                    jitter=lambda: 0.0,
+                ),
+                authority="hardcover",
+            ),
+            ProviderBinding(
+                "google_books",
+                True,
+                lambda: prep._google([], google),
+                authority="google_books",
+            ),
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library([], "eBook", title=linked_title),
+                authority="open_library",
+            ),
+        ),
+        (
+            LocalClaim.create(
+                kind=ClaimKind.ISBN,
+                observed=_FILE_ISBN,
+                canonical=_FILE_ISBN,
+                excerpt=_FILE_ISBN,
+                applicability="ebook",
+                checksum="valid_isbn_13",
+                applicability_basis="ebook",
+            ),
+        ),
+    )
+    link = report.owner_link
+    assert link is not None and link.outcome == "admitted"
+    assert (link.anchor is not None) is anchored
+    results = {
+        result.destination: (
+            result.outcome.value,
+            {value.value.value for value in result.alternatives},
+        )
+        for result in evaluate_report(report).results
+    }
+    assert results[TargetDestination.TITLE] == (
+        ("unresolved_choice", {prep.LOCAL_TITLE, linked_title})
+        if asks
+        else ("keep", {prep.LOCAL_TITLE})
+    )
+    # Open Library's ISBN lookup states no authors to offer.
+    assert results[TargetDestination.AUTHORS] == (
+        ("unresolved_choice", {(prep.LOCAL_AUTHOR,), (LINKED_AUTHOR,)})
+        if anchored
+        else ("keep", {(prep.LOCAL_AUTHOR,)})
+    )

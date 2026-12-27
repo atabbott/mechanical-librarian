@@ -274,16 +274,18 @@ A title may be elected by any of these, each with its own reason:
   `provider_consensus_title_series_unpreserved` or
   `decoration_tidy_series_unpreserved`, a title only the book states, a title
   the opening pages state that the new one is not written alike with, an
-  opening-page author no record carries, and sources that differ in more than
-  how the title is written. A title it decides that no safe bibliographic
-  combination carries goes back to the earlier result
+  opening-page author no record carries, sources that differ in more than how
+  the title is written, and a title the book the owner linked does not go by.
+  A title it decides that no safe bibliographic combination carries goes back
+  to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 Authors left unresolved after the contributor-display election are decided by
 the same comparison on both media: the current names are kept
 (`contributor_names_written_alike`), or a `Last, First` name is turned round,
 on two independent sources, into the list one states letter for letter,
-accents included (`contributor_name_turned_round`).
+accents included (`contributor_name_turned_round`). Neither decides against the
+authors of the book the owner linked.
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.

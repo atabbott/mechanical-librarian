@@ -4120,6 +4120,33 @@ def _opening_titles_agree(
     return True
 
 
+def _linked_title_dissents(
+    report: MetadataReport, decided: str, names_series: Callable[[str], bool]
+) -> bool:
+    """Whether the book the owner linked goes by another title than this one.
+
+    Counting sources never outvotes the owner's link: a file that carries
+    another book's ISBN brings in records that agree with the file (#2893). A
+    title written alike, or one decoration that names no edition away, is the
+    same title.
+    """
+    if report.owner_link is None or not report.owner_link.stands:
+        return False
+
+    def reads_as(title: str, key: str) -> bool:
+        return written_title_key(title) == key or any(
+            written_title_key(decoration.clean_title) == key
+            and not edition_named(decoration.removed)
+            for decoration in _closed_decorations(title, names_series)
+        )
+
+    return any(
+        not reads_as(title, written_title_key(decided))
+        and not reads_as(decided, written_title_key(title))
+        for title in _linked_work_titles(report)
+    )
+
+
 def _written_form_title_election(
     report: MetadataReport,
     targets: Mapping[TargetDestination, TargetField],
@@ -4196,6 +4223,8 @@ def _written_form_title_election(
             return result, {}
         kept, keys = elected, {key, current_key}
         outcome = ProposalOutcome.PROPOSE_CHANGE
+    if _linked_title_dissents(report, cast("str", kept.value.value), names_series):
+        return result, {}
     # Like the decoration class: every observation of a title written alike
     # belongs to the decided alternative's combinations.
     associations = {
@@ -4400,6 +4429,12 @@ def _written_form_contributor_election(
         if width < 2 or len(spoken) != 1:
             return result
         turned = spoken.pop()
+    # Nor does counting outvote the authors of the book the owner linked.
+    if any(
+        not lists_written_alike(authors, turned)
+        for authors in _linked_work_authors(report)
+    ):
+        return result
     if turned == current or others:
         preserving = tuple(
             alternative
@@ -5438,6 +5473,16 @@ def _link_backed_lookup_contains(
     )
 
 
+def _linked_records(report: MetadataReport) -> tuple[ProviderCandidate, ...]:
+    """The records the owner's link was read as."""
+    return tuple(
+        candidate
+        for observation, lane in owner_link_lanes(report)
+        for candidate in observation.candidates
+        if candidate.identity in {value.edition_identity for value in lane.candidates}
+    )
+
+
 def _linked_work_titles(report: MetadataReport) -> tuple[str, ...]:
     """The anchor's title, or every title the link's own records state."""
     link = report.owner_link
@@ -5445,10 +5490,23 @@ def _linked_work_titles(report: MetadataReport) -> tuple[str, ...]:
         return (link.anchor[0],)
     return tuple(
         title
-        for observation, lane in owner_link_lanes(report)
-        for candidate in observation.candidates
-        if candidate.identity in {value.edition_identity for value in lane.candidates}
+        for candidate in _linked_records(report)
         for title in _level_work_claims(candidate, ClaimKind.TITLE)
+    )
+
+
+def _linked_work_authors(report: MetadataReport) -> tuple[tuple[str, ...], ...]:
+    """The standing link's authors: the anchor's, or each list its records
+    state. A record that states no authors adds none."""
+    link = report.owner_link
+    if link is None or not link.stands:
+        return ()
+    if link.anchor is not None:
+        return (link.anchor[1],)
+    return tuple(
+        authors
+        for candidate in _linked_records(report)
+        if (authors := tuple(_level_work_claims(candidate, ClaimKind.CREATOR)))
     )
 
 
