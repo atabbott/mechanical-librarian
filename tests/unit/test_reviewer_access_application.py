@@ -2561,3 +2561,198 @@ def test_the_background_wake_resumes_limited_descriptions_first(
     assert (woken, changed) == ([7, 8], ["library"])
     assert resuming(9, lambda: changed.append("library")) is False
     assert (woken, changed) == ([7, 8, 9], ["library"])
+
+
+# --- The monthly limit (ADR-0120, #2278) --------------------------------------
+
+
+_DOLLAR = 1_000_000_000
+
+
+def _spend(operations: ReviewerAccessOperations, now: int, amount: int) -> None:
+    """A question the month already paid for, settled at ``amount``."""
+    store = cast("ReviewerAccessStore", operations._repository)
+    opened = store.open_question(
+        "description_rewrite",
+        "anthropic",
+        "claude_sonnet",
+        store.read()[0].revision,
+        now,
+        100,
+        amount,
+        early=True,
+    )
+    assert not isinstance(opened, str)
+    store.settle_question(opened.charge_id, amount)
+
+
+def _rows(operations: ReviewerAccessOperations, sql: str) -> list[tuple[Any, ...]]:
+    store = cast("ReviewerAccessStore", operations._repository)
+    return store._connection.execute(sql).fetchall()
+
+
+def test_a_used_up_monthly_limit_refuses_before_any_lookup(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 2: once the month used the whole limit, a question is
+    refused with `spending_limit` before its client looks anything up and
+    before a charge exists; nothing is counted; a new month asks again.
+
+    Negative control: the same question below the limit is sent."""
+    operations, calls, now, _seen = _limited_operations(tmp_path, cover=9)
+    run = _Lab.run
+
+    def looked_up(self: _Lab, *args: Any, **kwargs: Any) -> str:
+        # Where a real client's price and capability lookups begin.
+        calls.append(("lookup", self.engine, ""))
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Lab, "run", looked_up)
+    assert _ask(operations) == "{}"
+    operations.set_monthly_limit(1, 0)
+    _spend(operations, now[0], _DOLLAR)
+    calls.clear()
+    before = (_requests(operations), _rows(operations, _OPEN_CHARGES))
+    with pytest.raises(
+        ReviewerAccessApplicationError, match="^spending_limit$"
+    ) as error:
+        _ask(operations)
+    assert error.value.identity is not None and error.value.identity[1] == "anthropic"
+    # The client is closed unused: no lookup and no charge.
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
+    assert (_requests(operations), _rows(operations, _OPEN_CHARGES)) == before
+    # A new month reaches the client again; this fake lists no price, so it
+    # is refused only as its charge opens.
+    now[0] = 31 * _DAY
+    calls.clear()
+    with pytest.raises(ReviewerAccessApplicationError, match="^spending_limit$"):
+        _ask(operations)
+    assert [call[:2] for call in calls] == [
+        ("lookup", "anthropic"),
+        ("close", "anthropic"),
+    ]
+
+
+_OPEN_CHARGES = "SELECT * FROM reviewer_open_charges"
+
+
+def test_saving_the_monthly_limit_changes_no_pause_answer_or_work(
+    tmp_path: Any,
+) -> None:
+    """Decision 1: a save moves only the limit's own revision: the access
+    revision every kept answer is bound to, a pause and the preparation
+    work stay as they were; a stale save is refused as stale."""
+    operations, _calls, now, _seen = _limited_operations(tmp_path)
+    store = cast("ReviewerAccessStore", operations._repository)
+    revision = store.read()[0].revision
+    store.record_refusal(
+        "anthropic", "quota_exhausted", revision, now[0], checked=False
+    )
+    watched = (
+        "SELECT * FROM reviewer_service_holds",
+        "SELECT * FROM review_preparation_work",
+        "SELECT * FROM review_preparation_scans",
+        "SELECT revision FROM reviewer_access",
+    )
+    before = [_rows(operations, sql) for sql in watched]
+    view = operations.set_monthly_limit(30, 0)
+    assert (view.revision, view.limit, view.left) == (1, 30, 30 * _DOLLAR)
+    with pytest.raises(ReviewerAccessStoreError, match="stale"):
+        operations.set_monthly_limit(40, 0)
+    assert operations.set_monthly_limit(None, 1).limit is None
+    assert [_rows(operations, sql) for sql in watched] == before
+
+
+def test_the_spending_view_says_the_month_and_where_the_limit_stands(
+    tmp_path: Any,
+) -> None:
+    """The view in nanodollars: used and left; the unconfirmed and unpriced
+    questions; the tasks whose selected model lists no usable price; the
+    limit reached with its time, the questions left out and the next UTC
+    month; the largest question dearer than the whole limit; and the read's
+    count and cost only while preparation is busy (decisions 6, 8, 11, 14)."""
+    operations, _calls, now, _seen = _limited_operations(tmp_path)
+    store = cast("ReviewerAccessStore", operations._repository)
+    view = operations.spending()
+    assert (view.limit, view.left, view.used, view.reached, view.read) == (
+        None,
+        None,
+        0,
+        None,
+        None,
+    )
+    assert view.month == "1970-01" and view.unpriced_tasks == []
+    operations.configure_openrouter(
+        expected_revision=operations.read().revision,
+        api_key="openrouter-key",
+        model="example/vision",
+    )
+    revision = store.read()[0].revision
+    # Asked without a limit at no usable price, and one left unconfirmed.
+    unpriced = store.open_question(
+        "cover_observation",
+        "openrouter",
+        "example/vision",
+        revision,
+        now[0],
+        9,
+        None,
+        early=False,
+    )
+    assert not isinstance(unpriced, str)
+    store.settle_question(unpriced.charge_id, None)
+    _spend(operations, now[0], 300_000_000)
+    left = store.open_question(
+        "description_rewrite",
+        "anthropic",
+        "claude_sonnet",
+        revision,
+        now[0],
+        9,
+        330_000_000,
+        early=False,
+    )
+    assert not isinstance(left, str)
+    store.settle_question(left.charge_id, None)
+    view = operations.set_monthly_limit(1, 0)
+    assert (view.used, view.left) == (630_000_000, 370_000_000)
+    assert (view.unconfirmed.questions, view.unconfirmed.amount) == (1, 330_000_000)
+    assert (view.unpriced_questions, view.unpriced_tasks) == (1, ["cover_observation"])
+    assert view.reached is None
+    # Too large for the whole limit, then one that does not fit.
+    for worst_case in (1_260_000_000, 400_000_000):
+        assert (
+            store.open_question(
+                "description_rewrite",
+                "anthropic",
+                "claude_sonnet",
+                revision,
+                now[0] + 60,
+                9,
+                worst_case,
+                early=False,
+            )
+            == "spending_limit"
+        )
+    reached = operations.spending().reached
+    assert reached is not None
+    assert (reached.at, reached.too_large, reached.left_out) == (
+        now[0] + 60,
+        1_260_000_000,
+        0,
+    )
+    assert reached.resumes_at == 31 * _DAY
+    # The read is shown only while preparation is busy.
+    assert operations.spending().read is None
+    store._connection.execute(
+        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
+        "library_id,producer_fingerprint,state,requested_at,updated_at) "
+        "VALUES(?,'primary','ebooks','lib',?,'processing',1,1)",
+        ("review_scan_" + "0" * 64, "0" * 64),
+    )
+    read = operations.spending().read
+    assert read is not None and (read.questions, read.cost) == (3, 630_000_000)
+    # A new month starts again.
+    now[0] = 31 * _DAY
+    view = operations.spending()
+    assert (view.month, view.used, view.reached) == ("1970-02", 0, None)

@@ -6361,3 +6361,62 @@ def test_history_carries_each_description_values_copy(tmp_path: Path) -> None:
     finally:
         next(context, None)
         store.close()
+
+
+def test_the_monthly_limit_needs_the_session_and_its_token_and_echoes_no_amount(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """The spending view and the limit's save need the owner session, the
+    save its token as well (ADR-0120 decision 21); a stale save is 409 and a
+    bad amount 422, neither echoing what was sent."""
+    client, _store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        body = {"limit": 30, "expected_revision": 0}
+        assert client.get("/api/v1/reviewer-spending").status_code == 401
+        unsigned = client.put(
+            "/api/v1/reviewer-spending/limit", headers=web.origin, json=body
+        )
+        assert unsigned.status_code == 401
+        login = web.login()
+        for token in ({}, {"x-csrf-token": "bad"}):
+            refused = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers={**web.origin, **token},
+                json=body,
+            )
+            assert refused.status_code == 403, refused.text
+        view = client.get("/api/v1/reviewer-spending")
+        assert view.status_code == 200
+        assert (view.json()["limit"], view.json()["revision"]) == (None, 0)
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        saved = client.put(
+            "/api/v1/reviewer-spending/limit", headers=headers, json=body
+        )
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["limit"], saved.json()["revision"]) == (30, 1)
+        stale = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 4321, "expected_revision": 0},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "spending_stale"
+        assert b"4321" not in stale.content
+        for limit in (0, 10_001, "4321", 43.5):
+            invalid = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers=headers,
+                json={"limit": limit, "expected_revision": 1},
+            )
+            assert invalid.status_code == 422, invalid.text
+            assert invalid.json()["error"]["code"] == "spending_invalid"
+            assert str(limit).encode() not in invalid.content
+        removed = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": None, "expected_revision": 1},
+        )
+        assert removed.json()["limit"] is None
+    finally:
+        client.close()
+        repository.close()

@@ -148,6 +148,8 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
         repository.reviewer_access_store(),
         openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
         lab_factory=lambda engine, key, model: cast(Any, _Lab(engine, key, model, [])),
+        # A fixed day, so the spending view names the same month (ADR-0120).
+        clock=lambda: 1_798_372_800,
     )
 
 
@@ -337,6 +339,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
         assert store.start(attempt, 1_006, current)
         store.finish(attempt, None, 1_007, current, failure="daily_limit")
         retries["limited"] = _advice(live, case_id)
+        live.call("POST", f"/api/v1/review-cases/{case_id}/description-advice/retry")
+        attempt, current = _attempt(live, binding, 1_008)
+        assert store.start(attempt, 1_008, current)
+        store.finish(attempt, None, 1_009, current, failure="spending_limit")
+        retries["left_out"] = _advice(live, case_id)
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]
@@ -380,6 +387,15 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
             captures[slug] = live.call(
                 method, f"/api/v1/reviewer-access/{suffix}", payload
             )
+        # The monthly limit's view and its save (ADR-0120).
+        captures["get-reviewer-spending"] = live.call(
+            "GET", "/api/v1/reviewer-spending"
+        )
+        captures["put-reviewer-spending-limit"] = live.call(
+            "PUT",
+            "/api/v1/reviewer-spending/limit",
+            {"limit": 30, "expected_revision": 0},
+        )
         placeholders = live.placeholders()
     _expect(FIXTURES / "descriptionAdviceFixture.json", detail, placeholders)
     _expect(FIXTURES / "descriptionAdviceRetryFixture.json", retries, placeholders)
