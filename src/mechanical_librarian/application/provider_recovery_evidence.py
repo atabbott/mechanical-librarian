@@ -351,7 +351,13 @@ def record_provider_recovery_observations(
             )
 
 
-_ANSWERED = frozenset({ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH})
+_ANSWERED = frozenset(
+    {
+        ProviderStatus.CANDIDATES,
+        ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+        ProviderStatus.NO_MATCH,
+    }
+)
 
 
 def record_provider_answers(

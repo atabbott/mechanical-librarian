@@ -28,7 +28,8 @@ A failure sets the next attempt, on the first report and on every retry:
 
 An ebook's refused lookup is checked once more, usually 2 hours later, before
 it stops the source in that library. That check can come within 24 hours of
-one for another library; every later one is held to the 24 hours.
+one for another library, and so can the check of a new book in a library whose
+stopped lookups had all ended.
 
 A wait the source asks for replaces the step it falls in, shorter or longer,
 and the attempt that follows still uses one of the item's five tries.

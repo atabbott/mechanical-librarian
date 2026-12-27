@@ -817,6 +817,11 @@ def _answers(*observations: object, audio: object = None) -> _Observer:
     (
         (ProviderStatus.CANDIDATES, ProviderStatus.CANDIDATES),
         (ProviderStatus.NO_MATCH, ProviderStatus.NO_MATCH),
+        # Too many results are an answer too (#2879).
+        (
+            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+        ),
         # The source answered one lookup and had nothing to ask for another.
         (ProviderStatus.INSUFFICIENT_INPUT, ProviderStatus.NO_MATCH),
     ),
