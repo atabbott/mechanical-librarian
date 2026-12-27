@@ -73,7 +73,9 @@ the product sends nothing.
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
    changed). The signed-in status and the endpoint below use the same rule.
-   The write worker fault above is the one exception: it retries by itself,
+   Two conditions above are exceptions. A source that refused a key or
+   permission counts, although it also clears by itself once the source
+   answers another lookup (#2676). The write worker fault retries by itself,
    but once it has lasted 30 minutes with nothing written it counts until a
    pass completes or a write is applied or settled (#2711).
 

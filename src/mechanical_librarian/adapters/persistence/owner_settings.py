@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 )
 from mechanical_librarian.adapters.persistence.review_scans import (
     request_cover_preparation,
+    request_source_scans,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -310,6 +311,23 @@ class OwnerSettingsStore(ConnectionScoped):
                         (library.connection, library.name)
                         for library in document.libraries
                     ),
+                )
+                # Last, because each request above can reopen a closed scan.
+                earlier = {
+                    (library.connection, library.name): set(
+                        library.provider_connections
+                    )
+                    for library in previous.libraries
+                }
+                request_source_scans(
+                    self._connection,
+                    tuple(
+                        key
+                        for library in document.libraries
+                        if (key := (library.connection, library.name)) in earlier
+                        and not earlier[key].issuperset(library.provider_connections)
+                    ),
+                    accepted_at,
                 )
             committed = _settings_view(document, values, self._matching_check(document))
             transaction.commit()

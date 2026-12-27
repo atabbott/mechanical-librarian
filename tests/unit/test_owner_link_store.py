@@ -766,13 +766,14 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
         "_REVIEW_TRANSITIONS_SQL",
         WITHOUT_UNIDENTIFIED_REVIEW_TRANSITIONS_SQL,
     )
-    # Nor had a reviewer change a preparation trigger of its own (#2289).
+    # Nor had a reviewer change (#2289) or an added source (#1495) a
+    # preparation trigger of its own.
     monkeypatch.setattr(
         schema,
         "_REVIEW_PREPARATION_PRESENTATION_SQL",
         schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
-            "'book_linked','reviewer_changed')", "'book_linked')"
-        ).replace("trigger_ordinal BETWEEN 0 AND 7", "trigger_ordinal BETWEEN 0 AND 6"),
+            "'book_linked','reviewer_changed','source_added')", "'book_linked')"
+        ).replace("trigger_ordinal BETWEEN 0 AND 8", "trigger_ordinal BETWEEN 0 AND 6"),
     )
     # Its reports CHECK named report v82, before the formatted copy (#1995).
     monkeypatch.setattr(
