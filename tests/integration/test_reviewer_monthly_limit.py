@@ -23,21 +23,17 @@ import sqlite3
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import (
-    SQLiteMetadataReportRepository,
     open_repository,
 )
 from mechanical_librarian.application.reviewer_access import (
-    OpenRouterFactory,
-    QuestionCharge,
     ReviewerAccessOperations,
 )
-from tests.support.question_charges import charged
-from tests.support.reviewer_answer_volume import _Reviewer, _Volume, prepared_volume
+from tests.support.reviewer_answer_volume import _Volume, prepared_volume
 
 _DAY = 86_400
 _LIMITED = ("cover_observation", "description_rewrite")
@@ -47,44 +43,14 @@ _QUESTION = 450_000_000
 _JUDGEMENT = 50_000_000
 
 
-class _Priced(_Reviewer):
-    """The volume's reviewer, each question opened at its worst case and
-    answered at a reported cost."""
-
-    def _asked[Answer](
-        self,
-        task: str,
-        charge: QuestionCharge,
-        sent: Callable[[], object] | None,
-        answer: Callable[[], Answer],
-    ) -> Answer:
-        def ask() -> Answer:
-            if sent is not None:
-                sent()
-            self.counts[task] += 1
-            return answer()
-
-        price = _JUDGEMENT if task == "cover_taste_judge" else _QUESTION
-        return charged(charge, ask, worst_case=price, cost=price)
-
-
-class _Limited(_Volume):
-    def access(
-        self, repository: SQLiteMetadataReportRepository
-    ) -> ReviewerAccessOperations:
-        return ReviewerAccessOperations(
-            repository.reviewer_access_store(),
-            openrouter_factory=cast(
-                "OpenRouterFactory",
-                lambda _key, model: _Priced(model, self.counts),
-            ),
-            clock=lambda: self.now,
-        )
-
-
 @pytest.fixture
-def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Limited:
-    value = prepared_volume(tmp_path, monkeypatch, _Limited)
+def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
+    value = prepared_volume(tmp_path, monkeypatch, _Volume)
+    value.prices = {
+        "cover_observation": _QUESTION,
+        "description_rewrite": _QUESTION,
+        "cover_taste_judge": _JUDGEMENT,
+    }
     # 2024-10-04: the month ends on 1 November.
     value.now = 20_000 * _DAY + 1_000
     monkeypatch.setattr(time, "time", lambda: float(value.now))
@@ -94,9 +60,7 @@ def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Limited:
 _NEXT_MONTH = calendar.timegm((2024, 11, 1, 0, 0, 0, 0, 0, 0))
 
 
-def _operations(
-    volume: _Limited, act: Callable[[ReviewerAccessOperations], Any]
-) -> Any:
+def _operations(volume: _Volume, act: Callable[[ReviewerAccessOperations], Any]) -> Any:
     repository = open_repository(volume.database, cross_thread=True)
     try:
         return act(volume.access(repository))
@@ -104,7 +68,7 @@ def _operations(
         repository.close()
 
 
-def _read(volume: _Limited) -> dict[str, int]:
+def _read(volume: _Volume) -> dict[str, int]:
     """One read of both works and the background lane; what it asked of the
     covers and descriptions."""
     with volume.composed(kept=True):
@@ -113,19 +77,19 @@ def _read(volume: _Limited) -> dict[str, int]:
     return {task: taken[task] for task in _LIMITED}
 
 
-def _query(volume: _Limited, sql: str) -> list[tuple[object, ...]]:
+def _query(volume: _Volume, sql: str) -> list[tuple[object, ...]]:
     with sqlite3.connect(volume.database) as connection:
         return connection.execute(sql).fetchall()
 
 
-def _settled(volume: _Limited) -> list[tuple[object, ...]]:
+def _settled(volume: _Volume) -> list[tuple[object, ...]]:
     return _query(
         volume,
         "SELECT item_id,stage,state FROM review_preparation_work ORDER BY item_id",
     )
 
 
-def _left_out(volume: _Limited) -> list[tuple[object, ...]]:
+def _left_out(volume: _Volume) -> list[tuple[object, ...]]:
     """Each work's cover and description failure codes, by work."""
     return _query(
         volume,
@@ -139,7 +103,7 @@ def _left_out(volume: _Limited) -> list[tuple[object, ...]]:
     )
 
 
-def _reach_the_limit(volume: _Limited) -> int:
+def _reach_the_limit(volume: _Volume) -> int:
     """Set a $1 limit and read twice: the first read holds every question,
     the second asks what fits, two, and leaves the other two out at the
     limit, and both books finish; the time the limit was reached."""
@@ -175,7 +139,7 @@ def _reach_the_limit(volume: _Limited) -> int:
 
 
 def test_a_new_month_asks_each_question_left_out_at_the_limit_once(
-    volume: _Limited, capfd: pytest.CaptureFixture[str]
+    volume: _Volume, capfd: pytest.CaptureFixture[str]
 ) -> None:
     _reach_the_limit(volume)
     # No event names an amount, the limit or a question's digest (decision 21).
@@ -207,7 +171,7 @@ def test_a_new_month_asks_each_question_left_out_at_the_limit_once(
 
 
 def test_a_raised_limit_asks_each_question_left_out_once_and_a_lower_none(
-    volume: _Limited,
+    volume: _Volume,
 ) -> None:
     _reach_the_limit(volume)
     # The same limit again asks nothing (a lowered one: the store test
@@ -227,7 +191,7 @@ def test_a_raised_limit_asks_each_question_left_out_once_and_a_lower_none(
     assert 4 * _QUESTION + 2 * _JUDGEMENT <= used <= 2_000_000_000
 
 
-def test_without_a_limit_every_question_is_sent(volume: _Limited) -> None:
+def test_without_a_limit_every_question_is_sent(volume: _Volume) -> None:
     """Negative control: with no limit all four questions go out."""
     assert _read(volume) == {"cover_observation": 2, "description_rewrite": 2}
     assert [row[1:] for row in _left_out(volume)] == [(None, None), (None, None)]

@@ -1,0 +1,305 @@
+"""Asking first under the reviewer's monthly limit (ADR-0120 decisions 13 to
+15, #2278).
+
+Two synthetic works, and a third added later, go through the real composed
+preparation, each question priced: a cover or description question $0.45 at
+worst and as reported, a taste verdict $0.05. A read nobody confirmed holds
+every new question with `spending_held` while it reads; the background wake
+after it counts them and weighs the group. Each test reads the reviewer's
+own count of questions, so a question sent early or twice is seen.
+"""
+
+from __future__ import annotations
+
+import calendar
+import sqlite3
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.reviewer_access import (
+    ReviewerAccessStore,
+    ReviewerAccessStoreError,
+)
+from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from tests.support.reviewer_answer_volume import _report, _Volume, prepared_volume
+
+_DAY = 86_400
+_QUESTION = 450_000_000
+_JUDGEMENT = 50_000_000
+_NEXT_MONTH = calendar.timegm((2024, 11, 1, 0, 0, 0, 0, 0, 0))
+
+
+@pytest.fixture
+def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
+    value = prepared_volume(tmp_path, monkeypatch, _Volume)
+    value.prices = {
+        "cover_observation": _QUESTION,
+        "description_rewrite": _QUESTION,
+        "cover_taste_judge": _JUDGEMENT,
+    }
+    # 2024-10-04: the month ends on 1 November.
+    value.now = 20_000 * _DAY + 1_000
+    monkeypatch.setattr(time, "time", lambda: float(value.now))
+    return value
+
+
+def _access(volume: _Volume, act: Callable[[ReviewerAccessOperations], Any]) -> Any:
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        return act(volume.access(repository))
+    finally:
+        repository.close()
+
+
+def _read(volume: _Volume, *, steps: int | None = None) -> dict[str, int]:
+    """One read and, unless stopped after ``steps``, the background lane;
+    the cover and description questions the reviewer was asked, by task.
+    The taste judge's suggestions follow their own rule (decision 16)."""
+    with volume.composed(kept=True, steps=steps):
+        pass
+    return {
+        task: count
+        for task, count in volume.taken().items()
+        if count and task != "cover_taste_judge"
+    }
+
+
+def _codes(volume: _Volume) -> list[tuple[object, ...]]:
+    """Each work's cover and description failure codes, by work."""
+    with sqlite3.connect(volume.database) as connection:
+        return connection.execute(
+            "SELECT w.item_id,json_extract(c.document,'$.reviewer_failure.code'),"
+            "a.failure FROM review_preparation_work w "
+            "JOIN current_cover_considerations p "
+            "ON p.review_case_id=w.review_case_id "
+            "JOIN cover_considerations c ON c.consideration_id=p.consideration_id "
+            "JOIN current_description_advice d ON d.review_case_id=w.review_case_id "
+            "JOIN description_advice_attempts a ON a.attempt_id=d.attempt_id "
+            "ORDER BY w.item_id"
+        ).fetchall()
+
+
+def _attempts(volume: _Volume) -> list[tuple[object, ...]]:
+    """Every cover comparison and description attempt recorded so far."""
+    with sqlite3.connect(volume.database) as connection:
+        return connection.execute(
+            "SELECT consideration_id FROM cover_considerations UNION ALL "
+            "SELECT attempt_id FROM description_advice_attempts ORDER BY 1"
+        ).fetchall()
+
+
+def _limit(volume: _Volume, dollars: int | None) -> Any:
+    view = _access(volume, lambda access: access.spending())
+    return _access(
+        volume, lambda access: access.set_monthly_limit(dollars, view.revision)
+    )
+
+
+def _spend(volume: _Volume, amount: int) -> None:
+    """A question the month already paid for, settled at ``amount``."""
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        store = repository.reviewer_access_store()
+        opened = store.open_question(
+            "description_rewrite",
+            "openrouter",
+            "synthetic/other",
+            store.read()[0].revision,
+            volume.now,
+            5_000,
+            amount,
+            early=True,
+            exempt=True,
+        )
+        assert not isinstance(opened, str)
+        store.settle_question(opened.charge_id, amount)
+        repository._connection.commit()
+    finally:
+        repository.close()
+
+
+_HELD = [("item-1", "spending_held", "spending_held")] + [
+    ("item-2", "spending_held", "spending_held")
+]
+_ANSWERED = [("item-1", None, None), ("item-2", None, None)]
+
+
+def test_an_upgrade_with_a_limit_asks_nothing_while_it_reads_and_waits_counted(
+    volume: _Volume,
+) -> None:
+    """Validation 7 and decision 13: after an upgrade's regeneration, the
+    read asks no question at all while it reads; at its end the waiting
+    count is every new question, at least as many as are then sent. The
+    dearest of them can cost more than the $0.10 left, so nothing goes out
+    until the limit is raised, and then each once."""
+    _limit(volume, 1)
+    _spend(volume, 900_000_000)
+    assert volume.regenerate()
+    assert _read(volume) == {} and volume.reading == 0
+    assert _codes(volume) == _HELD
+    view = _access(volume, lambda access: access.spending())
+    waiting = view.waiting
+    assert waiting is not None
+    assert (waiting.cover_observation, waiting.description_rewrite) == (2, 2)
+    assert (waiting.fits, waiting.answer, waiting.at_limit) == (False, None, False)
+    assert waiting.estimate is not None and waiting.estimate <= view.left
+    # It churns at no later scan or wake.
+    for _again in range(2):
+        volume.now += 60
+        assert _read(volume) == {}
+    assert _codes(volume) == _HELD
+    view = _limit(volume, 20)
+    assert view.waiting is not None and view.waiting.fits
+    sent = _read(volume)
+    assert sent == {"cover_observation": 2, "description_rewrite": 2}
+    assert sum(sent.values()) <= 4
+    assert _codes(volume) == _ANSWERED
+    assert _read(volume) == {}
+
+
+def test_what_fits_goes_out_without_a_press_and_a_stop_mid_read_sends_nothing_early(
+    volume: _Volume,
+) -> None:
+    """Decision 13: questions held by a read whose estimate fits go out by
+    themselves, once. A process stopped in the middle of the read, and the
+    one after it, ask nothing until the read has ended (validation 7)."""
+    _limit(volume, 30)
+    assert _read(volume, steps=3) == {} and volume.reading == 0
+    # The next process finishes the read and its scan, requested again as
+    # it starts, reads once more: neither asks anything, and the wake at the
+    # read's end releases what fits.
+    for _process in range(2):
+        assert _read(volume) == {} and volume.reading == 0
+        assert _codes(volume) == _HELD
+    assert _read(volume) == {"cover_observation": 2, "description_rewrite": 2}
+    assert _codes(volume) == _ANSWERED
+    assert _read(volume) == {}
+    view = _access(volume, lambda access: access.spending())
+    assert (view.waiting, view.reached) == (None, None)
+
+
+def test_without_new_questions_holds_them_until_the_press_which_asks_them_once(
+    volume: _Volume,
+) -> None:
+    """Decision 12: the owner's 'without' at a click holds the questions
+    although they fit, at every read; the press releases them all, once."""
+    view = _limit(volume, 30)
+    _access(volume, lambda access: access.answer_spending("without"))
+    assert _read(volume) == {}
+    assert _read(volume) == {}
+    view = _access(volume, lambda access: access.spending())
+    assert view.waiting is not None
+    assert (view.waiting.answer, view.waiting.fits) == ("without", True)
+    view = _access(volume, lambda access: access.ask_until_the_limit(view.revision))
+    assert _read(volume) == {"cover_observation": 2, "description_rewrite": 2}
+    assert _codes(volume) == _ANSWERED
+    assert _read(volume) == {}
+
+
+def test_a_question_refused_at_the_limit_is_not_released_at_each_scan_but_a_new_book_is(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 15: a cover refused as larger than the whole limit after a
+    release without a press is not asked again that way at each scan; a new
+    book after it still goes out without a press, and a release that fails
+    halfway is weighed again at the next wake (validation 6)."""
+    assert volume.prices is not None
+    volume.prices["cover_observation"] = 5_000_000_000
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    # Released: the descriptions fit, the covers are too large.
+    assert _read(volume) == {"description_rewrite": 2}
+    view = _access(volume, lambda access: access.spending())
+    assert view.reached is not None and view.reached.too_large == 5_000_000_000
+    # Not asked again that way, nor even weighed into a new attempt.
+    attempts = _attempts(volume)
+    for _again in range(3):
+        volume.now += 600
+        assert _read(volume) == {}
+    assert _attempts(volume) == attempts
+    # A changed book after it: its new description question is held, then
+    # released by itself, once a release that failed is weighed again.
+    _limit(volume, 2)
+    assert _read(volume) == {} and _read(volume) == {}
+    volume.reports["item-1"] = _report(
+        "item-1", "A changed synthetic description.", (1, 2)
+    )
+    failures = [ReviewerAccessStoreError("reviewer access is unavailable")]
+    settle = ReviewerAccessStore.settle_spending_group
+
+    def outage(self: ReviewerAccessStore, *args: Any) -> bool | None:
+        if failures:
+            raise failures.pop()
+        return settle(self, *args)
+
+    monkeypatch.setattr(ReviewerAccessStore, "settle_spending_group", outage)
+    asked: dict[str, int] = {}
+    for _again in range(4):
+        for task, count in _read(volume).items():
+            asked[task] = asked.get(task, 0) + count
+    assert failures == []
+    assert asked == {"description_rewrite": 1}
+    assert [row[1] for row in _codes(volume)] == ["spending_limit"] * 2
+
+
+def test_a_daily_limit_and_a_new_month_in_a_release_leave_no_question_out_for_good(
+    volume: _Volume,
+) -> None:
+    """A question a daily limit leaves out during a release, and one the
+    monthly limit leaves out as the month ends, each go out later, once:
+    none is left out for good."""
+    volume.cover_daily_requests = 1
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    assert _read(volume) == {"cover_observation": 1, "description_rewrite": 1}
+    volume.now = _NEXT_MONTH + 10
+    asked: dict[str, int] = {}
+    for _again in range(6):
+        volume.now += _DAY
+        for task, count in _read(volume).items():
+            asked[task] = asked.get(task, 0) + count
+    assert asked == {"cover_observation": 1, "description_rewrite": 1}
+    assert _codes(volume) == _ANSWERED
+
+
+def test_with_no_limit_nothing_is_held_and_the_figures_are_shown(
+    volume: _Volume,
+) -> None:
+    """Decision 18: with no limit every question goes out as the read goes,
+    nothing waits, and the estimates are still given."""
+    assert _read(volume) == {"cover_observation": 2, "description_rewrite": 2}
+    assert volume.reading == 4
+    view = _access(volume, lambda access: access.spending())
+    assert (view.limit, view.waiting, view.reached) == (None, None, None)
+    assert [row.task for row in view.estimates] == [
+        "cover_observation",
+        "description_rewrite",
+    ]
+    assert all(row.works == 2 and row.estimate for row in view.estimates)
+
+
+def test_a_service_paused_in_a_release_leaves_no_question_out_for_good(
+    volume: _Volume,
+) -> None:
+    """A service that runs out of credit while a release is asked pauses as
+    it does without a limit; once it answers again, each question it left
+    out goes out, once, under the limit's rule."""
+    _limit(volume, 30)
+    assert _read(volume) == {}
+    volume.refusal[0] = "quota_exhausted"
+    refused = _read(volume)
+    assert sum(refused.values()) == 1
+    volume.refusal[0] = None
+    asked: dict[str, int] = {}
+    for _again in range(8):
+        volume.now += 2 * 3_600
+        for task, count in _read(volume).items():
+            asked[task] = asked.get(task, 0) + count
+    assert _codes(volume) == _ANSWERED
+    # The refused question once more, and each left out by the pause once.
+    assert sum(asked.values()) == 4

@@ -2628,6 +2628,7 @@ def _spend(operations: ReviewerAccessOperations, now: int, amount: int) -> None:
         100,
         amount,
         early=True,
+        exempt=True,
     )
     assert not isinstance(opened, str)
     store.settle_question(opened.charge_id, amount)
@@ -2861,3 +2862,146 @@ def test_the_spending_view_says_the_month_and_where_the_limit_stands(
     now[0] = 31 * _DAY
     view = operations.spending()
     assert (view.month, view.used, view.reached) == ("1970-02", 0, None)
+
+
+# --- Asking first (ADR-0120 S8 to S12, #2278) ----------------------------------
+
+
+def _held_operations(tmp_path: Any) -> tuple[ReviewerAccessOperations, list[int]]:
+    """Every task on Anthropic under a $30 limit, with the window the limit's
+    own weighing closed: a read nobody confirmed."""
+    operations, _calls, now, _seen = _limited_operations(tmp_path, cover=9)
+    revision = operations.read().revision
+    for task in ("cover_taste_build", "cover_taste_judge"):
+        revision = operations.configure_lab(
+            "anthropic", revision, "", "claude_sonnet", cast("Any", task)
+        ).revision
+    operations.set_monthly_limit(30, 0)
+    return operations, now
+
+
+def test_the_owners_own_questions_and_taste_builds_are_not_held_only_limited(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 16: with a limit set and no read let ask, an automatic cover
+    or description question and an uncleared judgement are held; the
+    owner's Retry of a cover or a description, a taste profile build and a
+    judgement the application cleared are asked. Each is still limited:
+    once the month is used up, the owner's own question is refused."""
+    from tests.support import reviewer_access_doubles
+
+    # Each lab question priced at $0.01 at most.
+    monkeypatch.setattr(
+        reviewer_access_doubles,
+        "charged",
+        lambda charge, answer: charged(charge, answer, worst_case=10_000_000),
+    )
+    operations, now = _held_operations(tmp_path)
+    for task in ("cover", "description"):
+        with pytest.raises(ReviewerAccessApplicationError, match="^spending_held$"):
+            _ask(operations, task)
+    for dispatch in (
+        operations.dispatch_cover_observation(owner=True),
+        operations.dispatch_description_rewrite(owner=True),
+    ):
+        assert dispatch.runner(dispatch.profile, b"i", b"{}", b"{}", ()) == "{}"
+    _engine, _model, _profile, judged = operations.open_taste_judge()
+    with pytest.raises(ReviewerAccessApplicationError, match="^spending_held$"):
+        judged._charge.open(1_000)
+    for opened in (
+        operations.open_taste_build()[2],
+        operations.open_taste_judge(cleared=True)[3],
+    ):
+        opened._charge.open(1_000)
+        opened._charge.settle(1_000)
+    # The rest of the month, used up.
+    _spend(operations, now[0], 30 * _DOLLAR - operations.spending().used)
+    owner = operations.dispatch_cover_observation(owner=True)
+    with pytest.raises(ReviewerAccessApplicationError, match="^spending_limit$"):
+        owner.runner(owner.profile, b"i", b"{}", b"{}", ())
+    with pytest.raises(ReviewerAccessApplicationError, match="^spending_limit$"):
+        operations.open_taste_build()[2]._charge.open(1_000)
+
+
+def test_with_no_limit_nothing_is_held_and_nothing_waits(tmp_path: Any) -> None:
+    """Decision 18: with no limit every question is asked, the suggestions
+    are cleared and nothing waits; the estimates are still given."""
+    operations, _calls, _now, _seen = _limited_operations(tmp_path, cover=9)
+    _let_ask(cast("Any", operations._repository)._connection)
+    store = cast("Any", operations._repository)
+    store._connection.execute("UPDATE reviewer_spending_state SET asking=0")
+    assert _ask(operations) == "{}" and _ask(operations, "description") == "{}"
+    assert operations.suggestions_cleared(10_000) is True
+    view = operations.spending()
+    assert (view.limit, view.waiting) == (None, None)
+    assert {row.engine for row in view.estimates} == {"anthropic"}
+
+
+def test_the_suggestions_due_wait_unless_the_window_is_open_or_the_owner_pressed(
+    tmp_path: Any,
+) -> None:
+    """Decision 16 over the number due: a taste model has no estimate until
+    20 of its questions are settled, so under a limit the due suggestions
+    wait and join the questions waiting, until a read is let ask or the
+    owner presses; then they are cleared."""
+    operations, _now = _held_operations(tmp_path)
+    assert operations.suggestions_cleared(310) is False
+    view = operations.spending()
+    assert view.waiting is not None
+    assert (view.waiting.cover_taste_judge, view.waiting.estimate) == (310, None)
+    assert (view.taste.suggestions_due, view.taste.suggestions) == (310, None)
+    view = operations.ask_until_the_limit(view.revision)
+    assert operations.suggestions_cleared(310) is True
+    assert operations.spending().waiting is None
+
+
+def test_without_holds_the_group_and_only_a_new_month_or_limit_voids_it(
+    tmp_path: Any,
+) -> None:
+    """Decision 12: the owner's 'without' is kept for this month and limit;
+    the group is not released by itself while it holds. A raised limit
+    voids it, and an answer with no limit set keeps nothing."""
+    operations, now = _held_operations(tmp_path)
+    store = cast("Any", operations._repository)
+    operations.answer_spending("without")
+    answer = "SELECT answer,answer_month,pressed FROM reviewer_spending_limit"
+    assert store._connection.execute(answer).fetchall() == [("without", "1970-01", 0)]
+    group = store.spending_group(now[0])
+    assert (group.answer, group.pressed) == ("without", False)
+    view = operations.set_monthly_limit(40, operations.spending().revision)
+    assert store.spending_group(now[0]).answer is None
+    operations.set_monthly_limit(None, view.revision)
+    operations.answer_spending("ask")
+    assert store.spending_group(now[0]).answer is None
+    # 'ask' opens the window once the click's work is queued: idle, the
+    # next wake closes it.
+    assert store.spending_group(now[0]).asking is True
+    assert operations.resume_after_spending() is False
+    assert store.spending_group(now[0]).asking is False
+
+
+def test_an_idle_wake_with_nothing_changed_writes_nothing(tmp_path: Any) -> None:
+    """S8: once weighed, an idle wake runs no write at all, so the database
+    adds no frame; a read beginning and ending each write once."""
+    operations, _now = _held_operations(tmp_path)
+    store = cast("Any", operations._repository)
+    operations.resume_after_spending()
+    before = store._connection.total_changes
+    for _wake in range(5):
+        assert operations.resume_after_spending() is False
+    assert store._connection.total_changes == before
+    store._connection.execute(
+        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
+        "library_id,producer_fingerprint,state,requested_at,updated_at) "
+        "VALUES(?,'primary','ebooks','lib',?,'processing',1,1)",
+        ("review_scan_" + "0" * 64, "0" * 64),
+    )
+    begun = store._connection.total_changes
+    operations.resume_after_spending()
+    operations.resume_after_spending()
+    assert store._connection.total_changes == begun + 1
+    store._connection.execute("UPDATE review_preparation_scans SET state='completed'")
+    ended = store._connection.total_changes
+    operations.resume_after_spending()
+    operations.resume_after_spending()
+    assert store._connection.total_changes == ended + 1

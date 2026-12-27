@@ -87,6 +87,9 @@ class _Reviewer:
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
     # The pictures each cover question held, in order asked.
     pictures: list[int] = field(default_factory=list)
+    # Each task's worst case and reported cost, in nanodollars, when its
+    # questions are priced (ADR-0120); unpriced otherwise.
+    prices: dict[str, int] | None = None
 
     def _asked[Answer](
         self,
@@ -106,7 +109,11 @@ class _Reviewer:
                 raise OpenRouterReviewerError(self.refusal[0])
             return answer()
 
-        return charged(charge, ask)
+        if self.prices is None:
+            return charged(charge, ask)
+        return charged(
+            charge, ask, worst_case=self.prices[task], cost=self.prices[task]
+        )
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -222,6 +229,11 @@ class _Volume:
     # Reviewer access's daily limits on covers and descriptions (#2773).
     cover_daily_requests: int = 5_000
     description_daily_requests: int = 5_000
+    # Each task's price, as the reviewer's `prices` (ADR-0120).
+    prices: dict[str, int] | None = None
+    # The questions asked while the last composition's preparation read,
+    # before any background wake.
+    reading: int = 0
 
     @property
     def database(self) -> Path:
@@ -244,7 +256,11 @@ class _Volume:
             openrouter_factory=cast(
                 "OpenRouterFactory",
                 lambda _key, model: _Reviewer(
-                    model, self.counts, refusal=self.refusal, pictures=self.pictures
+                    model,
+                    self.counts,
+                    refusal=self.refusal,
+                    pictures=self.pictures,
+                    prices=self.prices,
                 ),
             ),
             clock=lambda: self.now,
@@ -276,9 +292,12 @@ class _Volume:
         )
 
     @contextmanager
-    def composed(self, *, kept: bool) -> Iterator[None]:
+    def composed(self, *, kept: bool, steps: int | None = None) -> Iterator[None]:
         """Open the store and compose preparation over it; read every work
-        and run the background lane until it has nothing to do."""
+        and run the background lane until it has nothing to do. With
+        ``steps``, stop after that many preparation steps, as a process
+        stopped in the middle of a read, with no background wake. What the
+        reviewer was asked while preparation read is kept in ``reading``."""
         repository = open_repository(self.database, cross_thread=True)
         recovery = composition.SQLiteProviderRecoveryStore.open(
             self.root / "provider-recovery.sqlite"
@@ -296,11 +315,16 @@ class _Volume:
         try:
             pipeline = self._pipeline(repository, supervisor)
             pipeline.request("primary", "ebooks")
-            for _ in range(128):
+            for _ in range(128 if steps is None else steps):
                 if not pipeline.run_next(1):
                     break
             else:
-                pytest.fail("preparation did not settle")
+                if steps is None:
+                    pytest.fail("preparation did not settle")
+            self.reading = sum(self.counts.values())
+            if steps is not None:
+                yield
+                return
             background = cast(Any, supervisor)._background_wake
             for step in range(64):
                 if not background(NOW + step, lambda: None):

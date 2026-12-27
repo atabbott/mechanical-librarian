@@ -291,3 +291,37 @@ def test_a_refused_store_file_costs_requests_and_one_event(
             "store_fault": "unavailable",
         }
     ]
+
+
+def test_under_a_monthly_limit_only_the_real_request_is_held_and_counted(
+    volume: _Volume,
+) -> None:
+    """ADR-0120 decision 13 with #2277: after a regeneration under a limit,
+    a comparison answered wholly from kept observations is neither held
+    nor counted, and neither is a kept description; a work that gained a
+    picture holds one question, counted once, and once released it sends
+    the one request holding that picture alone."""
+    from tests.integration.test_reviewer_spending_held import _access, _limit, _spend
+
+    volume.prices = dict.fromkeys(TASKS, 450_000_000)
+    _first_read_and_regeneration(volume)
+    view = _limit(volume, 10)
+    # All but $0.05: the stand-in question no longer fits.
+    _spend(volume, 9_950_000_000 - view.used)
+    volume.pictures.clear()
+    volume.stage((5,))
+    volume.reports["item-1"] = _report(
+        "item-1", "A first synthetic description.", (1, 2, 5)
+    )
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == dict.fromkeys(TASKS, 0)
+    waiting = _access(volume, lambda access: access.spending()).waiting
+    assert waiting is not None
+    assert (waiting.cover_observation, waiting.description_rewrite) == (1, 0)
+    assert waiting.fits is False
+    _limit(volume, 20)
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken()["cover_observation"] == 1
+    assert volume.pictures == [1]
