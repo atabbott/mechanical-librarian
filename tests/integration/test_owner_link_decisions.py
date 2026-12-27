@@ -1068,7 +1068,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
                 applicability_basis="ebook",
             ),
         ),
-        fields=prep._fields(file_title),
+        title=file_title,
     )
     link = report.owner_link
     assert link is not None and link.outcome == "admitted"
