@@ -5,6 +5,10 @@
 - Issue: #1007
 - Amends: ADR-0021 (the universal combination requirement), ADR-0022 (the
   candidate summary contract) and ADR-0025 (an ISBN-linked title exception)
+- Amended by: ADR-0067's #2250 section. A title this election leaves as
+  `isbn_title_material_conflict` only because sources write it differently,
+  or whose current form at least two sources state and outnumber every other,
+  is decided by those rules.
 
 ## Context
 

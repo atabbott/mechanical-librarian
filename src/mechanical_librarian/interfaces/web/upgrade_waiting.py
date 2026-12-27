@@ -1,4 +1,6 @@
-"""The one page a container start shows when an upgrade cannot go ahead.
+"""The pages a container start shows when no server answers yet: one while it
+checks the database (#2852, `create_checking_app`), and one when an upgrade
+cannot go ahead, described here.
 
 While the entry point waits (#2163), it serves this app on the review
 listener's port and TLS identity instead of the server. Each reason has one
@@ -38,6 +40,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.application.regenerate_derived import ResetPending, Waiting
@@ -160,6 +163,22 @@ COPY: dict[str, str] = {
         "below does not answer."
     ),
     "finishing_link": "Open Mechanical Librarian",
+    # The page a start shows while it checks the database (#2852), and what it
+    # says once answers stop: it cannot tell a refusal from an owner's stop,
+    # so the words fit both.
+    "checking_title": "Starting · Mechanical Librarian",
+    "checking_heading": "Starting",
+    "checking": (
+        "Mechanical Librarian is checking its database. This takes a few "
+        "minutes with a large library. It opens here when the check is done."
+    ),
+    "silent_title": "Not answering · Mechanical Librarian",
+    "silent_heading": "Not answering",
+    "silent": (
+        "Mechanical Librarian has stopped answering. This page opens it if it "
+        "starts again. If it does not, or this keeps happening, check the "
+        "container and its log."
+    ),
 }
 # The refusals end by naming the upgrades guide; on the page that name links
 # to it, as the sign-in page links its guide.
@@ -169,16 +188,6 @@ _GUIDE = (
 )
 
 _HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
-# The sign-in stylesheet, plus the reason's body text. A path such as
-# /data/regeneration-backup is wider than the card at 320 px and 200% text,
-# so the reason may break inside a word.
-WAITING_CSS = review_frontend.LOGIN_CSS + (
-    "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main ul{margin:.5rem 0 1rem;padding-left:1.25rem;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main p+p{margin-top:.75rem}\n"
-    "main [role=alert]{color:var(--danger);font-weight:700}\n"
-    "#finish-status{min-height:1.3em}\n"
-)
 # The form's limits (#2156): its body, its three fields and the password's
 # bytes, and the sign-in throttle's window and counts (#1384).
 _BODY_BYTES = 4096
@@ -368,6 +377,27 @@ def finishing_html() -> str:
     )
 
 
+def checking_html() -> str:
+    """The fixed page a start shows while it checks the database: what is
+    happening, with no count, step or time. The text sits in one polite live
+    region, so a screen reader hears it change. The page loads itself again
+    unless its script runs and calls that off, so a tab never depends on a
+    second request to leave this page."""
+    words = {key: html.escape(value) for key, value in COPY.items()}
+    states = "".join(
+        f'<p data-state="{state}" data-heading="{words[f"{state}_heading"]}" '
+        f'data-title="{words[f"{state}_title"]}"{hidden}>{words[state]}</p>'
+        for state, hidden in (("checking", ""), ("silent", " hidden"))
+    )
+    return _page(
+        "checking_title",
+        "checking_heading",
+        f'<div role="status">{states}</div>',
+        '\n  <script src="/assets/checking.js" defer></script>'
+        '\n  <meta http-equiv="refresh" content="15">',
+    )
+
+
 def _finish_route(
     finish: FinishUpdate,
     canonical_origin: str,
@@ -444,6 +474,65 @@ def _answer(
     return answer
 
 
+def create_checking_app(
+    *,
+    canonical_origin: str,
+    trusted_proxy_ips: tuple[str, ...],
+    require_forwarding: bool,
+) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
+    """What a start answers while it checks the database (#2852), whatever
+    the method: the three health paths say `checking`, every API request is
+    refused with that code, and any other address is the page. Nothing is
+    live, ready or signed in yet, so nothing answers 200 but the page's own
+    stylesheet and scripts, and no request asks for a sign-in."""
+    hsts = canonical_origin.startswith("https://")
+    page = checking_html()
+    assets = {
+        **review_frontend.START_ASSETS,
+        "/assets/theme.js": (review_frontend.THEME_JS, "text/javascript"),
+    }
+
+    def answer(request: Request) -> Response:
+        path = request.scope["path"]
+        if path in _HEALTH:
+            return Response("checking\n", 503, media_type="text/plain")
+        if not _request_matches_origin(
+            request,
+            canonical_origin,
+            trusted_proxy_ips,
+            require_forwarding=require_forwarding,
+        ):
+            return _secured_error(400, "invalid_origin", hsts=hsts)
+        if path in assets:
+            body, media_type = assets[path]
+            return Response(body, media_type=media_type)
+        if path.startswith("/api/"):
+            return _secured_error(503, "checking", hsts=hsts)
+        return Response(page, 503, media_type="text/html")
+
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope, receive)
+        response = answer(request)
+        _set_security_headers(response, hsts=hsts)
+        if response.status_code == 503:
+            response.headers["Retry-After"] = "5"
+        # The next request must reach the server that takes this port over.
+        response.headers["Connection"] = "close"
+        # A small body is read first: closing on one still arriving could lose
+        # the client its answer.
+        unread = _BODY_BYTES * 16
+        try:
+            async for chunk in request.stream():
+                unread -= len(chunk)
+                if unread < 0:
+                    break
+        except ClientDisconnect:
+            return
+        await response(scope, receive, send)
+
+    return application
+
+
 def create_upgrade_waiting_app(
     reason: Waiting | FinishUpdate,
     *,
@@ -495,7 +584,9 @@ def create_upgrade_waiting_app(
             # again until they act and restart (#2208).
             Route("/health/owner", _answer("needs_owner\n", "text/plain", 503)),
             # A route, not inline: the security headers allow `style-src 'self'`.
-            Route("/assets/waiting.css", _answer(WAITING_CSS, "text/css")),
+            Route(
+                "/assets/waiting.css", _answer(review_frontend.WAITING_CSS, "text/css")
+            ),
             Route(
                 "/assets/theme.js", _answer(review_frontend.THEME_JS, "text/javascript")
             ),
@@ -508,10 +599,11 @@ def create_upgrade_waiting_app(
 
 __all__ = [
     "COPY",
-    "WAITING_CSS",
     "FinishUpdate",
     "ResetPending",
     "Waiting",
+    "checking_html",
+    "create_checking_app",
     "create_upgrade_waiting_app",
     "finish_update",
     "finishing_html",
