@@ -1043,7 +1043,9 @@ class _SelectedDescriptionAdvice(_ClosedModel):
 
 class _DescriptionAdviceResponse(_ClosedModel):
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
-    failure: Literal["unavailable", "invalid_output", "interrupted"] | None
+    failure: (
+        Literal["unavailable", "invalid_output", "daily_limit", "interrupted"] | None
+    )
     engine: Literal["anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
     attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")

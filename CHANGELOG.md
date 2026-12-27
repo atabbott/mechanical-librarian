@@ -2691,6 +2691,21 @@ brackets are GitHub issues.
   search that gives no count, now counts as unreadable. An Inventaire search
   that finds the book but gets no answer when it reads the author ends with that
   failure, and is tried again as other unanswered searches are (#2585).
+- A question that OpenRouter blocks, for moderation, one of your guardrails or
+  your region, no longer says that your API key was refused. OpenRouter has
+  accepted the key when it answers this way, so the message now says that the
+  service refused the request, and to retry later or choose another model
+  (#2800).
+- **Derived regeneration required.** A description left out because the daily
+  limit was reached now says so, in its field and in Activity, and that it is
+  asked for again when the limit resets. It no longer sends you to Settings or
+  offers a retry that would be refused. A description that was sent and failed
+  still offers one (#2798).
+- A taste profile build or suggestion that a service refuses for lack of
+  credit now pauses that service, as a cover comparison or description does.
+  Before, another work was tried every 10 minutes and lost its suggestion; now
+  a refused suggestion is asked again. A taste answer ends the pause too, and
+  Try again on a profile is sent at once (#2817).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

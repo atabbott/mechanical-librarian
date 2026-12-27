@@ -411,7 +411,8 @@ def test_terminal_attempt_requires_persisted_or_explicit_retry(
 
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 @pytest.mark.parametrize(
-    "state", ["requested", "running", "failed", "interrupted", "succeeded"]
+    "state",
+    ["requested", "running", "failed", "daily_limit", "interrupted", "succeeded"],
 )
 def test_selected_advice_survives_retry(tmp_path, origin, state):
     from tests.support.description_advice import _prepared
@@ -432,13 +433,13 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
     latest = None
     if state != "requested":
         assert store.start(attempt[0], 13, lambda: store.binding_is_current(binding))
-    if state == "failed":
+    if state in {"failed", "daily_limit"}:
         assert store.finish(
             attempt[0],
             None,
             14,
             lambda: store.binding_is_current(binding),
-            failure="unavailable",
+            failure="unavailable" if state == "failed" else "daily_limit",
         )
     elif state == "interrupted":
         store.interrupt_recovered(14)
@@ -454,7 +455,14 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
             attempt[0], latest, 14, lambda: store.binding_is_current(binding)
         )
     advice = store.read(binding.review_case_id)
-    assert advice["state"] == state
+    assert advice["state"] == ("failed" if state == "daily_limit" else state)
+    assert advice["failure"] == (
+        "unavailable"
+        if state == "failed"
+        else state
+        if state in {"daily_limit", "interrupted"}
+        else None
+    )
     assert advice["candidate"] == (None if latest is None else latest.model_dump())
     assert advice["selection"]["decision_id"] == decision.decision_id
     assert (
@@ -796,6 +804,9 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessApplicationError,
+    )
     from mechanical_librarian.domain.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
@@ -845,6 +856,23 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     )
     assert attempts() == before
     assert len(calls) == 1
+
+    # One an earlier day's limit left out keeps saying so: only a preparation
+    # that may ask asks it again (#2798).
+    def limited(_identity):
+        raise ReviewerAccessApplicationError("daily_limit")
+
+    access.dispatch_description_rewrite = limited
+    shown = lambda: store.binding_is_current(fresh)  # noqa: E731
+    assert service.prepare(report, fresh, shown) is None
+    access.dispatch_description_rewrite = refuse
+    repository._connection.execute("DELETE FROM current_description_advice")
+    next_day = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 86_420
+    )
+    assert next_day.prepare(report, fresh, shown, reuse_only=True) is None
+    assert store.read(fresh.review_case_id)["failure"] == "daily_limit"
+    assert attempts() == before + 1
     repository.close()
 
 
