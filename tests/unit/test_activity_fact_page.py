@@ -6,7 +6,7 @@ from __future__ import annotations
 import random
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -24,6 +24,14 @@ from mechanical_librarian.domain.activity_records import ReadableActivityEvent
 
 _BINDING = (1, 1, 1, "0" * 64)
 _WORDS = ("dune", "émile", "\ud800", "a", "isbn 978", "ß")
+_PAGES: dict[str, Callable[[int], int]] = {
+    "first": lambda last: 1,
+    "second": lambda last: 2,
+    "before last": lambda last: max(1, last - 1),
+    "last": lambda last: last,
+    "after last": lambda last: last + 1,
+    "far after": lambda last: 1_000_000,
+}
 
 
 def _facts() -> dict[tuple[str, str], ActivityFact]:
@@ -61,6 +69,7 @@ def store(tmp_path: Path) -> Iterator[ActivityFactStore]:
     store.close()
 
 
+@pytest.mark.parametrize("page_name", _PAGES)
 @pytest.mark.parametrize("size", [1, 7, 25, 240])
 @pytest.mark.parametrize("after", [0, 200, 900])
 @pytest.mark.parametrize("event_type", ["all", "review", "unknown"])
@@ -71,8 +80,9 @@ def test_every_page_and_count_equals_the_same_query_in_python(
     event_type: str,
     after: int,
     size: int,
+    page_name: str,
 ) -> None:
-    """The pages asked for are one query's, at bounds its total sets."""
+    """Pages are named by where they lie, as the total decides which is last."""
     ordered = sorted(
         _facts().items(),
         key=lambda item: (_bytes(item[0][0]), _bytes(item[0][1])),
@@ -88,22 +98,22 @@ def test_every_page_and_count_equals_the_same_query_in_python(
         and fact.occurred_at >= after
     ]
     last = max(1, -(-len(matching) // size))
-    for page in {1, 2, last - 1, last, last + 1, 1_000_000} - {0}:
-        served = min(page, last)
-        selected = store.page(
-            (store._incarnation, store._version),
-            search=search,
-            event_type=event_type,
-            occurred_after=after,
-            page=page,
-            page_size=size,
-        )
-        assert selected is not None
-        events, *rest = selected
-        assert [event.document for event in events] == matching[
-            (served - 1) * size : served * size
-        ], page
-        assert rest == [len(matching), served, last], page
+    page = _PAGES[page_name](last)
+    served = min(page, last)
+    selected = store.page(
+        (store._incarnation, store._version),
+        search=search,
+        event_type=event_type,
+        occurred_after=after,
+        page=page,
+        page_size=size,
+    )
+    assert selected is not None
+    events, *rest = selected
+    assert [event.document for event in events] == matching[
+        (served - 1) * size : served * size
+    ]
+    assert rest == [len(matching), served, last]
 
 
 @pytest.mark.parametrize("page", [1, 3, 99])

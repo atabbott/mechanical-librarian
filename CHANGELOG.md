@@ -2603,6 +2603,22 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- After an upgrade, preparing the library again before the server starts is
+  faster: it no longer reads every answer you gave once for each answer. On a
+  synthetic library of 10,000 works with history it takes about 2 minutes of
+  processor time instead of 8. It uses about 65 MiB more memory while it
+  runs, about 750 MiB in all. The result is the same (#2853).
+- A server with nothing to do uses less of the processor when the library has
+  history. It read every stored change 28 times a minute to see whether a
+  stopped one was due to be tried again; it now does so after something is
+  saved, when one is due, and otherwise every 15 minutes, so an idle server
+  can report damaged stored changes up to 15 minutes later. On a synthetic
+  10,000-book library idle use fell from about 10% of one core to 3% (#2854).
+- On a large library, the check of the whole database that comes before the
+  first page after a start takes a quarter to a third less work. On two
+  synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
+  121 seconds of processor time in the container. It looks at the same things
+  and refuses the same damaged databases with the same messages (#2852).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

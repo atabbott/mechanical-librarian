@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import socket
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -36,6 +37,12 @@ from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    ANSWER_OWNERS_SQL,
+    EARLIER_ANSWER_OWNERS_SQL,
+    answer_written_sql,
+    every_answer_written_sql,
+)
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
@@ -3059,10 +3066,6 @@ def test_an_answer_is_written_by_its_companion_write_or_its_own_rows() -> None:
     """The shared written condition, on rows put straight in: a subtitle a
     title plan wrote as its companion, and an authored description with no
     `human_decisions` row, read as written; an answer with neither does not."""
-    from mechanical_librarian.adapters.persistence.owner_field_answers import (
-        answer_written_sql,
-    )
-
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
     schema._create_schema(connection)
@@ -3189,6 +3192,289 @@ def test_a_carried_description_is_written_by_the_write_of_the_one_it_carries(
         regeneration._record_sql(regeneration._ledger_owners(connection))
     ).fetchall()
     assert written == 1
+
+
+def _bare_ledger() -> sqlite3.Connection:
+    """This build's tables with nothing that refuses a row put straight in."""
+    connection = sqlite3.connect(":memory:")
+    schema._register_casefold(connection)
+    schema._create_schema(connection)
+    for (name,) in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger'"
+    ).fetchall():
+        connection.execute(f'DROP TRIGGER "{name}"')
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    return connection
+
+
+def _put(connection: sqlite3.Connection, table: str, **values: object) -> None:
+    """One row; a required column no value names takes a number no other has."""
+    (used,) = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+    for _, name, kind, required, default, _ in connection.execute(
+        f"PRAGMA table_info({table})"
+    ).fetchall():
+        if required and default is None and name not in values:
+            values[name] = used + 1 if kind == "INTEGER" else str(used + 1)
+    connection.execute(
+        f"INSERT INTO {table}({','.join(values)}) "
+        f"VALUES({','.join('?' * len(values))})",
+        tuple(values.values()),
+    )
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [ANSWER_OWNERS_SQL, EARLIER_ANSWER_OWNERS_SQL],
+    ids=["this_format", "before_format_3"],
+)
+def test_both_forms_of_the_written_condition_agree(owners: str) -> None:
+    """Asked of every answer or of one, the condition is the same (#2853):
+    over generated ledgers of owner decisions and authored descriptions,
+    carried or not, from a root that is there, missing, itself carried or of
+    the other kind, with plans, companions and no-change rows for any."""
+    seen: set[tuple[str, bool]] = set()
+    with closing(_bare_ledger()) as connection:
+        for seed in range(150):
+            connection.execute("BEGIN")
+            chance = random.Random(seed)
+            carried = chance.choice((0.0, 0.5, 0.9))
+            decisions = [f"decision-{n}" for n in range(chance.randint(1, 8))]
+            authored = [f"authored-{n}" for n in range(chance.randint(0, 4))]
+            ids = [*decisions, *authored, "missing"]
+            root: dict[str, str | None] = {}
+            written: set[str] = set()
+            for decision in decisions:
+                root[decision] = (
+                    chance.choice(ids) if chance.random() < carried else None
+                )
+                _put(
+                    connection,
+                    "human_decisions",
+                    decision_id=decision,
+                    carried_from=root[decision],
+                )
+            for decision in authored:
+                _put(connection, "owner_authored_descriptions", decision_id=decision)
+                root[decision] = None
+                if chance.random() < 0.7:
+                    source = chance.choice(ids) if chance.random() < carried else None
+                    _put(
+                        connection,
+                        "owner_authored_description_questions",
+                        decision_id=decision,
+                        carried_from=source,
+                    )
+                    if owners == ANSWER_OWNERS_SQL:
+                        root[decision] = source
+            for number in range(chance.randint(0, 5)):
+                state = chance.choice(("verified", "verified", "stale", "planned"))
+                planned, companion = chance.choice(ids), chance.choice((None, *ids))
+                _put(
+                    connection,
+                    "field_effects",
+                    plan_id=f"plan-{number}",
+                    decision_id=planned,
+                    state=state,
+                    document=json.dumps(
+                        {
+                            "plan": {
+                                "subtitle_companion": companion
+                                and {"authority": {"decision_id": companion}}
+                            }
+                        }
+                    ),
+                )
+                if state == "verified":
+                    written |= {planned, companion or planned}
+            for decision in chance.sample(ids, chance.randint(0, 2)):
+                _put(connection, "field_effect_no_changes", decision_id=decision)
+                written.add(decision)
+            rows = connection.execute(
+                "SELECT asked.decision_id,"
+                + answer_written_sql("asked.decision_id", owners)
+                + ","
+                + every_answer_written_sql("asked.decision_id", owners)
+                + f" FROM (SELECT decision_id FROM {owners} "
+                "UNION ALL SELECT 'missing') asked"
+            ).fetchall()
+            connection.rollback()
+            assert len(rows) == len(ids)
+            for decision, one, every in rows:
+                chain = root.get(decision) or decision
+                expected = decision in root and any(
+                    row in written and chain in (row, root[row]) for row in root
+                )
+                assert (one, every) == (expected, expected), (seed, decision)
+                source = root.get(decision)
+                seen.add(
+                    (
+                        "missing"
+                        if decision not in root
+                        else "own"
+                        if source is None
+                        else "carried",
+                        bool(expected),
+                    )
+                )
+    assert seen == {
+        ("missing", False),
+        ("own", False),
+        ("own", True),
+        ("carried", False),
+        ("carried", True),
+    }
+
+
+def _reads_per_answer(connection: sqlite3.Connection, sql: str) -> list[str]:
+    """The plan's whole reads of the owner's answers, but for those of a list
+    SQLite makes once and keeps."""
+    steps = {0: (0, "")}
+    found = []
+    for step, parent, _, detail in connection.execute(
+        "EXPLAIN QUERY PLAN " + sql
+    ).fetchall():
+        steps[step] = (parent, detail)
+        above = []
+        while parent:
+            parent, name = steps[parent]
+            above.append(name)
+        # The `answer` rows are what the statement reads once, from the top.
+        if (
+            detail.startswith("SCAN ")
+            and detail != "SCAN answer"
+            and not any(name.startswith("LIST SUBQUERY") for name in above)
+        ):
+            found.append(detail)
+    return found
+
+
+def test_the_report_does_not_read_every_decision_for_each_answer() -> None:
+    """No index finds the rows carried from a root, so the one-answer form
+    reads every owner decision for each answer; the report's statement lists
+    the written ones once (#2853)."""
+    with closing(_bare_ledger()) as connection:
+        one_at_a_time = _reads_per_answer(
+            connection,
+            "SELECT "
+            + answer_written_sql("answer.answer_id")
+            + " FROM owner_field_answers answer",
+        )
+        assert "SCAN human_decisions" in one_at_a_time
+        assert (
+            _reads_per_answer(connection, regeneration._record_sql(ANSWER_OWNERS_SQL))
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [ANSWER_OWNERS_SQL, EARLIER_ANSWER_OWNERS_SQL],
+    ids=["this_format", "before_format_3"],
+)
+def test_the_reports_work_grows_with_the_answers_not_their_square(owners: str) -> None:
+    """Four times the answers, half of them carried and written through their
+    root, take about four times SQLite's work, not sixteen (#2853)."""
+    work = []
+    for answers in (100, 400):
+        with closing(_bare_ledger()) as connection:
+            for number in range(answers):
+                _put(
+                    connection,
+                    "human_decisions",
+                    decision_id=f"decision-{number}",
+                    carried_from=f"decision-{number - 1}" if number % 2 else None,
+                )
+                _put(
+                    connection,
+                    "owner_field_answers",
+                    item_id=f"item-{number}",
+                    answer_id=f"decision-{number}",
+                    outcome="accept",
+                )
+                if number % 4 == 1:
+                    _put(
+                        connection,
+                        "field_effect_no_changes",
+                        decision_id=f"decision-{number}",
+                    )
+            ticks = [0]
+
+            def tick(ticks: list[int] = ticks) -> int:
+                ticks[0] += 1
+                return 0
+
+            connection.set_progress_handler(tick, 100)
+            rows = connection.execute(regeneration._record_sql(owners)).fetchall()
+            assert sum(row[5] for row in rows) == answers // 2
+            work.append(ticks[0])
+    assert work[1] < 6 * work[0], work
+
+
+def _cache_size(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA cache_size").fetchone()[0])
+
+
+def test_only_the_commands_connection_holds_the_larger_page_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run reads whole tables again and again, so its own connection keeps
+    64 MiB of pages; nothing of that reaches the copy it tries the change on,
+    the restore point it compares, the server's connections, open beside it in
+    the same process or opened after it, nor the file (#2853)."""
+    path = _fresh(tmp_path / "data")
+    server = _fresh(tmp_path / "server")
+    _another_build(path)
+    with closing(sqlite3.connect(":memory:")) as plain:
+        default = _cache_size(plain)
+    assert default != -64 * 1024
+    root = open_repository(server, create=False)
+    session = SQLiteRegenerationStore(path, lambda: 1_700_000_000).admit()
+    try:
+        assert _cache_size(session._connection) == -64 * 1024
+        dependent = open_repository(server, create=False, authority=root.authority)
+        try:
+            assert _cache_size(root._connection) == default
+            assert _cache_size(dependent._connection) == default
+        finally:
+            dependent.close()
+    finally:
+        session.close()
+        root.close()
+    digest = regeneration._table_digest
+    compared: set[int] = set()
+
+    def table_digest(connection: sqlite3.Connection, *table: Any) -> str:
+        compared.add(_cache_size(connection))
+        return digest(connection, *table)
+
+    monkeypatch.setattr(regeneration, "_table_digest", table_digest)
+    validate = regeneration._validate_schema_contents
+    tried: list[int] = []
+
+    def validated(connection: sqlite3.Connection, *more: Any, **named: Any) -> None:
+        tried.append(_cache_size(connection))
+        validate(connection, *more, **named)
+
+    monkeypatch.setattr(regeneration, "_validate_schema_contents", validated)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert compared == {-64 * 1024, default}
+    # The one whole check of the run is of the copy the change is tried on.
+    assert tried == [default]
+    root = open_repository(path, create=False)
+    try:
+        dependent = open_repository(path, create=False, authority=root.authority)
+        try:
+            assert _cache_size(root._connection) == default
+            assert _cache_size(dependent._connection) == default
+        finally:
+            dependent.close()
+    finally:
+        root.close()
+    for file in (path, path.parent / "regeneration-backup" / "epoch-0.sqlite3"):
+        with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True)) as reader:
+            assert _cache_size(reader) == default
 
 
 # --- The list beside each copy (#2187) ---------------------------------------

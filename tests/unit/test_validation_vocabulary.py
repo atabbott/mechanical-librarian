@@ -179,6 +179,30 @@ def test_prefixed_hex_identity_requires_exact_lowercase_64_hex_suffix() -> None:
     assert not check(_Text("record_" + "a" * 64))
 
 
+def test_prefixed_hex_identity_reads_the_whole_value_and_its_prefix_literally() -> None:
+    check = prefixed_hex_identity("a.b(")
+    digest = "0123456789abcdef" * 4
+    assert check("a.b(" + digest)
+    for refused in (
+        "a.b(" + digest + "\n",
+        "a.b(" + digest + "0",
+        "\na.b(" + digest,
+        " a.b(" + digest,
+        "axb(" + digest,
+        "A.b(" + digest,
+        digest,
+        "a.b(" + digest[:-1] + "g",
+        "a.b(" + digest[:-1] + "\u0660",
+        "a.b(" + digest[:-1] + "\uff11",
+        "",
+        None,
+        b"a.b(" + digest.encode(),
+        1,
+        ["a.b(" + digest],
+    ):
+        assert not check(refused), refused
+
+
 def test_one_of_accepts_only_exact_text_from_its_closed_set() -> None:
     check = one_of("discovery", "recovery")
     assert check("discovery") and check("recovery")
