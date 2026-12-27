@@ -1264,7 +1264,10 @@ brackets are GitHub issues.
   and a series named after an author. A record the book's own ISBN or ASIN
   lookup found is not taken for another book, "Part 2" at position 2 of a
   series is not a part, and a translation in the book's own language fills
-  (#1311).
+  (#1311). A record the book's own ISBN lookup found also proves an ebook
+  whose title adds only a decoration such as a series in brackets,
+  "A Novel" or a blurb after a colon, when the authors are the same people
+  (proposed, #2900).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

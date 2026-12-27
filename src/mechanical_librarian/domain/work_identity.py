@@ -2558,8 +2558,34 @@ def _ebook_series_decoration(
                 memberships,
             )
         ) or (bool(name) and any(_closed_equal(stated, name) for stated in names))
+    return not decoration_names_volume(inside)
+
+
+def ebook_series_decoration(
+    local_title: str,
+    memberships: tuple[tuple[str, str | None], ...],
+    names: tuple[str, ...] = (),
+) -> bool:
+    """Whether an ebook's bracketed decoration reads as its series name (#1499).
+
+    The rule `_ebook_series_decoration` states, for #1311's proof by the
+    book's own ISBN lookup (#2900).
+    """
+    return _ebook_series_decoration(local_title, memberships, names)
+
+
+def decoration_names_volume(inside: str) -> bool:
+    """Whether a decoration names a volume, part or collection (#1499, #2562).
+
+    A decoration with no word, one holding a volume, part or collection word,
+    a position written in another language, or one ending in a number names
+    another work than the bare title: "Volume 2", "Part Two", "Box Set",
+    "Band 2", "第2巻".
+    """
+    position = _PAREN_SERIES_POSITION.fullmatch(inside)
+    name = inside if position is None else _clean(position.group("series"))
     tokens = _PUNCTUATION.sub(" ", name).casefold().split()
-    return bool(tokens) and not (
+    return not tokens or (
         any(token in _EBOOK_PART_WORDS for token in tokens)
         # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
         or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
@@ -2844,7 +2870,9 @@ __all__ = [
     "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
+    "decoration_names_volume",
     "direct_work_title_election_matches",
+    "ebook_series_decoration",
     "discovery_title_candidate",
     "fold_lone_apostrophes",
     "hardcover_query_spellings",

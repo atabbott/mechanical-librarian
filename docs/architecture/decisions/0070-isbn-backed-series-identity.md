@@ -140,6 +140,18 @@ word ("Part-Time") is not a part, unless that word is a number word or a
 roman numeral ("Part-Two", "Part-II"). A case none of the lists names is not
 detected, and the PR says so.
 
+Proposed, awaiting the owner's acceptance (#2900): item 2's proof also holds for an ebook record the
+book's own ISBN lookup returned (as item 1 reads that lookup) when the book's
+title is the record's title plus one decoration of ADR-0067's closed grammar,
+such as a series in brackets, "A Novel" or a blurb after a colon, and the
+authors are the same people (ADR-0070's ordered creator
+comparison, or equal creator sets with dotted initials folded). It adds no
+grammar (`decorated_isbn_proof`). It never proves an omnibus or box set against
+one volume, a decoration naming a part, volume or collection ("(Volume 2)",
+"(2)", ": Part One"), a bracketed series the record's own series does not
+state, or a record any other lookup found. It applies only to empty fields,
+and item 5's list of several series keeps the strict proof.
+
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
 scalar field and are recorded beside an unchanged decision, and the would-admit

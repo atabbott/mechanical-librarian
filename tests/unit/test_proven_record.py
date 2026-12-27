@@ -51,6 +51,7 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.proven_record import (
     OWNER_LINK_ONLY,
     REFUSAL_PRECEDENCE,
+    decorated_isbn_proof,
     first_refusal,
     own_identifier_lookup,
     proof_records,
@@ -787,6 +788,172 @@ def test_a_stated_language_outside_the_books_still_refuses_a_series() -> None:
     )
 
     assert _preview(report)["series"][:2] == ("abstain", "candidate_language_differs")
+
+
+# ------------------------------------- a decorated title, its own ISBN (#2900)
+
+
+def _decorated_proof(report: MetadataReport, provider: str = "catalogue") -> bool:
+    observation = next(
+        value for value in report.providers if value.provider == provider
+    )
+    return decorated_isbn_proof(report, observation, observation.candidates[0])
+
+
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers (Slough House Book 3)",
+        "Real Tigers (Slough House, #3)",
+        "Real Tigers: A Novel",
+        "Real Tigers: A Thriller of Failed Spies",
+        "Real Tigers (2016)",
+    ),
+    ids=("series_book", "series_number", "a_novel", "colon_blurb", "year"),
+)
+def test_a_decorated_library_title_its_own_isbn_record_proves_fills(
+    title: str,
+) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert _decorated_proof(report)
+    fields = _preview(report)
+    assert _filled(fields) == _ALL_FILLED
+    assert fields["series"][2] == ({"name": _SERIES[0], "sequence": _SERIES[1]},)
+    assert fields["description_fill"][2] == _DESCRIPTION
+
+
+def test_a_decorated_record_title_never_proves_the_plain_library_title() -> None:
+    """Only the book's own title may carry the decoration (#2900)."""
+    report = _ebook(_candidate("catalogue", title="Real Tigers: A Novel"))
+
+    assert not _decorated_proof(report)
+    assert _refusals(_preview(report), "target_work_applicability_unproved")
+
+
+@pytest.mark.parametrize(
+    ("author", "authors"),
+    (("Herron, Mick", ("Mick Herron",)), ("M. Herron", ("M Herron",))),
+    ids=("surname_first", "dotted_initials"),
+)
+def test_the_decorated_proof_reads_authors_as_the_same_people(
+    author: str, authors: tuple[str, ...]
+) -> None:
+    report = _ebook(
+        _candidate("catalogue", author=author),
+        title="Real Tigers: A Novel",
+        authors=authors,
+    )
+
+    assert _decorated_proof(report)
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+def test_the_decorated_proof_needs_the_same_authors() -> None:
+    report = _ebook(
+        _candidate("catalogue", author="Other Author"), title="Real Tigers: A Novel"
+    )
+
+    assert not _decorated_proof(report)
+    assert _refusals(_preview(report), "target_work_applicability_unproved")
+
+
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers (Slough House Box Set)",
+        "Real Tigers: The Omnibus",
+    ),
+    ids=("box_set", "omnibus"),
+)
+def test_an_omnibus_against_one_volume_never_proves(title: str) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert not _decorated_proof(report)
+    fields = _preview(report)
+    assert fields["description_fill"][:2] == (
+        "abstain",
+        "target_work_applicability_unproved",
+    )
+    assert fields["genres"][:2] == ("abstain", "target_work_applicability_unproved")
+    assert fields["series"][0] == "abstain"
+
+
+@pytest.mark.parametrize(
+    "title",
+    ("Real Tigers (Volume 2)", "Real Tigers (2)", "Real Tigers: Part One"),
+    ids=("volume", "bare_number", "colon_part"),
+)
+def test_a_numbered_part_of_a_split_book_never_proves(title: str) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert not _decorated_proof(report)
+    fields = _preview(report)
+    assert all(value[0] == "abstain" for value in fields.values())
+
+
+def test_a_bracketed_series_the_record_does_not_state_never_proves() -> None:
+    report = _ebook(_candidate("catalogue"), title="Real Tigers (Other Series Book 3)")
+
+    assert not _decorated_proof(report)
+    assert _refusals(_preview(report), "target_work_applicability_unproved")
+
+
+def test_a_record_no_isbn_lookup_of_the_books_returned_never_proves_decorated() -> None:
+    """A title search keeps its own admission; this proof reads only ISBN."""
+    report = _ebook(None, _candidate("other-0"), title="Real Tigers: A Novel")
+
+    assert not _decorated_proof(report, "other-0")
+    assert _refusals(_preview(report), "target_work_applicability_unproved")
+
+
+def test_an_audiobooks_own_asin_record_is_not_read_for_decoration() -> None:
+    report = _own_asin_audiobook(target_title="Ember Tide Protocol: A Novel")
+    product = report.providers[0]
+
+    assert not decorated_isbn_proof(report, product, product.candidates[0])
+
+
+def test_a_populated_field_keeps_mains_rule_beside_a_decorated_title() -> None:
+    fields = _preview(
+        _ebook(_candidate("catalogue"), title="Real Tigers: A Novel", populated=True)
+    )
+
+    assert {field: value[:2] for field, value in fields.items()} == {
+        field: ("no_op", "target_preserved") for field in _FIELDS
+    }
+
+
+def test_several_series_keep_the_strict_proof_beside_a_decorated_title() -> None:
+    candidate = _candidate("catalogue")
+    candidate = replace(
+        candidate,
+        claims=(
+            *candidate.claims,
+            _claim(
+                "catalogue",
+                "edition-1",
+                ClaimKind.SERIES,
+                "Second Series",
+                scope=ClaimScope.WORK,
+                order=22,
+            ),
+            _claim(
+                "catalogue",
+                "edition-1",
+                ClaimKind.SERIES_SEQUENCE,
+                "1",
+                scope=ClaimScope.WORK,
+                order=23,
+            ),
+        ),
+    )
+    report = _ebook(candidate, title="Real Tigers: A Novel")
+
+    assert _decorated_proof(report)
+    fields = _preview(report)
+    assert fields["series"][:2] == ("abstain", "target_work_applicability_unproved")
+    assert fields["description_fill"][0] == "projected"
 
 
 @pytest.mark.parametrize(

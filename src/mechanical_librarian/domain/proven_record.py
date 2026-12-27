@@ -16,7 +16,11 @@ author's books. A record's own "Part N" at its own series position N is no
 part, and for a series a stated language outranks the record's store.
 
 The proof is `record_proves_book`. The title and creator comparison it rests
-on is the one place a later comparison rule (#2250) changes. A record that
+on is the one place a later comparison rule (#2250) changes. It also accepts
+an ebook record the book's own ISBN lookup returned whose title the book's
+title adds one ADR-0067 decoration to, by the same authors
+(`decorated_isbn_proof`, #2900, proposed); a list of several series keeps
+the strict proof. A record that
 reached the report only through the owner's link or its anchor
 (`owner_link_reached`, #1477) proves nothing by itself: a value only such
 records prove is `OWNER_LINK_ONLY`, which the rich preview hands to the
@@ -54,10 +58,12 @@ from mechanical_librarian.domain.metadata_report import (
     WorkIdentityContradiction,
     canonical_asin,
     comma_inverted_name,
+    creator_sequence_methods,
     discovery_lane_identity,
     echoed_target_values,
     field_evidence_providers,
     isbn_family,
+    provider_candidate_identity_title_claims,
     provider_candidate_work_identity_contradiction,
     report_work_identity_context,
 )
@@ -66,7 +72,17 @@ from mechanical_librarian.domain.proposal_set import (
     owner_link_reached,
     provider_candidate_represents_target_series_work,
 )
-from mechanical_librarian.domain.work_identity import comparison_author
+from mechanical_librarian.domain.work_identity import (
+    WorkTitleTransformationFamily,
+    comparison_author,
+    decoration_names_volume,
+    ebook_series_decoration,
+)
+from mechanical_librarian.domain.work_identity_levels import (
+    creators_agree,
+    omnibus_against_volume,
+    one_step_decoration,
+)
 
 ProvenRecordField = Literal["series", "description", "genres"]
 Record = tuple[ProviderObservation, ProviderCandidate]
@@ -173,18 +189,90 @@ def record_proves_book(
     provider: ProviderObservation,
     candidate: ProviderCandidate,
     level: LevelEvidence | None = None,
+    *,
+    strict: bool = False,
 ) -> bool:
     """Whether one record is proven to be this book.
 
     Main's strict target-work admission, then ADR-0070's ISBN-lane fallback
     (`provider_candidate_represents_target_series_work` runs both), or, on a
-    wider Book matching level's projection, that level's admission.
+    wider Book matching level's projection, that level's admission. Unless
+    ``strict``, an ebook record the book's own ISBN lookup returned also
+    proves it when only one ADR-0067 decoration parts the titles
+    (`decorated_isbn_proof`, #2900).
     """
     if level is not None and level.admits(provider, candidate):
         return True
     return candidate in provider.candidates and (
         provider_candidate_represents_target_series_work(report, provider, candidate)
+        or (not strict and decorated_isbn_proof(report, provider, candidate))
     )
+
+
+def decorated_isbn_proof(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether a decorated title still names the book its own ISBN found (#2900).
+
+    An ebook record the book's own ISBN lookup returned (`own_identifier_lookup`,
+    ISBN lanes only) proves the book when the book's title equals the
+    record's once one decoration of ADR-0067's closed grammar is removed from
+    the book's title (`one_step_decoration`), and the authors are the same people: ADR-0070's
+    ordered creator comparison, or equal creator sets with dotted initials
+    folded. None of these proves it: an omnibus or box set against one
+    volume; a decoration naming a part, excerpt, sample, volume or
+    collection; a bracketed series name the record's own series does not
+    state; a record any other lookup found.
+    """
+    context = report_work_identity_context(report)
+    claims = provider_candidate_identity_title_claims(candidate)
+    if (
+        report.audio is not None
+        or context is None
+        or claims is None
+        or candidate not in provider.candidates
+        or owner_link_reached(report, provider, candidate) is not None
+        or not any(
+            lane.kind is ProviderQueryKind.ISBN
+            and lane.status is ProviderStatus.CANDIDATES
+            and any(
+                member.edition_identity == candidate.identity
+                and member.work_identity == candidate.work_identity
+                for member in lane.candidates
+            )
+            and _own_isbn_lane(report, lane, candidate)
+            for lane in provider.lanes
+        )
+    ):
+        return False
+    title, authors = context
+    record_title, _, record_authors = claims
+    if omnibus_against_volume(title, record_title) or omnibus_against_volume(
+        record_title, title
+    ):
+        return False
+    if not (
+        creator_sequence_methods(record_authors, authors)
+        or creators_agree(authors, record_authors)
+    ):
+        return False
+    # Only the book's own title carries the decoration (#2900): a record
+    # whose title is the decorated one keeps main's proof.
+    match = one_step_decoration(title, record_title)
+    if match is None:
+        return False
+    component = match.preserved_component or ""
+    if _PART_OF_BOOK.search(component) is not None:
+        return False
+    if match.family in _BRACKETED_SERIES_FAMILIES:
+        # The record's own series must state a bracketed series name, and
+        # one naming a volume, part or collection never proves (#1499).
+        return ebook_series_decoration(
+            title, _series_memberships(candidate), _series_names(candidate)
+        )
+    if match.family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT:
+        return not decoration_names_volume(component)
+    return True
 
 
 def failed_lookup_kind(
@@ -525,10 +613,56 @@ def _proof(
     series rule, never a Book matching level's admission.
     """
     provider, candidate = record
-    if not record_proves_book(report, provider, candidate, None if every else level):
+    if not record_proves_book(
+        report, provider, candidate, None if every else level, strict=every
+    ):
         return None
     return (
         "proven" if owner_link_reached(report, provider, candidate) is None else "link"
+    )
+
+
+_BRACKETED_SERIES_FAMILIES: Final = frozenset(
+    {
+        WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME,
+        WorkTitleTransformationFamily.PARENTHESIZED_BARE_NUMBER,
+    }
+)
+
+
+def _series_memberships(
+    candidate: ProviderCandidate,
+) -> tuple[tuple[str, str | None], ...]:
+    """Each series name a record states with the position right after it."""
+    ordered = sorted(candidate.claims, key=lambda claim: claim.raw_order)
+    return tuple(
+        (
+            name.value,
+            sequence.value
+            if sequence.state is FieldState.VALID and type(sequence.value) is str
+            else None,
+        )
+        for name, sequence in zip(ordered, ordered[1:], strict=False)
+        if name.kind is ClaimKind.SERIES
+        and name.state is FieldState.VALID
+        and type(name.value) is str
+        and name.value
+        and sequence.kind is ClaimKind.SERIES_SEQUENCE
+        and sequence.raw_order == name.raw_order + 1
+    )
+
+
+def _series_names(candidate: ProviderCandidate) -> tuple[str, ...]:
+    """Each series name a record states with no position after it."""
+    positioned = {name for name, _ in _series_memberships(candidate)}
+    return tuple(
+        claim.value
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.SERIES
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+        and claim.value
+        and claim.value not in positioned
     )
 
 
@@ -713,6 +847,7 @@ __all__ = [
     "OWNER_LINK_ONLY",
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
+    "decorated_isbn_proof",
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",

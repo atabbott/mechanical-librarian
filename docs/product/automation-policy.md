@@ -293,9 +293,12 @@ record giving the value proves it is about this book and none describes
 another work. The proof is the work match or, for a record from a lookup by
 the book's own ISBN, the series rule of
 [ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md).
+Such a record also proves an ebook whose title adds one decoration, such
+as "A Novel" or a bracketed series it states, if the authors match
+(proposed, #2900).
 A record that agrees but proves nothing neither helps nor blocks. A record
 the book's own ISBN or ASIN lookup returned never counts as another work, even
-when its title or author is written differently. A failed lookup the value
+when spelled differently. A failed lookup the value
 depends on leaves the field to you, and so does:
 
 - one book's place in a series for a title naming several books ("Books 1-3")
@@ -305,8 +308,8 @@ depends on leaves the field to you, and so does:
 - a translation, unless the book's language is known and the record states
   that language
 - a record in a language other than the book's known one (an audiobook
-  description or genre list drops that record instead). For a series, the
-  language a record states counts before the store it came from
+  description or genre list drops that record instead). For a series, a
+  stated language outranks the store
 - a single series holding an author's name
 
 Fixed words in titles, subtitles, edition statements and contributor roles
