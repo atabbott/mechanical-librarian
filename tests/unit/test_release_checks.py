@@ -716,7 +716,7 @@ def test_prepare_reports_a_dry_run_of_the_checkout_version(
     written = github_output.read_text(encoding="utf-8")
     assert "publish=false\n" in written
     assert "version=1.0.0-rc.1\n" in written
-    assert "org.opencontainers.image.version=1.0.0-rc.1\n" in written
+    assert document["labels"]["org.opencontainers.image.version"] == "1.0.0-rc.1"
 
 
 def test_prepare_stops_a_publishing_run_that_is_refused(
