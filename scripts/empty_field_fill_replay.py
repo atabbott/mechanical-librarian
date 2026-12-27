@@ -19,55 +19,69 @@ to say which rule its build holds), so the same file runs under both.
 ``emit`` opens the database read-only, writes nothing to it and contacts no
 source. For every current case it reads the stored metadata report with the
 running build's report parser; a report on any other schema is counted as
-not replayed, never upgraded. Each report goes through the seam the product
+not replayed, never upgraded. Each report goes through the seams the product
 uses: ``evaluate_report`` and ``compile_rich_metadata_preview`` under one
 measuring policy, which is the built-in policy with Series set to
 ``source_order``, Description to ``safe_plain_text`` and Genres to
 ``fill_empty``, each Automatic, so the counts are what the rule would fill
-with those fields on, whatever the library's own policy says. The adviser's
-texts are ``DescriptionAdviceInput.from_report`` with the default cleanup.
-For each work and each of ``series``, ``description_fill`` and ``genres`` the
-file holds the preview's outcome and reason, a digest and the value it
-projects, whether the field is empty now, and each source record that states
-a value for it (provider, record title, whether it states the projected
-value). It also holds the book's title and authors, so it is as private as
-the detail file.
+with those fields on, whatever the library's own policy says. Then
+``rich_fields_left_to_owner``, the routing a stored outcome reads, says which
+projected values Automatic leaves to the owner instead of writing: an
+audiobook whose recording identity does not decide, an AZW3 or MOBI file, a
+value only the owner's link reached. The adviser's texts are
+``DescriptionAdviceInput.from_report`` with the default cleanup. For each
+work and each of ``series``, ``description_fill`` and ``genres`` the file
+holds the preview's outcome and reason, the reason the field is left to the
+owner if it is, a digest and the value projected, whether the field is empty
+now, and each source record that states a value for it (provider, record
+title, whether it states the projected value). It also records the build's
+rule, derived version and git commit, and the book's title and authors, so
+it is as private as the detail file.
 
-``compare`` refuses two files that read different database bytes, or that
-are not one file from main's build (``--before``) and one from this one's
-(``--after``). It prints counts only: reports read, replayed and not
-replayed; per medium and field, over fields empty now, the fields newly
-filled, no longer filled, filled both times with the same value, filled both
-times with a different value and still not filled; any field already set
-whose verdict changed (the rule should leave none); each build's refusal
-reasons for an empty field it did not fill; and the adviser's texts before
-and after. Every string in that output is a key written here, a medium, a
-field or a reason code; anything else raises before a byte is written.
+``compare`` refuses two files that read different database bytes, a
+``--before`` that is not main's rule at derived version 64 (main at
+1cc238b), or an ``--after`` that is not this checkout's build. It prints
+counts only: both builds' derived versions and commits; reports read,
+replayed and not replayed; per medium and field, over fields empty now, the
+fields newly filled, no longer filled, filled both times with the same
+value, filled both times with a different value and still not filled, read
+twice: ``automatic`` (written by Automatic, the headline, with the
+audiobooks alone again under ``audiobook_automatic`` for F46) and
+``projected`` (projected by the preview, written or left to the owner); why
+each build left projected values to the owner; any field already set whose
+verdict changed (the rule should leave none); each build's refusal reasons
+for an empty field it did not fill; and the adviser's texts before and
+after. Every string in that output is a key written here, a medium, a field,
+a reason code (any other reason is counted as ``unlisted_reason``) or a
+commit; anything else raises before a byte is written.
 
 Names leave the script only through the emitted files and ``--detail PATH``:
 a new owner-only file (an existing path is refused) holding, for a by-hand
-check, up to 40 newly filled series, 20 newly filled descriptions and 20
-newly filled genre lists (a seeded random sample, the same every run, with
-the totals), and every field no longer filled, filled with a different
-value, or set and changed, each capped at 40 the same way. Keep the emitted
-files and the detail file private, and delete them when the check is done.
+check, up to 40 newly written series, 20 newly written descriptions and 20
+newly written genre lists (a seeded random sample, the same every run, with
+the totals), and every field Automatic no longer writes, writes with a
+different value, or that was already set and changed, uncapped. Keep the
+emitted files and the detail file private, and delete them when the check is
+done.
 
-The database must be one both builds read: reports at ``metadata-report-v95``,
-which main's build (derived version 64) writes and this pull request's build
-(derived version 65) reads unchanged. A copy from an older build holds older
-reports, which both runs count as not replayed. Upgrade the service to main's
-current build first: as docs/operations/upgrades.md describes, the container
-checks the database and regenerates the derived state before the server
-starts, dropping every report, and preparation then reads every configured
-library again from the start, reusing stored provider and reviewer answers.
-On a full library that takes a long time; wait until preparation is done
-before taking the copy.
+The database must be one both builds read: reports at ``metadata-report-v95``.
+Every build from derived version 60 (41f4561e) to 64 (main) writes them, so a
+copy from any of those builds replays on both without upgrading anything. A
+copy from an older build holds older reports, and each emit's summary shows
+at once that they were all ``schema_unsupported``. No offline step makes v95
+reports from older ones: a regeneration drops every report, and only
+preparation, reading each library again, makes them anew. So an older copy
+needs the service itself on a current build first, which is the owner's own
+call and is never needed just for this replay. Do not start a second
+instance on a copied ``/data`` to prepare it: it would use the live write
+consents against the same Audiobookshelf.
 
 The application database is ``/data/application.sqlite3`` inside the
 container's ``/data`` volume (docs/operations/backups-and-recovery.md). From
-a checkout of this pull request beside ``compose.yaml``, with a checkout of
-main beside it at ``../ml-main``:
+a checkout of this pull request beside ``compose.yaml``, with main checked
+out at 1cc238b beside it at ``../ml-main``:
 
+    git worktree add ../ml-main 1cc238b   # or: git -C ../ml-main checkout 1cc238b
     docker compose stop mechanical-librarian
     mkdir -p ~/ml-replay && chmod 700 ~/ml-replay
     docker compose cp mechanical-librarian:/data/application.sqlite3 \\
@@ -77,6 +91,7 @@ main beside it at ``../ml-main``:
         "$OLDPWD/scripts/empty_field_fill_replay.py" emit \\
         --database ~/ml-replay/application.sqlite3 \\
         --output ~/ml-replay/main.json)
+    uv sync
     uv run python scripts/empty_field_fill_replay.py emit \\
         --database ~/ml-replay/application.sqlite3 \\
         --output ~/ml-replay/pr.json
@@ -98,7 +113,9 @@ import importlib.util
 import json
 import os
 import random
+import re
 import sqlite3
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -134,7 +151,10 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.rich_metadata_preview import (
     compile_rich_metadata_preview,
 )
-from mechanical_librarian.domain.shadow_outcome import _RICH_REASON_CODES
+from mechanical_librarian.domain.shadow_outcome import (
+    _REASON_CODES,
+    rich_fields_left_to_owner,
+)
 
 SCHEMA: Final = "empty-field-fill-replay-v1"
 EMISSION_SCHEMA: Final = SCHEMA + "-emission"
@@ -151,10 +171,16 @@ CHANGES: Final = (
     "still_not_filled",
 )
 NOT_REPLAYED: Final = ("schema_unsupported", "replay_failed")
+# What a filled field means: written by Automatic, or projected by the
+# preview whether Automatic writes it or leaves it to the owner.
+READINGS: Final = ("automatic", "projected")
+# Main's build at 1cc238b, the "before" this replay measures against.
+MAIN_DERIVED_VERSION: Final = 64
+_COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT_KEYS: Final = frozenset({"commit_before", "commit_after"})
 # Newly filled fields sampled for the by-hand check; every other list is
-# capped at `_CAP`. The seed makes the sample the same on every run.
+# written whole. The seed makes the sample the same on every run.
 SAMPLE_SIZES: Final = {"series": 40, "description_fill": 20, "genres": 20}
-_CAP: Final = 40
 SEED: Final = 1311
 _FILL_OPTIONS: Final = {
     "series": "source_order",
@@ -192,6 +218,12 @@ _KEYS: Final = frozenset(
         "report_schema",
         "derived_version_before",
         "derived_version_after",
+        "commit_before",
+        "commit_after",
+        "audiobook_automatic",
+        "left_to_owner_before",
+        "left_to_owner_after",
+        *READINGS,
         "reports",
         "read",
         "replayed",
@@ -223,7 +255,7 @@ def this_rule() -> str:
 
 
 def _reason_codes() -> frozenset[str]:
-    codes = set(_RICH_REASON_CODES)
+    codes = set(_REASON_CODES)
     if this_rule() == AFTER_RULE:
         module = importlib.import_module(_RULE_MODULE)
         codes.update(cast("tuple[str, ...]", module.REFUSAL_PRECEDENCE))
@@ -251,6 +283,10 @@ def require_aggregate(value: object, words: frozenset[str] | None = None) -> Non
         for key, item in value.items():
             if key not in words:
                 raise Refusal("output holds a string outside the vocabulary")
+            if key in _COMMIT_KEYS and (
+                item is None or (isinstance(item, str) and _COMMIT.match(item))
+            ):
+                continue
             require_aggregate(item, words)
     elif isinstance(value, str):
         if value not in words:
@@ -422,6 +458,7 @@ def _work(report: MetadataReport, emission: Emission) -> dict[str, object]:
     policy = emission.policy(report.target.library)
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     preview = compile_rich_metadata_preview(policy, report, proposal)
+    left = rich_fields_left_to_owner(preview, policy, report, proposal)
     fields: dict[str, object] = {}
     for preview_field in preview.fields:
         if preview_field.field not in FIELDS:
@@ -431,6 +468,7 @@ def _work(report: MetadataReport, emission: Emission) -> dict[str, object]:
         fields[preview_field.field] = {
             "outcome": preview_field.outcome,
             "reason": preview_field.reason,
+            "left_to_owner": left.get(preview_field.field) if projected else None,
             "target_empty": preview_field.target_state in _EMPTY_STATES,
             "digest": _digest(value) if projected else None,
             "value": value,
@@ -461,6 +499,30 @@ def emit_report(text: str, emission: Emission) -> None:
     emission.works[json.dumps([target.connection, target.library, target.item])] = work
 
 
+def build_commit() -> tuple[str | None, bool]:
+    """The git commit of the checkout the running package comes from, and
+    whether that checkout has changes; ``None`` outside a git checkout."""
+    import mechanical_librarian
+
+    folder = Path(mechanical_librarian.__file__).parent
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(folder), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        changed = subprocess.run(
+            ["git", "-C", str(folder), "status", "--porcelain", "--", "."],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None, False
+    return (commit, bool(changed)) if _COMMIT.match(commit) else (None, False)
+
+
 def emit(database: Path) -> dict[str, object]:
     """This build's emission over one database."""
     from mechanical_librarian.adapters.persistence import schema
@@ -474,6 +536,7 @@ def emit(database: Path) -> dict[str, object]:
             raise Refusal("not an application database") from None
     finally:
         connection.close()
+    commit, changed = build_commit()
     emission = Emission()
     for (text,) in rows:
         emit_report(cast("str", text), emission)
@@ -482,6 +545,8 @@ def emit(database: Path) -> dict[str, object]:
         "rule": this_rule(),
         "report_schema": REPORT_SCHEMA,
         "derived_version": schema.DERIVED_VERSION,
+        "commit": commit,
+        "source_changed": changed,
         "database_sha256": digest,
         "reports": {
             "read": emission.read,
@@ -506,24 +571,30 @@ def _load(path: Path) -> dict[str, object]:
     return document
 
 
-def _filled(value: Mapping[str, object]) -> bool:
-    return value["outcome"] == "projected"
+def _filled(value: Mapping[str, object], reading: str) -> bool:
+    """Whether a field is filled: projected, and for ``automatic`` also not
+    left to the owner by the product's routing (``rich_fields_left_to_owner``)."""
+    return value["outcome"] == "projected" and (
+        reading == "projected" or value["left_to_owner"] is None
+    )
 
 
-def _change(before: Mapping[str, object], after: Mapping[str, object]) -> str:
-    if _filled(before) and _filled(after):
+def _change(
+    before: Mapping[str, object], after: Mapping[str, object], reading: str
+) -> str:
+    filled_before, filled_after = _filled(before, reading), _filled(after, reading)
+    if filled_before and filled_after:
         same = before["digest"] == after["digest"]
         return "filled_same_value" if same else "filled_different_value"
-    if _filled(after):
+    if filled_after:
         return "newly_filled"
-    return "no_longer_filled" if _filled(before) else "still_not_filled"
+    return "no_longer_filled" if filled_before else "still_not_filled"
 
 
-def _reason(value: Mapping[str, object], codes: frozenset[str]) -> str:
-    reason = value["reason"]
-    if reason is None:
+def _reason(value: object, codes: frozenset[str]) -> str:
+    if value is None:
         return _NO_REASON
-    return reason if isinstance(reason, str) and reason in codes else _UNLISTED_REASON
+    return value if isinstance(value, str) and value in codes else _UNLISTED_REASON
 
 
 def _entry(
@@ -541,50 +612,57 @@ def _entry(
         "after": after["value"],
         "before_outcome": before["outcome"],
         "before_reason": before["reason"],
+        "before_left_to_owner": before["left_to_owner"],
         "after_outcome": after["outcome"],
         "after_reason": after["reason"],
+        "after_left_to_owner": after["left_to_owner"],
         "records_before": before["records"],
         "records_after": after["records"],
     }
 
 
-def _sample(entries: list[dict[str, object]], size: int) -> dict[str, object]:
+def sample(entries: list[dict[str, object]], size: int) -> dict[str, object]:
+    """Up to ``size`` entries, a seeded random choice past it, with the total."""
     chosen = (
         entries if len(entries) <= size else random.Random(SEED).sample(entries, size)  # noqa: S311 - a sample
     )
     return {"total": len(entries), "sample": chosen}
 
 
+def _counters() -> dict[str, dict[str, Counter[str]]]:
+    return {medium: {name: Counter() for name in FIELDS} for medium in MEDIA_KINDS}
+
+
+_SIDES: Final = ("before", "after")
+# The detail's lists, read as Automatic writes; only the first is sampled.
+_DETAIL_CHANGES: Final = (
+    "newly_filled",
+    "no_longer_filled",
+    "filled_different_value",
+    "target_held_changed",
+)
+
+
 @dataclass(slots=True)
 class Comparison:
-    fields: dict[str, dict[str, Counter[str]]] = field(
-        default_factory=lambda: {
-            medium: {name: Counter() for name in FIELDS} for medium in MEDIA_KINDS
-        }
+    fields: dict[str, dict[str, dict[str, Counter[str]]]] = field(
+        default_factory=lambda: {reading: _counters() for reading in READINGS}
     )
     held: dict[str, Counter[str]] = field(
         default_factory=lambda: {medium: Counter() for medium in MEDIA_KINDS}
     )
     refusals: dict[str, dict[str, dict[str, Counter[str]]]] = field(
-        default_factory=lambda: {
-            side: {
-                medium: {name: Counter() for name in FIELDS} for medium in MEDIA_KINDS
-            }
-            for side in ("before", "after")
-        }
+        default_factory=lambda: {side: _counters() for side in _SIDES}
+    )
+    left: dict[str, dict[str, dict[str, Counter[str]]]] = field(
+        default_factory=lambda: {side: _counters() for side in _SIDES}
     )
     advice: dict[str, Counter[str]] = field(
         default_factory=lambda: {medium: Counter() for medium in MEDIA_KINDS}
     )
     entries: dict[str, dict[str, list[dict[str, object]]]] = field(
         default_factory=lambda: {
-            change: {name: [] for name in FIELDS}
-            for change in (
-                "newly_filled",
-                "no_longer_filled",
-                "filled_different_value",
-                "target_held_changed",
-            )
+            change: {name: [] for name in FIELDS} for change in _DETAIL_CHANGES
         }
     )
 
@@ -603,19 +681,28 @@ def _compare_work(
     for name in FIELDS:
         then, now = before_fields[name], after_fields[name]
         if not now["target_empty"]:
-            if (then["outcome"], then["digest"]) != (now["outcome"], now["digest"]):
+            if (then["outcome"], then["digest"], then["left_to_owner"]) != (
+                now["outcome"],
+                now["digest"],
+                now["left_to_owner"],
+            ):
                 comparison.held[medium][name] += 1
                 comparison.entries["target_held_changed"][name].append(
                     _entry(after, name, then, now)
                 )
             continue
-        change = _change(then, now)
-        comparison.fields[medium][name][change] += 1
-        if change in comparison.entries:
-            comparison.entries[change][name].append(_entry(after, name, then, now))
+        for reading in READINGS:
+            change = _change(then, now, reading)
+            comparison.fields[reading][medium][name][change] += 1
+            if reading == "automatic" and change in comparison.entries:
+                comparison.entries[change][name].append(_entry(after, name, then, now))
         for side, value in (("before", then), ("after", now)):
             if value["outcome"] == "abstain":
-                comparison.refusals[side][medium][name][_reason(value, codes)] += 1
+                reason = _reason(value["reason"], codes)
+                comparison.refusals[side][medium][name][reason] += 1
+            elif value["outcome"] == "projected" and value["left_to_owner"]:
+                reason = _reason(value["left_to_owner"], codes)
+                comparison.left[side][medium][name][reason] += 1
     texts_before = cast("int", before["advice_texts"])
     texts_after = cast("int", after["advice_texts"])
     advice = comparison.advice[medium]
@@ -627,20 +714,42 @@ def _compare_work(
     advice["works_fewer_texts"] += texts_after < texts_before
 
 
-def compare(
-    before: Mapping[str, object], after: Mapping[str, object]
-) -> tuple[dict[str, object], Comparison]:
-    """The aggregate document and the private entries behind it."""
+def _require_builds(before: Mapping[str, object], after: Mapping[str, object]) -> None:
+    from mechanical_librarian.adapters.persistence import schema
+
     if this_rule() != AFTER_RULE:
         raise Refusal("compare runs from the pull request's checkout")
     if before.get("rule") != BEFORE_RULE or after.get("rule") != AFTER_RULE:
         raise Refusal(
             "--before must come from main's build and --after from this one's"
         )
+    if before.get("derived_version") != MAIN_DERIVED_VERSION:
+        raise Refusal(
+            f"--before is not from main's build at derived version "
+            f"{MAIN_DERIVED_VERSION}"
+        )
+    if after.get("derived_version") != schema.DERIVED_VERSION:
+        raise Refusal("--after is not from this checkout's build")
     if before.get("database_sha256") != after.get("database_sha256"):
         raise Refusal("the files read different databases")
     if before.get("report_schema") != after.get("report_schema"):
         raise Refusal("the builds read different report schemas")
+
+
+def _by_field(
+    counts: Mapping[str, Mapping[str, Counter[str]]],
+) -> dict[str, dict[str, dict[str, int]]]:
+    return {
+        medium: {name: dict(sorted(counts[medium][name].items())) for name in FIELDS}
+        for medium in MEDIA_KINDS
+    }
+
+
+def compare(
+    before: Mapping[str, object], after: Mapping[str, object]
+) -> tuple[dict[str, object], Comparison]:
+    """The aggregate document and the private entries behind it."""
+    _require_builds(before, after)
     codes = _reason_codes()
     works_before = cast("Mapping[str, Mapping[str, object]]", before["works"])
     works_after = cast("Mapping[str, Mapping[str, object]]", after["works"])
@@ -649,11 +758,18 @@ def compare(
         _compare_work(works_before[key], works_after[key], comparison, codes)
     reports_before = cast("Mapping[str, object]", before["reports"])
     reports_after = cast("Mapping[str, object]", after["reports"])
+
+    def changes(reading: str, medium: str, name: str) -> dict[str, int]:
+        counts = comparison.fields[reading][medium][name]
+        return {change: counts[change] for change in CHANGES}
+
     document: dict[str, object] = {
         "schema": SCHEMA,
         "report_schema": after["report_schema"],
         "derived_version_before": before["derived_version"],
         "derived_version_after": after["derived_version"],
+        "commit_before": before.get("commit"),
+        "commit_after": after.get("commit"),
         "reports": {
             "read": reports_after["read"],
             "replayed": len(works_before.keys() & works_after.keys()),
@@ -663,12 +779,13 @@ def compare(
             },
             "replayed_by_one_build_only": len(works_before.keys() ^ works_after.keys()),
         },
+        # The headline: what Automatic writes, audiobooks apart (F46).
+        "audiobook_automatic": {
+            name: changes("automatic", "audiobook", name) for name in FIELDS
+        },
         "fields": {
             medium: {
-                name: {
-                    change: comparison.fields[medium][name][change]
-                    for change in CHANGES
-                }
+                name: {reading: changes(reading, medium, name) for reading in READINGS}
                 for name in FIELDS
             }
             | {
@@ -679,15 +796,9 @@ def compare(
             for medium in MEDIA_KINDS
         },
         **{
-            f"refusals_{side}": {
-                medium: {
-                    name: dict(sorted(comparison.refusals[side][medium][name].items()))
-                    for name in FIELDS
-                }
-                for medium in MEDIA_KINDS
-            }
-            for side in ("before", "after")
+            f"left_to_owner_{side}": _by_field(comparison.left[side]) for side in _SIDES
         },
+        **{f"refusals_{side}": _by_field(comparison.refusals[side]) for side in _SIDES},
         "advice_texts": {
             medium: {
                 key: comparison.advice[medium][key]
@@ -707,22 +818,23 @@ def compare(
 
 
 def detail_document(comparison: Comparison) -> dict[str, object]:
+    """The private detail: newly written fields sampled, every other change whole."""
     newly = comparison.entries["newly_filled"]
     return {
         "schema": DETAIL_SCHEMA,
         "seed": SEED,
         "newly_filled": {
-            name: _sample(newly[name], SAMPLE_SIZES[name]) for name in FIELDS
+            name: sample(newly[name], SAMPLE_SIZES[name]) for name in FIELDS
         },
         **{
             change: {
-                name: _sample(comparison.entries[change][name], _CAP) for name in FIELDS
+                name: {
+                    "total": len(comparison.entries[change][name]),
+                    "entries": comparison.entries[change][name],
+                }
+                for name in FIELDS
             }
-            for change in (
-                "no_longer_filled",
-                "filled_different_value",
-                "target_held_changed",
-            )
+            for change in _DETAIL_CHANGES[1:]
         },
     }
 

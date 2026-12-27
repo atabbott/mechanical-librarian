@@ -22,6 +22,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     LocalClaim,
     MetadataReport,
+    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidence,
@@ -38,6 +39,13 @@ from mechanical_librarian.domain.metadata_report import (
     lane_dispatch_outcome,
 )
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
+from tests.support.owner_links import (
+    LINKED_AUTHOR,
+    LINKED_TITLE,
+    WORK_LINK,
+    link_lane,
+    linked_candidate,
+)
 from tests.support.proposal_evidence import _claim, _fields, _local_isbn, _report
 
 _TITLE = "Real Tigers"
@@ -378,3 +386,57 @@ def _audio_record(provider: str = "inventaire", **claims: object) -> ProviderCan
     }
     values.update(claims)
     return _candidate(provider, **values)  # type: ignore[arg-type]
+
+
+def _linked(*others: ProviderCandidate) -> MetadataReport:
+    """A work link whose anchor, not the book's own title, a record matches.
+
+    The catalogue record names the linked book, so only the anchor proves it
+    (`owner_link_anchor`); the link lane's own record is `owner_link`.
+    """
+    base = _ebook(
+        _candidate("catalogue", title=LINKED_TITLE, author=LINKED_AUTHOR),
+        *others,
+        title="Wrong Local Title",
+    )
+    kept = linked_candidate(
+        "open_library", "open-library-edition-1", "open-library-work-OL1W"
+    )
+    link = ProviderObservation(
+        "open_library",
+        ProviderStatus.CANDIDATES,
+        (),
+        (kept,),
+        ProviderQueryKind.LINK,
+        authority="open_library",
+        lanes=(
+            link_lane(
+                "open_library",
+                WORK_LINK.identity,
+                kept,
+                status=ProviderStatus.CANDIDATES,
+            ),
+        ),
+    )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=tuple(
+            sorted((*base.providers, link), key=lambda value: value.provider)
+        ),
+        owner_link=OwnerLinkFacts(
+            "ebook",
+            "work",
+            "open_library",
+            WORK_LINK.identity,
+            "admitted",
+            anchor=(LINKED_TITLE, (LINKED_AUTHOR,)),
+        ),
+    )
+
+
+_AGREEING_BESIDE_THE_LINK = _candidate(
+    "other-0", title=LINKED_TITLE, author=LINKED_AUTHOR, isbn=False
+)

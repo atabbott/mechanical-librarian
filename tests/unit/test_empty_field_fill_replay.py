@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from scripts import empty_field_fill_replay as replay
 
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -32,6 +33,7 @@ from tests.support.proven_record_reports import (
     _audiobook,
     _candidate,
     _ebook,
+    _linked,
 )
 
 _MAIN_SERIES_REASON = "target_work_applicability_unproved"
@@ -90,23 +92,66 @@ def _emit(database: Path, output: Path) -> dict[str, object]:
 
 
 def _as_main(
-    emitted: dict[str, object], path: Path, *, series_reason: str | None
+    emitted: dict[str, object],
+    path: Path,
+    item: str | None = None,
+    **fields: dict[str, object],
 ) -> Path:
-    """A main-side file: this build's emission, with main's series verdict
-    for the agreeing ebook when ``series_reason`` is given."""
+    """A main-side file: this build's emission at main's rule and derived
+    version, with main's verdict for each named field of ``item-<item>``."""
     document = json.loads(json.dumps(emitted))
     document["rule"] = replay.BEFORE_RULE
-    if series_reason is not None:
-        for work in document["works"].values():
-            if work["medium"] == "ebook":
-                work["fields"]["series"].update(
-                    outcome="abstain",
-                    reason=series_reason,
-                    digest=None,
-                    value=None,
-                )
+    document["derived_version"] = replay.MAIN_DERIVED_VERSION
+    for key, work in document["works"].items():
+        if item is not None and json.loads(key)[2] == f"item-{item}":
+            for name, verdict in fields.items():
+                work["fields"][name].update(verdict)
     path.write_text(json.dumps(document), encoding="utf-8")
     return path
+
+
+def _abstained(reason: str) -> dict[str, object]:
+    return {"outcome": "abstain", "reason": reason, "digest": None, "value": None}
+
+
+def _projected(value: object) -> dict[str, object]:
+    return {
+        "outcome": "projected",
+        "reason": None,
+        "left_to_owner": None,
+        "digest": "0" * 64,
+        "value": value,
+    }
+
+
+def _compare(
+    tmp_path: Path,
+    reports: dict[str, MetadataReport],
+    item: str | None = None,
+    *,
+    detail: bool = True,
+    **fields: dict[str, object],
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    database = _store(tmp_path / "application.sqlite3", reports)
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json", item, **fields)
+    written = tmp_path / "detail.json"
+    code, stdout, stderr = _run(
+        "compare",
+        "--before",
+        str(before),
+        "--after",
+        str(after),
+        *(("--detail", str(written)) if detail else ()),
+    )
+    assert (code, stderr) == (0, ""), stderr
+    return json.loads(stdout), (
+        json.loads(written.read_text(encoding="utf-8")) if detail else None
+    )
+
+
+def _changes(**counts: int) -> dict[str, int]:
+    return {change: counts.get(change, 0) for change in replay.CHANGES}
 
 
 def _strings(value: object) -> set[str]:
@@ -118,25 +163,15 @@ def _strings(value: object) -> set[str]:
 
 
 @pytest.fixture
-def compared(tmp_path: Path) -> tuple[Path, dict[str, object], Path]:
-    database = _store(tmp_path / "application.sqlite3", _reports())
-    after = tmp_path / "after.json"
-    emitted = _emit(database, after)
-    before = _as_main(
-        emitted, tmp_path / "before.json", series_reason=_MAIN_SERIES_REASON
+def compared(tmp_path: Path) -> tuple[dict[str, object], dict[str, object]]:
+    document, detail = _compare(
+        tmp_path,
+        _reports(),
+        "agreeing",
+        series=_abstained(_MAIN_SERIES_REASON),
     )
-    detail = tmp_path / "detail.json"
-    code, stdout, stderr = _run(
-        "compare",
-        "--before",
-        str(before),
-        "--after",
-        str(after),
-        "--detail",
-        str(detail),
-    )
-    assert (code, stderr) == (0, ""), stderr
-    return database, json.loads(stdout), detail
+    assert detail is not None
+    return document, detail
 
 
 def test_this_build_states_the_new_rule() -> None:
@@ -144,18 +179,17 @@ def test_this_build_states_the_new_rule() -> None:
 
 
 def test_a_series_is_newly_filled_beside_an_agreeing_record_that_proves_nothing(
-    tmp_path: Path,
-    compared: tuple[Path, dict[str, object], Path],
+    compared: tuple[dict[str, object], dict[str, object]],
 ) -> None:
-    _database, document, detail = compared
-    fields = document["fields"]
-    assert isinstance(fields, dict)
-    ebook = fields["ebook"]
-    assert ebook["series"]["newly_filled"] == 1
-    assert ebook["series"]["still_not_filled"] == 0
-    assert ebook["description_fill"]["filled_same_value"] == 1
-    assert ebook["genres"]["filled_same_value"] == 1
-    assert sum(ebook["series"][change] for change in replay.CHANGES) == 1
+    document, detail = compared
+    ebook = document["fields"]["ebook"]
+    assert ebook["series"]["automatic"] == _changes(newly_filled=1)
+    assert ebook["series"]["projected"] == _changes(newly_filled=1)
+    assert ebook["description_fill"]["automatic"] == _changes(filled_same_value=1)
+    assert ebook["genres"]["automatic"] == _changes(filled_same_value=1)
+    assert document["audiobook_automatic"] == {
+        name: _changes(filled_same_value=1) for name in replay.FIELDS
+    }
     assert document["reports"] == {
         "read": 2,
         "replayed": 2,
@@ -166,9 +200,12 @@ def test_a_series_is_newly_filled_beside_an_agreeing_record_that_proves_nothing(
         "replayed_by_one_build_only": 0,
     }
     assert document["refusals_before"]["ebook"]["series"] == {_MAIN_SERIES_REASON: 1}
+    assert (document["derived_version_before"], document["derived_version_after"]) == (
+        replay.MAIN_DERIVED_VERSION,
+        schema.DERIVED_VERSION,
+    )
 
-    written = json.loads(detail.read_text(encoding="utf-8"))
-    newly = written["newly_filled"]["series"]
+    newly = detail["newly_filled"]["series"]
     assert newly["total"] == 1
     (entry,) = newly["sample"]
     assert entry["title"] == _TITLE
@@ -176,6 +213,7 @@ def test_a_series_is_newly_filled_beside_an_agreeing_record_that_proves_nothing(
     assert entry["before"] is None
     assert entry["after"] == [{"name": "Slough House", "sequence": "3"}]
     assert entry["before_reason"] == _MAIN_SERIES_REASON
+    assert entry["after_left_to_owner"] is None
     assert {record["provider"] for record in entry["records_after"]} == {
         "catalogue",
         "other-0",
@@ -183,11 +221,128 @@ def test_a_series_is_newly_filled_beside_an_agreeing_record_that_proves_nothing(
     assert all(record["states_value"] for record in entry["records_after"])
 
 
-def test_the_aggregate_holds_no_title(
-    compared: tuple[Path, dict[str, object], Path],
+def test_a_field_no_longer_filled_is_counted_and_listed(tmp_path: Path) -> None:
+    document, detail = _compare(
+        tmp_path,
+        {"unproved": _ebook(None, _candidate("other-0"))},
+        "unproved",
+        genres=_projected(["Mystery", "Thriller"]),
+    )
+    genres = document["fields"]["ebook"]["genres"]
+    assert genres["automatic"] == _changes(no_longer_filled=1)
+    assert document["refusals_after"]["ebook"]["genres"] == {
+        "target_work_applicability_unproved": 1
+    }
+    listed = detail["no_longer_filled"]["genres"]
+    assert listed["total"] == 1
+    assert listed["entries"][0]["before"] == ["Mystery", "Thriller"]
+    assert listed["entries"][0]["after"] is None
+
+
+def test_a_field_filled_with_a_different_value_is_counted_and_listed(
+    tmp_path: Path,
 ) -> None:
-    _database, document, _detail = compared
-    strings = _strings(document)
+    document, detail = _compare(
+        tmp_path,
+        {"agreeing": _reports()["agreeing"]},
+        "agreeing",
+        description_fill=_projected("Another description."),
+    )
+    description = document["fields"]["ebook"]["description_fill"]
+    assert description["automatic"] == _changes(filled_different_value=1)
+    listed = detail["filled_different_value"]["description_fill"]
+    assert listed["total"] == 1
+    assert listed["entries"][0]["before"] == "Another description."
+
+
+def test_a_set_field_whose_verdict_changed_is_counted_apart(tmp_path: Path) -> None:
+    document, detail = _compare(
+        tmp_path,
+        {"set": _ebook(_candidate("catalogue"), populated=True)},
+        "set",
+        series=_projected([{"name": "Other", "sequence": "2"}]),
+    )
+    ebook = document["fields"]["ebook"]
+    assert ebook["target_held_changed"] == {
+        "series": 1,
+        "description_fill": 0,
+        "genres": 0,
+    }
+    assert ebook["series"]["automatic"] == _changes()
+    assert detail["target_held_changed"]["series"]["total"] == 1
+
+
+def test_a_value_automatic_leaves_to_the_owner_is_not_counted_as_written(
+    tmp_path: Path,
+) -> None:
+    document, detail = _compare(
+        tmp_path,
+        {"linked": _linked()},
+        "linked",
+        series=_abstained(_MAIN_SERIES_REASON),
+    )
+    series = document["fields"]["ebook"]["series"]
+    assert series["projected"] == _changes(newly_filled=1)
+    assert series["automatic"] == _changes(still_not_filled=1)
+    left = document["left_to_owner_after"]["ebook"]
+    assert left == {name: {"owner_link_unqualified": 1} for name in replay.FIELDS}
+    assert detail["newly_filled"]["series"]["total"] == 0
+
+
+def test_an_unlisted_reason_is_counted_without_its_text(tmp_path: Path) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    emitted = _emit(database, after)
+    before = _as_main(emitted, tmp_path / "before.json")
+    for work in emitted["works"].values():
+        if work["medium"] == "ebook":
+            work["fields"]["series"].update(_abstained("a_reason_no_build_has"))
+    changed = tmp_path / "changed.json"
+    changed.write_text(json.dumps(emitted), encoding="utf-8")
+
+    code, stdout, stderr = _run(
+        "compare", "--before", str(before), "--after", str(changed)
+    )
+
+    assert (code, stderr) == (0, "")
+    document = json.loads(stdout)
+    assert document["refusals_after"]["ebook"]["series"] == {"unlisted_reason": 1}
+    assert "a_reason_no_build_has" not in stdout
+
+
+def test_compare_without_detail_writes_nothing(tmp_path: Path) -> None:
+    document, detail = _compare(tmp_path, _reports(), detail=False)
+    assert detail is None
+    assert document["detail_written"] is False
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "after.json",
+        "application.sqlite3",
+        "before.json",
+    ]
+
+
+def test_the_sample_past_its_size_is_the_same_every_run() -> None:
+    entries: list[dict[str, object]] = [{"title": str(index)} for index in range(50)]
+    first = replay.sample(entries, 40)
+    again = replay.sample(list(entries), 40)
+    assert first == again
+    assert first["total"] == 50
+    chosen = first["sample"]
+    assert isinstance(chosen, list) and len(chosen) == 40
+    assert len({entry["title"] for entry in chosen}) == 40
+    assert chosen != entries[:40]
+    assert replay.sample(entries[:3], 40) == {"total": 3, "sample": entries[:3]}
+
+
+def test_the_aggregate_holds_no_title(
+    compared: tuple[dict[str, object], dict[str, object]],
+) -> None:
+    document, _detail = compared
+    strings = _strings(document) - {
+        value
+        for value in (document["commit_before"], document["commit_after"])
+        if isinstance(value, str)
+    }
     assert strings <= replay.vocabulary()
     assert _TITLE not in json.dumps(document)
     assert "catalogue" not in strings
@@ -200,23 +355,55 @@ def test_a_string_outside_the_vocabulary_raises() -> None:
         replay.require_aggregate({"fields": "x"})
     with pytest.raises(replay.Refusal):
         replay.require_aggregate({"fields": -1})
+    with pytest.raises(replay.Refusal):
+        replay.require_aggregate({"commit_before": _TITLE})
     replay.require_aggregate({"fields": {"ebook": {"series": {"newly_filled": 1}}}})
+    replay.require_aggregate({"commit_before": "a" * 40, "commit_after": None})
 
 
-def test_the_detail_file_is_created_owner_only(
-    compared: tuple[Path, dict[str, object], Path],
-) -> None:
-    _database, document, detail = compared
-    assert document["detail_written"] is True
+def test_the_detail_file_is_created_owner_only(tmp_path: Path) -> None:
+    _compare(tmp_path, _reports())
+    detail = tmp_path / "detail.json"
     assert stat.S_IMODE(detail.stat().st_mode) == 0o600
+    assert json.loads(detail.read_text(encoding="utf-8"))["schema"] == (
+        replay.DETAIL_SCHEMA
+    )
+
+
+def test_a_main_side_emission_at_another_derived_version_is_refused(
+    tmp_path: Path,
+) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
+    document = json.loads(before.read_text(encoding="utf-8"))
+    document["derived_version"] = replay.MAIN_DERIVED_VERSION - 1
+    before.write_text(json.dumps(document), encoding="utf-8")
+
+    code, stdout, stderr = _run(
+        "compare", "--before", str(before), "--after", str(after)
+    )
+
+    assert (code, stdout) == (2, "")
+    assert stderr == (
+        "empty-field-fill-replay: --before is not from main's build at derived "
+        f"version {replay.MAIN_DERIVED_VERSION}\n"
+    )
+
+
+def test_the_emission_records_its_build(tmp_path: Path) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    emitted = _emit(database, tmp_path / "after.json")
+    assert emitted["rule"] == replay.AFTER_RULE
+    assert emitted["derived_version"] == schema.DERIVED_VERSION
+    commit, _changed = replay.build_commit()
+    assert emitted["commit"] == commit
 
 
 def test_an_existing_detail_path_is_refused(tmp_path: Path) -> None:
     database = _store(tmp_path / "application.sqlite3", _reports())
     after = tmp_path / "after.json"
-    before = _as_main(
-        _emit(database, after), tmp_path / "before.json", series_reason=None
-    )
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
     detail = tmp_path / "detail.json"
     detail.write_text("kept", encoding="utf-8")
 
@@ -291,7 +478,6 @@ def test_comparing_files_from_different_databases_is_refused(tmp_path: Path) -> 
     before = _as_main(
         _emit(second, tmp_path / "other.json"),
         tmp_path / "before.json",
-        series_reason=None,
     )
 
     code, stdout, stderr = _run(

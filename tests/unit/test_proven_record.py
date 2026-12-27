@@ -31,12 +31,10 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     FieldState,
     MetadataReport,
-    OwnerLinkFacts,
     ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
     ProviderObservation,
-    ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
     TargetFieldState,
@@ -66,15 +64,9 @@ from mechanical_librarian.domain.shadow_outcome import (
     _rich_field_outcome,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.support.owner_links import (
-    LINKED_AUTHOR,
-    LINKED_TITLE,
-    WORK_LINK,
-    link_lane,
-    linked_candidate,
-)
 from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
+    _AGREEING_BESIDE_THE_LINK,
     _DESCRIPTION,
     _GENRES,
     _SERIES,
@@ -84,6 +76,7 @@ from tests.support.proven_record_reports import (
     _audiobook,
     _candidate,
     _ebook,
+    _linked,
 )
 
 _FIELDS = ("series", "description_fill", "genres")
@@ -1137,55 +1130,6 @@ _DESTINATIONS = {
 }
 
 
-def _linked(*others: ProviderCandidate) -> MetadataReport:
-    """A work link whose anchor, not the book's own title, a record matches.
-
-    The catalogue record names the linked book, so only the anchor proves it
-    (`owner_link_anchor`); the link lane's own record is `owner_link`.
-    """
-    base = _ebook(
-        _candidate("catalogue", title=LINKED_TITLE, author=LINKED_AUTHOR),
-        *others,
-        title="Wrong Local Title",
-    )
-    kept = linked_candidate(
-        "open_library", "open-library-edition-1", "open-library-work-OL1W"
-    )
-    link = ProviderObservation(
-        "open_library",
-        ProviderStatus.CANDIDATES,
-        (),
-        (kept,),
-        ProviderQueryKind.LINK,
-        authority="open_library",
-        lanes=(
-            link_lane(
-                "open_library",
-                WORK_LINK.identity,
-                kept,
-                status=ProviderStatus.CANDIDATES,
-            ),
-        ),
-    )
-    return MetadataReport.create(
-        target=base.target,
-        file=base.file,
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=tuple(
-            sorted((*base.providers, link), key=lambda value: value.provider)
-        ),
-        owner_link=OwnerLinkFacts(
-            "ebook",
-            "work",
-            "open_library",
-            WORK_LINK.identity,
-            "admitted",
-            anchor=(LINKED_TITLE, (LINKED_AUTHOR,)),
-        ),
-    )
-
-
 def _rich_fields(report: MetadataReport) -> dict[str, RichFieldPreview]:
     options = dict(MetadataPolicyProfile.builtin().options)
     options.update(
@@ -1207,11 +1151,6 @@ def _rich_fields(report: MetadataReport) -> dict[str, RichFieldPreview]:
         for field in compile_rich_metadata_preview(policy, report, proposal).fields
         if field.field in _FIELDS
     }
-
-
-_AGREEING_BESIDE_THE_LINK = _candidate(
-    "other-0", title=LINKED_TITLE, author=LINKED_AUTHOR, isbn=False
-)
 
 
 @pytest.mark.parametrize(
