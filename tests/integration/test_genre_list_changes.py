@@ -132,7 +132,7 @@ def _prepare_again(
     return proposal, json.loads(repository.admit_review_case(proposal))
 
 
-def _genre_values(proposal: ProposalSet) -> list[object]:
+def _genre_values(proposal: ProposalSet) -> list[dict[str, object]]:
     (result,) = (
         result for result in proposal.results if result.destination.value == "genres"
     )
@@ -246,7 +246,7 @@ def test_in_the_gap_the_old_case_reads_and_a_genres_answer_waits(
             repository.record_human_decision(
                 _answer(
                     case, "genres", "accept", "genres-in-gap", _genre_values(old)[0]
-                )  # type: ignore[arg-type]
+                )
             )
         assert refused.value.code == "stale"
         other = next(
@@ -297,7 +297,7 @@ def test_checking_a_case_under_the_current_list_would_fail_it(
         _change(repository, 0, "map_name", "e", name="Werewolves", genres=(HORROR,))
         repository.get_review_case(str(case_id))
 
-        def current_instead(connection, _proposal_set_id, library, documents=None):  # type: ignore[no-untyped-def]
+        def current_instead(connection, _proposal_set_id, library, documents=None):
             revision, effective = current_genre_list(connection, library, documents)
             return revision, effective.reader
 
@@ -407,7 +407,7 @@ def test_nothing_the_owner_holds_moves_with_any_change(tmp_path: Path) -> None:
             source_named_genre_result(report).to_data() for report, _ in published
         ]
         added = genre_id_for_owner(LIBRARY, 3)
-        changes = (
+        changes: tuple[tuple[str, dict[str, object]], ...] = (
             ("map_name", {"name": "Werewolves", "genres": (HORROR,)}),
             ("leave_out", {"name": "Romantasy"}),
             ("add_genre", {"name": "Shifters"}),
@@ -456,7 +456,7 @@ def test_no_change_proposes_emptying_genres(tmp_path: Path) -> None:
                 if result.destination.value != "genres":
                     continue
                 assert all(
-                    alternative.value != {"kind": "list", "value": []}
+                    alternative.value.to_data() != {"kind": "list", "value": []}
                     for alternative in result.alternatives
                 )
                 if result.outcome is ProposalOutcome.PROPOSE_CHANGE:
@@ -491,7 +491,7 @@ def test_an_owner_genre_name_reaches_the_write_and_passes_its_validator(
         _change(repository, 1, "map_name", "j", name="Werewolves", genres=(added,))
         report, _ = published[0]
         proposal, admitted = _prepare_again(repository, report)
-        chosen = {"kind": "list", "value": [name]}
+        chosen: dict[str, object] = {"kind": "list", "value": [name]}
         assert chosen in _genre_values(proposal)
         case = _case(repository, str(admitted["review_case_id"]))
         decision = _answer(case, "genres", "accept", "owner-genre", chosen)
