@@ -56,7 +56,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import steps_from
 from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
-    _unreconciled_case_sql,
+    _unchecked_effect_case_sql,
 )
 from mechanical_librarian.adapters.persistence.library_edits import (
     FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
@@ -1862,7 +1862,7 @@ _UNRECONCILED_EFFECT_SQL = (
     + " WHEN 'automatic_policy' THEN effect.destination IN "
     + _LEVEL_FILLED_DESTINATIONS_SQL
     + " ELSE 0 END AND "
-    + _unreconciled_case_sql(
+    + _unchecked_effect_case_sql(
         "json_extract(effect.document,'$.plan.authority.review_case_id')"
     )
     + ")"
@@ -2018,7 +2018,7 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + " OR (effect.destination IN "
     + _LEVEL_FILLED_DESTINATIONS_SQL
     + " AND "
-    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
     + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + " OR "
@@ -2028,7 +2028,7 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + " OR (effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
     + " AND "
-    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
     + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + ") ELSE ("

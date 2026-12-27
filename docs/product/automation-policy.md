@@ -531,7 +531,8 @@ marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
 dropped, even the only one. When several remain, the fixed order
 Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined.
+outside that order, Automatic abstains. Text is never combined. Unavailable
+sources do not change it.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
@@ -552,8 +553,9 @@ excerpt". A current description of praise is kept.
 
 Genres and tags copy one complete, ordered list from a source tied to this
 work, with nothing added or renamed. For an automatic genre fill, creator names
-that differ only in a fixed set of display forms count as no contradiction.
-When real alternatives compete, Automatic abstains. Under `fill_empty`, genres already set are kept.
+that differ only in display form count as no contradiction. They do not prove
+the same work. When real alternatives compete, Automatic abstains. Under
+`fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
@@ -687,10 +689,10 @@ again; if the profile changes first, it is withdrawn and the work is checked
 again under the new version. Switched names the profile version behind each
 switch.
 
-Book matching in Policy, set wider than "Confirmed matches only", lets a cover
-from a source record with the book's title and author be labelled "Same title
-and author" for you to choose. Such a cover never takes part in an automatic
-choice, including the deterministic switches and fills, until the owner-run qualification in #1418 passes
+With wider Book matching, a cover from a source record with the book's title
+and author is labelled "Same title and author" for you to choose. Such a cover
+never takes part in an automatic choice, including the deterministic switches
+and fills, until the owner-run qualification in #1418 passes
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.

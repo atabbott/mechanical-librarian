@@ -18,6 +18,7 @@ from mechanical_librarian.application.field_effects import GuardedApplicationErr
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.book_matching_rechecks import _save, _work
@@ -27,7 +28,13 @@ from tests.support.level_answers import (
     _report,
     _synopsis,
 )
-from tests.support.prepared_library import Library, applier, planned, prepared
+from tests.support.prepared_library import (
+    Library,
+    accept,
+    applier,
+    planned,
+    prepared,
+)
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER.value
 _WIDE = WorkIdentityLevel.TITLE_AND_CREATOR.value
@@ -66,7 +73,9 @@ def _description(library: Library) -> AutomaticDecision | None:
     return None if row is None else AutomaticDecision.from_json(row[0])
 
 
-def _plan(library: Library, decision: AutomaticDecision) -> FieldEffectOperation:
+def _plan(
+    library: Library, decision: AutomaticDecision | HumanDecision
+) -> FieldEffectOperation:
     return planned(library)[decision.decision_id]
 
 
@@ -153,6 +162,34 @@ def test_a_narrower_level_withdraws_a_description_not_yet_written(
     assert _work(library)[1] == "complete"
     assert _proposal(library).level_fills is None
     assert _description(library) is None
-    with pytest.raises(GuardedApplicationError):
-        service.apply(plan.plan_id)
+    assert not library.root.field_effect_deferred(plan.plan_id)
+    assert service.apply(plan.plan_id).state == "stale"
     assert target.read(plan).value != SYNOPSIS
+
+
+def test_an_owner_choice_not_yet_written_ends_with_the_case_a_fill_replaces(
+    library: Library, tmp_path: Path
+) -> None:
+    """The replaced case is never checked again, so its write does not wait for
+    that check: it closes, and the owner's answer is carried or asked again."""
+    before = library.case_id()
+    choice = accept(library.case(), "title", "owner-title-choice-0001", 30)
+    library.root.record_human_decision(choice)
+    scheduler, service, target = applier(library, tmp_path)
+    library.root.grant_field_effect_consents("primary", ("ebooks",), ("title",), 31)
+    library.now[0] = 32
+    scheduler.schedule()
+    plan = _plan(library, choice).plan
+    target.seed(plan)
+
+    _save(library, _WIDE, at=40)
+    assert library.root.field_effect_deferred(plan.plan_id)
+    library.now[0] = 41
+    library.drain()
+
+    assert library.case_id() != before
+    assert not library.root.field_effect_deferred(plan.plan_id)
+    assert service.apply(plan.plan_id).state == "stale"
+    library.root.retry_question_checks(None, 42, provisional_only=True)
+    library.drain()
+    assert "title" in {field for _case, field in library.attention()}

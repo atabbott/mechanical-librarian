@@ -547,10 +547,10 @@ fields. Everything else a wider level admits is still only offered until
 
 - **When.** The field is set to Automatic, is empty, and is not filled at
   `identifier`. An audiobook's genre list that holds only format words counts
-  as empty. The value is chosen by the rules that apply at `identifier`. A
-  source list that holds a format word is not used, and an audiobook with no
-  accepted recording gets no description this way. A current value is never
-  replaced.
+  as empty. The value is chosen by the rules that apply at `identifier`. When
+  the list chosen holds a format word, the genres are left to the owner, and
+  an audiobook with no accepted recording gets no description this way. A
+  current value is never replaced.
 - **Never a catalogue note.** A description under 200 characters that opens
   with "Originally published" or "Includes an excerpt" describes the edition,
   not the book. It is never chosen or recommended automatically, on either
@@ -558,17 +558,20 @@ fields. Everything else a wider level admits is still only offered until
 - **Where it lives.** The filled result is in the live ProposalSet, which
   names the level and the fields it filled (`level_fills`). The live set at
   `identifier` does not change, and no automatic decision reads level storage.
-- **When the level changes.** A work whose fills differ at the new level is
-  proposed again from its stored report. Nothing is read from its file,
-  Audiobookshelf or a source. Its automatic description and genre writes wait
-  until that check. A value already written stays.
-- **What stands in place of the sample.** The owner's decision of 2026-12-27
-  and one measured library. There, `title_and_creator` fills 80 descriptions
-  and 11 genre lists, all on ebooks. They were checked against public sources,
-  not by the owner: 79 descriptions and all 11 lists fit the book, 1
-  description could not be judged, and none came from another book. The known
-  risk is a different book with the same title and a shared author, whose
-  description or genres would then be written.
+- **When the level changes.** Every work is checked at the new level, and its
+  automatic description and genre writes wait for that check. A work whose
+  fills differ is proposed again from its stored report, with nothing read
+  from its file, Audiobookshelf or a source. If the product has written to the
+  work since that report, the work is read again first. A value already
+  written stays.
+- **What stands in place of the sample.** The owner's decision of 2026-12-27.
+  On one full library every description and genre list this fills at
+  `title_and_creator` was checked against public sources, not by the owner.
+  All fit their book except one description that could not be judged, and none
+  came from another book. The library's fills were all on ebooks, so nothing
+  was checked for audiobooks. The known risk is a different book with the same
+  title and a shared author, whose description or genres would then be
+  written.
 - **Versions.** The decision policy moves to
   `deterministic-shadow-decision-policy-v41`, and stored review cases are
   regenerated when the container starts.

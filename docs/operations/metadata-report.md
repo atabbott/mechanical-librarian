@@ -607,11 +607,11 @@ reconciled at, in one transaction. Level storage is read by no automatic
 decision, consent, planning or write path.
 
 A saved level change re-derives every current case from its stored report,
-proposing it again when its filled fields change. Until then owner choices on
-it are refused, and its owner work-scope, automatic description and automatic
-genre effects wait. A choice whose field offer changed gets a valueless
-`matching_changed` decision, so the field asks again. A case whose check fails
-is counted on Policy; saving again, or restarting in file mode, retries it
+proposing it again when its filled fields change (after a new reading if since
+written to). Until then its owner choices are refused, and
+its owner work-scope and automatic description and genre effects wait. A
+choice whose field offer changed no longer counts. A case whose check fails is
+counted on Policy; saving again, or restarting in file mode, retries it
 ([configuration](../reference/configuration.md#book-matching)).
 
 ## After the report

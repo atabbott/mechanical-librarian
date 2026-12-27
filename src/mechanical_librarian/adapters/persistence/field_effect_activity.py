@@ -7906,9 +7906,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if row is None or row[1] != expected_state:
                 raise FieldEffectError("claim_conflict")
-            # An owner write, or a description or genre list Automatic fills,
-            # on a case still waiting for its Book matching check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10). So does any write once its
+            # An owner write, or a description or genre list Automatic fills
+            # (#2899), waits unclaimed while its case waits for its Book
+            # matching check, even when the check began after the pre-claim
+            # guards ran (#1355, S10). So does any write once its
             # work's book link changed (#2246), and a change Automatic
             # decided once its work was read again (#2325).
             if self._connection.execute(
