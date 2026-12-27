@@ -1453,6 +1453,18 @@ def _bounded_records() -> list[tuple[dict[str, object], MetadataReport | None]]:
         )
         for state in ("requested", "running", "succeeded", "failed", "interrupted")
     ]
+    records.append(
+        (
+            {
+                "state": "failed",
+                "record": {
+                    "source_kind": "description_preparation",
+                    "failure": "daily_limit",
+                },
+            },
+            None,
+        )
+    )
     records += [
         (
             {
@@ -1516,6 +1528,37 @@ def _bounded_records() -> list[tuple[dict[str, object], MetadataReport | None]]:
         for reason in ISBN_REFUSAL_REASONS
     ]
     return records
+
+
+@pytest.mark.parametrize(
+    ("failure", "retry"),
+    (
+        (
+            "unavailable",
+            "Request it again from Description in Library. "
+            "It is not retried on its own.",
+        ),
+        (
+            "daily_limit",
+            "It was left out at the daily limit. "
+            "It is asked for again when the limit resets.",
+        ),
+    ),
+    ids=("unavailable", "daily_limit"),
+)
+def test_a_failed_description_says_whether_it_is_asked_again_by_itself(
+    failure: str, retry: str
+) -> None:
+    """One refused at its daily limit is asked again by itself (#2798)."""
+    event = _project(
+        _event(
+            destination="description",
+            state="failed",
+            record={"source_kind": "description_preparation", "failure": failure},
+        ),
+        None,
+    )
+    assert _facts(event)["Retry"] == retry
 
 
 def test_every_fact_fits_the_evidence_bound_for_a_maximum_length_value() -> None:

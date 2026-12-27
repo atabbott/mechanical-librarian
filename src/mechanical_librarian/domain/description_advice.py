@@ -40,6 +40,9 @@ from mechanical_librarian.domain.validation import shows_visible_character
 # "owner" for the owner's Try again. Only the owner's is left out of the
 # upgrade notice's count of questions to the reviewer.
 type DescriptionRetry = Literal["product", "owner"]
+# Why an attempt failed. "daily_limit" is one refused unsent at the daily
+# limit, which the product asks again itself (#2798).
+type DescriptionAdviceFailure = Literal["unavailable", "invalid_output", "daily_limit"]
 
 MAX_DESCRIPTION_CHARACTERS = 16_384
 MAX_DESCRIPTION_ALTERNATIVES = 256

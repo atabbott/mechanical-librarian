@@ -7057,6 +7057,7 @@
                 "enum": [
                   "unavailable",
                   "invalid_output",
+                  "daily_limit",
                   "interrupted"
                 ],
                 "type": "string"

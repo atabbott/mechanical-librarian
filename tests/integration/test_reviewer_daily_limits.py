@@ -103,7 +103,7 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
     ]
     assert _descriptions(volume) == [
         ("item-1", "succeeded", None),
-        ("item-2", "failed", "unavailable"),
+        ("item-2", "failed", "daily_limit"),
     ]
     assert _limited(volume) == [
         ("cover_observation", day, 1, reached, None),

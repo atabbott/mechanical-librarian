@@ -426,9 +426,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
     def resume_limited_descriptions(self, now: int) -> bool:
         """After the UTC midnight that ends a day the description limit
         refused requests on, ask once more each current case whose
-        description was started that day and failed unavailable from when a
-        request was first refused, and record the day as resumed; whether a
-        day was. One refused before midnight may be recorded after it, so a
+        description was started that day and refused at the limit, and record
+        the day as resumed; whether a day was. One that was sent and failed
+        waits for the owner's retry (#2798). One refused before midnight may be recorded after it, so a
         day waits until every attempt started by then has ended, and an hour
         at most: a fault can leave one running until the next start."""
 
@@ -454,9 +454,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                             "SELECT p.review_case_id FROM current_description_advice p "
                             "JOIN description_advice_attempts a "
                             "ON a.attempt_id=p.attempt_id "
-                            "WHERE a.state='failed' AND a.failure='unavailable' "
-                            "AND a.updated_at>=? AND a.created_at<?",
-                            (reached_at, (day + 1) * 86_400),
+                            "WHERE a.state='failed' AND a.failure='daily_limit' "
+                            "AND a.created_at<?",
+                            ((day + 1) * 86_400,),
                         )
                     )
                     self._paused(

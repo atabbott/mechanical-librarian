@@ -33,6 +33,7 @@ from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_OUTPUT_SCHEMA,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
+    DescriptionAdviceFailure,
     DescriptionAdviceInput,
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
@@ -85,7 +86,7 @@ class DescriptionAdviceRepository(Protocol):
         now: int,
         case_current: Callable[[], bool],
         *,
-        failure: Literal["unavailable", "invalid_output"] | None = None,
+        failure: DescriptionAdviceFailure | None = None,
     ) -> bool: ...
 
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None: ...
@@ -282,7 +283,7 @@ class DescriptionAdviceService:
             except (ValueError, ContainedReviewerError):
                 self._answers.discard("description_rewrite", key, kept)
                 emit_reviewer_answer_fault("description_rewrite", "answer_refused")
-        failure: Literal["unavailable", "invalid_output"] | None = (
+        failure: DescriptionAdviceFailure | None = (
             None if candidate is not None else "unavailable"
         )
         try:
@@ -325,10 +326,12 @@ class DescriptionAdviceService:
                 if error.code == "malformed_response"
                 else "unavailable"
             )
-        except ReviewerAccessApplicationError:
-            # Refused unsent, as at its daily limit (#2773): unavailable, and
-            # never counted, since it was never sent (#2189).
-            pass
+        except ReviewerAccessApplicationError as error:
+            # Refused unsent, so never counted (#2189). At its daily limit
+            # (#2773) it says so: it is asked once more by itself, and there
+            # is nothing to check in Settings (#2798).
+            if error.code == "daily_limit":
+                failure = "daily_limit"
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None

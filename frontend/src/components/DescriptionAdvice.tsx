@@ -28,6 +28,9 @@ export const DescriptionAdvicePreparation = ({
     },
   })
   const busy = advice.state === 'requested' || advice.state === 'running'
+  // One refused at the daily limit is asked for again once the limit resets,
+  // as its status says, so it offers no retry of its own (#2798).
+  const limited = advice.failure === 'daily_limit'
   return (
     <div className="description-advice-preparation">
       {!advice.candidate ? (
@@ -36,7 +39,7 @@ export const DescriptionAdvicePreparation = ({
           <SettingsPathText text={descriptionAdviceStatus(advice)} />
         </p>
       ) : null}
-      {!busy ? (
+      {!busy && !limited ? (
         <button
           disabled={disabled}
           aria-disabled={retry.isPending || retry.isSuccess || undefined}

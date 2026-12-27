@@ -2624,6 +2624,11 @@ brackets are GitHub issues.
   accepted the key when it answers this way, so the message now says that the
   service refused the request, and to retry later or choose another model
   (#2800).
+- A description left out because the daily limit was reached now says so, in
+  its field and in Activity, and that it is asked for again when the limit
+  resets. It no longer sends you to Settings or offers a retry that would be
+  refused. A description that was sent and failed still offers one
+  (#2798). **Derived regeneration required.**
 
 ## 0.29.2 — Delivery reliability and hygiene
 

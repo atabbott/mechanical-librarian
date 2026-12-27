@@ -445,7 +445,8 @@ def test_terminal_attempt_requires_persisted_or_explicit_retry(
 
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 @pytest.mark.parametrize(
-    "state", ["requested", "running", "failed", "interrupted", "succeeded"]
+    "state",
+    ["requested", "running", "failed", "daily_limit", "interrupted", "succeeded"],
 )
 def test_selected_advice_survives_retry(tmp_path, origin, state):
     from tests.support.description_advice import _prepared
@@ -466,13 +467,13 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
     latest = None
     if state != "requested":
         assert store.start(attempt[0], 13, lambda: store.binding_is_current(binding))
-    if state == "failed":
+    if state in {"failed", "daily_limit"}:
         assert store.finish(
             attempt[0],
             None,
             14,
             lambda: store.binding_is_current(binding),
-            failure="unavailable",
+            failure="unavailable" if state == "failed" else "daily_limit",
         )
     elif state == "interrupted":
         store.interrupt_recovered(14)
@@ -488,7 +489,14 @@ def test_selected_advice_survives_retry(tmp_path, origin, state):
             attempt[0], latest, 14, lambda: store.binding_is_current(binding)
         )
     advice = store.read(binding.review_case_id)
-    assert advice["state"] == state
+    assert advice["state"] == ("failed" if state == "daily_limit" else state)
+    assert advice["failure"] == (
+        "unavailable"
+        if state == "failed"
+        else state
+        if state in {"daily_limit", "interrupted"}
+        else None
+    )
     assert advice["candidate"] == (None if latest is None else latest.model_dump())
     assert advice["selection"]["decision_id"] == decision.decision_id
     assert (

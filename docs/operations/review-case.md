@@ -413,9 +413,10 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   requests by default, counted per UTC day whatever the service. At the
   limit nothing more is sent for that task until UTC midnight, books are
   prepared without its advice, and Activity and Settings → Reviewer say so.
-  A comparison refused this way says so and offers no Retry, and no failed
-  comparison is asked again while the limit holds. After midnight each
-  comparison and description left out is asked once more. These refusals do
+  A comparison or description refused this way says so and offers no Retry,
+  and no failed comparison is asked again while the limit holds. After midnight
+  each one left out is asked once more. A description that was sent and failed
+  is not one of them: it offers Retry. These refusals do
   not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered

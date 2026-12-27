@@ -16437,7 +16437,7 @@ it.each(['ready', 'needs_review', 'stale', 'absent'] as const)(
   },
 )
 
-it.each(['requested', 'running', 'failed', 'interrupted', 'succeeded'] as const)(
+it.each(['requested', 'running', 'failed', 'limited', 'interrupted', 'succeeded'] as const)(
   'retains the recorded authored choice across %s retry and fresh route load',
   async (state) => {
     const { default: retries } = await import('./descriptionAdviceRetryFixture.json')
@@ -16485,6 +16485,17 @@ it.each(['requested', 'running', 'failed', 'interrupted', 'succeeded'] as const)
           '/settings?group=reviewer',
         )
       }
+      // Refused at the daily limit, it is asked for again by itself, so it
+      // points at no setting and offers no retry (#2798).
+      if (state === 'limited')
+        expect(
+          screen.getByText(
+            /Mechanical Librarian reached its daily limit of description suggestions\. This suggestion is asked for again when the limit resets\.$/,
+          ),
+        ).toBeVisible()
+      expect(screen.queryAllByRole('button', { name: 'Retry description advice' })).toHaveLength(
+        state === 'requested' || state === 'running' || state === 'limited' ? 0 : 1,
+      )
       if (state === 'succeeded') {
         expect(choices[1]).toBeEnabled()
         expect(choices[1]).toHaveAttribute('aria-checked', 'false')

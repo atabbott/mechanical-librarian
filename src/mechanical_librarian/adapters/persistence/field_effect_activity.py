@@ -5591,7 +5591,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "interrupted",
                 }
                 or raw["failure"]
-                not in {None, "unavailable", "invalid_output", "interrupted"}
+                not in {
+                    None,
+                    "unavailable",
+                    "invalid_output",
+                    "daily_limit",
+                    "interrupted",
+                }
                 or row.destination != "description"
                 or row.origin != "adviser"
             ):

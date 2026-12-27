@@ -323,6 +323,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
             store, live.access, store.current_settings, lambda: 1_005
         ).prepare(_report_of(live, case_id), binding, current, retry=True)
         retries["succeeded"] = _advice(live, case_id)
+        live.call("POST", f"/api/v1/review-cases/{case_id}/description-advice/retry")
+        attempt, current = _attempt(live, binding, 1_006)
+        assert store.start(attempt, 1_006, current)
+        store.finish(attempt, None, 1_007, current, failure="daily_limit")
+        retries["limited"] = _advice(live, case_id)
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]

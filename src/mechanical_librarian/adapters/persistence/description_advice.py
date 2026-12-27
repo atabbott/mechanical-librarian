@@ -50,6 +50,7 @@ from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
+    DescriptionAdviceFailure,
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
@@ -1040,12 +1041,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         now: int,
         case_current: Callable[[], bool],
         *,
-        failure: Literal["unavailable", "invalid_output"] | None = None,
+        failure: DescriptionAdviceFailure | None = None,
     ) -> bool:
         if (candidate is None) != (failure is not None) or failure not in {
             None,
             "unavailable",
             "invalid_output",
+            "daily_limit",
         }:
             raise ValueError("description result failure mismatch")
         transaction = self._transaction("description_finish")
@@ -1609,7 +1611,10 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
             or re.fullmatch(r"[0-9a-f]{64}", request_identity) is None
             or count != (1 if state == "succeeded" else 0)
             or (state in {"requested", "running", "succeeded"} and failure is not None)
-            or (state == "failed" and failure not in {"invalid_output", "unavailable"})
+            or (
+                state == "failed"
+                and failure not in {"invalid_output", "unavailable", "daily_limit"}
+            )
             or (state == "interrupted" and failure != "interrupted")
         ):
             raise ValueError("invalid description attempt")
