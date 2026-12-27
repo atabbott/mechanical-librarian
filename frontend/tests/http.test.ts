@@ -1266,8 +1266,9 @@ describe('ReviewApiClient', () => {
     const languageRow = {
       language: 'pt-BR',
       observation: 'Language: pt-BR',
+      passage: { basis: 'opening_matter', text: 'Texto em português do Brasil' },
       role: 'local_presence',
-      source: 'Local library record',
+      source: 'Audiobookshelf record',
     }
     expect(
       (
@@ -1325,6 +1326,7 @@ describe('ReviewApiClient', () => {
           destinations: ['title'],
           language: null,
           observation: 'Title: A Book',
+          passage: null,
           role: 'external_corroboration',
           source: 'Hardcover',
         },
@@ -1354,6 +1356,7 @@ describe('ReviewApiClient', () => {
           destinations: ['title'],
           language: null,
           observation: 'Title: A Book',
+          passage: null,
           role: 'external_corroboration',
           source: 'Hardcover',
         },
@@ -1405,6 +1408,13 @@ describe('ReviewApiClient', () => {
       { ...payload, items: [{ ...payload.items[0], role: 'unknown' }] },
       { ...payload, items: [{ ...payload.items[0], observation: 'x'.repeat(1025) }] },
       { ...payload, items: [{ ...payload.items[0], language: 1 }] },
+      { ...payload, items: [{ ...payload.items[0], passage: 'ISBN 9780306406157' }] },
+      {
+        ...payload,
+        items: [
+          { ...payload.items[0], passage: { basis: 'opening_matter', text: 'x'.repeat(513) } },
+        ],
+      },
       { ...payload, items: [{ ...payload.items[0], language: 'x'.repeat(1025) }] },
       { ...payload, source_ledger: [{ provider: 'Hardcover' }] },
     ])
@@ -3804,7 +3814,7 @@ describe('mapReportDetail', () => {
   it('refuses an evidence kind, basis or state, or a cover surface, outside its closed set (#1286 C6)', async () => {
     const claim = {
       basis: 'sidecar',
-      excerpt: 'Recorded Narrator',
+      passage: null,
       kind: 'contributor',
       role: 'narrator',
       state: 'valid',
@@ -3935,7 +3945,7 @@ describe('mapReportDetail', () => {
   })
 
   it('accepts every media-health kind and refuses one outside the vocabulary', async () => {
-    expect(MEDIA_HEALTH_KINDS).toHaveLength(15)
+    expect(MEDIA_HEALTH_KINDS).toHaveLength(17)
     for (const kind of MEDIA_HEALTH_KINDS) {
       const mapped = await readReport(
         detail({ media_health: [{ ...detail().media_health[0], kind }] }),
@@ -5449,6 +5459,61 @@ describe('central response decoding (#1685)', () => {
     expect(failure).not.toBeInstanceOf(ApiError)
     expect(uncertainWriteOutcome(failure)).toBe(false)
     expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  // #2852: a start still checking its database answers in the server's place.
+  const checking = () => answering({ error: { code: 'checking' } }, 503)
+  it.each([
+    [
+      'a choice',
+      (client: ReviewApiClient) =>
+        client.recordDecision('case-1', {
+          destination: 'cover',
+          outcome: 'keep_current',
+          proposalId: 'proposal-1',
+          selectedValue: null,
+          targetFingerprint: 'fingerprint-1',
+          offerDigest: 'offer-digest',
+          idempotencyKey: 'key-1',
+        }),
+    ],
+    [
+      'a Settings save',
+      (client: ReviewApiClient) =>
+        client.writeSettings({} as Parameters<ReviewApiClient['writeSettings']>[0]),
+    ],
+    [
+      'a policy activation',
+      (client: ReviewApiClient) =>
+        client.activatePolicy({
+          policy_id: 'policy-1',
+          expected_active_policy_id: 'policy-2',
+          expected_active_generation: 1,
+        }),
+    ],
+  ] as const)('treats %s met by a start that is checking as a lost answer', async (_name, send) => {
+    const failure = await send(checking()).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(AmbiguousMutationError)
+    expect(uncertainWriteOutcome(failure)).toBe(true)
+  })
+
+  it('treats no other refusal, and nothing that writes nothing, as a lost answer', async () => {
+    for (const [client, send] of [
+      [checking(), (client: ReviewApiClient) => client.getPolicyState()],
+      [checking(), (client: ReviewApiClient) => client.previewPolicy(policyDraft)],
+      [
+        answering({ error: { code: 'unavailable' } }, 503),
+        (client: ReviewApiClient) => client.preparationAction('pause'),
+      ],
+      [
+        answering({ error: { code: 'checking' } }, 409),
+        (client: ReviewApiClient) => client.preparationAction('pause'),
+      ],
+    ] as const) {
+      const failure = await send(client).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(ApiError)
+      expect(failure).not.toBeInstanceOf(AmbiguousMutationError)
+    }
   })
 
   it('reports a lost CSRF renewal on validate as a network failure', async () => {

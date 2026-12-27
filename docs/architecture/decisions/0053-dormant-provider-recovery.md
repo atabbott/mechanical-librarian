@@ -265,3 +265,35 @@ Two more answers count as a spent day: a Google Books burst reason when every
 limit in its error details has the unit `1/d/{project}`, and a Hardcover
 `RateLimit` header with the `daily` entry alone and nothing remaining. A
 shorter `Retry-After` still holds no preparation lookup.
+
+## Amendment: a refused source wakes when it answers (#2676)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2676)
+
+This amends "authentication, authorization, and configuration failures are
+dormant until the operator increments `provider_recovery_generation`" and "The
+operator generation stays the only wake." The rule becomes:
+
+A source stopped by a refused key or permission also wakes when it answers a
+live request asked after its last known refusal. Every library stopped on that
+connection is then checked, at once or, if its last check did not end the
+refusal, 24 hours after that check. A wrong setting still waits for Retry now.
+
+A held answer proves nothing. The 24 hours run from the connection's newest
+such check, and a library already waiting for an earlier time moves to it. A
+library not yet known to be refused, or whose stopped lookups had all ended
+when a new book came, keeps its own first check, which can come inside those 24
+hours.
+
+It also amends "Until the generation is raised, a dormant scope with no
+outstanding job stays dormant", which becomes: until the generation is raised
+or its source answers, a dormant scope with no outstanding job stays dormant.
+
+The scope moves to `waiting` with its attempt restarted, so an incident for the
+source ends at the wake and returns if the check is refused. An audiobook's
+refusal while its scope is already dormant is remembered in memory only, so a
+restart loses it; an ebook's is not remembered, because recovery learns of it
+at the scope's first check. An answer older than such a refusal can then wake
+the source: that costs one check, and the incident is gone until that check, up
+to 24 hours later. Jobs keep their five attempts, and no store or schema
+changes.

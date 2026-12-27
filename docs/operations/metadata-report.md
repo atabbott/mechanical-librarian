@@ -162,15 +162,17 @@ ISBN lane the plan had room for.
 
 ### Media health
 
-Media health is a set of typed observations, separate from claims. None names
-a field or can become a proposal.
+Media health observations are typed, separate from claims. None names a field
+or can become a proposal.
 
-| Observation | Expectation it checks |
+| Observation | Expectation |
 | --- | --- |
-| `runtime_short_of_provider` | a complete recording runs within 1 min 30 s of the edition's stated running time |
+| `runtime_short_of_provider` | a complete recording runs within 90 seconds of the edition's stated running time |
 | `runtime_short_of_every_edition` | a recording runs less than 10 min or 10% from some edition |
 | `runtime_longer_than_every_edition` | the same, when longer |
-| `chapter_structure_mismatch` | the embedded chapter lengths match the edition's, allowing one skipped chapter at each end |
+| `chapter_structure_mismatch` | chapter lengths, embedded or one per file, match the edition's, allowing one skipped chapter at each end |
+| `chapters_absent` | a recording an hour or longer carries more than one chapter |
+| `chapter_titles_positional` | a chapter title says more than its position |
 | `track_sequence_gap` | the track numbers run without a gap |
 | `track_sequence_disorder` | the track numbers rise in file order |
 | `track_duration_unavailable` | every track states a usable running time |
@@ -181,20 +183,18 @@ a field or can become a proposal.
 | `codec_unexpected` | each audio stream is aac or mp3 |
 | `duration_unstated` | each container states its running time |
 | `stream_encrypted` | no file is protected by DRM (Apple-protected sample entries) |
-| `media_unreadable` | every file opens and reads within Mechanical Librarian's limits |
+| `media_unreadable` | every file reads within the limits |
 
-`container_unexpected` to `stream_encrypted` come from headers only; no sample
-is decoded
+`container_unexpected` to `stream_encrypted` come from headers only
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
-ISO common encryption is invisible to the probe and goes unstated. A chapter
-mismatch is stated only where identity was settled by chapters. A shortfall is
-stated once per edition, unless another provider found none. No observation
-refuses an item. Absent evidence shows no Media health section: not an
-all-clear.
+ISO common encryption goes unseen and unstated. A chapter mismatch is stated
+wherever a matched edition's chapter list was kept. A shortfall is stated once
+per edition, unless another provider found none. No observation refuses an
+item. Absent evidence shows no Media health section: not an all-clear.
 `track_sequence_gap` and `track_sequence_disorder` read the disc and track
 numbers Audiobookshelf parsed, not its play position, within each disc. A
-work's Media health omits them and the two every-edition kinds until a check on
-a real library passes.
+work's Media health omits them, the every-edition kinds, `chapters_absent` and
+`chapter_titles_positional` until checked on a real library.
 
 ## Provider discovery
 
@@ -226,7 +226,6 @@ Search and Open Library, never to Google Books or Inventaire
 ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
 iTunes Search is asked only for a cover, while its `cover_enabled` is on. Its
 answer, or failure, never matches or limits an audiobook.
-Discovery has two phases:
 
 1. **The item's own plan.** One lane per ASIN in the tags, associated sidecars
    or path, or a title-and-author search when there is none. An item with no
@@ -361,8 +360,8 @@ a record set admission would admit and any count the lanes contradict.
 
 ### Recording admission
 
-The runtime corroboration gate is a tight band of 90 seconds; the loose band
-is 600 seconds
+The runtime corroboration gate's tight band is 90 seconds; the loose band is
+600 seconds
 ([ADR-0064](../architecture/decisions/0064-audiobook-provider-evidence-vocabularies.md)).
 Whole-minute provider runtimes are read as `[60m, 60m + 59]` seconds, used only
 where the exact band found nothing.
@@ -493,21 +492,21 @@ Every provider asks the
 [provider-response store](../architecture/sqlite-topology.md#provider-response-database)
 before sending a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
-An answer held for the same request counts against the same ceilings and passes
-the same decoder and parser as a live one. Only the pacing wait and the request
-are skipped. The provider's `accessed_at` is set by its first request: the
-fetch time of the held answer that served it, or now when it goes live.
+A held answer counts against the same ceilings and passes the same decoder and
+parser as a live one. Only the pacing wait and the request are skipped. The
+provider's `accessed_at` is set by its first request: the fetch time of the
+held answer that served it, or now when it goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
-  ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
-  the session read and the adapter did not refuse. A request that succeeded
-  only on a retry is not kept.
+  ended `candidates`, `no_match`, `insufficient_input` or
+  `candidate_limit_exceeded` (too many results), and only a 200 body the
+  session read and the adapter did not refuse for another reason. A request
+  that succeeded only on a retry is not kept.
 - A held answer is reused until its book is
   [searched again](#after-the-report); that search and every
   [provider recovery](provider-recovery.md) retry ask live and replace or
   remove what is held.
-- A held answer the decoder or the adapter refuses on reuse is
-  removed, and that request next goes live.
+- A held answer refused on reuse is removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
 
 ### Dates, titles and creators
@@ -642,23 +641,22 @@ If one that answered in the kept report fails by
 [provider recovery](provider-recovery.md)'s count or answers unreadably,
 [any reading](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
 keeps that report and case, retrying within the week.
-A search that now identifies nothing does not take a case away. If the
+A search that identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
-A changed file or book link always prepares the book again, resetting its next
+A changed file or book link prepares the book again, resetting its next
 time; a requested refresh, library-settings reset or other fresh start waits
-until that provider answers. Each
-search's report is kept as history.
+until that provider answers. A reading that keeps the current report stores none.
 
 For an evidence-only item, a work match or an unavailable provider does not
 rule out a recording. Check the provider statuses, title, author and ASIN. If
 runtime disagrees, check the edition, track grouping and completeness. Retry
 only when an input or provider condition has changed.
 
-If settlement cannot commit, preparation stops; see
-[Preparation stopped](observability.md#preparation-stopped).
+If settlement cannot commit, [preparation
+stops](observability.md#preparation-stopped).
 
 ## Replay and identity
 
@@ -671,8 +669,8 @@ which yields the same report again; only the current pointer moves. Replay
 rechecks every invariant above from the stored report. Reports from earlier
 schemas cannot be replayed; do not relabel or rewrite them.
 
-Policy preview replays exact-current reports without changing them; see
-[automation policy](../product/automation-policy.md#policy-preview).
+[Policy preview](../product/automation-policy.md#policy-preview) replays
+exact-current reports without changing them.
 
 ## Authority
 

@@ -86,6 +86,7 @@ How the pipeline prepares each work, stage by stage:
   maintainer runbooks:
   - [Cold-start report](operations/cold-start-report.md)
   - [Cover observation smoke](operations/cover-observation-smoke.md)
+  - [Decision-impact replay](operations/decision-impact-replay.md)
   - [Ebook evidence batches](operations/ebook-evidence-batches.md)
   - [Hardcover series sample](operations/hardcover-series-sample.md)
   - [LibraForge benchmark](operations/libraforge-benchmark.md)

@@ -23,6 +23,7 @@ from typing import Any, cast
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
+import uvicorn
 from argon2 import PasswordHasher
 from argon2.low_level import Type
 from fastapi.testclient import TestClient
@@ -1656,7 +1657,7 @@ def test_login_case_evidence_history_and_logout_round_trip(
     contexts = title["choice_contexts"]
     assert len(contexts) == len(title["proposed_values"]) + 1
     assert contexts[0]["selection"] == "current"
-    assert contexts[0]["evidence"][0]["source"] == "Local library record"
+    assert contexts[0]["evidence"][0]["source"] == "Audiobookshelf record"
     # The current value's card carries its value and nothing more (#1519).
     assert contexts[0]["rationale"] == ""
     assert all(context["recommendation_reason"] == "" for context in contexts)
@@ -1678,7 +1679,7 @@ def test_login_case_evidence_history_and_logout_round_trip(
     history = web.client.get(f"/api/v1/review-cases/{web.case.review_case_id}/history")
     assert evidence.status_code == 200
     assert evidence.json()["schema_version"] == REVIEW_CASE_EVIDENCE_SCHEMA
-    assert evidence.json()["items"][0]["source"] == "Local library record"
+    assert evidence.json()["items"][0]["source"] == "Opening pages"
     assert evidence.json()["items"][0]["destinations"] == ["title"]
     assert "Exact evaluator candidate" in evidence.json()["items"][0]["observation"]
     assert "reference" not in evidence.json()["items"][0]
@@ -4962,6 +4963,11 @@ def test_argon2i_hash_file_is_rejected(
         create_transport_test_app(web.repository, configuration)
 
 
+def _served(server: uvicorn.Server) -> None:
+    """Uvicorn's own serving, over at once and without a listener."""
+    server.started = True
+
+
 def test_composition_uses_one_application_owner_for_worker_threads(
     web: ReviewWebContext[FakeReviewRepository],
 ) -> None:
@@ -5026,7 +5032,7 @@ def test_composition_uses_one_application_owner_for_worker_threads(
             "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
             return_value=Mock(),
         ),
-        patch("mechanical_librarian.bootstrap.composition.uvicorn.run"),
+        patch("uvicorn.Server.run", _served),
     ):
         run_review_server(
             Path("/config.json"),
@@ -5173,7 +5179,7 @@ def test_served_composition_keeps_automatic_safety_reachable(
                 "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
                 return_value=Mock(),
             ),
-            patch("mechanical_librarian.bootstrap.composition.uvicorn.run"),
+            patch("uvicorn.Server.run", _served),
         ):
             run_review_server(
                 Path("/config.json"),

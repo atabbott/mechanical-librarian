@@ -9,10 +9,11 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
@@ -28,7 +29,10 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
@@ -174,6 +178,8 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 "0.0.0.0",
                 8443,
                 first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
+                repository=None,
+                start_page=None,
             )
             # No reviewer directory is made since Codex was removed (#2056).
             assert {value.name for value in root.iterdir()} == {
@@ -189,6 +195,8 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 "0.0.0.0",
                 8443,
                 first_boot_mode=FirstBootMode.RESUME_SETUP,
+                repository=None,
+                start_page=None,
             )
             assert ending_on_stop.call_count == 2
         assert root.stat().st_mode & 0o777 == 0o700
@@ -339,9 +347,16 @@ def test_the_start_matrix(
     waiting = expected if type(expected) is Waiting else None
     refusal = expected if isinstance(expected, type) else None
     served: object = FirstBootMode.FILE if mode == "file" else expected
+    # A finished store-mode install is handed on open, as it was checked.
+    handed = served is FirstBootMode.NORMAL
 
-    def server(*_arguments: object, **_keywords: object) -> None:
-        open_repository(database, create=True, recover_stale_bindings=True).close()
+    def server(*_arguments: object, repository: object, **_keywords: object) -> None:
+        if handed:
+            assert type(repository) is SQLiteMetadataReportRepository
+            repository.owner_settings_store().activate_runtime()
+        else:
+            assert repository is None
+            open_repository(database, create=True, recover_stale_bindings=True).close()
 
     with (
         _patched_volume(root),
@@ -375,7 +390,10 @@ def test_the_start_matrix(
         "0.0.0.0",
         8443,
         first_boot_mode=served,
+        repository=ANY if handed else None,
+        start_page=None,
     )
+    open_repository(database).close()
     updated = case.endswith("plain_only")
     regenerated = case in _REGENERATED
     assert sorted(os.listdir(root)) == sorted(
@@ -444,7 +462,9 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
         container.main([])
     page.assert_not_called()
     assert serve.call_args.kwargs == {
-        "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP
+        "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP,
+        "repository": None,
+        "start_page": None,
     }
     folders = sorted(os.listdir(root / "set-aside"))
     assert [folder.rsplit("-", 3)[0] for folder in folders] == sorted(SET_ASIDE_PATHS)
@@ -477,7 +497,11 @@ def test_a_clean_rebuild_whose_kept_cover_store_is_set_aside_starts_setup(
         container.main([])
 
     page.assert_not_called()
-    assert serve.call_args.kwargs == {"first_boot_mode": _SETUP}
+    assert serve.call_args.kwargs == {
+        "first_boot_mode": _SETUP,
+        "repository": None,
+        "start_page": None,
+    }
     assert sorted(os.listdir(root)) == ["private", "set-aside"]
     (folder,) = os.listdir(root / "set-aside")
     assert folder.startswith("cover_downloads-")
@@ -536,6 +560,97 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
             root / "config.json", "0.0.0.0", 8443, Waiting.IN_USE
         )
         calls.select_first_boot_mode.assert_not_called()
+
+
+@pytest.mark.parametrize("ending", [None, SystemExit(0)], ids=["returns", "stopped"])
+def test_the_server_runs_inside_the_freed_memory_trim(
+    tmp_path: Path, ending: SystemExit | None
+) -> None:
+    """The trim starts before the server and stops after it, however it ends;
+    the upgrade waiting page runs without one (#2255)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    steps: list[str] = []
+
+    @contextmanager
+    def trimming() -> Iterator[None]:
+        steps.append("trim")
+        try:
+            yield
+        finally:
+            steps.append("stop")
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        steps.append("serve")
+        if ending is not None:
+            raise ending
+
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "select_first_boot_mode"),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "run_review_server", side_effect=server),
+        nullcontext() if ending is None else pytest.raises(SystemExit),
+    ):
+        container.main([])
+    assert steps == ["trim", "serve", "stop"]
+    steps.clear()
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=Waiting.IN_USE),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        container.main([])
+    page.assert_called_once()
+    assert steps == []
+
+
+def test_a_start_after_a_rebuild_has_its_own_trim(tmp_path: Path) -> None:
+    """The start whose open refuses the database ends its trim before the
+    rebuild; the start after the rebuild gets a new one (#2255)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    steps: list[str] = []
+
+    @contextmanager
+    def trimming() -> Iterator[None]:
+        steps.append("trim")
+        try:
+            yield
+        finally:
+            steps.append("stop")
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        steps.append("serve")
+        if steps.count("serve") == 1:
+            raise MetadataReportError("refused")
+
+    def rebuild(*_arguments: object, **_keywords: object) -> bool:
+        steps.append("rebuild")
+        return True
+
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "select_first_boot_mode"),
+        patch.object(
+            container.SQLiteRegenerationStore,
+            "open_refuses",
+            side_effect=[True, False],
+        ),
+        patch.object(container, "rebuild_refused_on_start", rebuild),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "run_review_server", side_effect=server),
+    ):
+        container.main([])
+    assert steps == ["trim", "serve", "stop", "rebuild", "trim", "serve", "stop"]
 
 
 @pytest.mark.parametrize(
@@ -936,6 +1051,8 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert "/opt/mechanical-librarian/lib" in dockerfile
     assert 'sysconfig.get_path("stdlib")' in dockerfile
     assert dockerfile.count("EXPOSE ") == 1
+    # The server process uses at most two glibc arenas (#2255).
+    assert "ENV MALLOC_ARENA_MAX=2\n" in dockerfile.rsplit("\nFROM ", 1)[1]
     assert "read_only: true" in compose
     assert "init: true" in compose
     assert "cap_drop:" in compose
@@ -2105,8 +2222,8 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
         assert type(waiting) is ResetPending
         return waiting.digest if confirmed else None
 
-    def server(*_arguments: object, **_keywords: object) -> None:
-        open_repository(database, create=True, recover_stale_bindings=True).close()
+    def server(*_arguments: object, repository: object, **_keywords: object) -> None:
+        assert type(repository) is SQLiteMetadataReportRepository
 
     with (
         _patched_volume(root),
@@ -2126,7 +2243,12 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
         assert database.read_bytes() == digest
         assert events == [checking, waiting]
         return
-    assert serve.call_args.kwargs == {"first_boot_mode": FirstBootMode.NORMAL}
+    assert serve.call_args.kwargs == {
+        "first_boot_mode": FirstBootMode.NORMAL,
+        "repository": ANY,
+        "start_page": None,
+    }
+    open_repository(database).close()
     assert events == [
         checking,
         waiting,

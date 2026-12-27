@@ -11,9 +11,13 @@ import {
 
 // An opaque server reference is not a label an owner can read, so it stands
 // for the evidence it points at instead of being printed; a provider's record
-// is named by its provider.
+// is named by its provider. How the recording's own chapters are held is read
+// from its files too.
+const ownChapters: readonly string[] = ['single_file', 'embedded_concatenated', 'per_track']
 const citation = (value: string) =>
-  opaqueSource.test(value) ? 'local evidence' : candidateReference(value)
+  opaqueSource.test(value) || ownChapters.includes(value)
+    ? 'local evidence'
+    : candidateReference(value)
 
 // A word of a file name too long for a narrow line breaks after a full stop
 // before it breaks mid-word. A shorter word keeps breaking at its spaces, so

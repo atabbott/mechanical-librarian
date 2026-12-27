@@ -73,6 +73,7 @@ from mechanical_librarian.domain.name_variants import name_form_digest, needed_f
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.search_fold import search_fold
 from tests.support.audiobook_reports import (
+    NAMED_CHAPTERS,
     admitted_audiobook_report,
     asserted_asin_report,
     numbered_audiobook_report,
@@ -1568,10 +1569,13 @@ def test_an_audiobook_report_states_its_media_health_kinds_when_published(
     short = asserted_asin_report(
         provider_duration="72000.000", local_asin="B0SYNE7P1K", item="item-2"
     )
-    fine = admitted_audiobook_report(item="item-3", identity="c" * 64)
+    fine = admitted_audiobook_report(
+        item="item-3", identity="c" * 64, chapters=NAMED_CHAPTERS
+    )
+    uncut = admitted_audiobook_report(item="item-4", identity="d" * 64)
     repository = open_repository(tmp_path / "application.sqlite3")
     try:
-        for report in (numbered, short, fine, _edge_report(1, "Ab")):
+        for report in (numbered, short, fine, uncut, _edge_report(1, "Ab")):
             _publish(repository, report, propose=False)
         rows = repository._connection.execute(
             "SELECT report_id,kind FROM metadata_report_media_health"
@@ -1592,6 +1596,7 @@ def test_an_audiobook_report_states_its_media_health_kinds_when_published(
             ),
             (short.report_id, "runtime_short_of_every_edition"),
             (short.report_id, "runtime_short_of_provider"),
+            (uncut.report_id, "chapters_absent"),
         )
     )
     open_repository(tmp_path / "application.sqlite3", create=False).close()
@@ -1636,7 +1641,7 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
         ("ml_casefold", 1, schema._review_casefold),
         ("ml_value_flags", 2, schema._review_value_flags),
         ("ml_pin_fingerprint", 2, schema._pin_fingerprint),
-        ("ml_media_health", 4, schema._review_media_health),
+        ("ml_media_health", 2, schema._review_media_health),
         ("ml_name_form_key", 1, schema._name_form_key),
         ("ml_name_form_digest", 1, schema._name_form_digest),
         ("ml_report_genre_names", 3, schema._report_genre_names),

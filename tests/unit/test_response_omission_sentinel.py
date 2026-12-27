@@ -18,7 +18,7 @@ from typing import Annotated, Any, get_args
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
-from mechanical_librarian.domain.owner_settings import LibrarySettings
+from mechanical_librarian.domain.owner_settings import LibrarySettings, TargetSettings
 from tests.support.review_web_doubles import FakeReviewRepository, review_web_context
 
 GENERATOR = Path("frontend/scripts/generate-decoders.mjs")
@@ -115,6 +115,14 @@ def test_each_omission_predicate_omits_only_its_default() -> None:
     ).model_dump(mode="json")
     assert named["display_name"] == "Reading Room"
     assert named["languages"] == ["en"]
+    connection = {"name": "primary", "endpoint": "https://library.example.invalid"}
+    unset = TargetSettings.model_validate(connection).model_dump(mode="json")
+    assert "browser_address" not in unset
+    opened = connection | {"browser_address": "https://books.example.net"}
+    assert (
+        TargetSettings.model_validate(opened).model_dump(mode="json")["browser_address"]
+        == "https://books.example.net"
+    )
 
 
 def _constructs(path: Path) -> Iterator[tuple[str, str, str]]:
@@ -157,7 +165,7 @@ def test_no_other_omission_or_serializer_construct_exists() -> None:
     declared = {
         (
             "domain/owner_settings.py"
-            if component == "LibrarySettings"
+            if component in {"LibrarySettings", "TargetSettings"}
             else "interfaces/web/app.py",
             component,
             field,

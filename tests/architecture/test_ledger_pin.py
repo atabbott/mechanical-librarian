@@ -55,7 +55,8 @@ PINNED: dict[int, tuple[str, int]] = {
     9: ("a9820894656b389aa99f8cce387fb739ebac5299b95154cf971ae849e2db73bb", 2418),
     10: ("910df22756a91c14a34fc2d916ffb8b9a9ec71dc76861bfac48ea617ba116d73", 2373),
     11: ("eee82e449b455e03892a3930cd5155aeae5671821ed9bf409f8dc2104deaeb6a", 2773),
-    12: ("95e1eaf13dfc9427acc1def234ed4ca7d217afea30acb6db30539f5189dd58a1", 1347),
+    12: ("49eb573d3c798d85a7d5b98cd17a6df55f9f22f5206a00d6d3ec43d94422903c", 2876),
+    13: ("7bc8bcb674a1a788b0503246a60504f25283a2d7fa75076331dd0bc88aa0c378", 1347),
 }
 
 
@@ -288,7 +289,8 @@ def test_a_migrated_format_needs_the_ledger_migration_marker(
         (9, "Clean rebuild required", 2418),
         (10, "Clean rebuild required", 2373),
         (11, "Clean rebuild required", 2773),
-        (12, "Clean rebuild required", 1347),
+        (12, "Clean rebuild required", 2876),
+        (13, "Clean rebuild required", 1347),
     ]
 
 

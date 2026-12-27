@@ -796,6 +796,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def operation_admission(self) -> OperationAdmission | None:
         return self._admission
 
+    @property
+    def activity_documents(self) -> ActivityDocuments:
+        """The validated documents this repository was opened over (#2115)."""
+        return self._documents
+
     def bind_operation_admission(
         self,
         admission: OperationAdmission | None,
@@ -1956,8 +1961,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         claim_next: bool = False,
         provider_failure_root: str | None = None,
         recording_unmatched: bool = False,
-    ) -> None:
-        self._review_preparation.complete_review_extraction_publication(
+    ) -> bool:
+        return self._review_preparation.complete_review_extraction_publication(
             action,
             report_id,
             completed_at,
@@ -1985,7 +1990,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         report: MetadataReport,
         currentness: Callable[[], bool],
         expected_current: str | None = None,
-        after_publication: Callable[[ReportRepository, MetadataReport], None]
+        after_publication: Callable[[ReportRepository, MetadataReport], bool | None]
         | None = None,
         *,
         expected_package: tuple[str | None, str, str | None, int | None, str]

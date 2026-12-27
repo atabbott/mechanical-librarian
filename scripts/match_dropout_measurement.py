@@ -50,6 +50,10 @@ past the time filters whose earlier report carries an admitted ASIN forward
 (ADR-0088), whether the later report verified that carry, kept it unverified,
 refuted it or no longer carried it.
 
+A search that keeps the current report is not stored (#2684). It may have found
+the same again or nothing at all, so on a database written since then the
+shares can read too high or too low.
+
 The output holds closed codes, source authorities and counts only: never a
 title, author, identifier, path, record id or report id.
 

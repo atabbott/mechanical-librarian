@@ -24,12 +24,12 @@ from argon2 import PasswordHasher
 from starlette.testclient import TestClient
 from starlette.types import Message
 
+from mechanical_librarian._version import guide_url
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.domain.validation import owner_password
 from mechanical_librarian.interfaces.web import review_frontend, upgrade_waiting
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
     COPY,
-    WAITING_CSS,
     FinishUpdate,
     ResetPending,
     Waiting,
@@ -43,10 +43,7 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
 _ORIGIN = "https://library.example"
 # The reasons with one fixed page; a reset's page takes a confirmation.
 _REASONS = [reason for reason in Waiting if reason is not Waiting.RESET]
-_GUIDE = (
-    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
-    "upgrades.md#the-waiting-page"
-)
+_GUIDE = guide_url("docs/operations/upgrades.md#the-waiting-page")
 
 
 def _client(
@@ -147,6 +144,13 @@ def test_the_page_names_the_servers_own_refusals() -> None:
         "guide",
         *Waiting,
         *_RESET_WORDS,
+        # The start's page (#2852), tested in test_checking_page.py.
+        "checking_title",
+        "checking_heading",
+        "checking",
+        "silent_title",
+        "silent_heading",
+        "silent",
     }
     assert COPY[Waiting.NEWER_BUILD] == str(LedgerFromNewerBuild())
 
@@ -155,7 +159,7 @@ def test_the_stylesheet_and_theme_script_are_the_sign_in_pages() -> None:
     client = _client()
     css = client.get("/assets/waiting.css")
     script = client.get("/assets/theme.js")
-    assert (css.status_code, css.text) == (200, WAITING_CSS)
+    assert (css.status_code, css.text) == (200, review_frontend.WAITING_CSS)
     assert css.text.startswith(review_frontend.LOGIN_CSS)
     assert css.headers["content-type"] == "text/css; charset=utf-8"
     assert "@font-face" not in css.text
@@ -462,6 +466,11 @@ def test_the_owner_password_finishes_the_upgrade_and_stops_the_server() -> None:
         COPY["finishing"],
         f'<a href="/">{COPY["finishing_link"]}</a>',
     ]
+    # Nothing answers during the upgrade itself, and the page says so.
+    assert COPY["finishing"] == (
+        "Mechanical Librarian starts in a few minutes. Until then the link "
+        "below does not answer."
+    )
     assert "<form" not in answer.text
     assert (finish.confirmed, stopped) == (_DIGEST, [None])
 

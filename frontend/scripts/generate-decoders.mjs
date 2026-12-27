@@ -8,6 +8,7 @@
 // omission sentinel parses this literal, so keep its exact form.
 const RESPONSE_OMISSIONS = [
   ['LibrarySettings', 'display_name'],
+  ['TargetSettings', 'browser_address'],
   ['LibrarySettings', 'languages'],
   ['_ActivityEvidence', 'formatted'],
   ['_HistoryAutomaticItem', 'previous_formatted'],

@@ -232,12 +232,19 @@ PINNED: dict[int, tuple[str, int]] = {
     # or undetermined language is filled on two independent sources with no
     # local evidence (#2251; shadow decision policy v38).
     68: ("190e433a76454f6effa3654e337ee5492d9515043e6bf354afbfa713af206372", 2175),
+    # Media health states a long recording without chapters, and chapters
+    # titled only by their position (#1521).
+    69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
+    # Titles, authors and covers that differ only in how they are written are
+    # decided as the same value (#2250; fixed-conservative-v64 and shadow
+    # decision policy v39).
+    70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
     # The genres offered to the owner are read through the shipped starter
-    # list, whose version joins the digest (#1347; fixed-conservative-v64).
-    69: ("f50f3ed5dc0d07b91b8eb1e759943fa0d1927ac5c02944e6f1f8467423ebf09c", 1347),
+    # list, whose version joins the digest (#1347; fixed-conservative-v65).
+    71: ("15aa6d770f4280ec437b6a54724e5a05eb74c6dc9fe33abc9656c1186c93bd18", 1347),
     # The genre names each report holds or is sent, and the list revision a
     # set read under an owner's changes was read under (#1347).
-    70: ("727da0e3ae47b3e6f62ecee232391d56fe04de71cb5ef15f02b19d8479b6797a", 1347),
+    72: ("0c53797ddbcd7b70d899f70558b9b61f509e780204fd586a56519920112dba4d", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -389,7 +396,9 @@ def _media_health() -> list[list[str]]:
 
     The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
     each. A recording of 3,601 s stands beside the last four editions, at ten
-    minutes; the long one stands at a tenth of an edition's running time.
+    minutes; the long one stands at a tenth of an edition's running time. The
+    last reports hold no chapters at an hour and just under it, then chapter
+    lists whose titles do and do not say more than their position.
     """
     chapters = (
         tuple(
@@ -424,7 +433,21 @@ def _media_health() -> list[list[str]]:
                     ("3601.000", "4201.000"),
                     ("3601.000", "3002.000"),
                     ("3601.000", "3001.000"),
+                    ("3600.000", "3600.000"),
+                    ("3599.000", "3599.000"),
                 )
+            ),
+            *(
+                admitted_audiobook_report(
+                    chapters=tuple(
+                        AudioChapter(ordinal, start, start + 29_100_000, title)
+                        for ordinal, start, title in (
+                            (1, 0, first),
+                            (2, 29_100_000, "Part II"),
+                        )
+                    )
+                )
+                for first in ("Chapter 1", "Ember Tide Protocol 1", "Prologue")
             ),
         )
     ]
@@ -456,6 +479,11 @@ def derived_digest() -> str:
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
         "media_health": _media_health(),
+        "position_words": sorted(
+            audio_health._POSITION_WORDS
+            | audio_health._NUMBER_WORDS
+            | audio_health._JOINING_WORDS
+        ),
         "qualification": _qualification_records(),
     }
     encoded = json.dumps(
@@ -505,11 +533,12 @@ def test_the_pin_moves_with_an_evaluation_constant(
 
 
 def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
+    absent, positional = "chapters_absent", "chapter_titles_positional"
     assert _media_health() == [
-        [],
+        [absent],
         ["runtime_short_of_provider"],
-        [],
-        ["chapter_structure_mismatch"],
+        [positional],
+        ["chapter_structure_mismatch", positional],
         ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
         ["runtime_short_of_provider"],
         ["runtime_short_of_every_edition", "runtime_short_of_provider"],
@@ -519,6 +548,11 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
         ["runtime_short_of_every_edition", "runtime_short_of_provider"],
         [],
         ["runtime_longer_than_every_edition"],
+        [absent],
+        [],
+        [positional],
+        [positional],
+        [],
     ]
 
 
@@ -529,6 +563,8 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
         ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
         ("audio_health", "RUNTIME_FAR_SECONDS", 601),
         ("audio_health", "RUNTIME_FAR_DIVISOR", 9),
+        ("audio_health", "CHAPTERS_EXPECTED_SECONDS", 3601),
+        ("audio_health", "_POSITION_WORDS", frozenset({"chapter"})),
         ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
     ),
 )

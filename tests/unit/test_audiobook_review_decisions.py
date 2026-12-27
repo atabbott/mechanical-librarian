@@ -95,6 +95,7 @@ from tests.support.audiobook_reports import (
     audiobook_candidate,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    document_admits,
     recorded_dispatch,
     retained_recorded_only_decision,
     synthetic_audiobook_bibliographic_report,
@@ -1244,6 +1245,7 @@ def test_every_product_of_the_recording_must_state_one_agreeing_runtime(
     )
 
     assert (recording_identity_basis(report) is not None) is admitted
+    assert document_admits(report) is admitted
 
 
 @pytest.mark.parametrize(
@@ -1291,6 +1293,7 @@ def test_a_lookup_is_measured_from_the_runtime_the_file_has(
     report = _beside_lookup(support, hints, audio=audio)
 
     assert (recording_identity_basis(report) is not None) is admitted
+    assert document_admits(report) is admitted
 
 
 def test_a_longer_runtime_the_chapters_account_for_is_the_same_recording() -> None:
@@ -1383,6 +1386,7 @@ def test_chapters_never_admit_a_product_in_another_language(
     )
 
     assert (recording_identity_basis(report) is not None) is admitted
+    assert document_admits(report) is admitted
 
 
 @pytest.mark.parametrize("basis", ("embedded_tag", "target_metadata"))

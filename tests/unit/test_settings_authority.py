@@ -27,6 +27,7 @@ from mechanical_librarian.domain.field_outcomes import (
 )
 from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACES
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_SOURCE_LABELS,
     OWNER_SETTINGS_SCHEMA,
     PROVIDER_LABELS,
     AudibleCatalogProviderSettings,
@@ -35,6 +36,7 @@ from mechanical_librarian.domain.owner_settings import (
     ProviderAdapter,
     SettingsView,
     names_a_host,
+    opens_in_a_browser,
     provider_capabilities,
     provider_label,
 )
@@ -113,7 +115,11 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
             "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
-                {"name": "primary", "endpoint": "https://library.example.invalid"}
+                {
+                    "name": "primary",
+                    "endpoint": "https://library.example.invalid",
+                    "browser_address": "https://books.example.net",
+                }
             ],
             "providers": [
                 {
@@ -183,6 +189,13 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
 
     assert configuration.connections[0].endpoint == "https://library.example.invalid"
     assert configuration.connections[0].secret_file is None
+    # Where the owner opens it travels beside the endpoint, and a file-managed
+    # deployment shows its own back read-only (#2876).
+    assert configuration.connections[0].browser_address == "https://books.example.net"
+    assert (
+        file_settings_projection(configuration).document.connections
+        == document.connections
+    )
     assert all(provider.secret_file is None for provider in configuration.providers)
     assert ".store-credential" not in repr(configuration)
     assert configuration.mounts[0].container_path == "/media/books"
@@ -518,9 +531,12 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         )
     assert provider_label(None) == "Unnamed source"
     assert provider_label("unknown_adapter") == "Unnamed source"
-    assert _choice_source_label({"provider": None, "source": "local"}) == (
-        "Local library record"
-    )
+    # A book's own file is named by where the value was read (#1797).
+    for basis, label in LOCAL_SOURCE_LABELS.items():
+        assert (
+            _choice_source_label({"provider": None, "source": "local", "basis": basis})
+            == label
+        )
     assert _choice_source_label({"provider": None, "source": "provider"}) == (
         "Unnamed source"
     )
@@ -675,6 +691,49 @@ def test_settings_names_a_bad_address_exactly_where_saving_refuses_it(
     assert shown is names_a_host(endpoint)
     assert names_a_host(f"http://library.invalid:{vocabulary['maximum_port']}")
     assert not names_a_host(f"http://library.invalid:{vocabulary['maximum_port'] + 1}")
+
+
+@pytest.mark.parametrize(
+    ("address", "opens"),
+    (
+        ("https://books.example.net", True),
+        ("https://books.example.net/audiobookshelf/", True),
+        ("http://192.168.1.10:13378", True),
+        ("books.example.net", False),
+        ("javascript:alert(1)//http://x", False),
+        ("https://owner:pass@books.example.net", False),
+        ("https://owner@books.example.net", False),
+        ("https://books.example.net?library=1", False),
+        ("https://books.example.net/?", False),
+        ("https://books.example.net/#/", False),
+    ),
+    ids=(
+        "host",
+        "path_behind_a_proxy",
+        "address_and_port",
+        "no_scheme",
+        "another_scheme",
+        "user_and_password",
+        "user_name",
+        "query",
+        "empty_query",
+        "fragment",
+    ),
+)
+def test_settings_names_a_bad_browser_address_where_saving_refuses_it(
+    address: str, opens: bool
+) -> None:
+    """The page's two rules together are the domain's one: the endpoint's rule
+    for an address that names a host, and no mark that would swallow the work's
+    path or show a sign-in in the link (#2876). As with the endpoint, saving
+    also refuses a few rarer shapes the page lets through, never the reverse."""
+    vocabulary = _settings_vocabulary()
+
+    assert opens_in_a_browser(address) is opens
+    assert opens is all(
+        re.match(vocabulary[rule]["pattern"], address) is not None
+        for rule in ("endpoint", "browser_address")
+    )
 
 
 def test_the_settings_language_picker_offers_only_what_the_domain_accepts() -> None:

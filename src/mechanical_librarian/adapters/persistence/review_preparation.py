@@ -86,6 +86,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _active_generation_automatic_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
+    REPORT_SAVEPOINT,
     ConnectionScoped,
     LocalOperationLease,
     _revoke_connection,
@@ -2961,15 +2962,16 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         claim_next: bool = False,
         provider_failure_root: str | None = None,
         recording_unmatched: bool = False,
-    ) -> None:
+    ) -> bool:
         """Bind report publication and provider disposition atomically.
 
         Every prepared work is marked to be searched again at its next slot
         (ADR-0102); `recording_unmatched` is an audiobook report that admitted
         no recording, whose work is searched again weekly unless its slot comes
         first (#1451). A scheduled search that changes nothing, and any reading
-        in which a source could not answer (#2713), keeps the case: see
-        `_keep_after_research`.
+        in which a source could not answer (#2713), keeps the case and drops
+        the report just published: see `_keep_after_research`. Returns whether
+        it did, so that `publish` does not read that report back.
         """
         if (
             not self._connection.in_transaction
@@ -3143,6 +3145,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             else None
         )
         self._pending_claim = (self._review_pipeline_claim,)
+        return kept
 
     def _settle_extracted_transition_item(
         self, action: PipelineAction, report_id: str, completed_at: int
@@ -3228,7 +3231,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         below is the scheduled search's alone. Either is considered only while the
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
-        is history only, when the search proposes what the package's proposal
+        is not stored, when the search proposes what the package's proposal
         set proposes, when a source that answered in the kept report could not
         answer now (compared source by source, #2357), when
         a weekly search of an audiobook again admits no recording and a case is
@@ -3312,30 +3315,29 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         ):
             return False
-        restored = self._connection.execute(
-            "UPDATE current_metadata_reports SET report_id=? WHERE connection_name=? "
-            "AND library_name=? AND item_id=? AND file_identity=? AND report_id=?",
+        # Nothing needs the new report once this one stays, so its publication
+        # is undone: the report, its facts and cover references, and the
+        # pointers it moved (#2684). They are then on the package's report,
+        # unless a reading in between stored its own and stopped before a case.
+        self._connection.execute(f"ROLLBACK TO SAVEPOINT {REPORT_SAVEPOINT}")
+        self._connection.execute(
+            "UPDATE current_metadata_reports SET report_id=?1 WHERE connection_name=?2 "
+            "AND library_name=?3 AND item_id=?4 AND file_identity=?5 AND report_id<>?1",
             (
                 kept_report_id,
                 action.connection,
                 action.library,
                 action.item_id,
                 action.file_identity,
-                report_id,
             ),
-        ).rowcount
-        restored += self._connection.execute(
-            "UPDATE current_metadata_report_lineages SET report_id=? "
-            "WHERE connection_name=? AND library_name=? AND item_id=? AND report_id=?",
-            (
-                kept_report_id,
-                action.connection,
-                action.library,
-                action.item_id,
-                report_id,
-            ),
-        ).rowcount
-        restored += self._connection.execute(
+        )
+        self._connection.execute(
+            "UPDATE current_metadata_report_lineages SET report_id=?1 "
+            "WHERE connection_name=?2 AND library_name=?3 AND item_id=?4 "
+            "AND report_id<>?1",
+            (kept_report_id, action.connection, action.library, action.item_id),
+        )
+        updated = self._connection.execute(
             "UPDATE review_preparation_work SET stage='complete',state='complete',"
             "attempt=0,retry_not_before=0,failure_count=0,report_id=?,proposal_set_id=?,"
             "review_case_id=?,failure_code=NULL,failure_root=NULL,outcome=?,"
@@ -3361,7 +3363,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 action.attempt,
             ),
         ).rowcount
-        if restored != 3:
+        if updated != 1:
             raise MetadataReportError("review preparation state changed")
         return True
 

@@ -12,17 +12,19 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 
 | Endpoint | Credential | Meaning |
 | --- | --- | --- |
-| `GET /health/live` | None | The process responds. |
-| `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
+| `GET /health/live` | None | `200 ok` when the server responds; `503 checking` while a start checks the database. |
+| `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 checking` while a start checks the database; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
 | `GET /health/owner` | None | `200 ok` when nothing waits on you; `503 needs_owner` when unattended work has stopped until you act, checked once a minute; the same word as `/health/ready` while not ready. The waiting page answers `503 needs_owner`. |
 
-First-run setup serves `/health/ready` only, not the other two.
+First-run setup serves `/health/ready` only, not the other two; while a start
+checks the database, all three answer in every mode.
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
 Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
-Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
+Retry; a source's lookups wait for Retry now or, after a refused key or
+permission, for the source to answer another lookup; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
@@ -205,6 +207,7 @@ exception text, credential or path; a traceback can.
 | `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
 | `owner_search` | A Find this book search finished or was refused. `adapter` is the source, `lane` is `title_authors`, `isbn` or `asin`, `outcome` is `cards` or the refusal code, `cards` and `dropped` count the results shown and left out, and `more` is 1 when the source had more. Never the query, a title or a record identity. |
 | `owner_link` | A choice, replacement or withdrawal of a book link finished or was refused. `scope` is `work`, `edition` or `recording`, `action` is `link`, `replace` or `withdraw`, and a replacement that did not finish says `link`; `outcome` is `recorded`, `replayed`, a refusal code or `failed`. `adapter` and `scope` are null for a withdrawal, a replay, and a choice that ended before its result was accepted. Never an item, a record identity or a URL. |
+| `memory_trim` | The thread that gives freed memory back to the system once a minute could not start (WARNING, `code: start_failed`). The server runs without it, holding more memory, until the next start. |
 | `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job`, `provider_response_store` | See [provider logs](#provider-logs). |
 
 `preparation_unknown_failure` holds only validated code identities,

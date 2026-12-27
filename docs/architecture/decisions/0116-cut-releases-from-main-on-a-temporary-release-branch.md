@@ -145,8 +145,8 @@ kept for 30 days, that the previous build can be started on
    - builds the release bundle (decision 7) with a `SHA256SUMS` file, signed
      the same way;
    - opens a draft GitHub Release, marked prerelease for a candidate, holding
-     the bundle, checksums and signatures, with the version's changelog
-     section as its notes.
+     the bundle, the FFmpeg source archive (decision 7), checksums and
+     signatures, with the version's changelog section as its notes.
 
    The maintainer publishing that draft is the release. Publishing starts the
    workflow's second mode, which builds and signs nothing: it tags the
@@ -174,7 +174,8 @@ kept for 30 days, that the previous build can be started on
    compiled into the browser bundle, the bundled font (`LICENSES/`), and
    FFmpeg's `ffprobe` (built without GPL parts, so LGPL), with the FFmpeg
    source release the Dockerfile pins (`Dockerfile:15-16`). Corresponding
-   source is the tagged source plus that FFmpeg release.
+   source is the tagged source plus that FFmpeg release, whose archive every
+   release attaches (#2909).
 
 8. **Qualification.**
    - A minor or major, and a patch that replaces a minor's unpublished

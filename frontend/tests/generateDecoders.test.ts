@@ -55,6 +55,8 @@ const copies = {
   _HistoryAutomaticItem: closed({ previous_formatted: copy, selected_formatted: copy }, []),
   _HistoryDecisionItem: closed({ previous_formatted: copy, selected_formatted: copy }, []),
   _HistoryDescriptionItem: closed({ formatted: copy, visible_text: copy }, []),
+  // And a connection's optional browser address (#2876).
+  TargetSettings: closed({ browser_address: copy }, []),
 }
 const synthetic = (schemas: Record<string, unknown>, paths: Record<string, unknown> = {}) => ({
   openapi: '3.1.0',

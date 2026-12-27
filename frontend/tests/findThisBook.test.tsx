@@ -27,9 +27,18 @@ import {
   scopeLines,
   withheldLines,
 } from '../src/findThisBook'
-import { createHttp, detail, library, renderRoute, loadRouteModules, wholeText } from './fixtures'
+import {
+  createHttp,
+  detail,
+  library,
+  renderRoute,
+  loadRouteModules,
+  unofferedLinkView,
+  wholeText,
+} from './fixtures'
 import { Preview } from '../src/routes/FindThisBookCard'
 import { card, linked, withLinkView } from './findThisBookFixtures'
+import { document as settingsDocument, view as settingsView } from './settingsFixtures'
 import { reportDetail } from './wireFixtures'
 
 beforeAll(loadRouteModules)
@@ -84,6 +93,22 @@ const openDialog = async (http: ReviewHttp) => {
   return { user, dialog, actions }
 }
 const withView = withLinkView
+// Settings that open the named connection's Audiobookshelf at this address.
+const browserAddress = (connection: string, address: string | null) =>
+  vi.fn(async () => ({
+    ...settingsView(),
+    document: {
+      ...settingsDocument,
+      connections: [
+        {
+          adapter: 'audiobookshelf' as const,
+          endpoint: 'http://audiobookshelf:80',
+          name: connection,
+          browser_address: address,
+        },
+      ],
+    },
+  }))
 
 describe('the medium a work is searched as', () => {
   it('searches an AZW3 or MOBI work as an ebook, as an EPUB is (#751)', () => {
@@ -108,6 +133,39 @@ describe('the work header', () => {
     await user.click(more)
     expect(more).toHaveAttribute('aria-expanded', 'true')
     expect(within(actions).getByRole('link', { name: 'History' })).toBeVisible()
+  })
+
+  it.each([
+    ['https://books.example.net', 'https://books.example.net/item/internal-item-1'],
+    ['http://192.168.1.10:13378/shelf/', 'http://192.168.1.10:13378/shelf/item/internal-item-1'],
+  ])('opens the work in Audiobookshelf at %s from More, in a new tab', async (address, href) => {
+    const user = userEvent.setup()
+    const actions = await openCase(
+      withView(offered, { getSettings: browserAddress('local', address) }),
+    )
+    await user.click(within(actions).getByRole('button', { name: 'More for this work' }))
+    const link = await within(actions).findByRole('link', { name: 'Open in Audiobookshelf' })
+    expect(link).toHaveAttribute('href', href)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(within(actions).getByRole('list')).toHaveTextContent('HistoryOpen in Audiobookshelf')
+    // This page stays open behind the new tab, so its focus is not dropped.
+    await user.click(link)
+    expect(within(actions).getByRole('button', { name: 'More for this work' })).toHaveFocus()
+    expect(link).not.toBeVisible()
+  })
+
+  it.each([
+    ['no browser address', 'local', null],
+    ['one for another connection only', 'other', 'https://books.example.net'],
+  ])('offers no link to Audiobookshelf with %s', async (_, connection, address) => {
+    const user = userEvent.setup()
+    const getSettings = browserAddress(connection, address)
+    const actions = await openCase(withView(offered, { getSettings }))
+    await user.click(within(actions).getByRole('button', { name: 'More for this work' }))
+    await waitFor(() => expect(getSettings).toHaveBeenCalled())
+    await act(() => Promise.resolve())
+    expect(within(actions).getAllByRole('listitem')).toHaveLength(1)
   })
 
   it('closes More on Escape and on a press outside, and gives focus back to More', async () => {
@@ -257,7 +315,7 @@ describe('the work header', () => {
       .fn<ReviewHttp['getReportDetail']>()
       .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
       .mockResolvedValue(
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v10' }) as never),
       )
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
@@ -306,7 +364,7 @@ describe('the work header', () => {
     const http = withView(offered, {
       getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
       getReportDetail: vi.fn(async () =>
-        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v9' }) as never),
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v10' }) as never),
       ),
     })
     renderRoute('/library?lens=all', http)
@@ -325,6 +383,37 @@ describe('the work header', () => {
       expect.any(AbortSignal),
       'foreground',
     )
+  })
+
+  it('gives a work with no case and nothing to find its link to Audiobookshelf alone', async () => {
+    const user = userEvent.setup()
+    const first = library.works[0]
+    if (!first) throw new Error('library fixture requires one work')
+    const work: LibraryWorkView = {
+      ...first,
+      id: 'library_work_9',
+      workId: 'library_work_9',
+      detailKind: 'report',
+      detailUrl: '/api/v1/library/report?item=item-9',
+      attentionCount: 0,
+    }
+    delete (work as { reviewCaseId?: string }).reviewCaseId
+    const http = withView(unofferedLinkView, {
+      getLibrary: vi.fn(async () => ({ ...library, works: [work] })),
+      getReportDetail: vi.fn(async () =>
+        mapReportDetail(reportDetail({ schema_version: 'review-report-detail-v10' }) as never),
+      ),
+      getSettings: browserAddress('primary', 'https://books.example.net'),
+    })
+    renderRoute('/library?lens=all', http)
+    await user.click(await screen.findByRole('button', { name: /^A Book\./u }))
+    const actions = await screen.findByRole('navigation', { name: 'Work actions' })
+    expect(within(actions).getAllByRole('link')).toHaveLength(1)
+    expect(within(actions).getByRole('link', { name: 'Open in Audiobookshelf' })).toHaveAttribute(
+      'href',
+      'https://books.example.net/item/item-9',
+    )
+    expect(within(actions).queryByRole('button')).toBeNull()
   })
 })
 

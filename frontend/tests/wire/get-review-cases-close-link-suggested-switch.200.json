@@ -30,6 +30,7 @@
               {
                 "language": null,
                 "observation": "Description: A stubborn engineer has one night to restart the tide engines of a drowned moon in this invented, entirely synthetic adventure.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -47,6 +48,7 @@
               {
                 "language": null,
                 "observation": "Description: A SYNTHETIC SUMMARY WRITTEN FOR MECHANICAL LIBRARIAN TESTS. • Winner of no award at all • Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea…",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -91,7 +93,7 @@
         "needs_attention": true,
         "no_change_required": false,
         "notices": ["competing_evidence"],
-        "offer_digest": "f64fc93a285f60314592c1fa34db9061fa6b22432292a3c21995a9b355031863",
+        "offer_digest": "ed242bd3ee4ce29402e46ed0faa045558830d7bb3aef1db0a85f32cbdb07c384",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -99,7 +101,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_f2381d0c3e45dea1e3a43375e31a77fe0a5f2df541c56ff46a49965500ad9a27",
+        "proposal_id": "review_proposal_f1b64777994c86c26c94393def76857c4b670106448c8278d82b3d4beb0e89b5",
         "proposed_formatted": [
           null,
           "<p><b>A SYNTHETIC SUMMARY WRITTEN FOR </b><b><i>MECHANICAL LIBRARIAN</i></b><b> TESTS.</b></p> <p><b><i>Winner of no award at all</i></b></p> <p>Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea, turning through the long dark.</p> <p>When the engines stop and the harbour begins to freeze, she has until dawn to learn why – with only a borrowed lantern and a radio that answers in riddles.</p> <p>The engines were built by a dozen rival guilds, none of which wrote anything down, and the only manual is a song the harbour children sing badly. Nell knows three verses. The fourth, the one that matters, was lost when the old lighthouse keeper moved inland to grow turnips.</p> <p>So she sets out across the ice in a flat-bottomed boat with a cat who refuses to be useful, a thermos of lukewarm tea and a growing suspicion that the engines did not stop by accident.</p> <p>Along the way she meets a cartographer who maps only coastlines that have not formed yet, a choir of buoys that hum in a minor key, and a rival engineer who insists on doing everything in the wrong order and is, annoyingly, sometimes right.</p> <p>By the time the sky begins to pale, Nell has learned the fourth verse, lost the cat twice, and discovered that a moon can hold a grudge – and that the tide will only turn if somebody asks it nicely.</p> <p>Meanwhile, back in the harbour, the mayor holds an emergency meeting about the ice, the fishmongers hold a louder one about the mayor, and the lighthouse keeper's turnips win a prize nobody expected. None of this helps Nell in the slightest, but all of it is written down, at length, because a real publisher's summary is long and this invented one has to be long too, so that the documents a test builds from it weigh what the real ones weigh.</p> <p>Part puzzle, part voyage, <i>Ember Tide Protocol</i> is a story invented to exercise a parser, not to be read.</p> <p>PLEASE NOTE: This text is fictional and describes no real recording.</p>"
@@ -140,18 +142,21 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -169,12 +174,14 @@
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -219,7 +226,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["positive_preservation_evidence"],
-        "offer_digest": "9f412472a5fc56e3d5c9159c0728d78f0edcf80037cf75daa675b009380ec3fe",
+        "offer_digest": "8387e259b5b10104f1741fc3ad68ddf03b72ed813b9bd535ba569e58a35da6ee",
         "owner_control": {
           "clear": false,
           "current": "Ember Tide Protocol",
@@ -238,7 +245,7 @@
           "unpin": false
         },
         "preservation_only": true,
-        "proposal_id": "review_proposal_55ffbe4a5419e5e3b8b5773bfba77cb589b199fbc6c0f5e2ce4256614bedb410",
+        "proposal_id": "review_proposal_3e5c884b9e22afa06092711040c8d00db6e6ca3756d03fcffc2e05d913b360eb",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [
@@ -277,6 +284,7 @@
               {
                 "language": null,
                 "observation": "Subtitle: A Drowned Moon Story",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -321,7 +329,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "9f412472a5fc56e3d5c9159c0728d78f0edcf80037cf75daa675b009380ec3fe",
+        "offer_digest": "8387e259b5b10104f1741fc3ad68ddf03b72ed813b9bd535ba569e58a35da6ee",
         "owner_control": {
           "clear": true,
           "current": null,
@@ -340,7 +348,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_24b263281a0df4b10e8469314074cd355fdf69f70e39bb01ab65c13e110cdf36",
+        "proposal_id": "review_proposal_9e1ebedeaad1bd52e6f5481150b449c7b16926021eed122b7d85e29784e7c0d5",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -372,18 +380,21 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -401,12 +412,14 @@
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -451,7 +464,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["positive_preservation_evidence"],
-        "offer_digest": "8a5d3ee4d35843d02d979744caab0d5b194d6a922424951a9451e27b02424b9a",
+        "offer_digest": "7d2bddd8a5421152ff283534e4a635d6289b5f04c46d075e7fa5f1e83fc0c2de",
         "owner_control": {
           "clear": false,
           "current": ["Corin Halloway"],
@@ -471,7 +484,7 @@
           "unpin": false
         },
         "preservation_only": true,
-        "proposal_id": "review_proposal_21f944e034ba92db0c43ddeb31c1bf4d5fb8dc3cd345a19298b88483dcd04302",
+        "proposal_id": "review_proposal_70fdb215f09dcd29b7c4ac93e538e2eae8ac9f1c1a5b5707d0ba890ea943fdcf",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [
@@ -510,12 +523,14 @@
               {
                 "language": null,
                 "observation": "Narration credit: Ilsa Brandt",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Narration credit: Ilsa Brandt",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -560,7 +575,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "1b0d81cf558faca4ea4e35a64ca44566f85f44982a883d1cad8c7170fcef0db5",
+        "offer_digest": "25816109e9239f92160697104f1966a8ce2b1b2c896b6c4f363141fd38624e74",
         "owner_control": {
           "clear": true,
           "current": null,
@@ -580,7 +595,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_7c6a645ecee2f27889e8e230941c8f5079e3818b313e88d2eedb98be740f8720",
+        "proposal_id": "review_proposal_d682742fbc4caf28f37cb2935f14341e5babaa304c18d50f3847c97391224056",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -651,7 +666,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "9f412472a5fc56e3d5c9159c0728d78f0edcf80037cf75daa675b009380ec3fe",
+        "offer_digest": "8387e259b5b10104f1741fc3ad68ddf03b72ed813b9bd535ba569e58a35da6ee",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -659,7 +674,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_4c97550bbbfba78e80a9d5cd861ceb4b5f5493ea4838a6250a3e1851bfa652aa",
+        "proposal_id": "review_proposal_de137478fe22310e4d142d77fad4578ac1c45c50a7fb9eea431d25aff607861d",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -693,42 +708,49 @@
               {
                 "language": null,
                 "observation": "Tag: Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Space Opera",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Hard Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Action & Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -773,7 +795,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "29164acb79c70f7bc98de27c5a173a1e486af06fbac41239a566913a5f43e1ee",
+        "offer_digest": "60180cbc505c7155d86805687d6183ea469f1484664a04aca538819e8198d9b2",
         "owner_control": {
           "clear": true,
           "current": null,
@@ -823,7 +845,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_40656db9d5a9f47c20de89ac8ffc3b1725d10d6b0c941dace6bcbbf5df1eb1bd",
+        "proposal_id": "review_proposal_4156b52ea39fa270eb3957555d1a38999e812b72d8c09c3484e90c22cf29bccf",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -910,7 +932,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "6b6b15f437281e71bd85021d258b2fb956823cf5e5e32a44df16b197f1e64f86",
+        "offer_digest": "17c5c83faa71b74c227f53a32c885e8fedef5880e7b0b573c12700556e7a2c07",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -918,7 +940,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_4655429ce442d3cc6e61fa39bc898ac7fc90725f3324b4f3915aa599abea674f",
+        "proposal_id": "review_proposal_88863d3f2995e952e82bca90bf3f76544fb8d2b58d7ea591afcb1c0f49210bb8",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -952,12 +974,14 @@
               {
                 "language": null,
                 "observation": "Publisher: Quillfeather Audio",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Publisher: Quillfeather Audio",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1002,7 +1026,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "dd4b9f423c4e771bd4a273f60be1e22a141156a56fc83f5341c714690b47dd78",
+        "offer_digest": "a1197bff0d493c91ff8743cacdb4d91af2fe25de9fecf6c5135943de4eaf86d7",
         "owner_control": {
           "clear": true,
           "current": null,
@@ -1021,7 +1045,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_92ab3ec5dcd38042b7ac15dd87ae248efa4e506500c20d684d031f5a8d75af2c",
+        "proposal_id": "review_proposal_ef59c0040ce3783d15150c6ae48342a75cc344de09792922474f8ae9c4bf5d61",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -1065,6 +1089,7 @@
               {
                 "language": null,
                 "observation": "ISBN: 9798000001011",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1109,7 +1134,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["recording_associated_isbn"],
-        "offer_digest": "d45f4d02f40528c5103e740e0b9c869803e56b9104d9601748a6cfb29c92c45d",
+        "offer_digest": "eba576aff8c4843e2a1774db3e13c904a19fa31195dda6956c0a2ab796dc4606",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1117,7 +1142,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_d433745c9a8223a7e88c31c64e6cca08248609b568531d30ce9c94a9e8575aba",
+        "proposal_id": "review_proposal_f6cdd773a6418e5b6d0b1a519da0711f6d43349fd6201840f28ae88e80a2b6f2",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -1156,18 +1181,21 @@
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audio file tags"
               },
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1212,7 +1240,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "274669e7a4c0fa37e4a38ce7104f6f02edd42330b3a8dae08bf0642736068edd",
+        "offer_digest": "2de6f410d2f68d955181db6913264bd6715f4aaee0b0babc9abbb33d39340032",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1220,7 +1248,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_2a4c6d2c7e0b6b7e8bc8c23be5f1249fc7faee9d6b24d685af667760e6e2929b",
+        "proposal_id": "review_proposal_69c5004074381dea77a0c254faf01a67aadb534679fb8b92aa9ab209c3e3cb55",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -1263,12 +1291,14 @@
               {
                 "language": "english",
                 "observation": "Language: english",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": "english",
                 "observation": "Language: english",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1313,7 +1343,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "373331f474272e6527dcd88e1fac0acf71bca8c533f1fd4ee2f60c8ce175e46f",
+        "offer_digest": "5349985be72fe1132bad938379a838fd763e3917c46bf9ad7c29044db431c332",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1321,7 +1351,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_cc349f0e50400a3bc7a6e81aeb1deee18a1899d30bcba299936e6b6d9ad763ec",
+        "proposal_id": "review_proposal_7c3d550f157691ab4d9685e97d8b718d2f46a084630bcecd4d1d28540c4cbb44",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -1392,7 +1422,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "611d1e73e57def05c7d0db2afc823b7e80a0a4499b289b559dc97368dd4df4c1",
+        "offer_digest": "99f6098380af1e1d8e1e76203cbf448c78052b62e0c3650829a909c3ca7548c0",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1400,7 +1430,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_014f8eb128d521f163876354337798c51a281a768c3dd6924cc4d918b84af271",
+        "proposal_id": "review_proposal_50616ed16bb58835d96c12a2366e27da6b64f1025bf0a66967c1e02a65fc9c20",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1434,48 +1464,56 @@
               {
                 "language": null,
                 "observation": "Tag: Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Space Opera",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Hard Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Mystery, Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Action & Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1520,7 +1558,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "48698b571df6cbea9b733c82b577e90a9b99ddd7834a540d4e77f77292444184",
+        "offer_digest": "c791bf1dc81eef1890735934fe5eeed11c7ff5b591fc9d446dab04c354bd4b71",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1528,7 +1566,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_b5ae1d0b6ed32ecc1fabc7937a222c225a948fe85d29d9e85ed795bd719b6608",
+        "proposal_id": "review_proposal_3760722c2fadcd94ea63bf35db8257dd1c76d36f23893f48d8bdf64459e48794",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -1583,12 +1621,14 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_observation",
                 "source": "Unnamed source"
               }
@@ -1606,6 +1646,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1623,6 +1664,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1640,6 +1682,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_observation",
                 "source": "Unnamed source"
               }
@@ -1770,8 +1813,9 @@
                 {
                   "language": null,
                   "observation": "Your current cover.",
+                  "passage": null,
                   "role": "local_presence",
-                  "source": "Local library record"
+                  "source": "Audiobookshelf record"
                 }
               ],
               "limitations": [],
@@ -1786,6 +1830,7 @@
                 {
                   "language": null,
                   "observation": "Has this cover in its catalogue.",
+                  "passage": null,
                   "role": "external_corroboration",
                   "source": "Audible"
                 }
@@ -1802,6 +1847,7 @@
                 {
                   "language": null,
                   "observation": "Has this cover in its catalogue.",
+                  "passage": null,
                   "role": "external_corroboration",
                   "source": "Audible"
                 }
@@ -1813,7 +1859,7 @@
               "selection": "proposed"
             }
           ],
-          "consideration_id": "cover_consideration_a2ba0e469c2c7da412cb09c9dd1374dc2d4a931165a64bbce1beba6d5248a015",
+          "consideration_id": "cover_consideration_8d8a690824d6b2b995177def092f5e0d3bc104f8c50f85758087100319b9097c",
           "current": true,
           "incumbent": {
             "reference": "cover_ref_f6e32fbb19a49688a35e742d8288339d5a7c784784e7a7c82ee946319a68a381",
@@ -1892,12 +1938,12 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["current_cover_verified", "owner_cover_choice_required"],
-        "offer_digest": "719dc0f2707cae415480d63ae46c95419e0b06cbc36ca5b4e9b6b87ebd76d138",
+        "offer_digest": "79131bba765449a22bb5b5078617ed28955fe2f2668f2bbf64936f524cfcae22",
         "owner_control": null,
         "pin": null,
         "pin_control": null,
         "preservation_only": false,
-        "proposal_id": "review_proposal_2d271d20ceb1350a4485a5462ac17d0fcc6510d2b85f996984a75be298f9ee64",
+        "proposal_id": "review_proposal_f72b842bcbc9b929f4c690810c0f72b896b0386fc5020fdb75420b76413f22fc",
         "proposed_formatted": [null, null],
         "proposed_values": [
           {
@@ -1939,7 +1985,7 @@
     "recording_admission_basis": null,
     "recording_identity_basis": null,
     "recording_match_basis": null,
-    "review_case_id": "review_case_523a9b6b00d9ab879328eeec036688f17f1af2518120041eec770bbe8531cb56",
+    "review_case_id": "review_case_cdb6cbb5c6cca211bc83274a8ccbceb191d3b63bf151a066e6ac07371aef534c",
     "schema_version": "review-case-detail-v22",
     "sidecars_set_aside": [],
     "target": {
@@ -1954,6 +2000,6 @@
     "writes_consented": false
   },
   "method": "GET",
-  "path": "/api/v1/review-cases/review_case_523a9b6b00d9ab879328eeec036688f17f1af2518120041eec770bbe8531cb56",
+  "path": "/api/v1/review-cases/review_case_cdb6cbb5c6cca211bc83274a8ccbceb191d3b63bf151a066e6ac07371aef534c",
   "status": 200
 }

@@ -46,7 +46,8 @@ The report prints each store's size and each table's rows on the first and last
 day, the most requests a source got in a day and in any 60 seconds, the time
 each start took, and every change of the [owner word](../operations/observability.md).
 Judge growth against what the calendar added: reports and write history grow
-with changed books, and nothing removes superseded reports.
+with changed books, and nothing removes superseded reports. A search that
+changes nothing stores no report.
 
 Cover downloads are counted under the host they come from and not under their
 source, because the published limits are for a source's API and covers have a

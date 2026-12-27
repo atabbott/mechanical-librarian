@@ -135,12 +135,7 @@ def _file_health_sql(attached: bool) -> str:
         + " END,page.report_id IS NOT NULL,page.review_case_id,"
         "stopped.work_id,stopped.kind,stopped.root,excluded.kind,page.format,"
         "page.has_audio,"
-        "CASE WHEN page.source='reported' THEN "
-        "json_extract(report.document,'$.audio') END,"
-        "CASE WHEN page.source='reported' THEN "
-        "json_extract(report.document,'$.local.claims') END,"
-        "CASE WHEN page.source='reported' THEN "
-        "json_extract(report.document,'$.providers') END,"
+        "CASE WHEN page.source='reported' THEN report.document END,"
         "page.source='reported' AND "
         "report.document->>'$.local.kindle.facts.encryption'='declared' "
         "FROM totals LEFT JOIN page ON 1 "
@@ -163,10 +158,8 @@ def _work(row: tuple[Any, ...]) -> FileHealthWork:
         tuple(json.loads(row[5] or "[]")),
         bool(row[6]),
         row[7],
-        document_audio_health(row[14], row[15], row[16])
-        if source == "reported"
-        else (),
-        bool(row[17]),
+        document_audio_health(row[14]) if source == "reported" else (),
+        bool(row[15]),
         (row[8], row[9], row[10]) if source == "stopped" else None,
         (row[11], row[12], bool(row[13])) if source == "excluded" else None,
     )

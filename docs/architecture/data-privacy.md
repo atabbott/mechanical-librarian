@@ -69,8 +69,8 @@ rebuild removes them with the rest of the store
 ([ADR-0104](decisions/0104-owner-identity-links.md)).
 
 **Provider answers.** `/data/private/provider-responses.sqlite` keeps each
-success body a provider returned for an observation that ended clean, so a
-later preparation reuses it instead of asking again
+success body a provider returned for an observation that ended clean or found
+too many results, so a later preparation reuses it instead of asking again
 ([ADR-0101](decisions/0101-reuse-stored-provider-answers.md)). A body is kept
 with a digest of its request and when it was fetched, never the request text,
 a header or a credential. The bodies name the owner's books, and a request
@@ -82,7 +82,8 @@ reads it, and the answers fetched longest ago are removed past 2 GiB.
 answer the reviewer gave that passed admission, so a later preparation reuses
 it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 An answer is kept under a digest of its question, never the request text, a
-header or a credential. Description answers are rewritten descriptions of the
+header or a credential; a cover observation is kept for each picture, under
+a digest of that picture and the reviewer. Description answers are rewritten descriptions of the
 owner's books, so the file is private evidence like the reports. No report,
 diagnostic or support bundle reads it, and the answers kept longest ago are
 removed past 512 MiB.
@@ -163,8 +164,10 @@ No store, log, diagnostic, support bundle or API response contains:
   item's service and mount path and its folder path in the library; the one
   response that shows a path is the signed-in Duplicates read, which names
   each copy's folder as Audiobookshelf sees it so the owner can move it, and
-  no report, log or other list or response shows one), arbitrary EPUB text or
-  audio content;
+  no report, log or other list or response shows one), audio content, or EPUB
+  text beyond the bounded excerpt a value was read from, which the signed-in
+  evidence reads show beside that value, and the word or phrase, such as
+  "Copyright", that marked a page at the back of the book as worth reading;
 - an identifiers file, its paths or its rows (its preview, held in memory for
   15 minutes, keeps each row's number and reason and the work it would link;
   an import keeps its counts and the links it made);

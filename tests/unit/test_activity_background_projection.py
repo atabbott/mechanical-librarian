@@ -1883,7 +1883,7 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
         assert "request_cache" not in kwargs
         if mode is not None:
             raise Stop
-        return Mock()
+        return Mock(activity_documents=kwargs["activity_documents"])
 
     def activation(*_args: object, **kwargs: object) -> object:
         seen["activation"] = kwargs["activity_documents"]

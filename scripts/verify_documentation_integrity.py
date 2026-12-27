@@ -80,8 +80,8 @@ WORD_BUDGET = 6000
 # re-preparation sentence (#2735), and 7,100 since the full-width names rule
 # (#2823) took it 13 over, and 7,300 since the title capitals (#2728), the
 # kept description shown with no adviser (#2172) and the two-source language
-# fill (#2251) took it 110 over, and 7,400 since the genre list (#1347) took
-# it 27 over, under the same word.
+# fill (#2251) took it 110 over, and 7,400 since the written-form rules (#2250)
+# took it 34 over, and 7,500 since the genre list (#1347), under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word. SQLite topology 6,600 since the genre list
 # changes and their derived rows (#1347) took it 53 over, under the same word.
@@ -89,7 +89,7 @@ WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6600,
     Path("docs") / "architecture" / "security.md": 6500,
     Path("docs") / "architecture" / "sqlite-topology.md": 6600,
-    Path("docs") / "product" / "automation-policy.md": 7400,
+    Path("docs") / "product" / "automation-policy.md": 7500,
 }
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the

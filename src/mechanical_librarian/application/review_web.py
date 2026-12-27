@@ -133,6 +133,7 @@ from mechanical_librarian.domain.owner_link import (
     link_state,
 )
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_SOURCE_LABELS,
     PROVIDER_LABELS,
     audio_edition_label,
     provider_label,
@@ -238,9 +239,9 @@ REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v14"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
 # v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v9"]
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v10"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v9"
+    "review-report-detail-v10"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -1762,6 +1763,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        own_files_only=_own_files_only(proposal),
         offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
@@ -4088,8 +4090,8 @@ def _report_detail(
         "evidence": [
             {
                 "basis": value["basis"],
-                "excerpt": value["excerpt"],
                 "kind": value["kind"],
+                "passage": _claim_passage(value),
                 "role": value["role"],
                 # A claim the extraction marked malformed or oversized reads
                 # exactly like a valid one without this, which is the one
@@ -4594,8 +4596,20 @@ def _choice_contexts(
             if reference in absorbed:
                 continue
             row = _choice_evidence(evidence[reference], series=series)
-            if row not in rows:
-                rows.append(row)
+            passage = row.pop("passage", None)
+            # A value read more than once is one row, with the first passage found.
+            shown = next(
+                (
+                    shown
+                    for shown in rows
+                    if {key: shown[key] for key in shown if key != "passage"} == row
+                ),
+                None,
+            )
+            if shown is None:
+                rows.append(shown := row)
+            if passage is not None:
+                shown.setdefault("passage", passage)
         return rows
 
     current_rows = rows_for(
@@ -4617,7 +4631,7 @@ def _choice_contexts(
                         "language": None,
                         "observation": "Your current value.",
                         "role": "local_presence",
-                        "source": "Local library record",
+                        "source": LOCAL_SOURCE_LABELS["target_metadata"],
                     }
                 ]
                 if local_value_present
@@ -4781,8 +4795,10 @@ def _choice_evidence(
     observation, language = _choice_observation(evidence)
     if series is not None and evidence["reference"] in series:
         observation = series[evidence["reference"]][0]
+    passage = _choice_passage(evidence)
     return {
         **({"destinations": sorted(destinations)} if destinations is not None else {}),
+        **({"passage": passage} if passage is not None else {}),
         "language": language,
         "observation": observation
         + (f" ({evidence['edition']})" if evidence.get("edition") else ""),
@@ -4794,6 +4810,45 @@ def _choice_evidence(
         else "external_corroboration",
         "source": _choice_source_label(evidence),
     }
+
+
+def _choice_passage(evidence: dict[str, str | None]) -> dict[str, str] | None:
+    """Where in the owner's file a local value was read, and its words there."""
+    if evidence["source"] != "local":
+        return None
+    try:
+        claim = json.loads(evidence["fact"] or "{}")
+    except ValueError:
+        return None
+    # A fact that names no words is shown without them, never refused.
+    if type(claim) is not dict or not {"basis", "excerpt"} <= claim.keys():
+        return None
+    passage = _claim_passage(claim)
+    return None if passage is None else {"basis": claim["basis"], "text": passage}
+
+
+def _claim_passage(claim: Mapping[str, object]) -> str | None:
+    """The words in the owner's file one local claim was read from.
+
+    None when they say no more than the value, whatever its spacing and
+    punctuation, and for a description, which is its own passage. A path's
+    words are this product's label for the folder or file name, not the file's.
+    """
+    if claim["kind"] == ClaimKind.DESCRIPTION or claim["basis"] == "path":
+        return None
+
+    def letters(text: object) -> str:
+        return "".join(
+            character for character in str(text or "").casefold() if character.isalnum()
+        )
+
+    passage = cast("str", claim["excerpt"])
+    return (
+        None
+        if letters(passage)
+        in {letters(claim["observed"]), letters(claim.get("canonical"))}
+        else passage
+    )
 
 
 def _audio_edition_note(edition: dict[str, object]) -> str:
@@ -4831,9 +4886,8 @@ def _choice_source_label(evidence: dict[str, str | None]) -> str:
         return audio_edition_label(provider)
     if provider in PROVIDER_LABELS:
         return PROVIDER_LABELS[cast("str", provider)]
-    if _choice_is_local(evidence):
-        return "Local library record"
-    return "Unnamed source"
+    # A local fact is named by where it was read (#1797).
+    return LOCAL_SOURCE_LABELS.get(evidence.get("basis") or "", "Unnamed source")
 
 
 def _choice_is_local(evidence: dict[str, str | None]) -> bool:
@@ -4973,7 +5027,7 @@ def _review_unselectable_evidence(
             "destinations": ["language"],
             "language": stated,
             "role": "local_presence",
-            "source": "Local metadata",
+            "source": LOCAL_SOURCE_LABELS[local_claim.basis],
             "observation": (
                 f"Language: {stated}. "
                 + "Not offered as a choice."
@@ -5097,12 +5151,14 @@ def _evidence_by_reference(
         provider: str | None = None,
         candidate: str | None = None,
         edition: str | None = None,
+        basis: str | None = None,
     ) -> None:
         if type(fact) is not dict or type(fact.get(reference_key)) is not str:
             return
         reference = fact[reference_key]
         values[reference] = {
             **({"edition": edition} if edition is not None else {}),
+            **({"basis": basis} if basis is not None else {}),
             "candidate": candidate,
             "fact": json.dumps(
                 fact, ensure_ascii=False, separators=(",", ":"), sort_keys=True
@@ -5116,7 +5172,7 @@ def _evidence_by_reference(
     local = data["local"]
     assert type(local) is dict
     for fact in local["claims"]:
-        add("local", fact)
+        add("local", fact, basis=fact["basis"])
     public_authority_by_provider = {
         provider["provider"]: authority
         for provider in cast("list[object]", data["providers"])
@@ -5440,6 +5496,24 @@ def _single_source_choice(proposal: dict[str, object]) -> bool:
         if alternative["assessment"] != "preserves_target"
     ]
     return len(material) == 1 and len(material[0]["correlations"]) < 2
+
+
+def _own_files_only(proposal: dict[str, object]) -> bool:
+    """Every fact the proposed values cite was read from the book's own files.
+
+    Audiobookshelf's own record is a local claim too, but no choice cites it.
+    """
+    result = proposal["result"]
+    assert type(result) is dict
+    references = [
+        reference
+        for alternative in result["alternatives"]
+        if alternative["assessment"] != "preserves_target"
+        for reference in alternative["evidence_references"]
+    ]
+    return bool(references) and all(
+        reference.startswith("local_") for reference in references
+    )
 
 
 def _needs_attention(

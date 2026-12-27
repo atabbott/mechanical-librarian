@@ -378,11 +378,19 @@ def _task_requests_admit_daily_limits(connection: sqlite3.Connection) -> None:
     )
 
 
-# --- Format 11 -> 12: each library's genre list changes (#1347) ---
-# The table and its triggers, frozen as format 12 creates them. It starts
+# --- Format 11 -> 12: a browser address per connection (#2876) --------------
+# The owner settings document's schema admits an optional `browser_address` on
+# each connection. A document that names none is stored without the key, so no
+# row and no object changes.
+def _settings_admit_a_browser_address(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 12 only admits an optional settings key."""
+
+
+# --- Format 12 -> 13: each library's genre list changes (#1347) ---
+# The table and its triggers, frozen as format 13 creates them. It starts
 # empty: every library's list is the shipped one until the owner changes it.
-V12_GENRE_LIST_CHANGES_SQL = "CREATE TABLE genre_list_changes (library_name TEXT NOT NULL CHECK(typeof(library_name)='text' AND length(library_name) BETWEEN 1 AND 128), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 20000), change TEXT NOT NULL CHECK(change IN ('map_name','leave_out','make_unknown','undo_name','add_genre','rename_genre','remove_genre','undo_genre')), name TEXT CHECK(name IS NULL OR (typeof(name)='text' AND length(name) BETWEEN 1 AND 512)), name_key TEXT CHECK(name_key IS NULL OR (typeof(name_key)='text' AND length(name_key) BETWEEN 1 AND 2048)), genre_id TEXT CHECK(genre_id IS NULL OR (length(genre_id)=64 AND genre_id NOT GLOB '*[^0-9a-f]*')), genres TEXT CHECK(genres IS NULL OR (json_valid(genres) AND json_array_length(genres) BETWEEN 1 AND 2)), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'), request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'), created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0), CHECK((change='map_name' AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NOT NULL AND genre_id IS NULL) OR (change IN ('leave_out','make_unknown','undo_name') AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NULL AND genre_id IS NULL) OR (change IN ('add_genre','rename_genre') AND name IS NOT NULL AND name_key IS NOT NULL AND genre_id IS NOT NULL AND genres IS NULL) OR (change IN ('remove_genre','undo_genre') AND genre_id IS NOT NULL AND name IS NULL AND name_key IS NULL AND genres IS NULL)), PRIMARY KEY(library_name,revision)) WITHOUT ROWID"
-V12_GENRE_LIST_CHANGE_TRIGGERS = {
+V13_GENRE_LIST_CHANGES_SQL = "CREATE TABLE genre_list_changes (library_name TEXT NOT NULL CHECK(typeof(library_name)='text' AND length(library_name) BETWEEN 1 AND 128), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 20000), change TEXT NOT NULL CHECK(change IN ('map_name','leave_out','make_unknown','undo_name','add_genre','rename_genre','remove_genre','undo_genre')), name TEXT CHECK(name IS NULL OR (typeof(name)='text' AND length(name) BETWEEN 1 AND 512)), name_key TEXT CHECK(name_key IS NULL OR (typeof(name_key)='text' AND length(name_key) BETWEEN 1 AND 2048)), genre_id TEXT CHECK(genre_id IS NULL OR (length(genre_id)=64 AND genre_id NOT GLOB '*[^0-9a-f]*')), genres TEXT CHECK(genres IS NULL OR (json_valid(genres) AND json_array_length(genres) BETWEEN 1 AND 2)), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'), request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'), created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0), CHECK((change='map_name' AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NOT NULL AND genre_id IS NULL) OR (change IN ('leave_out','make_unknown','undo_name') AND name IS NOT NULL AND name_key IS NOT NULL AND genres IS NULL AND genre_id IS NULL) OR (change IN ('add_genre','rename_genre') AND name IS NOT NULL AND name_key IS NOT NULL AND genre_id IS NOT NULL AND genres IS NULL) OR (change IN ('remove_genre','undo_genre') AND genre_id IS NOT NULL AND name IS NULL AND name_key IS NULL AND genres IS NULL)), PRIMARY KEY(library_name,revision)) WITHOUT ROWID"
+V13_GENRE_LIST_CHANGE_TRIGGERS = {
     f"genre_list_changes_no_{operation}": (
         f"CREATE TRIGGER genre_list_changes_no_{operation} BEFORE "
         f"{operation.upper()} ON genre_list_changes BEGIN SELECT "
@@ -394,8 +402,8 @@ V12_GENRE_LIST_CHANGE_TRIGGERS = {
 
 def _create_genre_list_changes(connection: sqlite3.Connection) -> None:
     """Create the empty table and its triggers; no row is written."""
-    connection.execute(V12_GENRE_LIST_CHANGES_SQL)
-    for statement in V12_GENRE_LIST_CHANGE_TRIGGERS.values():
+    connection.execute(V13_GENRE_LIST_CHANGES_SQL)
+    for statement in V13_GENRE_LIST_CHANGE_TRIGGERS.values():
         connection.execute(statement)
 
 
@@ -437,6 +445,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     10: _V1_CONSENT_ENVELOPE,
     11: _V1_CONSENT_ENVELOPE,
     12: _V1_CONSENT_ENVELOPE,
+    13: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -535,13 +544,14 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         ),
         created=frozenset({("table", "reviewer_task_requests")}),
     ),
+    LedgerMigration(11, _settings_admit_a_browser_address),
     LedgerMigration(
-        11,
+        12,
         _create_genre_list_changes,
         created=frozenset(
             {
                 ("table", "genre_list_changes"),
-                *(("trigger", name) for name in V12_GENRE_LIST_CHANGE_TRIGGERS),
+                *(("trigger", name) for name in V13_GENRE_LIST_CHANGE_TRIGGERS),
             }
         ),
     ),
