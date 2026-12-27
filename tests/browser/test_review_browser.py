@@ -623,6 +623,7 @@ def _server(
         "retry_succeeded",
         "repeated",
         "hostile",
+        "daily_limit",
     ]
     | None = None,
     long_descriptions: bool = False,
