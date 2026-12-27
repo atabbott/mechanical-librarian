@@ -1408,6 +1408,35 @@ describe('Activity route', () => {
     expect(screen.queryByText('No action needed')).toBeNull()
   })
 
+  it.each([
+    [1, '1 change waits until its work is prepared again. Resume preparation to continue.'],
+    [2, '2 changes wait until their works are prepared again. Resume preparation to continue.'],
+  ])('says %i changes wait for paused preparation (#2260)', async (waiting, paragraph) => {
+    const http = preparationHttp(waiting)
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: 'Preparation is paused' })).toBeVisible()
+    expect(screen.getAllByText(paragraph)).toHaveLength(1)
+    expect(screen.getAllByText('Preparation paused')).toHaveLength(1)
+    expect(screen.queryByText('No action needed')).toBeNull()
+  })
+
+  it.each([
+    ['nothing waits for it', 0, {}, true, 'No action needed'],
+    ['preparation runs', 2, {}, false, 'No action needed'],
+    ['writes are paused', 2, { paused: true }, true, 'Writes are paused'],
+    ['writes are failing', 2, { writes_failing: true }, true, writesFailingHeading],
+  ] as const)(
+    'leaves paused preparation unsaid while %s (#2260)',
+    async (_name, waiting, rest, paused, heading) => {
+      renderRoute('/activity', preparationHttp(waiting, rest, paused))
+
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(screen.queryByText('Preparation is paused')).toBeNull()
+      expect(screen.queryByText('Preparation paused')).toBeNull()
+    },
+  )
+
   it('says nothing of failing writes once they clear (#2711)', async () => {
     const http: ReviewHttp = {
       ...createHttp(),
@@ -2602,6 +2631,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2682,6 +2712,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2714,6 +2745,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2766,6 +2798,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2806,6 +2839,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 3,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2922,6 +2956,7 @@ describe('Activity route', () => {
           waiting: {
             applying: 0,
             awaiting_permission: 0,
+            awaiting_preparation: 0,
             held_for_recovery: 0,
             retrying: 0,
             scheduled: 3,
@@ -4492,6 +4527,19 @@ it('keeps history usable during checking and discards a late result after close 
   expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
 })
 
+// Changes that wait for their works to be prepared again (#2260).
+const preparationHttp = (
+  awaiting_preparation: number,
+  rest: Parameters<typeof activity>[0] = {},
+  paused = true,
+): ReviewHttp => ({
+  ...createHttp(),
+  getActivity: vi.fn(async () =>
+    activity({ ...rest, waiting: { ...activity().waiting, awaiting_preparation } }),
+  ),
+  getPreparation: vi.fn(async () => ({ ...idlePreparation, paused })),
+})
+
 const pausedConnection = (state: 'paused' | 'recovered'): PreparationView => ({
   ...idlePreparation,
   schema_version: 'review-preparation-v3',
@@ -5694,6 +5742,7 @@ describe('Activity checks rows and filter notice (#1281)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 4,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -5771,6 +5820,7 @@ describe('owner language in Activity (#1286)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -6469,6 +6519,7 @@ describe('owner language in Activity (#1286)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -6849,6 +6900,7 @@ describe('Activity while writes are paused', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 0,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled,
@@ -7034,6 +7086,7 @@ describe('Activity while writes are paused', () => {
         waiting: {
           applying: 1,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 0,

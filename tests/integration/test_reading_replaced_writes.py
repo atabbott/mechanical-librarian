@@ -122,8 +122,10 @@ def test_an_automatic_change_waits_while_a_newer_report_is_current(
             assert work.effects() == waiting
             # Activity says why it waits (#2346).
             assert work.notes() == {"waiting_for_preparation"}
+            assert work.awaiting_preparation() == 1
         _publish(work, work.report, newer)
         assert work.notes() <= {None}
+        assert work.awaiting_preparation() == 0
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
@@ -173,6 +175,7 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
         _publish(work, newer, work.report)
         assert _stopped(work) == ("stale", 1, {"waiting_for_preparation"})
         assert _retrying(work) == 0
+        assert work.awaiting_preparation() == 1
 
         work.link(WORK_LINK)
         assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
@@ -191,6 +194,40 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
             FIELD_EFFECT_RETRY_ROUNDS,
             {"retry_stopped"},
         )
+        # It waits for the owner's Try again first.
+        assert work.awaiting_preparation() == 0
+
+
+@pytest.mark.parametrize("stopped", (False, True), ids=("unsent", "stopped"))
+@pytest.mark.parametrize(
+    ("in_settings", "waiting"),
+    ((True, 1), (False, 0)),
+    ids=("library_in_settings", "library_removed"),
+)
+def test_only_a_library_in_settings_counts_as_waiting_for_preparation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_settings: bool,
+    waiting: int,
+    stopped: bool,
+) -> None:
+    """Resuming preparation reads no library removed from Settings, so a
+    change in one does not wait for it (#2260)."""
+    with _work(tmp_path, monkeypatch, "automatic_authors") as work:
+        assert work.application.schedule() == 1
+        if stopped:
+            (plan_id,) = work.repository._connection.execute(
+                "SELECT plan_id FROM field_effects"
+            ).fetchone()
+            work.repository.transition_field_effect(
+                plan_id, "planned", "stale", work.clock(), "retry_exhausted"
+            )
+        _publish(work, _newer(work.report), work.report)
+        target = work.report.target
+        summary = work.repository.field_effect_activity_summary(
+            configured=((target.connection, target.library),) if in_settings else ()
+        )
+        assert summary["awaiting_preparation"] == waiting
 
 
 def test_a_change_held_while_automatic_is_off_keeps_saying_so(
@@ -202,9 +239,12 @@ def test_a_change_held_while_automatic_is_off_keeps_saying_so(
         assert work.application.schedule() == 1
         _publish(work, _newer(work.report), work.report)
         assert work.notes() == {"waiting_for_preparation"}
+        assert work.awaiting_preparation() == 1
         with work.repository._connection as connection:
             connection.execute("UPDATE metadata_policy_state SET posture='review'")
         assert work.notes() == {"held_back"}
+        # Preparing the work again would not move it.
+        assert work.awaiting_preparation() == 0
 
 
 def test_admitting_the_newer_report_ends_the_wait(

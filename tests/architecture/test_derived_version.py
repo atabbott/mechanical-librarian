@@ -222,6 +222,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # (#2787), and a title is offered in the capitals most sources give it
     # (#2728; fixed-conservative-v63).
     66: ("ab22b16c29a05881e34aa10b3de75474ffd5771d1543c02fdf27793e032c65be", 2787),
+    # An empty subtitle one source offers no longer asks unless it comes from
+    # splitting the title (#2766), and each AZW3 or MOBI whose header declares
+    # encryption is a kind of file problem (#2845).
+    67: ("9eb0d39758b36a25e2572490710b9d7d440b54b17945a5cfc9fe7db24127b15c", 2766),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

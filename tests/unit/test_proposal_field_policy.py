@@ -2343,6 +2343,7 @@ def test_multiple_accepted_isbn_families_remain_an_owner_choice() -> None:
             data["alternatives"],
             media_kind="ebook",
             asking=False,
+            split_asking=False,
             current_title=None,
         )
         == "isbn_editions"

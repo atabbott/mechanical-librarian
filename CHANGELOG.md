@@ -336,6 +336,18 @@ brackets are GitHub issues.
   example with Subtitle on Ask me or Ignore. Preview now shows what is held
   back under "Left to you", with its value, and lists the title's row when a
   draft changes only Subtitle. What Automatic writes has not changed (#2846).
+- **Derived regeneration required.** With Subtitle on Automatic and "Title and
+  subtitle" set to "Ask me before splitting a title", Attention asked about an
+  empty subtitle that one source offered although no title was split. It no
+  longer does. You can still choose that subtitle on the work's page (#2766).
+- A cover you or Automatic chose no longer says that it is being written when
+  no write is under way. It says that the change was written and checked, or
+  that you can change it once a cover comparison is ready (#2611).
+- Activity said "No action needed" while changes waited for their works to be
+  prepared again and you had preparation paused. Its status now says that
+  preparation is paused and how many changes wait. A change closed because you
+  withdrew your choice, or because its work was prepared again, no longer says
+  only that a newer choice replaced it (#2260).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -793,6 +805,9 @@ brackets are GitHub issues.
   is shown with the reason. A DRM-protected EPUB says so. **Derived
   regeneration required**; the catalogue starts fresh and the next scan fills
   it (#1343, #2430).
+- **Derived regeneration required.** File health lists an AZW3 or MOBI ebook
+  whose header says it is protected by DRM, with what to do about it. The work
+  is still prepared from the details in its header (#2845).
 - **Derived regeneration required.** The audiobook part-number check now reads
   the disc and track numbers Audiobookshelf parsed from each file's tags and
   name, and compares them within each disc. It used to read the play position,

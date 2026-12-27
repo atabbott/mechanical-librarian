@@ -3207,7 +3207,7 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "continuous-field-activity-v8",
+            "const": "continuous-field-activity-v9",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3435,6 +3435,11 @@
             "title": "Awaiting Permission",
             "type": "integer"
           },
+          "awaiting_preparation": {
+            "minimum": 0.0,
+            "title": "Awaiting Preparation",
+            "type": "integer"
+          },
           "held_for_recovery": {
             "minimum": 0.0,
             "title": "Held For Recovery",
@@ -3454,6 +3459,7 @@
         "required": [
           "applying",
           "awaiting_permission",
+          "awaiting_preparation",
           "held_for_recovery",
           "retrying",
           "scheduled"
@@ -4461,7 +4467,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v21",
+            "const": "review-case-detail-v22",
             "title": "Schema Version",
             "type": "string"
           },
@@ -8149,6 +8155,7 @@
               "duration_unstated",
               "stream_encrypted",
               "media_unreadable",
+              "ebook_encrypted",
               "unsupported_media",
               "unreadable_media",
               "parser_refused",
@@ -8278,7 +8285,7 @@
             "items": {
               "$ref": "#/components/schemas/_FileHealthCount"
             },
-            "maxItems": 24,
+            "maxItems": 25,
             "title": "Counts",
             "type": "array"
           },
@@ -8296,7 +8303,7 @@
             "type": "integer"
           },
           "schema_version": {
-            "const": "review-file-health-v1",
+            "const": "review-file-health-v2",
             "title": "Schema Version",
             "type": "string"
           },
@@ -8324,7 +8331,7 @@
       },
       "_FileHealthWork": {
         "additionalProperties": false,
-        "description": "One work: its media-health statements, the failure that stopped it, or\nwhy the catalogue leaves it unprepared. No path or file name.",
+        "description": "One work: its media-health statements, its ebook's declared encryption,\nthe failure that stopped it, or why the catalogue leaves it unprepared. No\npath or file name.",
         "properties": {
           "authors": {
             "items": {
@@ -8339,6 +8346,10 @@
             "maxLength": 512,
             "title": "Connection",
             "type": "string"
+          },
+          "ebook_encrypted": {
+            "title": "Ebook Encrypted",
+            "type": "boolean"
           },
           "excluded": {
             "anyOf": [
@@ -8402,6 +8413,7 @@
         "required": [
           "authors",
           "connection",
+          "ebook_encrypted",
           "excluded",
           "item",
           "library",
@@ -15668,10 +15680,6 @@
             "title": "Corroboration Sources",
             "type": "array"
           },
-          "cover_choice_written": {
-            "title": "Cover Choice Written",
-            "type": "boolean"
-          },
           "cover_consideration": {
             "anyOf": [
               {
@@ -16001,7 +16009,6 @@
           "restore_unavailable",
           "pin",
           "change_written",
-          "cover_choice_written",
           "pin_control",
           "proposed_values",
           "proposed_formatted",
@@ -21808,6 +21815,7 @@
                     "duration_unstated",
                     "stream_encrypted",
                     "media_unreadable",
+                    "ebook_encrypted",
                     "unsupported_media",
                     "unreadable_media",
                     "parser_refused",

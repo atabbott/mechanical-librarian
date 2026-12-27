@@ -4,6 +4,7 @@ import type {
   ProviderRecoveryDispatchReason,
   ProviderRecoveryFailureReason,
 } from '../api/http'
+import type { preparationPausedCopy } from '../activityLabels'
 import { formatWhen } from '../dates'
 import type { activityPauseCopy } from '../reviewerPauses'
 import type { activityLimitCopy } from '../reviewerLimits'
@@ -35,7 +36,9 @@ export const writesFailingParagraph =
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
 // after the owner's own pause and a lapse, which only the owner can end
-// (#2279), and a reviewer task at its daily limit after that (#2773). A checking or failed library connection is said by the shell's connection notice, so the page renders
+// (#2279), the owner's paused preparation after that (#2260), and a reviewer
+// task at its daily limit last (#2773). A checking or failed library
+// connection is said by the shell's connection notice, so the page renders
 // none of this while one holds (#1765), unless writes are failing, which that
 // notice does not say (#2711).
 export function ActivityStatusCopy({
@@ -51,6 +54,7 @@ export function ActivityStatusCopy({
   paused,
   writesHeld,
   lapse,
+  preparationPaused,
 }: {
   /** Passes have failed unexpectedly for 30 minutes (#2711). */
   writesFailing: boolean
@@ -69,6 +73,8 @@ export function ActivityStatusCopy({
   paused: boolean
   writesHeld: boolean
   lapse: string | null
+  /** Changes that wait for paused preparation, in the words of `preparationPausedCopy` (#2260). */
+  preparationPaused: ReturnType<typeof preparationPausedCopy>
 }) {
   // The reviewer pause speaks only when nothing above it does.
   const pauseHeading =
@@ -86,6 +92,7 @@ export function ActivityStatusCopy({
   const limitHeading =
     reviewerLimit !== null &&
     reviewerPause === null &&
+    preparationPaused === null &&
     !writesFailing &&
     !recoveryCount &&
     !ownerAction &&
@@ -120,11 +127,13 @@ export function ActivityStatusCopy({
                         : 'Writes are off'
                       : pauseHeading
                         ? pauseHeading.heading
-                        : limitHeading
-                          ? limitHeading.heading
-                          : !writesHeld
-                            ? 'Writes are off'
-                            : 'No action needed'}
+                        : preparationPaused
+                          ? preparationPaused.heading
+                          : limitHeading
+                            ? limitHeading.heading
+                            : !writesHeld
+                              ? 'Writes are off'
+                              : 'No action needed'}
       </h2>
       <p>
         {writesFailing
@@ -146,11 +155,13 @@ export function ActivityStatusCopy({
                     : (lapse ??
                       (pauseHeading
                         ? pauseHeading.paragraph
-                        : limitHeading
-                          ? limitHeading.paragraph
-                          : writesHeld
-                            ? ''
-                            : 'No library has write permission. Nothing is written until you give it.'))}
+                        : preparationPaused
+                          ? preparationPaused.paragraph
+                          : limitHeading
+                            ? limitHeading.paragraph
+                            : writesHeld
+                              ? ''
+                              : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
       {/* Both paragraphs that send you to Settings link it (#1765). */}
       {!writesFailing && (dormantRecovery || (throttled && !recoveryCount && !ownerAction)) ? (

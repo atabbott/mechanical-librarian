@@ -61,6 +61,8 @@ export interface FileHealthWork {
   /** The Works search that opens the work; null when Library has no row for it. */
   link: FileHealthDto['items'][number]['link']
   mediaHealth: readonly MediaHealthObservationView[]
+  /** The prepared ebook's header declares encryption. */
+  ebookEncrypted: boolean
   preparation: FileHealthDto['items'][number]['preparation']
   excluded: FileHealthDto['items'][number]['excluded']
 }
@@ -963,9 +965,6 @@ export interface ReviewFieldView {
   // A refused pin waits only for the next scan to read the written value
   // back: the field's change is written (#1984).
   changeWritten?: boolean
-  // The owner's cover choice was written and checked, so it stays closed
-  // here (#2611).
-  coverChoiceWritten?: boolean
   // An owner pin on the field with the value it keeps: in force, waiting for
   // the chosen value to be read back, or changed. And whether a pin or an
   // unpin is accepted now (ADR-0085, Amendment 2): a pin is available, or
@@ -3340,6 +3339,7 @@ const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
     libraryName: work.library_display_name,
     link: work.link,
     mediaHealth: mapMediaHealth(work.media_health),
+    ebookEncrypted: work.ebook_encrypted,
     preparation: work.preparation,
     excluded: work.excluded,
   })),
@@ -3837,7 +3837,6 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   restoreUnavailable: field.restore_unavailable,
   pin: field.pin,
   changeWritten: field.change_written,
-  coverChoiceWritten: field.cover_choice_written,
   pinControl: field.pin_control,
   coverConsideration:
     field.cover_consideration === null ? null : mapCoverConsideration(field.cover_consideration),

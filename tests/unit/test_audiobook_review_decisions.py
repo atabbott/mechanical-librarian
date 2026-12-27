@@ -3219,9 +3219,11 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
             'The proposed title carries an announcement such as "Now a Major '
             'Motion Picture", so it is never written for you.',
         ),
+        # The current title holds both halves, so the subtitle is the other half
+        # of a split the owner is asked about (#2766).
         (
             {
-                "title": "Saltmarsh",
+                "title": "Saltmarsh: Saltmarsh Chronicles, Book 3",
                 "source_title": "Saltmarsh",
                 "source_subtitle": "Saltmarsh Chronicles, Book 3",
             },

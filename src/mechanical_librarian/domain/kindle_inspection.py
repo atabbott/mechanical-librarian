@@ -25,6 +25,9 @@ KINDLE_FILE_FORMATS: Final = frozenset({"azw3", "mobi"})
 KINDLE_HEADER_BASIS: Final = "kindle_header"
 # The protocol document's own ceiling, one value at a time well inside it.
 MAX_KINDLE_REPORT_BYTES: Final = 1_048_575
+# File health's kind for an ebook whose header declares encryption (#2845),
+# beside the audiobook kinds of `AudioHealthKind`.
+EBOOK_ENCRYPTED: Final = "ebook_encrypted"
 
 
 class KindleInspectionOutcome(StrEnum):
