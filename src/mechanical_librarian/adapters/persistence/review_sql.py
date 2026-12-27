@@ -718,17 +718,22 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     An owner's chosen description the case reads as its own asks likewise
     only by its outcome there: the check asks it again once it can no longer
     be written (#2175)."""
-    asking = _carry_outcome_sql(
-        answer,
-        case,
-        "'question_changed','target_changed','asked_again','invalid'",
-    )
+    asking = carry_asked_again_sql(answer, case)
     return (
         f"({answer}.pin_fingerprint IS NULL AND CASE WHEN "
         f"{answer}.destination='cover' THEN {asking} WHEN "
         + _read_as_own_sql(answer, case, destination)
         + f" THEN {answer}.source='authored_description' AND {asking} "
         f"ELSE {answer}.carry_eligible=0 OR {asking} END)"
+    )
+
+
+def carry_asked_again_sql(answer: str, case: str) -> str:
+    """Whether the question check did not carry the record row `answer` on
+    case `case` in its current episode: the choices or the value changed, it
+    was asked again, or the carried row was refused (ADR-0108)."""
+    return _carry_outcome_sql(
+        answer, case, "'question_changed','target_changed','asked_again','invalid'"
     )
 
 
@@ -1418,6 +1423,7 @@ __all__ = [
     "asked_again_reason_sql",
     "asked_again_unsettled_sql",
     "record_asked_again_sql",
+    "carry_asked_again_sql",
     "carry_deferred_sql",
     "carry_waiting_sql",
     "_read_as_own_sql",

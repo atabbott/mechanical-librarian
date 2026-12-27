@@ -386,6 +386,10 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- You can now pin an advised description after its choice has been asked
+  again. When a later change to the cleanup options or the description
+  adviser asked your choice again, nothing was waiting to be written, but
+  Pin was still refused as if it were (#2873).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
