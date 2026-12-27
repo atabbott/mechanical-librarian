@@ -36,8 +36,8 @@ from tests.integration.test_link_change_writes import (
     _Work,
     _work,
 )
-from tests.integration.test_owner_field_record import _writes
 from tests.support.author_evidence import author_report
+from tests.support.owner_field_writes import _writes
 from tests.support.owner_links import WORK_LINK
 from tests.support.owner_values import rewritten
 from tests.support.prepared_library import (

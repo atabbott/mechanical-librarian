@@ -422,7 +422,7 @@ def test_cover_observation_sends_the_sealed_packet_and_its_pngs(lab: LabCase) ->
         TAXONOMY,
         observe_cover_packet,
     )
-    from tests.unit.test_cover_packets import _packet_case
+    from tests.support.cover_packet_cases import _packet_case
 
     packet, images = _packet_case(2)
     result = {

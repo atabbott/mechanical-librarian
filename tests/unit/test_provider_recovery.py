@@ -63,6 +63,7 @@ from mechanical_librarian.domain.provider_recovery import (
     ProviderRecoveryError,
     RecoveryAttemptEvidence,
 )
+from tests.support.provider_recovery_rail import _job
 from tests.support.review_cases import _report
 
 _COMMON_JOB_PREFIX = (
@@ -77,27 +78,6 @@ _COMMON_JOB_PREFIX = (
     "file",
     "report",
 )
-
-
-def _job(member_id: str) -> ProviderRecoveryJob:
-    return ProviderRecoveryJob(
-        "google",
-        "google_books",
-        "books",
-        1,
-        member_id,
-        "primary",
-        "books",
-        member_id,
-        f"file-{member_id}",
-        f"report-{member_id}",
-        "proposal",
-        f"report-{member_id}",
-        "case",
-        1,
-        "admitted",
-        '["work"]',
-    )
 
 
 def _due_store(

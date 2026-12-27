@@ -97,13 +97,13 @@ from tests.support.proposal_evidence import (
 from tests.support.proposal_evidence import (
     _report as _proposal_report,
 )
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.support.review_cases import _report
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
 
 
 def test_cover_currentness_sql_binding_fails_closed_for_unknown_and_failure(

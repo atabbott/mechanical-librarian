@@ -78,18 +78,19 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_rules_activation import (
+from tests.support.audiobook_covers import (
+    SYNTHETIC_MEASURED_RECORD,
+    SYNTHETIC_TASTE_RECORD,
+)
+from tests.support.cover_rule_changes import (
     _planned,
     _prepared,
     _reprepare,
     _selections,
     _service,
 )
-from tests.support.audiobook_covers import (
-    SYNTHETIC_MEASURED_RECORD,
-    SYNTHETIC_TASTE_RECORD,
-)
 from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
+from tests.support.cover_taste_library import WORKS, _report
 from tests.support.owner_field_record import (
     complete_resume,
     hold_token,
@@ -98,7 +99,6 @@ from tests.support.owner_field_record import (
     resume,
 )
 from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
-from tests.unit.test_cover_taste_judge import WORKS, _report
 from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
 TASTE = "cover_order:fixed_source_order:taste_replacement"

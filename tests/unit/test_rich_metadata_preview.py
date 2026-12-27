@@ -76,13 +76,16 @@ from tests.support.proposal_evidence import (
     _target_work_report,
     file_stated_isbn_report,
 )
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 from tests.support.provider_recovery_rail import (
     _automatic_series_fields,
     _automatic_series_report,
     _series_claims,
     _series_provider,
 )
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
 
 _QUALIFIED_DESCRIPTION = (
     "This complete provider description contains enough specific words to clear "

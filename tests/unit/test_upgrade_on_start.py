@@ -74,12 +74,10 @@ from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain
-from tests.support.ledger_fixture import ledger_dump
+from tests.support.ledger_fixture import _WRITTEN_BY_A_RUN, _copy, ledger_dump
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
-from tests.support.set_aside import _with_earlier_choices
-from tests.unit.test_ledger_fixture import _WRITTEN_BY_A_RUN, _copy
-from tests.unit.test_regenerate_derived import (
+from tests.support.regenerated_stores import (
     _PLAIN_ONLY,
     GENRES,
     _another_build,
@@ -96,6 +94,7 @@ from tests.unit.test_regenerate_derived import (
     _sqlite_full,
     _stage,
 )
+from tests.support.set_aside import _with_earlier_choices
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures" / "ledger"
 _BACKUP = "regeneration-backup"
