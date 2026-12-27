@@ -19,11 +19,11 @@ names, is the key it was kept under, as the product does (ADR-0112):
   that do not read as one;
 - ``comparisons_checked``: current comparisons holding a current observation
   report from an attributed reviewer;
-- ``decisions_changed``: those whose report, with each picture's labels taken
+- ``reports_refused``: those whose report, with each picture's labels taken
   from its answer as this build would take them, the cover policy's own
-  observation check refuses. That check is the only part of the policy that
-  reads an observation report (labels move no decision), so it is expected to
-  be 0.
+  observation check refuses, expected to be 0. No other part of the policy
+  reads a report: ``tests/unit/test_cover_packets.py`` proves that no label
+  moves a decision.
 
 The output is aggregate-only by construction: every string in it is a key
 written in this file and every other value a count; anything else raises
@@ -70,7 +70,7 @@ REPLAY_SCHEMA: Final = "cover-observation-reuse-replay-v1"
 _VOCABULARY: Final = frozenset(
     {
         "comparisons_checked",
-        "decisions_changed",
+        "reports_refused",
         "pictures_sent_after",
         "pictures_sent_before",
         "schema",
@@ -261,7 +261,7 @@ def replay(
         "pictures_sent_after": after,
         "unattributed_rows": unattributed,
         "comparisons_checked": checked,
-        "decisions_changed": changed,
+        "reports_refused": changed,
     }
     require_aggregate(document)
     return document

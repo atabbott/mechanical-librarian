@@ -124,7 +124,7 @@ def test_the_replay_counts_pictures_sent_before_and_after(
         "pictures_sent_after": 4,
         "unattributed_rows": 1,
         "comparisons_checked": 2,
-        "decisions_changed": 0,
+        "reports_refused": 0,
     }
     # Read-only: neither copy is written.
     assert {
@@ -145,4 +145,4 @@ def test_the_output_admits_only_its_own_keys_and_counts() -> None:
     with pytest.raises(replay.Refusal):
         replay.require_aggregate({"schema": "a synthetic title"})
     with pytest.raises(replay.Refusal):
-        replay.require_aggregate({"decisions_changed": -1})
+        replay.require_aggregate({"reports_refused": -1})

@@ -633,15 +633,14 @@ profile
 answer that passed admission, compressed, with its SHA-256, length and the
 time it was kept in microseconds; no request text, header or credential.
 
-- It opens and reads like the provider-response database, with the same busy
-  timeout, and a row that fails its check is deleted and is a miss. A kept
-  answer is then admitted exactly as a live reply, and one that fails is
-  deleted and asked again.
+- It opens and reads like the provider-response database. A kept answer is
+  then admitted exactly as a live reply; one that fails is deleted and asked
+  again.
 - An answer is at most 64 KiB. Each is written in one `BEGIN IMMEDIATE`
   transaction that replaces the held answer, keeping the later time, then
   removes the oldest until the stored bytes are under 512 MiB, through a
-  covering index on time and size. A hit writes nothing, nor does the one
-  read per reviewer, by primary key, of the cover answers kept for a set.
+  covering index on time and size. Neither a hit nor the one scan per
+  reviewer for cover answers kept for a set writes.
 - A store that cannot be opened or used leaves every request sent, and is
   otherwise handled as a provider-response store is.
 
