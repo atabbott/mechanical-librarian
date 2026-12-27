@@ -48,6 +48,7 @@ from mechanical_librarian.application.provider_recovery_evidence import (
     provider_budget_dispatch_reason,
     provider_recovery_jobs,
     provider_statuses,
+    record_provider_answers,
     record_provider_recovery_observations,
     settled_recovery_evidence,
 )
@@ -138,10 +139,19 @@ def _report(*observations: object, audio: object = None) -> MetadataReport:
     return cast("MetadataReport", value)
 
 
-def _observation(provider: str, status: ProviderStatus, *lanes: object) -> object:
+def _observation(
+    provider: str,
+    status: ProviderStatus,
+    *lanes: object,
+    accessed_at: str | None = None,
+) -> object:
     # No authority, so `field_evidence_providers` reads it as evidence (#1779).
     return SimpleNamespace(
-        provider=provider, status=status, lanes=lanes, authority=None
+        provider=provider,
+        status=status,
+        lanes=lanes,
+        authority=None,
+        accessed_at=accessed_at,
     )
 
 
@@ -172,6 +182,18 @@ def _proposal(*reasons: str, report_id: str = "report-1") -> ProposalSet:
 class _Observer:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, str, int, str, int, int | None]] = []
+        self.answers: list[tuple[str, str, int, int, int]] = []
+
+    def observe_answer(
+        self,
+        *,
+        connection: str,
+        adapter: str,
+        generation: int,
+        answered_at: int,
+        now: int,
+    ) -> None:
+        self.answers.append((connection, adapter, generation, answered_at, now))
 
     def observe_failure(
         self,
@@ -773,6 +795,122 @@ def test_non_terminal_providers_are_never_observed() -> None:
         now=7,
     )
     assert [] == observer.calls
+
+
+_ASKED = "1970-01-01T00:01:40.900000Z"
+
+
+def _answers(*observations: object, audio: object = None) -> _Observer:
+    observer = _Observer()
+    record_provider_answers(
+        observer,
+        _report(*observations, audio=audio),
+        adapters={**_DISPATCH_SET_ADAPTERS, "catalogue-a": "hardcover"},
+        generation=4,
+        now=200,
+    )
+    return observer
+
+
+@pytest.mark.parametrize(
+    ("status", "lane"),
+    (
+        (ProviderStatus.CANDIDATES, ProviderStatus.CANDIDATES),
+        (ProviderStatus.NO_MATCH, ProviderStatus.NO_MATCH),
+        # Too many results are an answer too (#2879).
+        (
+            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+        ),
+        # The source answered one lookup and had nothing to ask for another.
+        (ProviderStatus.INSUFFICIENT_INPUT, ProviderStatus.NO_MATCH),
+    ),
+)
+def test_an_answered_lookup_reports_when_its_source_was_asked(
+    status: ProviderStatus, lane: ProviderStatus
+) -> None:
+    """The time the source was asked, in whole seconds, never the time of the
+    report: an answer held from before a refusal keeps its own (#2676)."""
+    observer = _answers(
+        _observation("catalogue-a", status, _lane("lane", lane), accessed_at=_ASKED)
+    )
+    assert [("catalogue-a", "hardcover", 4, 100, 200)] == observer.answers
+
+
+@pytest.mark.parametrize(
+    ("status", "lanes", "accessed_at"),
+    (
+        (ProviderStatus.CANDIDATES, (ProviderStatus.CANDIDATES,), None),
+        (
+            ProviderStatus.CANDIDATES,
+            (ProviderStatus.CANDIDATES, ProviderStatus.AUTHENTICATION),
+            _ASKED,
+        ),
+        (
+            ProviderStatus.CANDIDATES,
+            (ProviderStatus.NO_MATCH, ProviderStatus.UNAVAILABLE),
+            _ASKED,
+        ),
+        (ProviderStatus.MALFORMED, (ProviderStatus.MALFORMED,), _ASKED),
+        (
+            ProviderStatus.INSUFFICIENT_INPUT,
+            (ProviderStatus.INSUFFICIENT_INPUT,),
+            _ASKED,
+        ),
+        (ProviderStatus.DISABLED, (), _ASKED),
+    ),
+    ids=(
+        "no-access-time",
+        "partly-refused",
+        "partly-unavailable",
+        "malformed",
+        "insufficient-input",
+        "disabled",
+    ),
+)
+def test_a_lookup_that_proves_no_answer_reports_none(
+    status: ProviderStatus,
+    lanes: tuple[ProviderStatus, ...],
+    accessed_at: str | None,
+) -> None:
+    observer = _answers(
+        _observation(
+            "catalogue-a",
+            status,
+            *(_lane(f"lane-{index}", lane) for index, lane in enumerate(lanes)),
+            accessed_at=accessed_at,
+        )
+    )
+    assert [] == observer.answers
+
+
+@pytest.mark.parametrize(
+    ("audio", "answered"),
+    ((None, ("books", "inventaire", "store")), (object(), ("enrichment",))),
+    ids=("ebook", "audiobook"),
+)
+def test_an_answer_counts_only_from_the_dispatch_set(
+    audio: object, answered: tuple[str, ...]
+) -> None:
+    observer = _answers(
+        *(
+            _observation(name, ProviderStatus.CANDIDATES, accessed_at=_ASKED)
+            for name in ("unknown", "books", "enrichment", "inventaire", "store")
+        ),
+        audio=audio,
+    )
+    assert answered == tuple(value[0] for value in observer.answers)
+
+
+def test_an_answer_dated_after_the_report_counts_as_asked_then() -> None:
+    observer = _answers(
+        _observation(
+            "catalogue-a",
+            ProviderStatus.NO_MATCH,
+            accessed_at="1970-01-01T01:00:00.000000Z",
+        )
+    )
+    assert [("catalogue-a", "hardcover", 4, 200, 200)] == observer.answers
 
 
 def test_unconfigured_adapter_is_a_configuration_failure() -> None:

@@ -30,6 +30,11 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 
+# Opened by a report's publication before it writes the report, inside its own
+# transaction. A reading that keeps the current report rolls back to it, so
+# the new report leaves nothing behind (#2684, ADR-0102).
+REPORT_SAVEPOINT = "unread_report"
+
 
 class _RecursionDepth(Protocol):
     def _recursion_count(self) -> int: ...

@@ -429,8 +429,9 @@ def test_a_check_another_question_took_pauses_without_recording(library) -> None
     )
     service.wake(NOW)
     assert (client.opened, client.items) == (1, [])
-    # It waits as a credit refusal's judgement does, uncounted.
-    assert _rows(library) == [("keep", 1, "requested", None)]
+    # It waits as a credit refusal's judgement does, uncounted; which item is
+    # due first is not this test's.
+    assert [row[1:] for row in _rows(library)] == [(1, "requested", None)]
     assert _count(library) == []
     client.charging = ledger
     clock.now = NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS

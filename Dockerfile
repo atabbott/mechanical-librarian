@@ -138,6 +138,9 @@ RUN /usr/local/bin/ffprobe -version \
 COPY --from=build /opt/mechanical-librarian /opt/mechanical-librarian
 COPY --from=notices /licenses /opt/mechanical-librarian/licenses
 USER 65532:65532
+# Two glibc malloc arenas instead of one per thread, so the memory the server
+# frees can be returned to the kernel rather than held in fragmented arenas.
+ENV MALLOC_ARENA_MAX=2
 EXPOSE 8443
 VOLUME ["/data"]
 # The image carries no curl and no wget, and gains neither: the probe is the

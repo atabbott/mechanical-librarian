@@ -22,6 +22,8 @@ from mechanical_librarian.domain.provider_recovery import (
     MAX_RECOVERY_ATTEMPT,
     MAX_TIMESTAMP,
     RECOVERY_FAILURES,
+    REFUSED_CHECK_INTERVAL,
+    REFUSED_RECOVERY_FAILURES,
     TRANSIENT_RECOVERY_FAILURES,
     ProviderRecovery,
     ProviderRecoveryError,
@@ -253,6 +255,13 @@ class SQLiteProviderRecoveryStore:
             tuple[str, str, str, int, str],
             tuple[tuple[object, ...], tuple[object, ...] | None, int | None],
         ] = {}
+        # When preparation last reported each (connection, adapter, generation)
+        # refusing its key. A refusal of a dormant scope writes no event, so
+        # only this outdates an answer asked before it (#2676). A restart loses
+        # it, and an ebook's preparation never reports one: its refusal reaches
+        # the history at the first check. An older answer can then wake the
+        # source, which costs one check inside the daily limit.
+        self._refused_at: dict[tuple[str, str, int], int] = {}
 
     @classmethod
     def open(
@@ -1024,6 +1033,9 @@ class SQLiteProviderRecoveryStore:
         self, observed: ProviderRecovery, now: int, *, failure: str, deferred: bool
     ) -> None:
         with self._rollback_on_failure(ProviderRecoveryError):
+            provider = (observed.connection, observed.adapter, observed.generation)
+            if failure in REFUSED_RECOVERY_FAILURES:
+                self._refused_at[provider] = max(now, self._refused_at.get(provider, 0))
             self._connection.execute("BEGIN IMMEDIATE")
             current = self._connection.execute(
                 "SELECT generation,state,attempt,next_eligible_at FROM provider_recovery_health WHERE connection=? AND adapter=? AND scope=?",
@@ -1034,7 +1046,8 @@ class SQLiteProviderRecoveryStore:
                     "provider recovery generation is stale"
                 )
             # A checking lease is completed only by complete().  Within one
-            # generation, checking and dormant take precedence.  The latest
+            # generation, checking and dormant take precedence over a failure;
+            # a dormant scope wakes through observe_answer().  The latest
             # authoritative deferral replaces a waiting deadline while keeping
             # its recovery attempt; ambiguous observations remain idempotent.
             # A deferral only paces.  Once a transient or rate-limited failure
@@ -1046,6 +1059,7 @@ class SQLiteProviderRecoveryStore:
             # that of the earned wait.  Exhaustion needs no boundary of its
             # own: reopening an exhausted scope resets its attempt to 0, and
             # only a recorded canary or fanout failure raises it again.
+            # Nor does a deferral shorten the day a refused check earned (#2676).
             successor = observed
             if current is not None:
                 if current[0] < observed.generation:
@@ -1070,6 +1084,11 @@ class SQLiteProviderRecoveryStore:
                         observed.scope,
                         observed.generation,
                     )
+                    if deadline <= current[3] and self._within_refused_day(
+                        observed, deadline
+                    ):
+                        self._connection.execute("COMMIT")
+                        return
                     if (
                         current[2] > 0
                         and deadline <= current[3]
@@ -1114,6 +1133,101 @@ class SQLiteProviderRecoveryStore:
             )
             _append_event(self._connection, successor, now, failure)
             self._connection.execute("COMMIT")
+
+    def observe_answer(
+        self,
+        *,
+        connection: str,
+        adapter: str,
+        generation: int,
+        answered_at: int,
+        now: int,
+    ) -> None:
+        """Wake every scope a refused key stopped, once its source answers (#2676).
+
+        The key belongs to the connection, so an answer in one library wakes
+        them all. An answer asked no later than the last known refusal wakes
+        nothing, and neither does one for a scope a setting stopped. A check
+        that did not end the refusal holds the whole connection for a day, so
+        a scope an earlier answer woke moves with it.
+        """
+        if not all(
+            bounded_integer(0, MAX_TIMESTAMP)(value) for value in (answered_at, now)
+        ):
+            raise ProviderRecoveryStoreError("provider recovery answer is invalid")
+        with self._lock:
+            self._observe_answer((connection, adapter, generation), answered_at, now)
+
+    def _observe_answer(
+        self, provider: tuple[str, str, int], answered_at: int, now: int
+    ) -> None:
+        with self._rollback_on_failure(ProviderRecoveryError):
+            if (
+                answered_at <= self._refused_at.get(provider, -1)
+                or self._connection.execute(
+                    "SELECT 1 FROM provider_recovery_health WHERE connection=? "
+                    "AND adapter=? AND generation=? AND state='dormant' LIMIT 1",
+                    provider,
+                ).fetchone()
+                is None
+            ):
+                return
+            self._connection.execute("BEGIN IMMEDIATE")
+            refused = self._refused_scopes(provider)
+            if all(answered_at > refused_at for _, _, refused_at, _ in refused):
+                checks = [check for *_, check in refused if check is not None]
+                for scope, eligible_at, _, _ in refused:
+                    successor = ProviderRecovery(
+                        provider[0], provider[1], scope, provider[2], "dormant", 0, None
+                    ).answered(now=now, refused_check=max(checks, default=None))
+                    if eligible_at is not None and max(eligible_at, now) >= cast(
+                        "int", successor.next_eligible_at
+                    ):
+                        continue
+                    _settle_health(self._connection, successor)
+                    _append_event(self._connection, successor, now)
+            self._connection.execute("COMMIT")
+
+    def _refused_scopes(
+        self, provider: tuple[str, str, int]
+    ) -> list[tuple[str, int | None, int, int | None]]:
+        """Name each scope whose refused key no check has settled since.
+
+        When its next check is due, when it was last refused, and when it was
+        last checked if that check did not end the refusal. A scope waiting for
+        an answer has no next check; a woken one still waiting for it has.
+        """
+        latest = (
+            "(SELECT e.sequence FROM provider_recovery_events e "
+            "INDEXED BY provider_recovery_events_scope_latest "
+            "WHERE e.connection=h.connection AND e.adapter=h.adapter AND e.scope=h.scope "
+            "AND e.generation=h.generation AND e.job_attempt IS NULL AND {} "
+            "ORDER BY e.sequence DESC LIMIT 1)"
+        )
+        return self._connection.execute(
+            "SELECT h.scope,h.next_eligible_at,r.occurred_at,"
+            "CASE WHEN c.state='checking' THEN c.occurred_at END "
+            "FROM provider_recovery_health h JOIN provider_recovery_events r ON r.sequence="
+            + latest.format(
+                "e.outcome IN ('authentication','authorization','configuration')"
+            )
+            + " LEFT JOIN provider_recovery_events c ON c.sequence="
+            + latest.format("e.state IN ('checking','recovered','exhausted')")
+            + " WHERE h.connection=? AND h.adapter=? AND h.generation=? "
+            "AND h.state IN ('dormant','waiting') AND r.outcome!='configuration' "
+            "AND (c.sequence IS NULL OR c.sequence<r.sequence) ORDER BY h.scope",
+            provider,
+        ).fetchall()
+
+    def _within_refused_day(self, observed: ProviderRecovery, deadline: int) -> bool:
+        """Whether a refused scope's connection had its check within the day."""
+        refused = self._refused_scopes(
+            (observed.connection, observed.adapter, observed.generation)
+        )
+        return any(scope == observed.scope for scope, *_ in refused) and any(
+            check is not None and deadline < check + REFUSED_CHECK_INTERVAL
+            for *_, check in refused
+        )
 
     def claim_one(
         self,
@@ -1297,7 +1411,7 @@ class SQLiteProviderRecoveryStore:
         cohort's failures) gives them one try at once. Any other scope is left
         as it is, so its spent members stay given up. A scope whose provider
         has a checking or fanout owner is left to that owner's settlement, and
-        one whose provider has a dormant scope waits for Retry now.
+        one whose provider has a dormant scope waits until that scope wakes.
         """
         self._connection.execute(
             "UPDATE provider_recovery_jobs SET state='failed',claim_token=NULL,"
@@ -3093,6 +3207,10 @@ class SQLiteProviderRecoveryStore:
                                 successor.next_eligible_at or 0
                             ):
                                 successor = deferred
+                    if successor.state == "dormant":
+                        # The refused lookup was this scope's check too, so the
+                        # next one is held for a day from it (#2676).
+                        _append_checking(self._connection, successor, now)
                     _settle_health(self._connection, successor)
                     _append_event(self._connection, successor, now, failure)
                     if scope == recovery.scope:
