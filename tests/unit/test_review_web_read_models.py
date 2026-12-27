@@ -2316,13 +2316,22 @@ def test_a_value_read_twice_keeps_one_row_and_its_first_passage() -> None:
     assert row["passage"] == {"basis": "opening_matter", "text": "Published by Tor"}
 
 
-def test_a_local_fact_that_names_no_words_is_shown_without_a_passage() -> None:
+@pytest.mark.parametrize(
+    "fact",
+    ("not json", "[]", '{"kind":"publisher","observed":"Tor"}'),
+    ids=("unreadable", "not_an_object", "partial"),
+)
+def test_a_local_fact_that_names_no_words_is_shown_without_a_passage(
+    fact: str,
+) -> None:
     """An unreadable or partial fact never refuses the case it stands in."""
-    for fact in ("not json", "[]", '{"kind":"publisher","observed":"Tor"}'):
-        assert (
-            _choice_passage({"source": "local", "fact": fact, "reference": "local_1"})
-            is None
-        )
+    assert (
+        _choice_passage({"source": "local", "fact": fact, "reference": "local_1"})
+        is None
+    )
+
+
+def test_a_source_record_is_never_quoted_as_the_owners_file() -> None:
     provider = {"basis": "opening_matter", "excerpt": "By Tor", "kind": "publisher"}
     assert (
         _choice_passage({"source": "provider_claim", "fact": json.dumps(provider)})
