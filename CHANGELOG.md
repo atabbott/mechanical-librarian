@@ -366,6 +366,10 @@ brackets are GitHub issues.
 - A cover comparison asks the reviewer only about the pictures it has not
   described before, in one request counted once, and sends nothing when it has
   described them all. Answers kept before are used picture by picture (#2277).
+- **Derived regeneration required.** Each metadata source lists its libraries
+  as tick boxes in Settings. A source added or turned back on is ticked for
+  every library it serves, and saving scans each library that gained one
+  (#1495).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:

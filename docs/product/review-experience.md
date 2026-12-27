@@ -648,7 +648,10 @@ edits ([configuration](../reference/configuration.md),
 Secrets show only as `Configured · ····xxxx` or `Not configured`; a secret
 under eight characters shows none of them. Turning a source off keeps its key,
 turns its covers off and removes it from its libraries. On again, its covers
-turn on, not its libraries.
+turn on and every library it serves is ticked, whichever it had before. Saving
+scans each library that gained a source, or when preparation resumes if it is
+paused. A source just added starts the same way. Each source that is on lists
+its libraries as tick boxes, the same choice as Sources under Libraries.
 
 Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.

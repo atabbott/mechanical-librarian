@@ -3411,6 +3411,7 @@ class _PreparationTriggerRecord(_ClosedModel):
         "matching_changed",
         "book_linked",
         "reviewer_changed",
+        "source_added",
     ]
     accepted_count: int = Field(ge=1)
     first_accepted_at: int = Field(ge=0)
@@ -3459,7 +3460,7 @@ class _PreparationPresentation(_ClosedModel):
         "dismissed",
     ]
     # One per trigger family, as the domain bounds it.
-    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=8)
+    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=9)
     passage: _PreparationPassage
     active_books: list[_PreparationActiveBook] = Field(max_length=5)
     active_overflow: int = Field(ge=0)
