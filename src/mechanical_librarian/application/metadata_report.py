@@ -4721,11 +4721,7 @@ def _admitted_candidate_shape(
         filtered_claims,
         tuple(
             value
-            for value in (
-                candidate.evidence
-                if corroborated
-                else dramatised_cut_evidence(candidate)
-            )
+            for value in dramatised_cut_evidence(candidate)
             if (
                 not (
                     reject_creator_authority

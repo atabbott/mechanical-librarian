@@ -1551,13 +1551,13 @@ def _named_as_the_book(
     """The labels, with some of the book's authors for the work's nameless ones.
 
     Which of them were read is left to the comparison, which also matches a
-    name spelled with other accents.
+    name spelled with other accents. A work crediting more or fewer people is
+    never the book, and an anthology's authors would take minutes to try.
     """
-    nameless = [
-        uri
-        for uri in dict.fromkeys(_claim_strings(work, "wdt:P50"))
-        if uri not in labels
-    ]
+    credited = tuple(dict.fromkeys(_claim_strings(work, "wdt:P50")))
+    if len(credited) != len(authors):
+        return
+    nameless = [uri for uri in credited if uri not in labels]
     for names in combinations(authors, len(nameless)):
         yield labels | dict(zip(nameless, names, strict=True))
 

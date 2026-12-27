@@ -1086,6 +1086,35 @@ def test_a_record_another_lane_also_holds_counts_as_the_links(tmp_path: Path) ->
                 assert not linked & set(value.evidence_references)
 
 
+def test_lanes_that_hold_one_dramatised_listing_still_join(tmp_path: Path) -> None:
+    """One copy is kept by the link and one without a running time (#2787)."""
+
+    def answered(request: httpx.Request) -> httpx.Response:
+        answer = _audnexus(STATED // 60)(request)
+        if request.url.path.endswith("/chapters"):
+            return answer
+        body = json.loads(answer.content)
+        return prep._json(body | {"publisherName": "GraphicAudio"})
+
+    def dramatised(product: dict[str, Any]) -> None:
+        product["subtitle"] = "A Radio Drama"
+
+    report = _report(
+        tmp_path,
+        CLOSE,
+        _OWN_ASIN,
+        audible=_audible(dramatised),
+        audnexus=answered,
+        current=_NAMED,
+    )
+    for name, count in (("audible_catalog", 3), ("audnexus", 2)):
+        provider = prep._provider(report, name)
+        assert [lane.status for lane in provider.lanes] == (
+            [ProviderStatus.CANDIDATES] * count
+        )
+        assert len(provider.candidates) == 1
+
+
 def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> None:
     report = _beside_another_listing(tmp_path / "r")
     audible = prep._provider(report, "audible_catalog")

@@ -2950,6 +2950,21 @@ class ProviderCandidate:
         }
 
 
+def _provider_evidence_order(value: ProviderEvidence) -> tuple[str | int, ...]:
+    return (
+        value.scope.value,
+        value.kind.value,
+        value.value,
+        value.role or "",
+        "" if value.date_event is None else value.date_event.value,
+        "" if value.date_precision is None else value.date_precision.value,
+        value.date_normalized or "",
+        value.taxonomy_type or "",
+        "" if value.date_confidence is None else value.date_confidence.value,
+        value.source_ordinal,
+    )
+
+
 def canonical_provider_evidence(
     evidence: list[ProviderEvidence],
 ) -> tuple[ProviderEvidence, ...]:
@@ -2964,18 +2979,7 @@ def canonical_provider_evidence(
                 replace(value, source_ordinal=index)
                 for index, value in enumerate(evidence)
             ),
-            key=lambda value: (
-                value.scope.value,
-                value.kind.value,
-                value.value,
-                value.role or "",
-                "" if value.date_event is None else value.date_event.value,
-                "" if value.date_precision is None else value.date_precision.value,
-                value.date_normalized or "",
-                value.taxonomy_type or "",
-                "" if value.date_confidence is None else value.date_confidence.value,
-                value.source_ordinal,
-            ),
+            key=_provider_evidence_order,
         )
     )
     if len(ordered) > MAX_PROVIDER_EVIDENCE:
@@ -4074,11 +4078,13 @@ def _states_dramatisation(candidate: ProviderCandidate) -> bool:
 def dramatised_cut_evidence(
     candidate: ProviderCandidate,
 ) -> tuple[ProviderEvidence, ...]:
-    """A product's evidence, once its publisher and subtitle are not kept.
+    """A product's evidence, whichever of its claims the report keeps.
 
-    They may be all that says a product listed as unabridged is a
-    dramatisation. Its cut then stays as Audible's is kept, compared with a
-    title's own label and never with a dramatised recording (#2787).
+    The publisher or subtitle may be all that says a product listed as
+    unabridged is a dramatisation, and a copy no running time confirms loses
+    both. So every copy's cut is kept as Audible's is, compared with a title's
+    own label and never with a dramatised recording (#2787). Two copies of one
+    record stay alike, so the lanes that found them still join.
     """
     stated = [
         value
@@ -4088,15 +4094,22 @@ def dramatised_cut_evidence(
         and _stated_format(value.value) in RECORDING_CUTS
     ]
     # One recording states one cut; a source that states more keeps them all.
-    if len(stated) != 1 or not _states_dramatisation(candidate):
+    if (
+        len(stated) != 1
+        or stated[0].kind is ProviderEvidenceKind.RECORDING_CUT
+        or not _states_dramatisation(candidate)
+    ):
         return candidate.evidence
     cut = replace(
         stated[0],
         kind=ProviderEvidenceKind.RECORDING_CUT,
         value=_stated_format(stated[0].value),
     )
-    return canonical_provider_evidence(
-        [cut if value is stated[0] else value for value in candidate.evidence]
+    return tuple(
+        sorted(
+            (cut if value is stated[0] else value for value in candidate.evidence),
+            key=_provider_evidence_order,
+        )
     )
 
 

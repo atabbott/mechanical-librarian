@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+from unittest import mock
 
 import httpx
 import pytest
@@ -2209,6 +2210,32 @@ def test_an_unread_co_author_fails_the_lookup_however_the_other_is_spelled(
 
     assert status(True) is _UNAVAILABLE
     assert status(False) is ProviderStatus.CANDIDATES
+
+
+def test_an_anthology_with_unread_names_is_not_tried_in_every_way() -> None:
+    """Twenty authors for eight credits would be 125,970 comparisons (#2585)."""
+    unread = [f"wd:Q{number}" for number in range(41, 49)]
+    catalogue = _catalogue(
+        _named("wd:Q100", "Example Book", P50=unread), results=[_work_row("wd:Q100")]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("attributes") == ["labels"]:
+            return httpx.Response(503, json={"status": 503})
+        return catalogue(request)
+
+    lookup = _example_lookup(authors=tuple(f"Author {n}" for n in range(20)))
+    with mock.patch.object(
+        inventaire_metadata,
+        "qualify_provider_observation",
+        wraps=qualify_provider_observation,
+    ) as qualified:
+        observation = _provider(httpx.MockTransport(respond)).observe(lookup)
+
+    assert qualify_provider_observation(observation.observation, lookup).status is (
+        _NO_MATCH
+    )
+    assert qualified.call_count < 10
 
 
 @pytest.mark.parametrize("recovers", (True, False))
