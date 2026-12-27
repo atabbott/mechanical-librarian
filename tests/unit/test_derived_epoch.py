@@ -43,16 +43,16 @@ from tests.support.level_answers import _report as _level_report
 
 _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,
-# restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343) and
-# fixed-conservative-v64 (#2250).
+# restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343),
+# fixed-conservative-v64 (#2250) and fixed-conservative-v66 (#2880).
 _PROPOSAL_SET_ID = (
-    "proposal_set_a78704b3df5720d1ba8041eaec249158ac043ee7498d6cfaff6c1326b9f1001d"
+    "proposal_set_3e4f6a0759b525b37bffdda5e03a81b3095906a5899c989b1ee866b14b72da8a"
 )
 _REVIEW_CASE_ID = (
-    "review_case_3ea117765e8fae269bf872459a64a670ffbf3d5e153bf546832e2950091a8085"
+    "review_case_2b6ac1d433bfc105dbbfeb28107d58bb1f7f7e76fb3ab66989be9e6abaeef72d"
 )
 _FIRST_REVIEW_PROPOSAL_ID = (
-    "review_proposal_f36274b09a345f335194a79ddb3caea4396b0cc0b86212edcca0dba498da232b"
+    "review_proposal_cf45d5cbebabae6858aa3e14ad07c19e965714dd81ad1eb5ab93e099ed29e8c1"
 )
 _SRC = Path(__file__).parents[2] / "src" / "mechanical_librarian"
 # The calls that need no epoch: a title conflict reads only the results, which

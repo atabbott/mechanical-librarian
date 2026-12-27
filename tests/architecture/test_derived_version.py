@@ -242,6 +242,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # A preparation run can record that a save added a metadata source to a
     # library as its cause (#1495).
     71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
+    # Authors are offered in the order and capitals Audiobookshelf keeps: the
+    # names a book has stay as they are and new names follow (#2880, #2884;
+    # fixed-conservative-v66).
+    72: ("84c9a86fb41c0ffc71b3cc2ac54e614c123e2cf80a41e8dd65a6a4bb33c3debd", 2880),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
