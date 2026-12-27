@@ -27,10 +27,10 @@ field in scope falls in the first group that holds it:
 - ``none``: everything else.
 
 The value judged for ``changed`` is the value Automatic writes, read with the
-review projection's own ``_automatic_decision_value`` (a series candidate
-writes its first membership, an add keeps the values already there, an
-audiobook's tags are a union of its sources). Otherwise it is the case's
-report's target value (the package's report without a case). An empty field
+review projection's own ``_automatic_decision_value`` (an audiobook's
+series candidate writes its first membership, an add keeps the values already
+there, an audiobook's tags are a union of its sources). Otherwise it is the
+case's report's target value (the package's report without a case). An empty field
 is judged too. A ``kept`` or ``none`` field whose target value is unloaded,
 malformed or oversized is ``unreadable``: counted, never asked. So is a
 ``changed`` field whose written value cannot be worked out from the copy.

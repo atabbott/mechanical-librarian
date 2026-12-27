@@ -463,9 +463,13 @@ current series and numbers keeps the current value. Other lists are never
 merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored in comparing
 series names. Known positions must agree exactly or as unsigned
 decimals. Names are never fuzzy-matched, sources never ranked and numbers
-never guessed. Under `primary_narrative`, `source_order` and `all_qualified`,
-an automatic fill writes only the first listed series, on an ebook or an
-audiobook.
+never guessed.
+
+Under `primary_narrative`, `source_order` and `all_qualified`, an automatic fill
+writes one series. When the chosen list has several, an audiobook gets the first
+listed. An ebook is left to you, because Automatic cannot add the others later
+([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
+You can accept the whole list.
 
 A series source must describe this work. A record already admitted as this work
 or recording qualifies. Any other needs a successful lookup by the book's own

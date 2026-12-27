@@ -2344,22 +2344,6 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             scope=ClaimScope.WORK,
             order=2,
         ),
-        _claim(
-            "catalogue",
-            "edition-1",
-            ClaimKind.SERIES,
-            "Publication Order",
-            scope=ClaimScope.WORK,
-            order=3,
-        ),
-        _claim(
-            "catalogue",
-            "edition-1",
-            ClaimKind.SERIES_SEQUENCE,
-            "4",
-            scope=ClaimScope.WORK,
-            order=4,
-        ),
     )
     series_report = _automatic_series_report(
         _series_provider(
@@ -2589,7 +2573,7 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
                     for value in proposal.results
                     if value.destination is TargetDestination.SERIES
                 )
-                assert 2 == len(series_result.alternatives[0].value.value)
+                assert 1 == len(series_result.alternatives[0].value.value)
             case_id = _publish_case(repository, report, proposal)["review_case_id"]
             outcome = ShadowOutcomeSet.from_json(
                 repository.persist_shadow_outcome(case_id, 4)
@@ -8876,7 +8860,7 @@ def test_an_audiobook_series_identity_cannot_authorize_an_ebook_effect(
             expected = _automatic_decision_value(ebook, case, report, proposal, outcome)
             assert expected == {
                 "kind": "series",
-                "value": [{"name": "Unrelated umbrella", "sequence": "8"}],
+                "value": [{"name": "Reading Order", "sequence": "2"}],
             }
 
             # Restate the same persisted pair under the F46 identity, which is

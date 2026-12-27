@@ -43,7 +43,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v39"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v40"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -221,6 +221,17 @@ _RULE_TABLE = {
             "million_copies",
             "number_one",
         ],
+    },
+    # A fill writes one series, so an ebook offered several is the owner's
+    # until a whole list is written (#2932, ADR-0119).
+    "ebook_several_series": {
+        "execution": "rich_metadata_preview",
+        "options": ["primary_narrative", "source_order", "all_qualified"],
+        "target": "empty",
+        "chosen_list_minimum": 2,
+        "refusal": "series_several_offered",
+        "whole_list_stays_choosable": True,
+        "audiobook_unchanged": True,
     },
     "subtitle_series_restatement": {
         "execution": "rich_metadata_preview",
