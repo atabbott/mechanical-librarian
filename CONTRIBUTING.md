@@ -155,16 +155,19 @@ suspected vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 ## What merging proves
 
 `.github/workflows/public-gate.yml` is the only gate workflow. It runs every
-`gate` check below on each pull-request head and again on the merged `main`
-commit, except `dependency-review`, which compares a pull request with its base
-and so runs on pull requests only. The `main` branch ruleset also requires three
-CodeQL checks, `Analyze (actions)`, `Analyze (javascript-typescript)` and
-`Analyze (python)`, which GitHub's default code-scanning setup runs with no
-workflow file in the repository. `.github/workflows/scheduled-audit.yml` reruns
-its dependency audit on `main` each week and gates nothing. `maintainer-manual`
-checks are run by hand or in review. The third column is exact text from the
-workflow for a gate check, and text deliberately absent from it for a manual
-one, so the table can be checked against the workflow.
+`gate` check below on each pull-request head and again on each merged commit
+of `main` and of a `release/X.Y` branch, except `dependency-review`, which
+compares a pull request with its base and so runs on pull requests only. The
+`main` branch ruleset also requires three CodeQL checks, `Analyze (actions)`,
+`Analyze (javascript-typescript)` and `Analyze (python)`, which GitHub's
+default code-scanning setup runs with no workflow file in the repository.
+`.github/workflows/scheduled-audit.yml` reruns its dependency audit on `main`
+each week and gates nothing, and `.github/workflows/release.yml` builds a
+release from a tag and gates nothing
+([release engineering](docs/development/release-engineering.md#release-workflow)).
+`maintainer-manual` checks are run by hand or in review. The third column is
+exact text from the workflow for a gate check, and text deliberately absent
+from it for a manual one, so the table can be checked against the workflow.
 
 | Check | Enforced by | Command or job |
 | --- | --- | --- |
@@ -190,7 +193,7 @@ one, so the table can be checked against the workflow.
 | Browser tier against that recorded payload, split across three shard jobs | gate | `scripts/run_test_tier.py browser --shard` in each browser shard |
 | The required `protected-browser` check passes only when every browser shard passed | gate | `test "$SHARDS" = success` |
 | Setup, the main journeys and the faults fixed so far, in Playwright's Firefox and WebKit. The ruleset does not require it, so a failure is reported and does not block a merge | gate | `scripts/run_test_tier.py other-engines` in `other-engines` |
-| The shipped container image builds from the exact revision, restoring unchanged layers from the Actions cache, which only a push to `main` writes | gate | `docker/build-push-action` with `tags: mechanical-librarian:gate`, `cache-from: type=gha`, and `cache-to` set to `type=gha,mode=max` only when `github.event_name == 'push'`, in `container-image` |
+| The shipped container image builds from the exact revision, restoring unchanged layers from the Actions cache, which only a push to `main` or a release branch writes | gate | `docker/build-push-action` with `tags: mechanical-librarian:gate`, `cache-from: type=gha`, and `cache-to` set to `type=gha,mode=max` only when `github.event_name == 'push'`, in `container-image` |
 | The probe tier runs the image's own pinned binary, never the runner's | gate | `docker create mechanical-librarian:gate`, `docker cp`, `docker rm`, `sudo install -m 0755 "$RUNNER_TEMP/ffprobe" /usr/local/bin/ffprobe`, the `FFMPEG_VERSION` readback with `ffprobe -version`, and the removal of `/usr/bin/ffprobe`, in `container-image` |
 | Real-probe execution over generated media | gate | `scripts/run_test_tier.py probe` in `container-image` |
 | Plan and VM-step read-budget assertions run on the SQLite the image ships, never the runner's | gate | `mkdir "$RUNNER_TEMP/shipped-sqlite"`, `docker cp -L`, the `LD_LIBRARY_PATH` prefix, the `libsqlite3-0` version readback with `sqlite3.sqlite_version`, and `scripts/run_test_tier.py shipped-sqlite`, in `container-image` |
