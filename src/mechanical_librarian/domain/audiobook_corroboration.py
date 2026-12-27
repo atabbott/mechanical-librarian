@@ -58,6 +58,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     RecordingCorroboration,
+    RecordingEvidence,
     RecordingLookupHint,
     TargetDestination,
     TargetFacts,
@@ -1064,6 +1065,7 @@ __all__ = [
     "runtime_agreement",
     "runtime_corroborated_candidate",
     "stated_runtime_admission",
+    "stated_runtime_admits",
     "runtime_short_of_stated",
     "stated_runtime_agreement",
     "tight_runtime_distance",
@@ -1221,7 +1223,7 @@ def _chapter_candidate_support(
     return not recording_runtime_veto(candidate, structures[0].runtime_seconds)
 
 
-def _stated_runtime_admitted(report: MetadataReport) -> bool:
+def _stated_runtime_admitted(report: MetadataReport | RecordingEvidence) -> bool:
     """Keep the existing runtime-first decision identical for both consumers.
 
     A product that conflicts with the recording on language or abridgement is
@@ -1238,7 +1240,7 @@ def _stated_runtime_admitted(report: MetadataReport) -> bool:
     )
 
 
-def _echoed_languages(report: MetadataReport) -> tuple[str, ...]:
+def _echoed_languages(report: MetadataReport | RecordingEvidence) -> tuple[str, ...]:
     return echoed_target_values(
         report.audio, report.target.fields, AudioInspectionField.LANGUAGE
     )
@@ -1258,26 +1260,37 @@ def stated_runtime_admission(
     whether AudioSilo would add anything (#1309).
     """
     return any(
-        observation.status is ProviderStatus.CANDIDATES
-        and runtime_corroborated_candidate(
-            tuple(
-                candidate
-                for candidate in observation.candidates
-                if recording_variant_conflict(
-                    candidate, local_claims, title, library_languages, echoed_languages
-                )
-                is None
-            ),
-            local_claims,
+        stated_runtime_admits(
+            candidate, local_claims, title, library_languages, echoed_languages
         )
-        is not None
         for observation in observations
+        if observation.status is ProviderStatus.CANDIDATES
+        for candidate in observation.candidates
     )
 
 
-def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
+def stated_runtime_admits(
+    candidate: ProviderCandidate,
+    local_claims: tuple[LocalClaim, ...],
+    title: str,
+    library_languages: tuple[str, ...],
+    echoed_languages: tuple[str, ...] = (),
+) -> bool:
+    """Whether one product's running time makes it this recording (#1305)."""
+    return (
+        runtime_corroborated_candidate((candidate,), local_claims) is not None
+        and recording_variant_conflict(
+            candidate, local_claims, title, library_languages, echoed_languages
+        )
+        is None
+    )
+
+
+def recording_identity_basis(
+    report: MetadataReport | RecordingEvidence,
+) -> dict[str, str] | None:
     """Select chapter support only after every matched same-ASIN veto is checked."""
-    if type(report) is not MetadataReport:
+    if type(report) not in (MetadataReport, RecordingEvidence):
         raise CorroborationValueError("provider observation is invalid")
     if _stated_runtime_admitted(report) or report.audio is None:
         return None
@@ -1417,7 +1430,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     }
 
 
-def _source_admitted_identity(report: MetadataReport) -> bool:
+def _source_admitted_identity(report: MetadataReport | RecordingEvidence) -> bool:
     """Stated-runtime admission, then complete retained chapter timing."""
     return (
         _stated_runtime_admitted(report) or recording_identity_basis(report) is not None
@@ -1439,7 +1452,9 @@ def needs_owner_band(
     ) and candidate_recording_runtime_veto(candidate, local_claims, audio)
 
 
-def owner_band_recordings(report: MetadataReport) -> frozenset[tuple[str, str]]:
+def owner_band_recordings(
+    report: MetadataReport | RecordingEvidence,
+) -> frozenset[tuple[str, str]]:
     """The products that count as this recording only on the owner's word (#2220).
 
     Each is named by provider and candidate identity. The owner linked the
@@ -1491,12 +1506,12 @@ def recording_runtime_refused(
     )
 
 
-def admitted_audiobook_identity(report: MetadataReport) -> bool:
+def admitted_audiobook_identity(report: MetadataReport | RecordingEvidence) -> bool:
     """Whether a recording's values may be offered for this item.
 
     The sources' own rules admit it, or the owner's recording link does.
     """
-    if type(report) is not MetadataReport:
+    if type(report) not in (MetadataReport, RecordingEvidence):
         raise CorroborationValueError("provider observation is invalid")
     return _source_admitted_identity(report) or bool(owner_band_recordings(report))
 

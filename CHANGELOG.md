@@ -839,6 +839,11 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** File health lists a one-file audiobook of
+  an hour or more with one chapter or none, and an audiobook whose chapter
+  titles say no more than their position. A work's Media health leaves both out
+  until they have been checked on a real library. "Chapters differ from the
+  edition" now says when a set of files is cut one chapter per file (#1521).
 - **Derived regeneration required.** File health lists an audiobook at least
   10 minutes and 10% shorter, or longer, than every edition compared. A work's
   Media health leaves both out until a check on a real library passes. "Shorter

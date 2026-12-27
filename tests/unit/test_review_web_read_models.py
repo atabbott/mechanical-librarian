@@ -166,6 +166,8 @@ from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
     numbered_audiobook_report,
+    one_chapter_audiobook_report,
+    per_file_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.cover_packet_cases import (
@@ -3548,6 +3550,8 @@ def test_the_kinds_awaiting_the_owners_qualification_are_named() -> None:
     assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
         "runtime_longer_than_every_edition",
         "runtime_short_of_every_edition",
+        "chapter_titles_positional",
+        "chapters_absent",
         "track_sequence_disorder",
         "track_sequence_gap",
     }
@@ -3575,8 +3579,18 @@ def _short_of_the_edition(library: str, item: str) -> MetadataReport:
             {"runtime_short_of_every_edition"},
             "runtime_short_of_provider",
         ),
+        (
+            per_file_audiobook_report,
+            {"chapter_titles_positional"},
+            "chapter_structure_mismatch",
+        ),
+        (
+            one_chapter_audiobook_report,
+            {"chapters_absent"},
+            "chapter_structure_mismatch",
+        ),
     ),
-    ids=("track_sequence", "running_time"),
+    ids=("track_sequence", "running_time", "chapter_titles", "one_chapter"),
 )
 def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
     web: ReviewWebContext[FakeReviewRepository],
@@ -3584,7 +3598,7 @@ def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
     held: set[str],
     shown: str,
 ) -> None:
-    """Until the owner-run qualification of #1343 passes, a work never states them.
+    """Until their owner-run qualification passes, a work never states them.
 
     The derivation still states them, so the file-health listing that reads it
     keeps them; only the work's own section, on both surfaces that carry it,

@@ -112,7 +112,7 @@ def _representative_database(
     )
     connection.create_function("ml_value_flags", 2, _review_value_flags)
     connection.create_function("ml_pin_fingerprint", 2, _pin_fingerprint)
-    connection.create_function("ml_media_health", 4, _review_media_health)
+    connection.create_function("ml_media_health", 2, _review_media_health)
     connection.create_function("ml_name_form_key", 1, _name_form_key)
     connection.create_function("ml_name_form_digest", 1, _name_form_digest)
     connection.create_function(
