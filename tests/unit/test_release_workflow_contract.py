@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import pytest
+from scripts.check_fresh_install import IMAGE_NOTICES, RELEASE_MANIFEST_SIBLINGS
 
 from tests.unit.test_public_gate_contract import step_commands, workflow_steps
 
@@ -427,22 +428,30 @@ def test_every_image_the_workflow_runs_is_pinned_by_digest() -> None:
     assert all(digest for digest in images)
 
 
-def test_only_a_dry_run_goes_without_the_bundle() -> None:
+def test_every_run_builds_the_bundle_as_its_script_asks() -> None:
     (body,) = [
         body
         for name, body in workflow_steps(SOURCE)
         if name == "Build the release bundle"
     ]
-    commands = step_commands(body)
-    assert commands[0] == "if [ ! -f scripts/assemble_release_bundle.py ]; then"
-    assert commands[1] == 'if [ "$PUBLISH" = "true" ]; then'
-    assert "PUBLISH: ${{ steps.checks.outputs.publish }}" in body
+    script = (ROOT / "scripts" / "assemble_release_bundle.py").read_text("utf-8")
+    # Every option of the script is required, so a new one must be passed here.
+    options = re.findall(r'parser\.add_argument\(\s*"(--[a-z-]+)"', script)
+    assert script.count("required=True") == len(options) > 0
+    given = body[body.index("scripts/assemble_release_bundle.py") :]
+    assert sorted(re.findall(r"^ +(--[a-z-]+) ", given, re.MULTILINE)) == sorted(
+        options
+    )
+    # The notices come out of the image this run built, not from a registry.
+    assert 'docker load --input "$RUNNER_TEMP/image.docker.tar"' in body
+    assert "--pull never" in body
+    assert f"release-image:{IMAGE_NOTICES} " in body
     # The versioned archive is checksummed by name, and publishing refuses to
     # sign or draft without it.
     (sums,) = [
         body for name, body in workflow_steps(SOURCE) if name == "Write the checksums"
     ]
-    assert 'bundle="mechanical-librarian-$VERSION-bundle.tar.gz"' in sums
+    assert '"mechanical-librarian-$VERSION-bundle.tar.gz" > SHA256SUMS' in sums
     assert "*-bundle" not in SOURCE
     publish = JOBS["publish"]
     assert (
@@ -458,6 +467,4 @@ def test_only_a_dry_run_goes_without_the_bundle() -> None:
 def test_the_checksums_keep_the_order_the_install_check_reads() -> None:
     # scripts/check_fresh_install.py (RELEASE_MANIFEST_SIBLINGS) rebuilds
     # SHA256SUMS in this shape; renaming or reordering breaks it.
-    from scripts.check_fresh_install import RELEASE_MANIFEST_SIBLINGS  # noqa: PLC0415
-
-    assert f"files=({' '.join(RELEASE_MANIFEST_SIBLINGS)})\n" in SOURCE
+    assert f"sha256sum -- {' '.join(RELEASE_MANIFEST_SIBLINGS)} \\\n" in SOURCE
