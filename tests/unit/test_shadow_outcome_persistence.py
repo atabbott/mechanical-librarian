@@ -3204,6 +3204,48 @@ def test_the_first_damaged_cover_comparison_in_table_order_is_refused(
         assert refusal == _contents_refusal(path, None)
 
 
+@pytest.mark.parametrize("damaged", ("earlier", "later"))
+def test_one_damaged_comparison_of_two_for_a_report_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damaged: str
+) -> None:
+    """A work compared again has two comparisons of one report. Each is passed
+    for itself alone: the sound one never passes the other (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    (row,) = connection.execute(
+        "SELECT * FROM cover_considerations WHERE report_id=?", (by_report,)
+    )
+    connection.close()
+    earlier = row["consideration_id"]
+    later = "cover_consideration_" + hashlib.sha256(earlier.encode()).hexdigest()
+    again = {**dict(row), "consideration_id": later}
+    assert (
+        rewrite(
+            path,
+            f"INSERT INTO cover_considerations({','.join(again)}) "
+            f"VALUES({','.join('?' * len(again))})",
+            tuple(again.values()),
+        )
+        == 1
+    )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert (
+        rewrite(
+            path,
+            "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+            "WHERE consideration_id=?",
+            (earlier if damaged == "earlier" else later,),
+        )
+        == 1
+    )
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT["digest"])
+    assert len(refusal) == 2
+
+
 def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
     no_change_works: tuple[Path, str, str], tmp_path: Path
 ) -> None:
