@@ -2718,12 +2718,12 @@ def test_settings_says_a_model_lists_no_price_as_it_is_chosen(
     operations, calls, _now, _seen = _limited_operations(tmp_path)
 
     class Unpriced(_OpenRouter):
-        def probe(self):  # type: ignore[no-untyped-def]
+        def probe(self):
             prices = {"prompt_price": "0.000001", "completion_price": "0.000002"}
             return replace(super().probe(), **{**prices, missing: None})
 
     class Priced(_OpenRouter):
-        def probe(self):  # type: ignore[no-untyped-def]
+        def probe(self):
             return replace(
                 super().probe(),
                 prompt_price="0.000001",
