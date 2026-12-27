@@ -3,8 +3,9 @@
 ## Status
 
 Accepted for F09p #477. Amendment 1 (a work written since its report is read
-again) was accepted by the owner on 2026-12-07, and amendment 3 (turning a
-field back on prepares finished works again) on 2026-12-25.
+again) was accepted by the owner on 2026-12-07, amendment 3 (turning a field
+back on prepares finished works again) on 2026-12-25, and amendment 4
+(libraries added or removed since a policy was saved) on 2026-12-27.
 
 Amended by [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26:
 the transition header, with its settled counts, is ledger state).
@@ -140,7 +141,7 @@ library. A change that only ignores fields restarts none.
 
 ## Amendment 4: libraries added or removed since a policy was saved (#2941, #2942)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-27)
 
 This replaces "After activation, a newly configured library may be represented
 in read-only preview, but proposal execution remains unavailable until the next
