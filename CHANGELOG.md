@@ -347,12 +347,14 @@ brackets are GitHub issues.
   longer does. You can still choose that subtitle on the work's page (#2766).
 - A cover you or Automatic chose no longer says that it is being written when
   no write is under way. It says that the change was written and checked, or
-  that you can change it once a cover comparison is ready (#2611).
+  that you can change it once a cover comparison is ready. Only the decision
+  shown is said to be written, never an earlier one (#2611).
 - Activity said "No action needed" while changes waited for their works to be
   prepared again and you had preparation paused. Its status now says that
-  preparation is paused and how many changes wait. A change closed because you
-  withdrew your choice, or because its work was prepared again, no longer says
-  only that a newer choice replaced it (#2260).
+  preparation is paused and how many changes wait, with a button to resume
+  preparation. A change closed because you withdrew your choice, or because its
+  work was prepared again, no longer says only that a newer choice replaced it
+  (#2260).
 
 ## 0.39.0 — Owner trust (in progress)
 
