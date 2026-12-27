@@ -57,15 +57,16 @@ def nonempty_text(value: object) -> bool:
 
 
 # Code points that show nothing on their own, beyond whitespace and the
-# control, format, surrogate and unassigned categories (unassigned code points
-# include reserved default-ignorable ones): Unicode's other default-ignorable
+# control, format and surrogate categories: Unicode's other default-ignorable
 # code points (the combining grapheme joiner, the Hangul fillers, the Khmer
-# inherent vowels, the Mongolian free variation selectors and the variation
-# selectors) and the blank braille pattern.
+# inherent vowels, the Mongolian free variation selectors, the variation
+# selectors, and those reserved for later: U+2065, U+FFF0 to U+FFF8 and the
+# rest of U+E0000 to U+E0FFF) and the blank braille pattern.
 _SHOWS_NOTHING = frozenset(
-    "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0"
+    "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2065\u2800\u3164\uffa0"
     + "".join(map(chr, range(0xFE00, 0xFE10)))
-    + "".join(map(chr, range(0xE0100, 0xE01F0)))
+    + "".join(map(chr, range(0xFFF0, 0xFFF9)))
+    + "".join(map(chr, range(0xE0000, 0xE1000)))
 )
 
 
@@ -88,7 +89,8 @@ def shows_visible_character(value: object) -> bool:
 def invisible_character(character: str) -> bool:
     """Whether one character is a format character or another that shows
     nothing on its own, such as a zero-width space or joiner, a Hangul
-    filler or a variation selector. Whitespace and controls are not."""
+    filler, a variation selector or a code point Unicode reserves as
+    invisible. Whitespace and controls are not."""
     return category(character) == "Cf" or character in _SHOWS_NOTHING
 
 
