@@ -29,7 +29,9 @@ and the rules for persisted state are in
 [ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md) decides. It runs in three ways:
 
 - **A pushed `v*` tag.** A read-only job checks the tag against ADR-0116's
-  refusals (`scripts/release_checks.py`), builds linux/amd64 once from the
+  refusals (`scripts/release_checks.py`), one of which needs every job of the
+  public gate green on that commit, `other-engines` included, so a failed one
+  is re-run first. It then builds linux/amd64 once from the
   tagged commit with no Actions cache (Buildx itself is downloaded fresh and
   its signature checked, never restored from a cache), labels it (version, commit, build time,
   licence, source, the checkout's own version, ledger format, derived

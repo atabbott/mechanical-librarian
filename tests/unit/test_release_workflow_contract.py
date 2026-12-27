@@ -439,9 +439,7 @@ def test_every_run_builds_the_bundle_as_its_script_asks() -> None:
     options = re.findall(r'parser\.add_argument\(\s*"(--[a-z-]+)"', script)
     assert script.count("required=True") == len(options) > 0
     given = body[body.index("scripts/assemble_release_bundle.py") :]
-    assert sorted(re.findall(r"^ +(--[a-z-]+) ", given, re.MULTILINE)) == sorted(
-        options
-    )
+    assert sorted(re.findall(r" (--[a-z-]+) ", given)) == sorted(options)
     # The notices come out of the image this run built, not from a registry.
     assert 'docker load --input "$RUNNER_TEMP/image.docker.tar"' in body
     assert "--pull never" in body
