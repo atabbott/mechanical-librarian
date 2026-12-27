@@ -2785,6 +2785,10 @@ brackets are GitHub issues.
   work and not yet written, now shows on the work's page as your choice even
   where no advice was prepared for that reading, as when the description
   adviser was removed since. It shows the text that will be written (#2172).
+- The container now gives memory the server has freed back to the system once
+  a minute. On a synthetic library of 1,500 books it held 194 MiB instead of
+  291 two minutes after a full re-read, and 262 instead of 312 ten minutes
+  after it. The re-read took about 4% longer (#2255).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -465,6 +465,9 @@ library. On half a core the first scan of a library takes about twice as long
 as on one. An audiobook in more than one file must be readable from its
 storage within ten minutes, so 1 GB of audio needs about 1.7 MB/s.
 
+The server gives memory it no longer uses back to the system once a minute, so
+its memory use falls again after busy periods. There is nothing to set.
+
 ## Optional reviewers
 
 Reviewers are advisory. They never select or write anything themselves, and

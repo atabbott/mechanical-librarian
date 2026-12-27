@@ -7,6 +7,7 @@ import stat
 import sys
 import time
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
@@ -45,6 +46,7 @@ from mechanical_librarian.infrastructure.first_boot import (
     VolumeUnrecognised,
     select_first_boot_mode,
 )
+from mechanical_librarian.infrastructure.memory_trim import returning_freed_memory
 from mechanical_librarian.interfaces.cli.regenerate import (
     CONFIGURATION_UNREADABLE,
     SETUP_SETTINGS_UNREADABLE,
@@ -133,19 +135,18 @@ def _serve() -> None:
                 clock_stepped=process_clock_stepped,
             )
         ),
-        lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
+        partial(serve_upgrade_waiting, CONFIG, HOST, PORT),
     ):
         return
     start_rebuilding_refused(
-        _start_server,
+        # Each start of the server, and no waiting page, runs inside the trim.
+        returning_freed_memory()(_start_server),
         lambda: rebuild_refused_on_start(
             store, configuration=lambda: load_configuration_file(CONFIG)
         ),
         refused=store.open_refuses,
         refusals=(MetadataReportError, FirstBootError),
-        serve_waiting=lambda waiting: serve_upgrade_waiting(
-            CONFIG, HOST, PORT, waiting
-        ),
+        serve_waiting=partial(serve_upgrade_waiting, CONFIG, HOST, PORT),
     )
 
 
