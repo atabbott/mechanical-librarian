@@ -884,16 +884,32 @@ def test_an_ebooks_description_is_decided_on_what_the_link_reached(
 @pytest.mark.parametrize(
     ("title", "beside", "outcome"),
     [
-        pytest.param(LINKED_TITLE, True, "candidate", id="anchor-beside"),
-        pytest.param(LINKED_TITLE, False, "candidate", id="no-anchor"),
-        pytest.param("Zed Book", True, "abstention", id="another-title"),
         pytest.param(
-            f"{LINKED_TITLE} (Abridged)", False, "abstention", id="variant-title"
+            LINKED_TITLE,
+            {"title": LINKED_TITLE, "authors": [LINKED_AUTHOR]},
+            "candidate",
+            id="anchor-beside",
+        ),
+        pytest.param(LINKED_TITLE, None, "candidate", id="no-anchor"),
+        pytest.param(
+            "Zed Book",
+            {"title": LINKED_TITLE, "authors": [LINKED_AUTHOR]},
+            "abstention",
+            id="another-title",
+        ),
+        pytest.param(
+            LINKED_TITLE,
+            {"title": "Zed Book", "description": "Another book's text. " * 8},
+            "abstention",
+            id="no-anchor-titles-differ",
+        ),
+        pytest.param(
+            f"{LINKED_TITLE} (Abridged)", None, "abstention", id="variant-title"
         ),
     ],
 )
 def test_a_linked_edition_with_no_author_still_describes_the_work(
-    tmp_path: Path, title: str, beside: bool, outcome: str
+    tmp_path: Path, title: str, beside: dict[str, object] | None, outcome: str
 ) -> None:
     """Open Library's ISBN lookup states no authors. Its title search states
     them, and is refused beside the link's own reading of the same edition."""
@@ -902,7 +918,25 @@ def test_a_linked_edition_with_no_author_still_describes_the_work(
     google = ProviderBinding(
         "google_books",
         True,
-        lambda: prep._google([], lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR)),
+        lambda: prep._google(
+            [],
+            lambda _: {
+                "totalItems": 1,
+                "items": [
+                    {
+                        "id": "volume_1",
+                        "volumeInfo": {
+                            **(beside or {}),
+                            "industryIdentifiers": [
+                                {"type": "ISBN_13", "identifier": prep.ISBN}
+                            ],
+                            "printType": "BOOK",
+                            "language": "en",
+                        },
+                    }
+                ],
+            },
+        ),
         authority="google_books",
     )
     report = prep._prepare_ebook(
@@ -925,7 +959,7 @@ def test_a_linked_edition_with_no_author_still_describes_the_work(
     )
     facts = report.owner_link
     assert facts is not None and facts.outcome == "admitted"
-    assert (facts.anchor is not None) is beside
+    assert (facts.anchor is not None) is ("authors" in (beside or {}))
     decision, decided, _ = _automatic_outcome(
         tmp_path / "case", report, "description_fill", "description"
     )

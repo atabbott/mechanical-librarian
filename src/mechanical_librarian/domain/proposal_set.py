@@ -4603,6 +4603,20 @@ def _link_backed_lookup_contains(
     )
 
 
+def _linked_work_titles(report: MetadataReport) -> tuple[str, ...]:
+    """The anchor's title, or every title the link's own records state."""
+    link = report.owner_link
+    if link is not None and link.anchor is not None:
+        return (link.anchor[0],)
+    return tuple(
+        title
+        for observation, lane in owner_link_lanes(report)
+        for candidate in observation.candidates
+        if candidate.identity in {value.edition_identity for value in lane.candidates}
+        for title in _level_work_claims(candidate, ClaimKind.TITLE)
+    )
+
+
 def _authorless_linked_edition(
     report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
 ) -> bool:
@@ -4611,7 +4625,8 @@ def _authorless_linked_edition(
     Open Library's ISBN lookup states no authors, so the linked edition fails
     an exact title and author match that nothing in it contradicts. The
     owner's choice stands for the authors (#2893). The title must still be the
-    anchor's where one was read, and the lookup must have kept one record.
+    anchor's or, with none read, the one every source holding the linked ISBN
+    states, and the lookup must have kept one record.
     """
     link = report.owner_link
     titles = _level_work_claims(candidate, ClaimKind.TITLE)
@@ -4625,7 +4640,8 @@ def _authorless_linked_edition(
             if claim.kind is ClaimKind.CREATOR
         )
         and len(titles) == 1
-        and (link.anchor is None or title_key(link.anchor[0]) == title_key(titles[0]))
+        and {title_key(title) for title in _linked_work_titles(report)}
+        == {title_key(titles[0])}
         and not provider_candidate_has_work_identity_veto(candidate)
         and all(
             len(lane.candidates) == 1

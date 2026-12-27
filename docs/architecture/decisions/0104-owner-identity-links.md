@@ -339,7 +339,9 @@ decision. What follows from it:
   linked record's title and creators is one an ordinary search with those
   values would have matched. The link's own lookup and that search therefore
   show that a record describes the work, as a lookup by the file's own title
-  and authors does.
+  and authors does. A linked ebook edition whose lookup states no authors
+  shows it too, as decision 5's exception: its title must be the anchor's or,
+  with no anchor read, the only title the linked ISBN's records state.
 - **What the file says never contradicts the linked record itself.** Its cover
   is compared with the anchor, and an ISBN in the file that names another book
   does not refuse it. Every other record is held to both as before.
