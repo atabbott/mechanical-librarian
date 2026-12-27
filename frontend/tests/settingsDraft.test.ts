@@ -466,4 +466,22 @@ describe('the browser address', () => {
     expect(listed(document, changed)).toEqual([[...row, 'Not set', 'https://books.example.net']])
     expect(listed(changed, document)).toEqual([[...row, 'https://books.example.net', 'Not set']])
   })
+
+  it('is no change once cleared and entered again as saved', () => {
+    const address = 'https://books.example.net'
+    const saved = edited((value) => {
+      value.connections = value.connections.map((connection) => ({
+        browser_address: address,
+        ...connection,
+      }))
+    })
+    const draft = structuredClone(saved)
+    for (const connection of draft.connections) {
+      delete connection.browser_address
+      connection.browser_address = address
+    }
+
+    expect(describeChanges(saved, draft, {}, view())).toEqual([])
+    expect(rebaseSettings(saved, draft, document)).toEqual([document, 0])
+  })
 })
