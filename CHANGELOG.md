@@ -385,7 +385,8 @@ brackets are GitHub issues.
   at all is left unwritten, and holds back no other change (#2110).
 - A value read from a book's own files names where it was read, such as "Audio
   file tags" or "EPUB metadata", and Audiobookshelf's own value reads
-  "Audiobookshelf record". Both read "Local library record" before (#1797).
+  "Audiobookshelf record". Both read "Local library record" before. A value
+  only the book's own files suggest says so, not "Only one source" (#1797).
 
 ## 0.39.0 — Owner trust (in progress)
 

@@ -1745,6 +1745,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        own_files_only=_own_files_only(proposal),
         offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
@@ -5461,6 +5462,24 @@ def _single_source_choice(proposal: dict[str, object]) -> bool:
         if alternative["assessment"] != "preserves_target"
     ]
     return len(material) == 1 and len(material[0]["correlations"]) < 2
+
+
+def _own_files_only(proposal: dict[str, object]) -> bool:
+    """Every fact the proposed values cite was read from the book's own files.
+
+    Audiobookshelf's own record is a local claim too, but no choice cites it.
+    """
+    result = proposal["result"]
+    assert type(result) is dict
+    references = [
+        reference
+        for alternative in result["alternatives"]
+        if alternative["assessment"] != "preserves_target"
+        for reference in alternative["evidence_references"]
+    ]
+    return bool(references) and all(
+        reference.startswith("local_") for reference in references
+    )
 
 
 def _needs_attention(
