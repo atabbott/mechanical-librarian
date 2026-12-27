@@ -180,6 +180,7 @@ from tests.support.owner_field_record import (
     hold_token,
 )
 from tests.support.owner_links import WORK_LINK, set_link
+from tests.support.prepared_library import accept, current_proposal
 from tests.support.proposal_evidence import (
     _target_work_candidate,
     _target_work_report,
@@ -7349,8 +7350,10 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
         consent = pair.repo.current_field_effect_consent("primary", "audio", "subtitle")
         pair.repo.revoke_field_effect_consent(consent.consent_id, pair.env.clock())
     if boundary == "owner":
-        with pytest.raises(FieldEffectError, match="authority_binding"):
-            lane.schedule()
+        # The owner's subtitle holds the pair: nothing plans or fails (#2875).
+        assert lane.schedule() == 0
+        assert _pair_states(pair) == []
+        assert lane._failed_decision is None
     elif boundary == "paused":
         assert lane.schedule() == 1
         row = pair.repo._connection.execute(
@@ -7551,6 +7554,176 @@ def test_a_paired_title_waits_whole_for_a_changed_book_link(audiobook_pair):
     set_link(pair.repo._connection, report, None)
     assert pair.service.apply(operation.plan.plan_id).state == "verified"
     assert len(pair.patches()) == 1
+
+
+def _pair_answer(pair, case_id, destination, key, outcome="accept"):
+    """Record an owner's answer to one field of a case, as the web does."""
+    case = ReviewCase.create_from_data(
+        json.loads(pair.repo.get_review_case(case_id))["case"]
+    )
+    at = pair.env.clock()
+    if outcome == "accept":
+        chosen = accept(case, destination, key, at)
+    else:
+        proposal = next(v for v in case.proposals if v["destination"] == destination)
+        chosen = HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination=destination,
+            actor="owner",
+            outcome=outcome,
+            selected_value=None,
+            idempotency_key=key,
+            occurred_at=at,
+        )
+    pair.repo.record_human_decision(chosen)
+    return chosen
+
+
+def _choice_behind_the_pair(pair):
+    """Another audiobook whose title the owner chose after the pair was made."""
+    report = MetadataReport.create(
+        target=replace(pair.report.target, item="item-2"),
+        file=pair.report.file,
+        local_claims=pair.report.local_claims,
+        local_reasons=pair.report.local_reasons,
+        providers=pair.report.providers,
+        audio=pair.report.audio,
+    )
+    pair.case.others["item-2"] = {
+        **json.loads(json.dumps(pair.case.detail)),
+        "id": "item-2",
+    }
+    pair.repo.publish(report, lambda: True)
+    proposal = current_proposal(pair.repo, report)
+    pair.repo.publish_proposal(proposal)
+    case_id = json.loads(pair.repo.admit_review_case(proposal))["review_case_id"]
+    return _pair_answer(pair, case_id, "title", "owner-title-of-another-book")
+
+
+def _written(pair):
+    """Each decision written, and the fields each request to the pair's own
+    book carried."""
+    states = pair.repo._connection.execute(
+        "SELECT decision_id,state FROM field_effects"
+    ).fetchall()
+    assert {state for _, state in states} <= {"verified"}
+    return {decision_id for decision_id, _ in states}, [
+        set(json.loads(request.content)["metadata"])
+        for request in pair.case.requests
+        if request.method == "PATCH" and "/item-1/" in request.url.path
+    ]
+
+
+def _walks(lane, count=3):
+    """Walk every pending decision `count` times, as the worker's passes do.
+    The failure each walk leaves, and what it told open pages."""
+    told: list[tuple[str, str | None]] = []
+    lane.attach_updates(lambda topic, case: told.append((topic, case)))
+    left = []
+    for _ in range(count):
+        told.clear()
+        lane.wake()
+        lane._run_until_idle()
+        left.append((lane._failed_decision, lane._last_failure, list(told)))
+    return left
+
+
+@pytest.mark.parametrize("restarted", (False, True), ids=("running", "restarted"))
+@pytest.mark.parametrize("outcome", ("accept", "keep_current"))
+def test_an_answered_subtitle_passes_its_unplanned_pair_and_writes_the_rest(
+    audiobook_pair, outcome, restarted, capsys
+):
+    """A subtitle answered before its pair was planned holds the pair, which is
+    nothing to plan and no failure: the owner's subtitle is written alone and a
+    choice made after both is written too (#2875)."""
+    pair = audiobook_pair
+    answer = _pair_answer(
+        pair, pair.case_id, "subtitle", "owner-subtitle-before-a-plan", outcome
+    )
+    behind = _choice_behind_the_pair(pair)
+    lane = _pair_lane(pair)
+    if restarted:
+        lane._run_until_idle()
+        pair.reopen()
+        lane = _pair_lane(pair)
+    lane._run_until_idle()
+    title = pair.decisions["title"].decision_id
+    # A subtitle kept as it is writes nothing. The title waits unplanned: it is
+    # never written alone (ADR-0073).
+    assert _written(pair) == (
+        ({behind.decision_id, answer.decision_id}, [{"subtitle"}])
+        if outcome == "accept"
+        else ({behind.decision_id}, [])
+    )
+    assert title in {
+        json.loads(document)["decision_id"]
+        for document in pair.repo.pending_field_effect_decision_documents(50)
+    }
+    # No later walk reports it: nothing is named, told to pages or logged.
+    capsys.readouterr()
+    assert _walks(lane) == [(None, None, [])] * 3
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert {line["event"] for line in logged} <= {"field_application_walk"}
+
+
+def test_an_answered_title_passes_its_unplanned_pair_and_writes_the_rest(
+    audiobook_pair,
+):
+    """The mirror: the owner's title is written alone, and the automatic
+    subtitle it left behind is passed by (#2875)."""
+    pair = audiobook_pair
+    answer = _pair_answer(pair, pair.case_id, "title", "owner-title-before-a-plan")
+    behind = _choice_behind_the_pair(pair)
+    lane = _pair_lane(pair)
+    lane._run_until_idle()
+    assert _written(pair) == (
+        {answer.decision_id, behind.decision_id},
+        [{"title"}],
+    )
+    assert _walks(lane) == [(None, None, [])] * 3
+
+
+def test_a_withdrawn_subtitle_answer_lets_its_pair_plan(audiobook_pair):
+    """The pair is held only while the answer stands: withdrawn, both halves
+    are written in one request (#2875)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    _pair_answer(
+        pair, pair.case_id, "subtitle", "owner-subtitle-kept-first", "keep_current"
+    )
+    lane._run_until_idle()
+    assert _pair_states(pair) == []
+    _pair_answer(pair, pair.case_id, "subtitle", "owner-subtitle-withdrawn", "withdraw")
+    lane.case_changed(pair.case_id)
+    lane._run_until_idle()
+    assert _written(pair) == (
+        {pair.decisions["title"].decision_id},
+        [{"title", "subtitle"}],
+    )
+
+
+def test_a_pair_that_cannot_bind_is_named_and_holds_nothing_back(audiobook_pair):
+    """A refusal of one pair while it is planned is that pair's own: it is
+    named on every walk and the decisions behind it are still written (#2875)."""
+    pair = audiobook_pair
+    behind = _choice_behind_the_pair(pair)
+    pair.service = pair.env.persisted_service(
+        pair.repo,
+        pair.case.target,
+        _ReboundPair(
+            pair.authority,
+            "subtitle",
+            {"paired_decision_id": "automatic_decision_" + "9" * 64},
+        ),
+    )
+    lane = _pair_lane(pair)
+    lane._run_until_idle()
+    title = pair.decisions["title"].decision_id
+    assert _written(pair) == ({behind.decision_id}, [])
+    for failed, last, _ in _walks(lane):
+        assert (failed, last) == ((title, "authority_binding"), "authority_binding")
 
 
 def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair):

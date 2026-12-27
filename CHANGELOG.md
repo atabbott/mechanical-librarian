@@ -350,6 +350,11 @@ brackets are GitHub issues.
   preparation. A change closed because you withdrew your choice, or because its
   work was prepared again, no longer says only that a newer choice replaced it
   (#2260).
+- Choosing an audiobook's subtitle before its automatic title and subtitle
+  were written together could stop every change behind them. Your subtitle and
+  the later changes are now written. The automatic title is not written alone:
+  it waits until you withdraw your subtitle choice or choose the title. A title
+  and subtitle that cannot be prepared hold back no other change (#2875).
 
 ## 0.39.0 — Owner trust (in progress)
 
