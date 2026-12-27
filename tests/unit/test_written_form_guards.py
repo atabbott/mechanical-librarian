@@ -132,8 +132,15 @@ def test_a_turned_list_is_one_a_source_states() -> None:
     )
     result = _result(report, "authors")
 
-    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
-    assert _selected_value(result) == ("Jane Smith", "Ann Lee")
+    # Audiobookshelf keeps "ann lee" first, as it spells it, and adds the
+    # turned name after it, so the list the sources state cannot be written in
+    # their order: what could be written moves the first author last, which is
+    # the owner's choice (#2880, #2884).
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert [value.value.value for value in result.alternatives] == [
+        ("Smith, Jane", "ann lee"),
+        ("ann lee", "Jane Smith"),
+    ]
 
 
 @pytest.mark.parametrize(
