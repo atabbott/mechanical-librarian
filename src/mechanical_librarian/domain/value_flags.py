@@ -8,8 +8,8 @@ grammar the owner-value suggestions and the proposal refusals already apply,
 narrowed where a real title could take the same shape.
 
 Changing any rule changes what is stored for every report, so it bumps
-`VALUE_FLAG_RULES_VERSION`, and the stored version refuses startup until a
-clean rebuild re-derives the flags.
+`VALUE_FLAG_RULES_VERSION`, and a stored version that differs is derived
+state to regenerate (ADR-0108), which re-derives the flags.
 """
 
 from __future__ import annotations
