@@ -12,7 +12,10 @@
   C2 one ledger record of the owner's answer per field, covers included,
   replaces the manual hold, its carry and its Resume, Amendments 1 to 6 are
   restated over it, and a withdrawal restores only an answer from an earlier
-  case)
+  case);
+  [ADR-0118](0118-a-genre-list-for-each-library.md) (accepted 2026-12-27: the
+  genres a source offers are read through the library's genre list, so the
+  subset editor offers listed genres only)
 
 Amends [ADR-0030](0030-authenticated-review-web-boundary.md) (reversal),
 [ADR-0037](0037-origin-neutral-guarded-field-effects.md) (rollback) and
