@@ -14,6 +14,8 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
+    LocalClaim,
     MetadataReport,
     ProviderObservation,
     TargetDestination,
@@ -292,6 +294,7 @@ def audiobook_genre_report(
     language_state: TargetFieldState = TargetFieldState.VALUE,
     library_languages: tuple[str, ...] = (),
     file_language: str | None = None,
+    file_language_state: FieldState = FieldState.VALID,
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
 
@@ -341,6 +344,19 @@ def audiobook_genre_report(
         local_claims=base.local_claims
         + tuple(
             claim
+            if file_language_state is FieldState.VALID
+            else LocalClaim.create(
+                kind=claim.kind,
+                observed=claim.observed,
+                canonical=None,
+                excerpt=claim.excerpt,
+                applicability=claim.applicability,
+                basis=claim.basis,
+                checksum=claim.checksum,
+                applicability_basis=claim.applicability_basis,
+                scope=claim.scope,
+                state=file_language_state,
+            )
             for claim in language_report(
                 () if file_language is None else (file_language,), audio=True
             ).local_claims

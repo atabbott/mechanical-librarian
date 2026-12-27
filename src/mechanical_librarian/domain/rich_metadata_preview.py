@@ -51,6 +51,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     FieldState,
     IdentifierRelation,
+    LocalClaim,
     MetadataReport,
     ProviderCandidate,
     ProviderClaim,
@@ -561,22 +562,16 @@ def unaccepted_recording_genre_fill(
         if reference in retained
         and type(source := retained[reference].candidate) is ProviderCandidate
     )
-    # A file or source value nobody can read may name another language.
-    if any(
-        _language_unreadable(value)
-        for values in (
-            _item_language_values(report),
-            *map(_source_language_values, sources),
-        )
-        for value in values
-    ):
+    if _language_evidence_unreadable(report, sources):
         return None
-    known = (
-        _item_languages(report)
-        or _current_languages(report)
-        or _source_languages(report, sources)
-    )
-    if not known or not all(language_names_one(base) for base, _ in known):
+    named = _current_languages(report)
+    known = _item_languages(report) or named or _source_languages(report, sources)
+    if (
+        not known
+        # A current value naming another language leaves the book's own open.
+        or not named <= known
+        or not all(language_names_one(base) for base, _ in known)
+    ):
         return None
     if any(
         _source_language_differs(source, known, taxonomy=True) for source in sources
@@ -585,25 +580,43 @@ def unaccepted_recording_genre_fill(
     return offered
 
 
+def _language_evidence_unreadable(
+    report: MetadataReport, sources: tuple[ProviderCandidate, ...]
+) -> bool:
+    """Whether the item, its files or a source may name a language nobody can read."""
+    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
+    values = (
+        *_item_language_values(report),
+        *(value for source in sources for value in _source_language_values(source)),
+        *((current.value,) if type(current.value) is str else ()),
+    )
+    claims: list[LocalClaim | ProviderClaim] = [*report.local_claims]
+    for source in sources:
+        claims.extend(source.claims)
+    return (
+        current.state not in {*_EMPTY, TargetFieldState.VALUE}
+        or any(
+            claim.kind is ClaimKind.LANGUAGE
+            and claim.state not in {FieldState.VALID, FieldState.ABSENT}
+            for claim in claims
+        )
+        or any(map(_language_unreadable, values))
+    )
+
+
 def _source_languages(
     report: MetadataReport, sources: tuple[ProviderCandidate, ...]
 ) -> frozenset[tuple[str, str | None]]:
     """The one language the sources state, for a book that names none itself.
 
-    A current value nobody can read may name a language, and a library that
-    declares several holds no other, so each leaves the language open.
+    A library that declares several languages holds no other, so a source naming
+    one it does not declare leaves the language open.
     """
-    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
     stated = frozenset(
         language for source in sources for language in _stated_languages(source)
     )
     declared = _language_classes(report.library_languages)
-    if (
-        len(stated) != 1
-        or current.state not in {*_EMPTY, TargetFieldState.VALUE}
-        or (declared and not stated <= declared)
-        or (type(current.value) is str and _language_unreadable(current.value))
-    ):
+    if len(stated) != 1 or (declared and not stated <= declared):
         return frozenset()
     return stated
 

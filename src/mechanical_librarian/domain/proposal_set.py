@@ -7601,14 +7601,18 @@ def _language_sources_contradict(
     ):
         return None
     context = report_work_identity_context(report)
-    states = {
-        claim.state
-        for provider in field_evidence_providers(report)
-        for candidate in provider.candidates
-        for claim in candidate.claims
-        if claim.kind is ClaimKind.LANGUAGE and claim.scope is ClaimScope.EDITION
-    }
-    if context is None or states & {FieldState.MALFORMED, FieldState.OVERSIZED}:
+    claims: list[LocalClaim | ProviderClaim] = [*report.local_claims]
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            claims.extend(candidate.claims)
+    # A value nobody can read, the file's own included, may name a third.
+    unreadable = any(
+        claim.kind is ClaimKind.LANGUAGE
+        and claim.scope is ClaimScope.EDITION
+        and claim.state not in {FieldState.VALID, FieldState.ABSENT}
+        for claim in claims
+    )
+    if context is None or unreadable:
         return None
     witnesses = {
         _provider_correlation(provider)

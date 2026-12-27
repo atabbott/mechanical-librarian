@@ -4209,6 +4209,34 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
             _IN_ENGLISH | {"file_language": "Synthetic tongue"},
             None,
         ),
+        *(
+            (
+                ("Audiobook",),
+                ("Fantasy",),
+                None,
+                _IN_ENGLISH
+                | {"file_language": "en", "file_language_state": FieldState(state)},
+                None,
+            )
+            for state in ("malformed", "oversized", "unsupported")
+        ),
+        # Nor a current value that names another language than the file or the
+        # library, or that nobody can read.
+        *(
+            (
+                ("Audiobook",),
+                ("Fantasy",),
+                None,
+                {"source_language": "english"} | named | current,
+                None,
+            )
+            for named in ({"file_language": "en"}, {"library_languages": ("en",)})
+            for current in (
+                {"language": "French"},
+                {"language": "Synthetic tongue"},
+                {"language_state": TargetFieldState.UNLOADED},
+            )
+        ),
         # Nor one that is no one language, even where both say so.
         (
             ("Audiobook",),

@@ -152,13 +152,15 @@ def sourced_language_report(
     state: TargetFieldState | None = None,
     record: tuple[str | None, str | None] | None = None,
     library: tuple[str, tuple[str, ...] | None] = ("Current title", ("Ada Writer",)),
+    local_state: FieldState = FieldState.VALID,
 ) -> MetadataReport:
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
     entries naming one authority repeat one upstream record, and a third part is
     the record's ISBN when it is not the book's own. `local` is what
-    the file itself says, and `current` the library's value (#2251). `record`
+    the file itself says, unreadable in another `local_state`, and `current`
+    the library's value (#2251). `record`
     is the title and author each source gives the book, either left out as
     `None`, and `library` the title and authors the library gives it (#2256).
     """
@@ -224,7 +226,7 @@ def sourced_language_report(
         LocalClaim.create(
             kind=ClaimKind.LANGUAGE,
             observed=value,
-            canonical=value,
+            canonical=value if local_state is FieldState.VALID else None,
             excerpt=value,
             applicability="not_applicable",
             checksum="not_applicable",
@@ -232,6 +234,7 @@ def sourced_language_report(
             scope=ClaimScope.EDITION,
             basis="opening_matter",
             occurrence=index + 3,
+            state=local_state,
         )
         for index, value in enumerate(local)
     )

@@ -176,8 +176,9 @@ AI.
   fill, except an audiobook's regional tag, which stays the owner's. Beside
   another language, an alternative of the current value's class is dropped, so
   only the other language is offered. When an ebook's sources all name one
-  other language, and two independent ones do so on a record its ISBN reached,
-  the proposal is `language_sources_contradict_current`, which Automatic
+  other language, two independent ones do so on a record its ISBN reached that
+  names its title and author, and the file names no third or unreadable
+  language, the proposal is `language_sources_contradict_current`, which Automatic
   decides too; any other conflict is `field_policy_conflict`
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 - **Publisher** and imprint observations bound to the edition are separate

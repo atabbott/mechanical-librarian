@@ -395,6 +395,21 @@ def test_a_source_whose_language_cannot_be_read_stops_the_replacement() -> None:
     assert result.reasons == ("field_policy_conflict",)
 
 
+@pytest.mark.parametrize(
+    "state", (FieldState.MALFORMED, FieldState.OVERSIZED, FieldState.UNSUPPORTED)
+)
+def test_a_file_language_that_cannot_be_read_stops_the_replacement(state) -> None:
+    """The file may name a third language there."""
+    result, _, decision = _decided(
+        sourced_language_report(
+            _TWO_AGREE, "nl", local=("nl",), record=_THIS_BOOK, local_state=state
+        )
+    )
+
+    assert result.reasons == ("field_policy_conflict",)
+    assert decision.recommendation == "manual"
+
+
 def test_an_audiobook_language_is_never_replaced_on_sources(tmp_path) -> None:
     report = recording_language_report("english", "nl")
     field, decisions, _ = _field(tmp_path, report)
