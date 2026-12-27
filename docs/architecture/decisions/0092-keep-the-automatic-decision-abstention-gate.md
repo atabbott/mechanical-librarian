@@ -208,7 +208,8 @@ can say that, and none exist yet. Two further limits apply.
      owner's replay and the owner's reading of the changed values instead,
      and widen two existing title options and `contributor_names:canonical`
      in place (a `Last, First` name turned round on two independent
-     sources). They choose no value that a source does not state.
+     sources or, since #2901, on the book's own ISBN record alone). They
+     choose no value that a source does not state.
    - The pass mark is the owner's to set. The proposal for the owner is a
      Wilson 95% lower limit of at least 0.95 with no contradiction, which
      needs at least 73 labelled values with no error.
