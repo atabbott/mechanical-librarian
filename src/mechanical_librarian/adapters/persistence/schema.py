@@ -2298,9 +2298,11 @@ _OWNER_SETTING_SECRETS_SQL = "CREATE TABLE owner_setting_secrets (field_id TEXT 
 _REVIEWER_ACCESS_SQL = f"CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='{REVIEWER_ACCESS_SCHEMA}'))"
 _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
 # A reviewer service paused for every task after it refused for credit or a
-# spending limit (#2279). Derived: it binds the access revision it was refused
-# at, so any reviewer save ends it, and a regeneration loses only a pause.
-_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000))"
+# spending limit (#2279), or, while a monthly limit is set, left three
+# different questions in a row unconfirmed, from `held_at` (ADR-0120
+# decision 10). Derived: it binds the access revision it was refused at, so
+# any reviewer save ends it, and a regeneration loses only a pause.
+_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached','unconfirmed_charges')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000),held_at INTEGER CHECK(held_at IS NULL OR (typeof(held_at)='integer' AND held_at>=0)),CHECK((reason='unconfirmed_charges')=(held_at IS NOT NULL)))"
 _BUILTIN_POLICY = MetadataPolicyProfile.builtin()
 _SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
 _SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
@@ -2330,7 +2332,7 @@ _SETUP_BROWSE_FACT_IDENTITY_ROW = (
 
 
 _DESCRIPTION_ADVICE_TABLES = {
-    "description_advice_attempts": "CREATE TABLE description_advice_attempts (attempt_id TEXT PRIMARY KEY NOT NULL, request_identity TEXT NOT NULL CHECK(length(request_identity)=64), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(length(model) BETWEEN 1 AND 256), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed','interrupted')), failure TEXT CHECK(failure IN ('unavailable','invalid_output','daily_limit','interrupted')), created_at INTEGER NOT NULL CHECK(created_at>=0), updated_at INTEGER NOT NULL CHECK(updated_at>=created_at))",
+    "description_advice_attempts": "CREATE TABLE description_advice_attempts (attempt_id TEXT PRIMARY KEY NOT NULL, request_identity TEXT NOT NULL CHECK(length(request_identity)=64), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(length(model) BETWEEN 1 AND 256), state TEXT NOT NULL CHECK(state IN ('requested','running','succeeded','failed','interrupted')), failure TEXT CHECK(failure IN ('unavailable','invalid_output','daily_limit','spending_limit','interrupted')), created_at INTEGER NOT NULL CHECK(created_at>=0), updated_at INTEGER NOT NULL CHECK(updated_at>=created_at))",
     "description_advice_candidates": "CREATE TABLE description_advice_candidates (candidate_id TEXT PRIMARY KEY NOT NULL, attempt_id TEXT NOT NULL REFERENCES description_advice_attempts(attempt_id), request_identity TEXT NOT NULL CHECK(length(request_identity)=64), document TEXT NOT NULL CHECK(length(CAST(document AS BLOB)) BETWEEN 2 AND 131072))",
     "current_description_advice": "CREATE TABLE current_description_advice (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), attempt_id TEXT NOT NULL REFERENCES description_advice_attempts(attempt_id), candidate_id TEXT REFERENCES description_advice_candidates(candidate_id), binding_document TEXT NOT NULL CHECK(length(CAST(binding_document AS BLOB)) BETWEEN 2 AND 4096))",
     # The owner's choices of advised text are ledger (ADR-0108): they keep
@@ -2799,7 +2801,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 14
-DERIVED_VERSION = 69
+DERIVED_VERSION = 70
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2992,6 +2994,88 @@ _REVIEWER_SPENDING_LIMIT_SQL = (
 )
 
 
+def _month_or_null(column: str) -> str:
+    return (
+        f"{column} TEXT CHECK({column} IS NULL OR (typeof({column})='text' AND "
+        f"length({column})=7 AND {column} GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'))"
+    )
+
+
+def _whole_or_null(column: str, minimum: int) -> str:
+    return (
+        f"{column} INTEGER CHECK({column} IS NULL OR "
+        f"(typeof({column})='integer' AND {column}>={minimum}))"
+    )
+
+
+# Where the monthly limit stands (ADR-0120), derived: no row reads as every
+# default, so a regeneration starts it empty. Whether preparation was busy at
+# the last wake, and the questions and cost sent since its read began; the
+# month, limit revision and limit the questions left out were last weighed
+# under;
+# the first refusal for not fitting, and the largest worst case refused as
+# more than the whole limit, each in its month and revision; and the read
+# window, its last release and the last read's counts, for asking first.
+_REVIEWER_SPENDING_STATE_SQL = (
+    "CREATE TABLE reviewer_spending_state ("
+    "singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), "
+    "asking INTEGER NOT NULL DEFAULT 0 CHECK(asking IN (0,1)), "
+    f"{_whole_or_null('asking_since', 0)}, "
+    "busy INTEGER NOT NULL DEFAULT 0 CHECK(busy IN (0,1)), "
+    f"{_whole('read_questions', 0)} DEFAULT 0, "
+    f"{_whole('read_cost', 0)} DEFAULT 0, "
+    f"{_month_or_null('evaluated_month')}, "
+    f"{_whole_or_null('evaluated_revision', 0)}, "
+    "evaluated_limit INTEGER CHECK(evaluated_limit IS NULL OR "
+    "(typeof(evaluated_limit)='integer' AND evaluated_limit BETWEEN 1 AND 10000)), "
+    f"{_whole_or_null('reached_at', 0)}, "
+    f"{_month_or_null('reached_month')}, "
+    f"{_whole_or_null('reached_revision', 1)}, "
+    f"{_whole_or_null('too_large', 0)}, "
+    f"{_month_or_null('too_large_month')}, "
+    f"{_whole_or_null('too_large_revision', 1)}, "
+    f"{_whole_or_null('released_at', 0)}, "
+    f"{_month_or_null('released_month')}, "
+    f"{_whole_or_null('released_revision', 1)}, "
+    f"{_whole_or_null('last_read_questions', 0)}, "
+    f"{_whole_or_null('last_read_works', 0)}, "
+    "CHECK((evaluated_month IS NULL)=(evaluated_revision IS NULL)), "
+    "CHECK(evaluated_month IS NOT NULL OR evaluated_limit IS NULL), "
+    "CHECK((reached_at IS NULL)=(reached_month IS NULL) AND "
+    "(reached_at IS NULL)=(reached_revision IS NULL)), "
+    "CHECK((too_large IS NULL)=(too_large_month IS NULL) AND "
+    "(too_large IS NULL)=(too_large_revision IS NULL)), "
+    "CHECK((released_at IS NULL)=(released_month IS NULL) AND "
+    "(released_at IS NULL)=(released_revision IS NULL)), "
+    "CHECK(asking=0 OR asking_since IS NOT NULL))"
+)
+# The largest worst case opened for each task, service and model, raised as
+# each question opens: the dearest question of an estimate (ADR-0120
+# decision 11). NULL while the model's last lookup listed no usable price,
+# the tasks the spending view names as unpriced. Derived.
+_REVIEWER_QUESTION_BOUNDS_SQL = (
+    "CREATE TABLE reviewer_question_bounds ("
+    f"task TEXT NOT NULL CHECK(task IN ({_REVIEWER_TASK_SET})), "
+    "engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), "
+    "model TEXT NOT NULL CHECK(typeof(model)='text' AND "
+    "length(model) BETWEEN 1 AND 256), "
+    f"{_whole_or_null('worst_case', 0)}, "
+    "PRIMARY KEY(task,engine,model))"
+)
+# The digests of up to two different questions in a row a service left
+# unconfirmed while a limit was set; the third pauses it (decision 10).
+# Derived, never kept with a charge, and gone with any confirmed answer.
+_REVIEWER_UNCONFIRMED_RUNS_SQL = (
+    "CREATE TABLE reviewer_unconfirmed_runs ("
+    "engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN "
+    "('anthropic','openai','openrouter')), "
+    "first TEXT NOT NULL CHECK(typeof(first)='text' AND length(first)=64 AND "
+    "first NOT GLOB '*[^0-9a-f]*'), "
+    "second TEXT CHECK(second IS NULL OR (typeof(second)='text' AND "
+    "length(second)=64 AND second NOT GLOB '*[^0-9a-f]*' AND second<>first)))"
+)
+
+
 def _create_schema(connection: sqlite3.Connection) -> None:
     for statement in (
         *_DESCRIPTION_ADVICE_TABLES.values(),
@@ -3156,6 +3240,9 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REVIEWER_OPEN_CHARGES_SQL)
     connection.execute(_REVIEWER_SPENDING_SQL)
     connection.execute(_REVIEWER_SPENDING_LIMIT_SQL)
+    connection.execute(_REVIEWER_SPENDING_STATE_SQL)
+    connection.execute(_REVIEWER_QUESTION_BOUNDS_SQL)
+    connection.execute(_REVIEWER_UNCONFIRMED_RUNS_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3633,6 +3720,9 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "reviewer_open_charges", _REVIEWER_OPEN_CHARGES_SQL),
         ("table", "reviewer_spending", _REVIEWER_SPENDING_SQL),
         ("table", "reviewer_spending_limit", _REVIEWER_SPENDING_LIMIT_SQL),
+        ("table", "reviewer_spending_state", _REVIEWER_SPENDING_STATE_SQL),
+        ("table", "reviewer_question_bounds", _REVIEWER_QUESTION_BOUNDS_SQL),
+        ("table", "reviewer_unconfirmed_runs", _REVIEWER_UNCONFIRMED_RUNS_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3649,6 +3739,8 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
         ("index", "sqlite_autoindex_reviewer_spending_1", None),
+        ("index", "sqlite_autoindex_reviewer_question_bounds_1", None),
+        ("index", "sqlite_autoindex_reviewer_unconfirmed_runs_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",

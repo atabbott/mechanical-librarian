@@ -406,6 +406,9 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE reviewer_task_requests;"
         "DROP TABLE reviewer_spending;"
         "DROP TABLE reviewer_spending_limit;"
+        "DROP TABLE reviewer_spending_state;"
+        "DROP TABLE reviewer_question_bounds;"
+        "DROP TABLE reviewer_unconfirmed_runs;"
         "DROP TABLE reviewer_open_charges;"
         "DROP TABLE reviewer_service_holds;"
     )

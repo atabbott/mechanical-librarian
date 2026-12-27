@@ -586,8 +586,12 @@ PRE_2097_REVIEWER_ACCESS_SECRETS_SQL = _undone(
 PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL = _undone(
     persistence_schema._DESCRIPTION_ADVICE_TABLES["description_advice_attempts"],
     ("('anthropic','openai','openrouter')", "('codex','openrouter')"),
-    # Nor did any before #2798 record one refused at its daily limit.
-    ("'invalid_output','daily_limit','interrupted'", "'invalid_output','interrupted'"),
+    # Nor did any before #2798 record one refused at its daily limit, or
+    # before #2278 at the monthly limit.
+    (
+        "'invalid_output','daily_limit','spending_limit','interrupted'",
+        "'invalid_output','interrupted'",
+    ),
 )
 
 
