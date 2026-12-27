@@ -743,8 +743,7 @@ def _validate_owner_command(
         project_decision_value(destination, selected_value)
     except FieldEffectError:
         valid = False
-    # The store keeps at most this much of one choice.
-    if not valid or len(_canonical(selected_value).encode("utf-8")) > 32_768:
+    if not valid:
         raise HumanDecisionError("owner_value_invalid")
 
 
