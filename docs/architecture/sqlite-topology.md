@@ -92,14 +92,14 @@ The root connection and its dependent writers run with:
 - `synchronous=EXTRA`
 - `busy_timeout=5000` (milliseconds)
 
-The connection that serves owner requests also holds a 64 MiB page cache
-(`cache_size`), so a browse read can reuse pages an earlier read left in it;
+The connection that serves owner requests holds a 64 MiB page cache
+(`cache_size`), so a browse read reuses pages an earlier read left;
 the catalogue, attached for one read, keeps nothing. SQLite discards the cache
 when another connection commits, so it helps between writes, not during
 preparation, and sizes a sort's memory from the same setting, so a sort may
 hold as much again before it spills to `/tmp`. Each generation has its own
-such connection, closed when its requests drain. Every other connection keeps
-SQLite's 2 MiB default.
+until its requests drain. `regenerate-derived` and a start's upgrade hold
+64 MiB too. Others keep SQLite's 2 MiB default.
 
 A sort is not the only use of `/tmp`. In a large library every Covers list
 read, in any of its views, builds its list of works there and frees it when it

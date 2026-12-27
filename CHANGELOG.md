@@ -2603,6 +2603,11 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- After an upgrade, preparing the library again before the server starts is
+  faster: it no longer reads every answer you gave once for each answer. On a
+  synthetic library of 10,000 works with history it takes about 2 minutes of
+  processor time instead of 8. It uses about 65 MiB more memory while it
+  runs, about 750 MiB in all. The result is the same (#2853).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
