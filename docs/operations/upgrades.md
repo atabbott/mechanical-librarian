@@ -29,9 +29,8 @@ upgrade.
 There is no published image. With the new build's source checked out,
 build and start it with `docker compose up --build -d`, as in
 [Deployment](deployment.md); `docker compose up -d` alone starts the image
-you already built. When the database needs a regeneration, a ledger
-migration or an index update, the container does it before the server
-starts. Nothing answers at the address until it finishes. The container
+you already built. Nothing answers at the address until the database is up
+to date. When it needs work, the container
 first logs a `derived_regeneration` line with `outcome` `checking`, then
 checks the whole database, which can take minutes on a large library and is
 where a start uses the most memory. After that a regeneration logs a
@@ -152,8 +151,8 @@ is checked once it can. Nothing is sent again.
 
 A Resume automatic handling waiting for its scan and a policy change still
 checking works do not stop a start: it closes them and lists them. The
-command lists them above the report and goes ahead only with
-`--retire-pending`, which closes them. Where it can tell offline, the reason
+command lists them above the report and closes them only with
+`--retire-pending`. Where it can tell offline, the reason
 says why the work cannot finish now: writes paused, a suspension,
 preparation paused, or a library no longer in the configuration. Each reason
 ends with what to do; a library no longer configured has to be added back in
@@ -164,8 +163,7 @@ To let the work finish on the previous build:
 1. Check out the version you ran before, and start it with
    `docker compose up --build -d`.
 2. With the connection reachable, wait until Activity shows the work done.
-3. Stop the container, check out the new version again, and start it with
-   `docker compose up --build -d`.
+3. Stop the container, then check out and start the new version the same way.
 
 ### The report
 
@@ -196,9 +194,8 @@ nothing in it is left out:
   none is sent again.
 
 Counts can include answers from earlier reads, so they are upper limits. When
-anything is listed above the report, the command stops after the report and
-changes nothing. Read the
-report, then run it again with `--retire-pending` to go ahead:
+anything is listed above it, the command stops there and changes nothing.
+Read the report, then run it again with `--retire-pending` to go ahead:
 
 ```text
 docker compose run --rm mechanical-librarian regenerate-derived --retire-pending
@@ -233,8 +230,7 @@ copy, the rollback journal, and crash recovery's copies of the file and
 journal. Each run checks this before its first write, and a volume that
 fills while it runs stops it with the same message. After an interrupted run,
 while nothing has changed the database since, the copy that run left counts as
-free space, since the next run replaces it: it removes it just before taking
-the new copy. Any other earlier copy takes space;
+free space: the next run removes it just before taking the new copy. Any other earlier copy takes space;
 deleting `/data/regeneration-backup` frees it.
 
 While a copy is kept, every file its list names stays, so the copy and the
@@ -549,6 +545,7 @@ one device, and 100 in all, in any five minutes.
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your own backup of `/data`. After a rebuild at start, do not use the rebuild's restore point: see [Working data the server refuses](#working-data-the-server-refuses). |
+| "User 65532 cannot use the database in /data, so Mechanical Librarian did not start. Do not restore a backup. Make that user the owner of everything in /data and set application.sqlite3 to mode 600, then restart the container. Upgrades has the steps." | Stop the container. In the volume's directory on the host, run `sudo chown -R 65532:65532 .` and `sudo chmod 600 application.sqlite3`, then start it. If you [run it as another user](deployment.md#a-data-folder-on-the-host), use that one. |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 | "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. Mechanical Librarian starts a few minutes later, and the link on the next page opens it then. To keep everything as it is, start the previous build again. |
 | "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Start the previous build, finish setup there so the database has an owner password, then start this build again. |

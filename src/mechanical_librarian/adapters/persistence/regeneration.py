@@ -233,6 +233,40 @@ def _no_space(parent: int, database: int) -> InsufficientSpace:
     return InsufficientSpace(*_space(parent, database), backup_held(parent))
 
 
+def _denied(error: BaseException | None) -> bool:
+    """The system refused this process a file: EACCES, EPERM or EROFS, or
+    SQLite's own word for one, raised or behind the error that carries it."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {
+            errno.EACCES,
+            errno.EPERM,
+            errno.EROFS,
+        }:
+            return True
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None and code & 0xFF in {
+            sqlite3.SQLITE_PERM,
+            sqlite3.SQLITE_READONLY,
+        }:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _private_database(database: Path) -> bool:
+    """The database file is this user's with mode 0600, as crash recovery
+    requires; True too where it is no file or cannot be read, which is not
+    a matter of its owner or mode."""
+    try:
+        information = database.lstat()
+    except OSError:
+        return True
+    return not stat.S_ISREG(information.st_mode) or (
+        information.st_uid == os.geteuid()
+        and stat.S_IMODE(information.st_mode) == 0o600
+    )
+
+
 @contextmanager
 def _named_failures(parent: int, database: int) -> Iterator[None]:
     """A system or SQLite error the run meets is the free-space refusal,
@@ -464,6 +498,21 @@ class SQLiteRegenerationStore:
 
     def admit(
         self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> SQLiteRegenerationSession:
+        """`_admit`, with a failure whose cause is the database's owner, mode
+        or read-only folder named `no_access`: a restored backup would meet
+        the same (#2285)."""
+        try:
+            return self._admit(refused=refused, checking=checking)
+        except (RegenerationRefusal, InsufficientSpace, PersistedStateRefusal):
+            raise
+        except (MetadataReportError, OSError) as error:
+            if _denied(error) or not _private_database(self._database):
+                raise RegenerationRefusal(Refusal.NO_ACCESS) from error
+            raise
+
+    def _admit(
+        self, *, refused: bool, checking: Callable[[], None]
     ) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:
         admission checks it as for a run that regenerates, and the run's
@@ -742,7 +791,7 @@ def _rebuilt_at_start(connection: sqlite3.Connection) -> bool:
         "FROM derived_regenerations regeneration JOIN ledger_meta meta "
         "ON regeneration.derived_epoch_after=meta.derived_epoch"
     ).fetchone()
-    return row == (_build_version(), 1)
+    return bool(row == (_build_version(), 1))
 
 
 def _indexes_only(connection: sqlite3.Connection) -> bool:

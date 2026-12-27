@@ -70,7 +70,7 @@ STOP_GRACE_SECONDS = 610
 
 
 class _VolumeUnusable(RuntimeError):
-    """/data is missing, not a folder, or owned by another user."""
+    """/data is missing, not a folder, owned by another user or read-only."""
 
 
 def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
@@ -111,11 +111,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 def _data_volume() -> None:
     try:
         information = DATA.lstat()
+        if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
+            raise _VolumeUnusable("container data volume is unavailable")
+        os.chmod(DATA, 0o700)
     except OSError:
         raise _VolumeUnusable("container data volume is unavailable") from None
-    if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
-        raise _VolumeUnusable("container data volume is unavailable")
-    os.chmod(DATA, 0o700)
 
 
 def _serve() -> None:

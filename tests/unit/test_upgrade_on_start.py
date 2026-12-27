@@ -11,6 +11,7 @@ them.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import hmac
 import json
@@ -68,6 +69,7 @@ from mechanical_librarian.application.regenerate_derived import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.infrastructure.first_boot import FirstBootError
+from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain
@@ -1614,6 +1616,109 @@ def test_a_reset_of_the_record_sets_no_answer_aside_to_ask_again(
             path, "SELECT kind FROM regeneration_set_aside ORDER BY position"
         )
     ] == listed
+
+
+# --- Files the container's user cannot use (#2285) ----------------------------
+
+
+def _another_owner(path: Path) -> None:
+    os.chown(path, os.geteuid() + 1, -1)
+
+
+def _other_mode(path: Path) -> None:
+    path.chmod(0o644)
+
+
+@pytest.mark.parametrize("current", [True, False], ids=["current", "upgrade"])
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        pytest.param(
+            _another_owner,
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root"),
+        ),
+        _other_mode,
+    ],
+)
+def test_a_database_of_another_owner_or_mode_waits_without_naming_a_restore(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    spoil: Callable[[Path], None],
+    current: bool,
+) -> None:
+    """A backup copied back as root or with other modes is refused; its page
+    says what to put right, and a start after that goes on."""
+    path = _fresh(tmp_path / "data")
+    if not current:
+        _another_build(path)
+    before = _sha(path)
+    spoil(path)
+    capsys.readouterr()
+    assert _start(path) is Waiting.NO_ACCESS
+    assert _events(capsys) == [_waiting("no_access")]
+    assert _sha(path) == before
+    os.chown(path, os.geteuid(), -1)
+    path.chmod(0o600)
+    assert _start(path) is None
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EACCES, errno.EROFS])
+def test_a_folder_that_refuses_the_leftover_link_waits_as_no_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """The start's recovery cannot remove the link a killed run left: a
+    restore would not help, and would lose a change that run saved."""
+    path = _fresh(tmp_path / "data")
+    leftover = path.parent / f".metadata-report-binding-{'a' * 32}.sqlite"
+    os.link(path, leftover)
+    unlink = os.unlink
+
+    def refused(name: Any, *arguments: Any, **keywords: Any) -> None:
+        if os.fsdecode(name).startswith(".metadata-report-binding-"):
+            raise OSError(code, os.strerror(code))
+        unlink(name, *arguments, **keywords)
+
+    monkeypatch.setattr(os, "unlink", refused)
+    assert _start(path) is Waiting.NO_ACCESS
+    monkeypatch.undo()
+    assert _start(path) is None
+    assert not leftover.exists()
+
+
+def test_the_command_names_files_it_cannot_use(tmp_path: Path) -> None:
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    path.chmod(0o644)
+    lines: list[str] = []
+    status = cli.render(
+        regenerate_derived.regenerate_derived(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            retire_pending=False,
+            configuration=_store_mode,
+        ),
+        lines.append,
+    )
+    assert (status, lines) == (
+        1,
+        [
+            f"User {os.geteuid()} cannot use the database in /data, so nothing was "
+            "changed. Do not restore a backup. Make that user the owner of "
+            "everything in /data and set application.sqlite3 to mode 600, then "
+            "run regenerate-derived again.\n"
+        ],
+    )
+
+
+def test_a_failure_of_another_cause_still_says_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _fresh(tmp_path / "data")
+
+    def failed(*_arguments: Any, **_keywords: Any) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(regeneration, "recover_private_bindings", failed)
+    assert _start(path) is Waiting.STOPPED
 
 
 # --- Derived state the server's open refuses (#2462) --------------------------

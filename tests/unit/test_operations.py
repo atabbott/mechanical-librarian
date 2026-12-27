@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -831,6 +832,25 @@ def test_container_on_an_unusable_data_volume_prints_one_line(
     assert raised.value.__suppress_context__
     serve.assert_not_called()
     assert (root.read_bytes() == b"") if kind == "file" else not root.exists()
+
+
+def test_container_on_a_read_only_data_volume_prints_the_same_line(
+    tmp_path: Path,
+) -> None:
+    """Making /data private is the start's first change, so a volume mounted
+    read-only is met there (#2285)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container.os, "chmod", side_effect=OSError(errno.EROFS, "read-only")
+        ),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.VOLUME_UNUSABLE.format(uid=os.geteuid())
 
 
 def test_container_lets_another_configuration_failure_propagate(

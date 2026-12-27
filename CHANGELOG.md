@@ -1895,6 +1895,11 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A start that cannot use the database because of its owner or mode, as when a
+  backup was copied back as root, shows a page that says so and how to put it
+  right, instead of advising to restore the backup again. The log reason is
+  `no_access`, and `regenerate-derived` has the same line. A `/data` mounted
+  read-only stops with one line instead of a traceback (#2285).
 - A newer build tries that rebuild once more also when it has the same
   version number as the build before it, as every build has until 1.0.0. If
   this build already rebuilt the database, a start on a full volume says at
