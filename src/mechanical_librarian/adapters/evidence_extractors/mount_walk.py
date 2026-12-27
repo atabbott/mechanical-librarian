@@ -34,6 +34,8 @@ MAX_SECONDS = 1_800
 MAX_FOLDERS = 200_000
 MAX_FOLDER_ENTRIES = 100_000
 MAX_FILES = 250_000
+# What the kept paths may hold together: 268 bytes each for that many files.
+MAX_KEPT_PATH_BYTES = 64 * 1024 * 1024
 # Bounds the descriptors held open, one a level.
 MAX_DEPTH = 64
 # Linux's own limit on a path; Audiobookshelf could not open a longer one.
@@ -60,6 +62,7 @@ class _Walk:
     entries: int = 0
     folders: int = 0
     files: int = 0
+    path_bytes: int = 0
     links: int = 0
     hidden_folders: int = 0
     unreadable_folders: int = 0
@@ -124,7 +127,8 @@ class _Walk:
             return
         if not stat.S_ISREG(value.st_mode):
             return
-        if self.files == MAX_FILES:
+        self.path_bytes += len(path)
+        if self.files == MAX_FILES or self.path_bytes > MAX_KEPT_PATH_BYTES:
             raise _Ended("files")
         self.files += 1
         self.batch.append(_census_file(path, value))

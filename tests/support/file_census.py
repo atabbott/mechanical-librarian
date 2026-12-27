@@ -39,6 +39,7 @@ class MountedLibrary:
         self.now = START
         self.works = 0
         self.details: dict[str, dict[str, Any]] = {}
+        self.others: tuple[dict[str, Any], ...] = ()
         self.configuration = ApplicationConfiguration(
             (
                 TargetConnectionConfiguration(
@@ -71,7 +72,10 @@ class MountedLibrary:
         repository = open_catalogue(self.catalogue, create=True)
         try:
             RefreshCurrentCatalogue(
-                answering_reader(self.details, container=str(self.mount)), repository
+                answering_reader(
+                    self.details, others=self.others, container=str(self.mount)
+                ),
+                repository,
             ).refresh_library(
                 self.configuration,
                 "primary",

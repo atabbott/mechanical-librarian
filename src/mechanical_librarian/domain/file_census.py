@@ -10,7 +10,7 @@ from __future__ import annotations
 import heapq
 import posixpath
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import groupby
 from operator import itemgetter
@@ -65,17 +65,27 @@ def file_extension(path: str) -> str:
     return posixpath.splitext(path)[1][1:].lower()
 
 
-def extra_files(paths: Iterable[str], main: str) -> frozenset[str]:
+def extra_files(paths: Collection[str], main: str) -> frozenset[str]:
     """The files of one item that look like other books than its main ebook.
 
     One book in several formats is one book, so only another file of the main
-    file's own format counts. Audiobookshelf lists a path again when a linked
-    folder reaches it, so each path counts once.
+    file's own format counts, and none does when the main file is not listed.
+    Audiobookshelf lists a path again when a linked folder reaches it, so each
+    path counts once.
     """
-    extension = file_extension(main)
+    if main not in paths:
+        return frozenset()
+    form = _book_format(main)
     return frozenset(
-        path for path in paths if path != main and file_extension(path) == extension
+        path for path in paths if path != main and _book_format(path) == form
     )
+
+
+def _book_format(path: str) -> str:
+    """The extension, but a Kobo epub is a format of its own."""
+    if path.lower().endswith(".kepub.epub"):
+        return "kepub"
+    return file_extension(path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +162,8 @@ def compare(
     known list, and recent until the read that could have listed it began an
     hour after the file was first seen: `read_at`, or an item's own read for a
     file in its folder. Any other is a gap, once `still_there` finds it
-    unchanged.
+    unchanged. That is asked only when `files` and `listed` are read to their
+    end, so no store is held while a mount is slow to answer.
     """
     root = service_path.rstrip("/").encode() + b"/"
     covers: dict[bytes, tuple[bool, int]] = {}
@@ -168,6 +179,7 @@ def compare(
     # matched again composed.
     other_forms: set[bytes] = set()
     recent = unknown = 0
+    absent: list[CensusFile] = []
 
     def settle(seen: SeenFile) -> None:
         nonlocal recent, unknown
@@ -180,14 +192,8 @@ def compare(
             < seen.seen_at + GRACE_SECONDS
         ):
             recent += 1
-        elif still_there(seen.file):
-            gaps.append(
-                Gap(
-                    seen.file.path,
-                    seen.file.size,
-                    _reason(seen.file.path, audiobooks_only),
-                )
-            )
+        else:
+            absent.append(seen.file)
 
     merged: Iterator[tuple[bytes, SeenFile | ListedFile]] = heapq.merge(
         ((root + seen.file.path, seen) for seen in files),
@@ -222,6 +228,11 @@ def compare(
             added += 1
         else:
             settle(seen)
+    gaps.extend(
+        Gap(file.path, file.size, _reason(file.path, audiobooks_only))
+        for file in absent
+        if still_there(file)
+    )
     gaps.sort(key=lambda gap: gap.path)
     return Comparison(added, recent, unknown, tuple(gaps))
 
@@ -230,6 +241,7 @@ def _reason(path: bytes, audiobooks_only: bool) -> GapReason:
     try:
         kind = file_kind(posixpath.basename(path.decode()))
     except UnicodeDecodeError:
+        # Audiobookshelf drops a file below such a folder too.
         return "name_unreadable"
     if kind == "unread":
         return "format_not_read"

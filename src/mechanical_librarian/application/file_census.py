@@ -108,6 +108,11 @@ class CensusResult:
     unknown: int = 0
     # Every gap found; the store holds the first `MAX_LISTED_GAPS`.
     gaps: int = 0
+    # What the walk compared counted.
+    files: int = 0
+    links: int = 0
+    hidden_folders: int = 0
+    unreadable_folders: int = 0
 
 
 class MountCensusStore(Protocol):
@@ -123,9 +128,6 @@ class MountCensusStore(Protocol):
     def walking(self, mount: str) -> bool: ...
     def last_walk(self, mount: str) -> FinishedWalk | None: ...
     def files(self, walk_id: int) -> Iterator[SeenFile]: ...
-    def figures(self, mount: str) -> WalkOutcome | None:
-        """What the last walk that read the mount counted."""
-
     def result(self, mount: str) -> CensusResult | None: ...
     def keep_result(
         self, mount: str, result: CensusResult, gaps: Iterable[Gap]
@@ -213,6 +215,10 @@ class FileCensus:
         self._libraries = tuple(
             (library.connection, library.name) for library in configuration.libraries
         )
+        self._library_ids = {
+            (library.connection, library.library_id)
+            for library in configuration.libraries
+        }
         self._unmounted = tuple(
             (library.connection, library.name)
             for library in configuration.libraries
@@ -305,8 +311,13 @@ class FileCensus:
             if not matched:
                 self._keep_state(store, mount, held, "folder_mismatch")
                 return
-            walk = self._latest_walk(store, mount)
-            if walk.outcome.state == "failed":
+            listed = any(
+                True
+                for library in mount.libraries
+                for _ in catalogue.item_files(*library)
+            )
+            walk = self._latest_walk(store, mount, listed)
+            if _unseen(walk.outcome, listed):
                 self._keep_state(store, mount, held, "unavailable")
                 return
             if held is not None and held.inputs == _inputs(walk, reads, held.recent):
@@ -325,6 +336,10 @@ class FileCensus:
                     found.recent,
                     found.unknown,
                     len(found.gaps),
+                    walk.outcome.files,
+                    walk.outcome.links,
+                    walk.outcome.hidden_folders,
+                    walk.outcome.unreadable_folders,
                 ),
                 found.gaps[:MAX_LISTED_GAPS],
             )
@@ -359,14 +374,19 @@ class FileCensus:
             store.keep_result(mount.key, CensusResult("", self._now(), state), ())
             self._announce("library")
 
-    def _latest_walk(self, store: MountCensusStore, mount: CensusMount) -> FinishedWalk:
+    def _latest_walk(
+        self, store: MountCensusStore, mount: CensusMount, listed: bool
+    ) -> FinishedWalk:
         """The mount's last walk, or a new one when that one is old or was
         interrupted."""
         last = store.last_walk(mount.key)
         if last is not None and not store.walking(mount.key):
-            failed = last.outcome.state == "failed"
             age = self._now() - last.finished_at
-            if 0 <= age < (_RETRY_SECONDS if failed else _WALK_SECONDS):
+            if (
+                0
+                <= age
+                < (_RETRY_SECONDS if _unseen(last.outcome, listed) else _WALK_SECONDS)
+            ):
                 return last
         walk_id = store.begin_walk(mount.key, self._now())
         if store.result(mount.key) is None:
@@ -434,6 +454,14 @@ class FileCensus:
                 for library, read in reads.items()
                 for entry in entries[library]
                 for item in _items(entry, read, roots.get(library))
+            ]
+            + [
+                # Another library lists its own files, and nothing here reads
+                # its lists.
+                ListedItem(folder.rstrip("/"), False, read.read_at or 0)
+                for (connection, _), read in reads.items()
+                for library_id, folder in read.others
+                if (connection, library_id) not in self._library_ids
             ],
             service_path=mount.service_path,
             read_at=min(read.read_at or 0 for read in reads.values()),
@@ -491,17 +519,16 @@ class FileCensus:
                 value["state"] = "counting" if walking else "waiting"
                 continue
             value |= {"state": result.state, "checked_at": result.compared_at}
-            figures = store.figures(mount.key)
-            if result.state in {"unavailable", "folder_mismatch"} or figures is None:
+            if result.state in {"unavailable", "folder_mismatch"}:
                 continue
             value |= {
-                "files": figures.files,
+                "files": result.files,
                 "added": result.added,
                 "recent": result.recent,
                 "unknown": result.unknown,
-                "links": figures.links,
-                "hidden_folders": figures.hidden_folders,
-                "unreadable_folders": figures.unreadable_folders,
+                "links": result.links,
+                "hidden_folders": result.hidden_folders,
+                "unreadable_folders": result.unreadable_folders,
             }
             held = min(result.gaps, MAX_LISTED_GAPS)
             after = max(0, skip - listed)
@@ -527,6 +554,13 @@ class FileCensus:
             "mounts": mounts,
             "files": files,
         }
+
+
+def _unseen(walk: WalkOutcome, listed: bool) -> bool:
+    """Whether the walk saw nothing of the library: it failed, or it found no
+    book file where Audiobookshelf lists one, as below a volume that is not
+    mounted."""
+    return walk.state == "failed" or (listed and not walk.files)
 
 
 def _inputs(

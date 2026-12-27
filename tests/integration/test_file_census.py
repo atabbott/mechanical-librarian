@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -58,6 +59,10 @@ def _add(mounted: MountedLibrary, *names: str) -> None:
         path = mounted.mount / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"synthetic")
+
+
+def _files(mounted: MountedLibrary) -> list[dict[str, Any]]:
+    return cast("list[dict[str, Any]]", mounted.census.read({}, 1)["files"])
 
 
 def _single(item: str, *names: str) -> dict[str, Any]:
@@ -179,7 +184,7 @@ def test_a_second_book_in_a_folder_withholds_the_item_and_is_listed(
     mounted.census.check()
 
     # Listed at the next scan, with no walk and no hour to wait.
-    (file,) = cast("list[dict[str, Any]]", mounted.census.read({}, 1)["files"])
+    (file,) = _files(mounted)
     assert (file["folder"], file["name"], file["reason"], file["item_title"]) == (
         "First",
         "Second.epub",
@@ -349,3 +354,50 @@ def test_a_file_name_leaves_only_on_the_signed_in_page(
     # The first walk, the one with the fault, and the store that is refused.
     assert [set(event) for event in events] == [{"event", "outcome", "code"}] * 3
     assert events[-1]["code"] == "store"
+
+
+def test_a_library_audiobookshelf_alone_has_leaves_no_file_to_check(
+    mounted: MountedLibrary,
+) -> None:
+    _add(mounted, "One/One.epub", "Podcasts/Show/1.mp3", "Two/Two.epub")
+    mounted.details = {"One": _single("One", "One.epub")}
+    mounted.settle()
+    names = ["1.mp3", "Two.epub"]
+    assert [file["name"] for file in _files(mounted)] == names
+
+    mounted.others = (
+        {
+            "id": "podcasts",
+            "mediaType": "podcast",
+            "folders": [{"fullPath": f"{SERVICE}/Podcasts"}],
+        },
+    )
+    mounted.now += 60
+    mounted.scan()
+    mounted.census.check()
+    assert [file["name"] for file in _files(mounted)] == names[1:]
+
+
+def test_an_answer_that_cannot_be_given_names_no_file(
+    tmp_path: Path,
+    mounted: MountedLibrary,
+    repository: SQLiteMetadataReportRepository,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    _add(mounted, "One.epub")
+    mounted.settle()
+    with sqlite3.connect(mounted.store) as store:
+        assert (
+            store.execute(
+                "UPDATE census_gaps SET path=?", ((_MARKER * 400).encode(),)
+            ).rowcount
+            == 1
+        )
+    store.close()
+
+    with _signed_in(tmp_path, repository, file_census=mounted.census) as live:
+        response = live.client.get(_ROUTE)
+
+    assert (response.status_code, _MARKER in response.text) == (503, False)
+    captured = capfd.readouterr()
+    assert _MARKER not in captured.err + captured.out

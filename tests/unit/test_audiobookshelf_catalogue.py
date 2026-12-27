@@ -13,6 +13,7 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.library_services import audiobookshelf_catalogue
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     AudiobookshelfCatalogueReader,
     _get,
@@ -2730,3 +2731,73 @@ def test_an_unread_item_keeps_its_folder_and_an_unknown_list() -> None:
     )
     assert read.files == {"item-1": None}
     assert read.audiobooks_only is True
+
+
+def test_the_service_s_other_libraries_give_their_folders() -> None:
+    """Any of them can lie inside this one, or share its folder (#1344)."""
+    read = answering_reader(
+        {},
+        others=(
+            {
+                "id": "podcasts",
+                "mediaType": "podcast",
+                "folders": [{"fullPath": "/books/Podcasts"}, {"fullPath": "/pods"}],
+            },
+            {"id": "shared", "mediaType": "book", "folders": [{"fullPath": "/books"}]},
+            {"id": "none", "mediaType": "book"},
+        ),
+    ).read_library("primary", _MOUNTED, 10)
+    assert read.others == (
+        ("podcasts", "/books/Podcasts"),
+        ("podcasts", "/pods"),
+        ("shared", "/books"),
+    )
+
+
+def test_a_path_longer_than_any_file_s_makes_the_list_unknown() -> None:
+    def named(length: int) -> str:
+        # Two bytes each, so characters are not what is counted.
+        return "/books/One/" + "\u00e9" * ((length - 16) // 2) + ".epub"
+
+    assert len(named(4_096).encode()) == 4_096
+    _, files = _listed([(named(4_096), 1)])
+    assert files is not None and len(files) == 1
+    entry, files = _listed([(named(4_098), 1)])
+    assert (files, entry.files_known) == (None, False)
+
+
+def test_a_library_s_paths_past_their_total_make_the_later_lists_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audiobookshelf_catalogue, "MAX_LIBRARY_PATH_BYTES", 20)
+    read = answering_reader(
+        {
+            item: item_detail(
+                item,
+                f"/books/{item}",
+                [(f"/books/{item}/{name}.epub", 1) for name in names],
+                ebook=f"/books/{item}/{names[0]}.epub",
+            )
+            # Eight bytes a path, inside the mount.
+            for item, names in (("1", "a"), ("2", "ab"), ("3", "a"), ("4", "a"))
+        }
+    ).read_library("primary", _MOUNTED, 10)
+
+    assert {entry.item_id: entry.files_known for entry in read.entries} == {
+        "1": True,
+        "2": False,
+        "3": True,
+        "4": False,
+    }
+    # Nothing is decided from a list that is not kept.
+    assert all(entry.eligible for entry in read.entries)
+
+
+@pytest.mark.parametrize(
+    ("size", "kept"),
+    [(2**63 - 1, 2**63 - 1), (2**63, None), (-1, None)],
+    ids=["largest", "too_large", "negative"],
+)
+def test_a_size_no_file_has_is_unknown(size: int, kept: int | None) -> None:
+    _, files = _listed([("/books/One/A.epub", size)])
+    assert files == (ItemFile("One/A.epub", kept, False),)

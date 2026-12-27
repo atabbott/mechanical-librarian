@@ -1610,7 +1610,8 @@ class ReviewApplication:
             failures.append(ReviewApplicationError("unavailable"))
         if self._file_census is not None:
             # A mount that does not answer is no failure to stop: the thread
-            # holds nothing another needs, and ends with the process.
+            # holds no store's lock while it asks one, and ends with the
+            # process.
             self._file_census.join(min(2.0, max(0.0, deadline - time.monotonic())))
         if failures:
             first, *later = failures

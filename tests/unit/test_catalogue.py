@@ -1262,8 +1262,9 @@ def _read(
     *entries: CatalogueEntry,
     files: dict[str, tuple[ItemFile, ...] | None],
     folders: tuple[str, ...] = ("/books",),
+    others: tuple[tuple[str, str], ...] = (),
 ) -> LibraryRead:
-    return LibraryRead(entries, folders, False, files)
+    return LibraryRead(entries, folders, False, files, others)
 
 
 def _known(item: str = "item-1", path: str = "Work") -> CatalogueEntry:
@@ -1294,10 +1295,11 @@ def _held(repository: SQLiteCatalogueRepository) -> list[tuple[str, ItemFile]]:
 def test_a_read_keeps_its_libraries_folders_and_item_files(
     catalogue: SQLiteCatalogueRepository,
 ) -> None:
-    _publish(catalogue, _read(_known(), files={"item-1": _FILES}))
+    others = (("library-2", "/books/Podcasts"),)
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}, others=others))
     assert _held(catalogue) == [("item-1", file) for file in _FILES]
     assert catalogue.library_reads("a" * 64) == (
-        LibraryListing("primary", "books", 5, ("/books",), False, 1),
+        LibraryListing("primary", "books", 5, ("/books",), False, 1, others),
     )
     assert catalogue.library_reads("b" * 64) == ()
     (entry,) = catalogue.inspect("a" * 64)

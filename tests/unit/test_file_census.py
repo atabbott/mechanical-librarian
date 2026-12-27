@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 
 import pytest
 
@@ -63,8 +64,15 @@ def test_a_book_file_is_known_by_its_name(name: str, kind: str | None) -> None:
         (["B/B.epub", "B/B.pdf", "B/B.mobi", "B/B.azw3"], "B/B.epub", set()),
         (["B/B.epub", "B/B.epub"], "B/B.epub", set()),
         (["B/B.epub", "B/C.EPUB", "B/a.mp3"], "B/B.epub", {"B/C.EPUB"}),
+        (["B/B.epub", "B/B.kepub.epub"], "B/B.epub", set()),
+        (["B/B.epub", "B/B.kepub.epub"], "B/B.kepub.epub", set()),
+        (["B/B.KEPUB.epub", "B/C.kepub.epub"], "B/B.KEPUB.epub", {"B/C.kepub.epub"}),
+        (["B/B.epub", "B/C.epub"], "B/Moved.epub", set()),
     ],
-    ids=["thirteen", "four_formats", "repeated_path", "other_case"],
+    ids=(
+        "thirteen four_formats repeated_path other_case kobo_beside "
+        "kobo_main two_kobo main_not_listed"
+    ).split(),
 )
 def test_another_file_of_the_main_format_is_another_book(
     paths: list[str], main: str, extras: set[str]
@@ -159,6 +167,34 @@ def test_an_unlisted_file_is_a_gap_only_when_a_later_read_left_it_out(
 
 def test_a_vanished_file_is_no_gap() -> None:
     assert _compare([_seen("A.epub")], gone=True) == Comparison(0, 0, 0, ())
+
+
+def test_no_file_is_looked_at_again_before_every_list_is_read() -> None:
+    """The stores stay readable to others while a mount is slow to answer."""
+    read: list[str] = []
+
+    def files() -> Iterator[SeenFile]:
+        yield from (_seen("A.epub"), _seen("B.epub"))
+        read.append("files")
+
+    def listed() -> Iterator[ListedFile]:
+        yield from _listed("C.epub")
+        read.append("listed")
+
+    def still_there(_: CensusFile) -> bool:
+        assert sorted(read) == ["files", "listed"]
+        return True
+
+    result = compare(
+        files(),
+        [listed()],
+        [],
+        service_path="/books",
+        read_at=_READ,
+        audiobooks_only=False,
+        still_there=still_there,
+    )
+    assert len(result.gaps) == 2
 
 
 def test_a_name_in_another_unicode_form_is_the_same_file() -> None:

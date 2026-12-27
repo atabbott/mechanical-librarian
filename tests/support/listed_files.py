@@ -102,11 +102,13 @@ def answering_reader(
     details: dict[str, dict[str, Any]],
     *,
     library: dict[str, Any] | None = None,
+    others: tuple[dict[str, Any], ...] = (),
     container: str = "/media",
 ) -> AudiobookshelfCatalogueReader:
     """A reader over one library of these items. A row states its item's own
     path and the number of its files, as Audiobookshelf's does; `library` adds
-    to the library's own answer."""
+    to the library's own answer, and `others` are the service's other
+    libraries."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/libraries":
@@ -118,7 +120,8 @@ def answering_reader(
                             "mediaType": "book",
                             "folders": [{"fullPath": SERVICE}],
                             **(library or {}),
-                        }
+                        },
+                        *others,
                     ]
                 },
             )

@@ -228,6 +228,8 @@ class LibraryRead:
     # list that could not be read whole. A reused entry has none here, and its
     # stored files stay.
     files: Mapping[str, tuple[ItemFile, ...] | None] = field(default_factory=dict)
+    # Each folder of the service's other libraries, with its library's id.
+    others: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,8 +242,11 @@ class LibraryListing:
     read_at: int | None
     folders: tuple[str, ...]
     audiobooks_only: bool
-    # Moves whenever the library's folders, items' folders or files do.
+    # Moves whenever the library's folders, its items' folders or files, or the
+    # folders of the service's other libraries do.
     files_revision: int
+    # Each folder of the service's other libraries, with its library's id.
+    others: tuple[tuple[str, str], ...]
 
 
 class CatalogueReader(Protocol):

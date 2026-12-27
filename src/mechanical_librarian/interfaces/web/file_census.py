@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Security
 from fastapi.security import APIKeyCookie
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mechanical_librarian.application.file_census import (
     FILE_CENSUS_PAGE_SIZE,
@@ -111,7 +111,8 @@ def register_routes(
         require_session(application, ml_session)
         try:
             return _FileCensusResponse.model_validate(application.file_census(page))
-        except (ReviewWebError, ReviewApplicationError):
+        except (ReviewWebError, ReviewApplicationError, ValidationError):
+            # A validation error quotes the value, which can be a file's name.
             raise HTTPException(503, detail={"code": "unavailable"}) from None
 
 

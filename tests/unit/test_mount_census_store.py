@@ -167,8 +167,6 @@ def test_a_failed_walk_leaves_the_files_of_the_last_that_read_the_mount(
     last = store.last_walk("m")
     assert last is not None
     assert (last.outcome.state, last.finished_at) == ("failed", 300)
-    figures = store.figures("m")
-    assert figures is not None and (figures.state, figures.files) == ("complete", 1)
 
     walk_id = _walk(store, 400, _file())
     assert [seen.seen_at for seen in store.files(walk_id)] == [100]
@@ -180,7 +178,7 @@ def test_a_failed_walk_leaves_the_files_of_the_last_that_read_the_mount(
 def test_a_result_and_its_files_are_replaced_together(tmp_path: Path) -> None:
     store = _store(tmp_path)
     gaps = tuple(Gap(b"%d" % n, n, "not_added", None) for n in range(5))
-    result = CensusResult("a", 1, "ready", 1, 2, 3, 5)
+    result = CensusResult("a", 1, "ready", 1, 2, 3, 5, 6, 7, 8, 9)
     store.keep_result("m", result, gaps)
     assert store.result("m") == result
     assert store.gaps("m", 1, 2) == gaps[1:3]

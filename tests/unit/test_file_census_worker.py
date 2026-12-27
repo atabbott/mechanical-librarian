@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -91,7 +92,9 @@ class _Catalogue:
         return self
 
     def read(self, library: str, at: int, revision: int = 1, **changed: Any) -> None:
-        listing = LibraryListing("primary", library, at, ("/books",), False, revision)
+        listing = LibraryListing(
+            "primary", library, at, ("/books",), False, revision, ()
+        )
         self.reads[library] = replace(listing, **changed)
 
     def library_reads(self, _: str) -> tuple[LibraryListing, ...]:
@@ -427,6 +430,102 @@ def test_one_mount_s_libraries_are_read_together(tmp_path: Path) -> None:
         ("m1-1", "2.epub", "several_in_item", "Title A"),
         ("m1-2", "D.epub", "not_added", None),
     ]
+
+
+def test_a_library_that_is_not_set_up_makes_the_files_in_its_folders_unknown(
+    tmp_path: Path,
+) -> None:
+    """Audiobookshelf lists them there itself, whatever the library holds."""
+    lane = _Lane(tmp_path, ("ebooks", "books"), ("other", None))
+    lane.disk = {b"A/A.epub": 1, b"Pod/P.mp3": 1, b"Q/Q.epub": 1}
+    lane.catalogue.lists["ebooks"] = _listed("A/A.epub")
+    lane.catalogue.entries = [_entry("ebooks", "A", "A")]
+    others = (("id-other", "/books/Q"), ("id-podcasts", "/books/Pod/"))
+    for at in (lane.now, lane.now + _HOUR):
+        lane.now = at
+        lane.catalogue.read("ebooks", at, others=others)
+        lane.catalogue.read("other", at, folders=("/books/Q",))
+        lane.census.check()
+
+    # `other` is set up, so its lists say what it holds.
+    assert lane.names() == [("Q", "Q.epub", "not_added")]
+    assert (lane.mount()["added"], lane.mount()["unknown"]) == (1, 1)
+
+    # A second library on the mount's own folder may hold every other file.
+    lane.catalogue.read(
+        "ebooks", lane.now, revision=2, others=(("id-shared", "/books"),)
+    )
+    lane.census.check()
+    assert (lane.names(), lane.mount()["unknown"]) == ([], 2)
+
+
+def test_a_mount_without_the_files_audiobookshelf_lists_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    """An unmounted volume leaves an empty folder that opens."""
+    lane = _settled(tmp_path)
+    disk, lane.disk = lane.disk, {}
+    lane.now += _DAY
+    lane.census.check()
+    mount = lane.mount()
+    assert (mount["state"], mount["files"], lane.names()) == ("unavailable", None, [])
+
+    lane.now += _HOUR - 1
+    lane.census.check()
+    assert len(lane.walks) == 2
+    lane.disk = disk
+    lane.now += 1
+    lane.census.check()
+    assert (len(lane.walks), lane.mount()["state"]) == (3, "ready")
+
+
+def test_an_empty_mount_with_empty_lists_holds_no_file(tmp_path: Path) -> None:
+    lane = _Lane(tmp_path)
+    lane.disk = {}
+    lane.catalogue.read("ebooks", lane.now)
+    lane.census.check()
+    assert (lane.mount()["state"], lane.mount()["files"]) == ("ready", 0)
+    lane.now += _HOUR
+    lane.census.check()
+    assert len(lane.walks) == 1
+
+
+def test_a_new_walk_changes_no_figure_before_it_is_compared(tmp_path: Path) -> None:
+    lane = _settled(tmp_path)
+    before = lane.page()
+    lane.disk[b"C/C.epub"] = 3
+    lane.now += _DAY
+    real = lane.catalogue.inspect
+    seen: list[dict[str, Any]] = []
+
+    def looked(fingerprint: str) -> tuple[CatalogueEntry, ...]:
+        seen.append(lane.page())
+        return real(fingerprint)
+
+    lane.catalogue.inspect = looked  # type: ignore[method-assign,assignment]  # reason: the page is read between the walk and its comparison.
+    lane.census.check()
+
+    assert (seen, lane.mount()["files"]) == ([before], 3)
+
+
+def test_the_store_takes_a_write_while_a_file_is_looked_at_again(
+    tmp_path: Path,
+) -> None:
+    lane = _settled(tmp_path)
+    real = lane.census._still_there
+    looked: list[bytes] = []
+
+    def slow(container_path: str, file: CensusFile) -> bool:
+        with sqlite3.connect(lane.path, timeout=0) as other:
+            other.execute("UPDATE census_results SET recent=recent")
+        other.close()
+        looked.append(file.path)
+        return real(container_path, file)
+
+    lane.census._still_there = slow
+    lane.catalogue.read("ebooks", lane.now, revision=2)
+    assert lane.census.check() == 60
+    assert looked == [b"B/B.epub"]
 
 
 def test_an_ebook_in_an_audiobook_library_says_so(tmp_path: Path) -> None:

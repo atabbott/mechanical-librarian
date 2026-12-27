@@ -74,7 +74,11 @@ _RESULTS_SQL = (
     "added INTEGER NOT NULL, "
     "recent INTEGER NOT NULL, "
     "unknown INTEGER NOT NULL, "
-    "gaps INTEGER NOT NULL) STRICT, WITHOUT ROWID"
+    "gaps INTEGER NOT NULL, "
+    "files INTEGER NOT NULL, "
+    "links INTEGER NOT NULL, "
+    "hidden_folders INTEGER NOT NULL, "
+    "unreadable_folders INTEGER NOT NULL) STRICT, WITHOUT ROWID"
 )
 _GAPS_SQL = (
     "CREATE TABLE census_gaps ("
@@ -222,18 +226,11 @@ class SQLiteMountCensusStore:
             )
 
     def last_walk(self, mount: str) -> FinishedWalk | None:
-        return self._walk(mount, "finished_at IS NOT NULL")
-
-    def figures(self, mount: str) -> WalkOutcome | None:
-        walk = self._walk(mount, _READ)
-        return None if walk is None else walk.outcome
-
-    def _walk(self, mount: str, where: str) -> FinishedWalk | None:
         with _refusing():
             # A failed walk ended after the one whose files it left.
             row = self._connection.execute(
                 f"SELECT {_WALK_COLUMNS} FROM census_walks WHERE mount=? "  # noqa: S608 - fixed columns and predicate
-                f"AND {where} ORDER BY state='failed' DESC LIMIT 1",
+                "AND finished_at IS NOT NULL ORDER BY state='failed' DESC LIMIT 1",
                 (mount,),
             ).fetchone()
         return (
@@ -262,7 +259,8 @@ class SQLiteMountCensusStore:
     def result(self, mount: str) -> CensusResult | None:
         with _refusing():
             row = self._connection.execute(
-                "SELECT inputs,compared_at,state,added,recent,unknown,gaps "
+                "SELECT inputs,compared_at,state,added,recent,unknown,gaps,files,links,"
+                "hidden_folders,unreadable_folders "
                 "FROM census_results WHERE mount=?",
                 (mount,),
             ).fetchone()
@@ -277,7 +275,7 @@ class SQLiteMountCensusStore:
                 "DELETE FROM census_results WHERE mount=?", (mount,)
             )
             self._connection.execute(
-                "INSERT INTO census_results VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO census_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     mount,
                     result.inputs,
@@ -287,6 +285,10 @@ class SQLiteMountCensusStore:
                     result.recent,
                     result.unknown,
                     result.gaps,
+                    result.files,
+                    result.links,
+                    result.hidden_folders,
+                    result.unreadable_folders,
                 ),
             )
             self._connection.executemany(

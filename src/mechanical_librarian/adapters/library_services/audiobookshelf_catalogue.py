@@ -194,6 +194,7 @@ class AudiobookshelfCatalogueReader:
                 mount = None if library.mount is None else self._mounts[library.mount]
                 entries: list[CatalogueEntry] = []
                 files: dict[str, tuple[ItemFile, ...] | None] = {}
+                room = MAX_LIBRARY_PATH_BYTES
                 for summary in summaries:
                     # The whole row, so any value Audiobookshelf changes in
                     # it reads the item again: a library-wide rename changes
@@ -208,9 +209,10 @@ class AudiobookshelfCatalogueReader:
                         entries.append(previous)
                         continue
                     entry, listed = self._read_item(
-                        client, connection, library, mount, summary
+                        client, connection, library, mount, summary, room
                     )
                     files[entry.item_id] = listed
+                    room -= sum(len(file.path.encode()) for file in listed or ())
                     entries.append(
                         replace(
                             entry,
@@ -219,7 +221,12 @@ class AudiobookshelfCatalogueReader:
                             files_known=listed is not None,
                         )
                     )
-                return LibraryRead(tuple(entries), *_library_folders(stated), files)
+                return LibraryRead(
+                    tuple(entries),
+                    *_library_folders(stated),
+                    files,
+                    _other_libraries(libraries, library.library_id),
+                )
         except CatalogueError:
             raise
         except httpx.TransportError as error:
@@ -236,6 +243,7 @@ class AudiobookshelfCatalogueReader:
         library: LibraryConfiguration,
         mount: MediaMountConfiguration | None,
         summary: dict[str, Any],
+        room: int,
     ) -> tuple[CatalogueEntry, tuple[ItemFile, ...] | None]:
         """Read one listed item and its files, or record why the service could
         not give it.
@@ -258,7 +266,7 @@ class AudiobookshelfCatalogueReader:
         except CatalogueLibraryError as error:
             code = "oversized" if error.code == "response_too_large" else "unreadable"
         else:
-            files = None if mount is None else _item_files(detail, mount)
+            files = None if mount is None else _item_files(detail, mount, room)
             try:
                 entry = _entry(connection, library, mount, summary, detail, files)
                 return entry, files
@@ -778,14 +786,19 @@ def _item_path(
 # The widest item file list read: every audio record the payload may state, and
 # room for the ebooks, images and documents beside them.
 MAX_ITEM_FILE_RECORDS = MAX_AUDIO_FILE_RECORDS + 128
+# Linux's own limit on a path.
+MAX_FILE_PATH_BYTES = 4_096
+# What the paths kept from one read of a library may hold together.
+MAX_LIBRARY_PATH_BYTES = 32 * 1024 * 1024
 
 
 def _item_files(
-    detail: dict[str, Any], mount: MediaMountConfiguration
+    detail: dict[str, Any], mount: MediaMountConfiguration, room: int
 ) -> tuple[ItemFile, ...] | None:
     """The book files the service lists under one item, each path once, or
-    None for a list that is absent, too long or holds a record with no usable
-    path: a file missing from it would then mean nothing (#1344)."""
+    None for a list that is absent, too long, past the library's `room` in path
+    bytes, or holds a record with no usable path: a file missing from it would
+    then mean nothing (#1344)."""
     records = detail.get("libraryFiles")
     if type(records) is not list or len(records) > MAX_ITEM_FILE_RECORDS:
         return None
@@ -793,7 +806,11 @@ def _item_files(
     for record in records:
         metadata = record.get("metadata") if type(record) is dict else None
         path = metadata.get("path") if type(metadata) is dict else None
-        if not _is_text(path) or not path.startswith("/"):
+        if (
+            not _is_text(path)
+            or not path.startswith("/")
+            or len(path.encode()) > MAX_FILE_PATH_BYTES
+        ):
             return None
         try:
             relative = relative_service_path(path, mount.service_path)
@@ -802,7 +819,9 @@ def _item_files(
             continue
         if file_kind(relative.rpartition("/")[2]) is not None:
             size = cast("dict[str, Any]", metadata).get("size")
-            sizes[relative] = size if type(size) is int and size >= 0 else None
+            sizes[relative] = size if type(size) is int and 0 <= size < 2**63 else None
+    if sum(len(path.encode()) for path in sizes) > room:
+        return None
     main = _main_ebook(detail, mount)
     extras = frozenset() if main is None else extra_files(sizes, main)
     return tuple(ItemFile(path, size, path in extras) for path, size in sizes.items())
@@ -1100,6 +1119,21 @@ def _library_folders(stated: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
             if type(folder) is dict and _is_text(folder.get("fullPath"))
         ),
         type(settings) is dict and settings.get("audiobooksOnly") is True,
+    )
+
+
+def _other_libraries(
+    payload: dict[str, Any], library_id: str
+) -> tuple[tuple[str, str], ...]:
+    """Every folder of the service's other libraries, of any media type, each
+    with its library's id."""
+    return tuple(
+        (value["id"], folder)
+        for value in payload["libraries"]
+        if type(value) is dict
+        and _is_text(value.get("id"))
+        and value["id"] != library_id
+        for folder in _library_folders(value)[0]
     )
 
 

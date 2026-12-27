@@ -168,11 +168,12 @@ def test_a_folder_that_cannot_be_read_is_counted_and_the_walk_goes_on(
         ("MAX_ENTRIES", 5, "entries", None),
         ("MAX_FOLDERS", 2, "folders", None),
         ("MAX_FILES", 2, "files", 2),
+        ("MAX_KEPT_PATH_BYTES", 30, "files", None),
         ("MAX_FOLDER_ENTRIES", 2, "folder_entries", 1),
         ("MAX_DEPTH", 1, "depth", 3),
         ("MAX_PATH_BYTES", 8, "depth", 3),
     ],
-    ids=["entries", "folders", "files", "folder_entries", "depth", "path"],
+    ids=["entries", "folders", "files", "paths", "folder_entries", "depth", "path"],
 )
 def test_each_limit_ends_or_narrows_the_walk(
     tmp_path: Path,
