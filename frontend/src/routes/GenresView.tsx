@@ -647,11 +647,18 @@ function AddName({ genre, list }: { genre: GenreRow; list: GenreListView }) {
   const typedName = typed.trim()
   const { genre: exactGenre, known } = useTypedName(list, typedName)
   const here = known?.meaning.kind === 'genres' && known.meaning.genres.includes(genre.id)
+  const inputRef = useRef<HTMLInputElement>(null)
+  // The note and its Move button go once the name is added, so focus returns
+  // to the field for the next name.
+  const added = () => {
+    setTyped('')
+    focusSoon(() => inputRef.current)
+  }
   const put = async (replace: boolean) => {
     if (!typedName || exactGenre) return
     if (here) return setTyped('')
     if (await change.send({ change: 'map_name', name: typedName, genres: [genre.id], replace }))
-      setTyped('')
+      added()
   }
   return (
     <form
@@ -665,6 +672,7 @@ function AddName({ genre, list }: { genre: GenreRow; list: GenreListView }) {
         {copy.addName}
       </label>
       <input
+        ref={inputRef}
         id={id}
         dir="auto"
         autoComplete="off"
@@ -694,7 +702,7 @@ function AddName({ genre, list }: { genre: GenreRow; list: GenreListView }) {
         change={change}
         notSaved={copy.notSaved(typedName)}
         typed={typedName}
-        onRetry={() => void change.retry().then((done) => done && setTyped(''))}
+        onRetry={() => void change.retry().then((done) => done && added())}
       />
     </form>
   )
@@ -919,7 +927,13 @@ function GenreDetail({
       </div>
       {genre.state === 'removed' ? null : (
         <>
-          <GenreNames genre={genre} list={list} held={held} onName={onName} />
+          <GenreNames
+            genre={genre}
+            list={list}
+            held={held}
+            onName={onName}
+            onChanged={() => focusTo('title')}
+          />
           <AddName genre={genre} list={list} />
         </>
       )}
@@ -932,11 +946,14 @@ function GenreNames({
   list,
   held,
   onName,
+  onChanged,
 }: {
   genre: GenreRow
   list: GenreListView
   held: readonly GenreName[]
   onName: (token: string) => void
+  /** A row's own button goes with its row, so focus moves to the genre's heading. */
+  onChanged: () => void
 }) {
   const change = useGenreChange(list)
   const [failed, setFailed] = useState<string>()
@@ -983,11 +1000,13 @@ function GenreNames({
                 aria-disabled={change.busy || undefined}
                 onClick={() => {
                   setFailed(name.name)
-                  void change.send(
-                    name.mine
-                      ? { change: 'undo_name', name_token: name.token }
-                      : { change: 'make_unknown', name_token: name.token },
-                  )
+                  void change
+                    .send(
+                      name.mine
+                        ? { change: 'undo_name', name_token: name.token }
+                        : { change: 'make_unknown', name_token: name.token },
+                    )
+                    .then((done) => done && onChanged())
                 }}
               >
                 {name.mine ? copy.undo : copy.remove}
@@ -999,7 +1018,7 @@ function GenreNames({
       <ChangeFailure
         change={change}
         notSaved={copy.notSaved(failed ?? '')}
-        onRetry={() => void change.retry()}
+        onRetry={() => void change.retry().then((done) => done && onChanged())}
       />
     </>
   )
