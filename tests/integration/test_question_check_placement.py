@@ -33,7 +33,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from tests.integration.test_owner_field_record import _read_back
 from tests.support.audiobook_reports import admitted_audiobook_report
 from tests.support.automatic_title import SOURCES
 from tests.support.automatic_title import activate_policy as _activate
@@ -46,6 +45,7 @@ from tests.support.owner_field_record import (
     assert_record_recomputes,
     request_resume,
 )
+from tests.support.owner_field_writes import _read_back
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
 

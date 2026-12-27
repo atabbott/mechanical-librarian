@@ -65,7 +65,6 @@ from tests.browser.test_review_browser import (
     _owner_search,
 )
 from tests.browser.text_size import set_root_text
-from tests.integration.test_owner_field_record import _regenerated
 from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.integration.test_screens_across_regeneration import (
     _A,
@@ -84,6 +83,7 @@ from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
+from tests.support.owner_field_writes import _regenerated
 from tests.support.ports import ReservedPort
 from tests.support.review_cases import _report as _policy_report
 from tests.support.review_web_doubles import idle_preparation

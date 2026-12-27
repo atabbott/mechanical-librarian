@@ -38,12 +38,6 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration.test_owner_field_record import (
-    _authors,
-    _fields,
-    _write_all,
-    _writes,
-)
 from tests.support.author_evidence import author_report
 from tests.support.automatic_title import activate_policy as _activate
 from tests.support.automatic_title import title_profile as _profile
@@ -54,6 +48,12 @@ from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
     request_resume,
     resume,
+)
+from tests.support.owner_field_writes import (
+    _authors,
+    _fields,
+    _write_all,
+    _writes,
 )
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import (

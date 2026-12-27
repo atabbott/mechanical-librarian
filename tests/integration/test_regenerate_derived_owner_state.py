@@ -56,7 +56,6 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_cover_taste_automatic import _republished
-from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support import ledger_fixture
 from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
@@ -76,6 +75,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.owner_field_writes import _write_all, _writes
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import (
     Library,
