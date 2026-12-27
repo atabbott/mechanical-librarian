@@ -269,8 +269,8 @@ A title may be elected by any of these, each with its own reason:
   that is the book's own series name (`title_is_series_name`), a bracketed
   series or position not kept (`decoration_tidy_series_unpreserved`) or another
   source-backed title (`decoration_equivalence_provider_dissent`). It writes
-  only a spelling a source states. It leaves alone an audiobook title, a
-  title an earlier election asks about with
+  only a spelling a source states, or the current title's letters where every
+  source writes capitals. It leaves alone an audiobook title, a title an earlier election asks about with
   `provider_consensus_title_colon_unused`,
   `provider_consensus_title_series_unpreserved` or
   `decoration_tidy_series_unpreserved`, a title only the book states, a title

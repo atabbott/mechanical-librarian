@@ -96,6 +96,38 @@ def test_rule_3_takes_the_title_the_sources_agree_on(current, titles, expected) 
     ]
 
 
+@pytest.mark.parametrize(
+    ("current", "titles", "expected"),
+    (
+        (
+            "Saga 05 - Cafe Roads Here",
+            ("CAFE ROADS HERE", "CAFE ROADS HERE", "Caf\u00e9 Roads Here"),
+            "Caf\u00e9 Roads Here",
+        ),
+        (
+            "Cafe Roads Here: A Novel",
+            (
+                "CAFE ROADS HERE",
+                "Caf\u00e9 Roads Here",
+                "Cafe Roads Here: A Novel",
+            ),
+            "Caf\u00e9 Roads Here",
+        ),
+        (
+            "Other Wording",
+            ("SALT & ROADS", "SALT & ROADS", "Salt and Roads"),
+            "Salt and Roads",
+        ),
+    ),
+    ids=("beside-an-accent", "tidied", "beside-an-ampersand"),
+)
+def test_capitals_are_never_chosen_over_an_ordinary_spelling(
+    current, titles, expected
+) -> None:
+    """However many sources write the capitals (#2728)."""
+    assert _selected(_title(current=current, titles=titles)) == expected
+
+
 def test_rule_3_writes_the_current_letters_where_every_source_writes_capitals() -> None:
     # A heading stating the current title is not a source, but makes the ISBN
     # election conflict; a heading naming any other title would be material.

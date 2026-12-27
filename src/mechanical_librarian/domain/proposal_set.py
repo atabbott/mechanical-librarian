@@ -4051,11 +4051,12 @@ def _written_title_alternative(
     )
     if not alike:
         return None
-    # A source's spelling the current title already holds, then the spelling
-    # most sources write.
+    # One not all in capitals (#2728), then a source's spelling the current
+    # title already holds, then the spelling most sources write.
     chosen = min(
         alike,
         key=lambda value: (
+            title_single_case(cast("str", value.value.value)) == "Lu",
             cast("str", value.value.value) not in current,
             -len(value.correlations),
             value.alternative_id,
