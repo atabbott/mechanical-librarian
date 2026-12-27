@@ -1129,6 +1129,7 @@ describe('ReviewApiClient', () => {
         options: [{ value: 'Drama', current: false, proposed: false, previous: true }],
       },
       names: null,
+      series: null,
       clear: false,
       current: null,
       withdraw: null,
@@ -1142,6 +1143,7 @@ describe('ReviewApiClient', () => {
         options: [{ value: 'Drama', current: false, proposed: false, previous: true }],
       },
       names: null,
+      series: null,
       clear: false,
       current: null,
       withdraw: null,
@@ -8158,6 +8160,7 @@ describe('owner clear and names on the wire', () => {
     entry: null,
     subset: null,
     names: { max_items: 32, max_characters: 512, previous: ['Old Writer'] },
+    series: null,
     clear: false,
     current: ['Ada Example'],
     withdraw: null,
@@ -8170,19 +8173,62 @@ describe('owner clear and names on the wire', () => {
       entry: null,
       subset: null,
       names: { maxItems: 32, maxCharacters: 512, previous: ['Old Writer'] },
+      series: null,
       clear: false,
       current: ['Ada Example'],
       withdraw: null,
     })
-    const text = { ...ownerControl, names: null, clear: true, current: 'A Quiet Subtitle' }
+    const text = {
+      ...ownerControl,
+      names: null,
+      series: null,
+      clear: true,
+      current: 'A Quiet Subtitle',
+    }
     expect((await readField({ owner_control: text }))?.ownerControl).toMatchObject({
       clear: true,
       current: 'A Quiet Subtitle',
     })
   })
 
+  // Series entry, each a name and an optional number (#2110).
+  const seriesControl = {
+    ...ownerControl,
+    names: null,
+    series: {
+      max_items: 16,
+      max_characters: 512,
+      max_number_bytes: 128,
+      offered: [{ name: 'Port Tales', sequence: null }],
+      previous: null,
+      pinned: [{ name: 'Harbour World', sequence: '4' }],
+    },
+    current: [{ name: 'Harbour World', sequence: '5' }],
+  }
+
+  it('maps series entry and a current value that is a list of series', async () => {
+    expect((await readField({ owner_control: seriesControl }))?.ownerControl).toEqual({
+      entry: null,
+      subset: null,
+      names: null,
+      series: {
+        maxItems: 16,
+        maxCharacters: 512,
+        maxNumberBytes: 128,
+        offered: [{ name: 'Port Tales', sequence: null }],
+        previous: null,
+        pinned: [{ name: 'Harbour World', sequence: '4' }],
+      },
+      clear: false,
+      current: [{ name: 'Harbour World', sequence: '5' }],
+      withdraw: null,
+    })
+  })
+
   it.each([
     [{ ...ownerControl, names: { ...ownerControl.names, extra: 1 } }, 'unknown_key'],
+    [{ ...seriesControl, series: { ...seriesControl.series, max_items: 32 } }, 'const'],
+    [{ ...seriesControl, series: undefined }, 'required'],
     [{ ...ownerControl, names: { ...ownerControl.names, max_items: 33 } }, 'const'],
     [{ ...ownerControl, clear: undefined }, 'required'],
     [{ ...ownerControl, current: 7 }, 'no_branch'],

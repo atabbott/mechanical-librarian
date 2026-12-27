@@ -74,7 +74,27 @@
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
       "offer_digest": "b1b9e315ddac4a0307b5904d0fa5deabd06c8a14d4d3b379b0d6382c30e8f402",
-      "owner_control": null,
+      "owner_control": {
+        "clear": false,
+        "current": null,
+        "entry": null,
+        "names": null,
+        "series": {
+          "max_characters": 512,
+          "max_items": 16,
+          "max_number_bytes": 128,
+          "offered": [
+            {
+              "name": "Slough House",
+              "sequence": "3"
+            }
+          ],
+          "pinned": null,
+          "previous": null
+        },
+        "subset": null,
+        "withdraw": null
+      },
       "pin": null,
       "pin_control": {
         "pin": "available",
@@ -178,6 +198,7 @@
         "current": null,
         "entry": null,
         "names": null,
+        "series": null,
         "subset": {
           "max_items": 32,
           "options": [
@@ -409,6 +430,7 @@
           "suggestions": []
         },
         "names": null,
+        "series": null,
         "subset": null,
         "withdraw": null
       },
@@ -588,6 +610,7 @@
           "max_items": 32,
           "previous": null
         },
+        "series": null,
         "subset": null,
         "withdraw": null
       },

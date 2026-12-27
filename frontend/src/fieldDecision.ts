@@ -14,6 +14,7 @@ import {
 } from './labels'
 import { automaticChoiceSelected, humanChoiceSelected } from './reviewAutomaticSelection'
 import { isFormatted } from './descriptionFormatting'
+import { sameSeries, seriesList, storedSeries } from './seriesEntry'
 
 export type ReviewField = CaseDetailView['fields'][number]
 // A carried hold pauses an automatic authored choice as it pauses a title's
@@ -197,6 +198,7 @@ const wayBackInEntry = (field: ReviewField) => {
   if (control.entry?.suggestions.some(({ rule, value }) => rule === 'previous' && value === before))
     return true
   if (control.names?.previous && sameInOrder(control.names.previous, before)) return true
+  if (control.series?.previous && sameSeries(control.series.previous, before)) return true
   const previousGenres =
     control.subset?.options.filter((option) => option.previous).map((option) => option.value) ?? []
   return previousGenres.length > 0 && sameGenres(previousGenres, before)
@@ -218,8 +220,12 @@ const enteredBack = (field: ReviewField) => {
   if (!selected) return false
   const before = field.currentRaw
   if (selected.kind === 'empty') return emptyRaw(before)
+  // Audiobookshelf keeps its own order of series, so the same ones are back in
+  // whatever order it left them (#2110).
+  if (selected.kind === 'series')
+    return sameSeries(storedSeries(seriesList(before), selected.value), selected.value)
   return Array.isArray(selected.value)
-    ? sameInOrder(selected.value, before)
+    ? sameInOrder(selected.value as string[], before)
     : selected.value === before
 }
 // The card that keeps the value the case read. Elsewhere it is Keep current
@@ -235,9 +241,23 @@ export const keepCard = (field: ReviewField): 'keep' | 'before' | null =>
     ? null
     : field.writtenByCase !== true
       ? 'keep'
-      : wayBackInEntry(field) || noWayBack(field) || formattedNoWayBack(field)
+      : wayBackInEntry(field) ||
+          noWayBack(field) ||
+          formattedNoWayBack(field) ||
+          restoredElseHow(field)
         ? null
         : 'before'
+// Whether writing back the series the case read would leave them in another
+// order: Audiobookshelf keeps the ones the book has now first, so the write
+// would not read back as sent (#2110).
+const restoredElseHow = (field: ReviewField) => {
+  const before = seriesList(field.currentRaw)
+  return (
+    field.destination === 'series' &&
+    field.ownerControl?.series != null &&
+    !sameSeries(storedSeries(before, field.ownerControl.current), before)
+  )
+}
 // Whether the description this case wrote over has a link or formatting a
 // restore from here would lose, so there is no way back to it here (#1424,
 // #1995).

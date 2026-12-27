@@ -118,6 +118,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_COMPANION_CURRENT_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
+    _STOPPED_WRITE_OWN_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
     _episode_decision_sql,
@@ -6661,7 +6662,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # current (#2245). The book link's note wins, as it does on an
             # unsent write: the next read replaces the case (#2246). A write
             # that would be tried again waits for preparation instead while
-            # its work's newer reading is not prepared (#2346).
+            # its work's newer reading is not prepared (#2346). A pair with
+            # only its subtitle answered left its title unwritten (#2270).
             rows = self._connection.execute(
                 "SELECT candidate.event_id,"
                 + _RETRY_ROUNDS_SQL
@@ -6673,6 +6675,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _LINK_UNREAD_EFFECT_SQL
                 + ","
                 + _READING_REPLACED_EFFECT_SQL
+                + ","
+                + _STOPPED_WRITE_COMPANION_CURRENT_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -6682,7 +6686,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + ") OR ("
                 + _COVER_STOPPED_SQL
                 + ")) AND "
-                + _STOPPED_WRITE_CURRENT_SQL
+                + _STOPPED_WRITE_OWN_CURRENT_SQL
                 + " AND NOT EXISTS (SELECT 1 FROM field_effect_events recorded "
                 "JOIN field_effect_events later ON later.plan_id=recorded.plan_id "
                 "AND later.sequence>recorded.sequence "
@@ -6697,6 +6701,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     row[0],
                     "waiting_for_link"
                     if row[5]
+                    else "title_stopped"
+                    if not row[7]
                     else "cover_stopped"
                     if row[2] == "cover"
                     else "retry_spent"
@@ -6709,6 +6715,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 )
                 for row in rows
                 if row[5]
+                or not row[7]
                 or row[2] == "cover"
                 or not row[4]
                 or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
