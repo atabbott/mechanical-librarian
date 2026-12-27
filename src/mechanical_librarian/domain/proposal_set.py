@@ -1946,11 +1946,14 @@ def evaluate_report(
     *,
     work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
     derived_epoch: int = 0,
+    genre_list: GenreList | None = None,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
     ``derived_epoch`` is the ledger's epoch the set is addressed over
-    (ADR-0108); every caller in ``src`` names it.
+    (ADR-0108); every caller in ``src`` names it. ``genre_list`` is the
+    library's list the genres are read through, the shipped one when None;
+    every caller in ``src`` but the title-only cover check names it (#1347).
 
     At ``identifier`` this is the live derivation, whatever level is
     configured. A wider ``work_identity_level`` derives the level set (#1355,
@@ -1978,7 +1981,13 @@ def evaluate_report(
             continue
         if destination is TargetDestination.GENRES:
             results[destination] = _apply_policy_destination(
-                _genre_result(report, targets, level, work_only, starter_genre_list()),
+                _genre_result(
+                    report,
+                    targets,
+                    level,
+                    work_only,
+                    starter_genre_list() if genre_list is None else genre_list,
+                ),
                 ignored,
             )
             continue

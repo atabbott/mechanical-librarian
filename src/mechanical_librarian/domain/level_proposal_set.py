@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Final, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -288,12 +289,13 @@ def derive_level(
     policy_generation: int,
     level: WorkIdentityLevel,
     policy_destinations: Mapping[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> LevelDerivation:
     """Derive one case's level set, notes and offer at one wider level (S10).
 
     ``live`` and ``case`` are the live set and its case, unchanged. The level
-    set is evaluated with the same resolved policy; its decision set is
-    computed and never stored. A live manual field the level offers other
+    set is evaluated with the same resolved policy and the live set's genre
+    list; its decision set is computed and never stored. A live manual field the level offers other
     alternatives for, one of which would change the value, is substituted; the title, subtitle and series group is
     substituted whole or not at all, and not at all when any member is
     decided automatically. A field decided automatically keeps its live
@@ -316,6 +318,7 @@ def derive_level(
         policy_destinations,
         work_identity_level=level,
         derived_epoch=live.derived_epoch,
+        genre_list=genre_list,
     )
     lineage = _lineage(level_set, evidence)
     identity, document = level_proposal_set_document(live, level_set, level, lineage)
