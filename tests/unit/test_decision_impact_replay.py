@@ -11,6 +11,7 @@ import io
 import json
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -370,42 +371,67 @@ def test_an_admission_ledger_that_refuses_is_named_and_not_written(
     assert [path.name for path in tmp_path.glob("*.md")] == ["one.md"]
 
 
-def _refusal(*arguments: str) -> str:
-    errors = io.StringIO()
-    assert replay.main(list(arguments), stderr=errors) == 2
-    return errors.getvalue().removeprefix("decision-impact-replay: ").strip()
+def _absent(store: Path) -> None:
+    store.unlink()
 
 
-def _run(database: Path, output: Path, *builds: str) -> str:
-    return _refusal(
-        "run",
-        *("--database", str(database), "--output", str(output)),
-        *(part for build in builds for part in ("--build", build)),
-    )
-
-
-def test_a_run_that_cannot_compare_is_refused_before_it_writes(
-    tmp_path: Path, store: Path
-) -> None:
-    output = tmp_path / "results"
-    assert _run(store, output, "HEAD") == (
-        "give at least two builds, the earliest first"
-    )
-    assert _run(store, output, "HEAD", "HEAD") == "the same build is given twice"
-    assert _run(store, output, "HEAD", "no-such-commit") == (
-        "a build is not a commit of this repository"
-    )
-    assert _run(tmp_path / "absent", output, "HEAD", "HEAD") == "database not found"
-    other = tmp_path / "other.sqlite3"
-    with closing(sqlite3.connect(other)) as connection:
+def _another_product(store: Path) -> None:
+    store.unlink()
+    with closing(sqlite3.connect(store)) as connection:
         connection.execute("CREATE TABLE something(value TEXT)")
-    assert _run(other, output, "HEAD", "HEAD") == (
-        "not an application database this replay reads"
-    )
+
+
+def _pending_changes(store: Path) -> None:
     store.with_name(store.name + "-wal").write_bytes(b"pending")
-    assert _run(store, output, "HEAD", "HEAD") == (
-        "the copy has changes still in its -wal file"
+
+
+@pytest.mark.parametrize(
+    ("builds", "damage", "message"),
+    [
+        (["HEAD"], None, "give at least two builds, the earliest first"),
+        (["HEAD", "HEAD"], None, "the same build is given twice"),
+        (
+            ["HEAD", "no-such-commit"],
+            None,
+            "a build is not a commit of this repository",
+        ),
+        (["HEAD", "HEAD"], _absent, "database not found"),
+        (
+            ["HEAD", "HEAD"],
+            _another_product,
+            "not an application database this replay reads",
+        ),
+        (
+            ["HEAD", "HEAD"],
+            _pending_changes,
+            "the copy has changes still in its -wal file",
+        ),
+    ],
+    ids=[
+        "one_build",
+        "build_given_twice",
+        "unknown_commit",
+        "missing_database",
+        "another_database",
+        "pending_wal",
+    ],
+)
+def test_a_run_that_cannot_compare_is_refused_before_it_writes(
+    tmp_path: Path,
+    store: Path,
+    builds: list[str],
+    damage: Callable[[Path], None] | None,
+    message: str,
+) -> None:
+    if damage is not None:
+        damage(store)
+    output, errors = tmp_path / "results", io.StringIO()
+    code = replay.main(
+        ["run", "--database", str(store), "--output", str(output)]
+        + [part for build in builds for part in ("--build", build)],
+        stderr=errors,
     )
+    assert (code, errors.getvalue()) == (2, f"decision-impact-replay: {message}\n")
     assert not output.exists()
 
 
