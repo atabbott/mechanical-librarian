@@ -208,11 +208,12 @@ def _wait_for_writes(page: Page, origin: str) -> None:
 
     deadline = time.monotonic() + WRITES_SECONDS
     while time.monotonic() < deadline:
-        state = page.request.get(origin + "/api/v1/activity/consent-state").json()
-        waiting = state["waiting"]
-        busy = ("awaiting_permission", "scheduled", "applying", "retrying")
-        if not any(waiting[key] for key in busy):
-            return
+        response = page.request.get(origin + "/api/v1/activity/consent-state")
+        if response.ok:
+            waiting = response.json()["waiting"]
+            busy = ("awaiting_permission", "scheduled", "applying", "retrying")
+            if not any(waiting[key] for key in busy):
+                return
         time.sleep(1)
     raise CaptureError("The demo library's writes did not finish")
 

@@ -162,7 +162,7 @@ def test_a_start_after_a_kill_at_any_point_of_the_index_update_finishes_it(
     (root / "artifacts").mkdir(mode=0o700)
     (root / "artifacts" / _COVER).write_bytes(b"cover")
     images = _Images(root, tmp_path / "images")
-    images.images.mkdir()
+    images.images.mkdir(mode=0o700)
     update = regeneration._update_plain_indexes
     opened = os.open
 
@@ -233,7 +233,7 @@ def test_a_delete_stopped_at_any_step_leaves_the_newest_copy_whole_or_nothing(
     for entry in folder.iterdir():
         entry.chmod(0o600)
     images = _Images(root, tmp_path / "images")
-    images.images.mkdir()
+    images.images.mkdir(mode=0o700)
     parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         revision = restore_point_revision(parent)

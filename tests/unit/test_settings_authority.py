@@ -8,7 +8,9 @@ import pytest
 
 import mechanical_librarian.interfaces.web
 from mechanical_librarian.application.configuration import (
+    AUDIOBOOK_DISPATCH_ADAPTERS,
     AUDIOBOOK_PROVIDER_ADAPTERS,
+    EBOOK_DISPATCH_ADAPTERS,
     ConfigurationError,
     ConfigurationFileInvalid,
     ProviderConnectionConfiguration,
@@ -449,6 +451,16 @@ def test_the_browser_offers_a_cover_switch_on_every_source_that_can_supply_a_cov
         "open_library",
     ]
     assert not set(offered) & {"google_books", "audnexus", "audiosilo"}
+
+
+def test_the_browser_offers_a_source_to_the_libraries_it_is_asked_about() -> None:
+    """The browser's source roles are exactly the adapters each kind of work is
+    dispatched to, so Settings ticks no library a source is never asked about
+    (#1495)."""
+    assert _settings_vocabulary()["source_roles"] == {
+        "ebook": sorted(EBOOK_DISPATCH_ADAPTERS),
+        "audiobook": sorted(AUDIOBOOK_DISPATCH_ADAPTERS),
+    }
 
 
 @pytest.mark.parametrize("adapter", ["audible_catalog", "itunes_search"])

@@ -33,6 +33,7 @@ from playwright.sync_api import (
 )
 from scripts.verify_playwright_browser import verify_playwright_browser
 
+from mechanical_librarian._version import guide_url
 from mechanical_librarian.interfaces.web.runtime_dispatch import (
     MutableRuntimeDispatcher,
     RuntimeGeneration,
@@ -44,8 +45,8 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
     Waiting,
     create_upgrade_waiting_app,
 )
-from tests.browser.test_review_browser import _certificate
 from tests.browser.text_size import set_root_text
+from tests.support.browser_session import _certificate
 from tests.support.ports import ReservedPort
 
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
@@ -73,10 +74,7 @@ _TOKEN_COLOUR = """token => {
   probe.remove();
   return colour;
 }"""
-_GUIDE = (
-    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
-    "upgrades.md#the-waiting-page"
-)
+_GUIDE = guide_url("docs/operations/upgrades.md#the-waiting-page")
 # The paper and night `--page` tokens of the sign-in stylesheet.
 _PAPER = "rgb(244, 242, 236)"
 _NIGHT = "rgb(15, 21, 18)"
