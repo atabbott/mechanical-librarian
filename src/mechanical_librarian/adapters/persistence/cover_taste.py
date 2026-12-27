@@ -213,6 +213,11 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         ).fetchone()
         return (0, None) if row is None else (row[0], row[1])
 
+    @local_operation
+    def refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None:
+        """Why the day's ceiling refuses a build now, if it does."""
+        return self._refusal(now, daily_limit)
+
     def _refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None:
         requests, stopped = self._requests_today(now)
         if stopped is not None:

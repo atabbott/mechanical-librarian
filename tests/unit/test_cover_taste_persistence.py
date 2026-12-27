@@ -627,6 +627,24 @@ def test_a_build_whose_check_another_question_took_is_never_counted(repository) 
     )
 
 
+def test_a_build_its_own_ceiling_refuses_leaves_the_services_check(repository) -> None:
+    """A build asked for under a limit that is lower once it runs is refused
+    unsent, so the paused service's check stays for another question (#2817)."""
+    _Seed(repository).many(25)
+    store = _store(repository)
+    store.schedule(NOW, True, LIMIT)
+    first = store.pending()
+    assert first is not None and store.claim(first, NOW, "m/x", LIMIT) is None
+    store.fail(first, NOW, "unavailable")
+    store.request_retry(first, NOW, LIMIT)
+    client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
+    client.take_check = lambda: pytest.fail("the check is spent")  # type: ignore[method-assign]
+    service = _service(repository, client)
+    service._daily_limit = 1
+    service.wake(NOW)
+    assert _state(repository)[-1] == ("retry", "failed", "ceiling")
+
+
 def test_invalid_output_keeps_version_n_in_use(repository) -> None:
     _Seed(repository).many(25)
     _service(repository, _Client(_VALID)).wake(NOW)
