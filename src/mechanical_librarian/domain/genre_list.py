@@ -549,9 +549,24 @@ def changed_genre_list(
     effective: EffectiveGenreList,
     prior: Iterable[GenreListChange],
     change: GenreListChange,
+    *,
+    replace: bool = True,
 ) -> EffectiveGenreList | str:
-    """The list after `change`, or the closed code it is refused with."""
+    """The list after `change`, or the closed code it is refused with.
+
+    Without `replace`, mapping a name the list already reads (to genres or
+    left out) is refused, so the owner confirms before a meaning is lost; a
+    genre's own name answers `genre_exists` first.
+    """
     refused = refuse_genre_list_change(effective, change)
+    if refused == "genre_exists":
+        return refused
+    if (
+        change.kind == "map_name"
+        and not replace
+        and effective.reader.read(str(change.name)) is not None
+    ):
+        return "name_has_meaning"
     if refused is not None:
         return refused
     after = apply_genre_list_changes((*prior, change))

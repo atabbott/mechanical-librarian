@@ -26,6 +26,7 @@ from mechanical_librarian.domain.genre_list import (
 HORROR = genre_id_for_starter("Horror")
 ROMANCE = genre_id_for_starter("Romance")
 FANTASY = genre_id_for_starter("Fantasy")
+HORROR_NAME = "Horror"
 
 
 def _name(kind: str, name: str, *genres: str) -> GenreListChange:
@@ -208,6 +209,44 @@ def test_an_undo_that_would_give_two_genres_one_name_is_refused() -> None:
     assert "genre_exists" == changed_genre_list(
         effective, prior, _genre("undo_genre", HORROR)
     )
+
+
+def test_mapping_a_name_already_read_waits_for_the_owner_to_replace_it() -> None:
+    """`name_has_meaning` guards a known or left-out name; an unknown one, or
+    a confirmed replace, maps at once; a genre's own name stays a genre."""
+    starter = starter_effective_list()
+    left_out = [_name("leave_out", "Zzqx Unlisted")]
+    after_left_out = apply_genre_list_changes(left_out)
+
+    assert starter.reader.read("Romantasy") is not None
+    assert () == starter.reader.read("England")
+    assert "name_has_meaning" == changed_genre_list(
+        starter, (), _name("map_name", "Romantasy", HORROR), replace=False
+    )
+    assert "name_has_meaning" == changed_genre_list(
+        after_left_out,
+        left_out,
+        _name("map_name", "Zzqx Unlisted", HORROR),
+        replace=False,
+    )
+    assert "name_has_meaning" == changed_genre_list(
+        starter, (), _name("map_name", "England", HORROR), replace=False
+    )
+    assert "genre_exists" == changed_genre_list(
+        starter, (), _name("map_name", "Horror", ROMANCE), replace=False
+    )
+    for effective, prior, name in (
+        (starter, (), "Zzqx Unlisted"),
+        (starter, (), "Romantasy"),
+    ):
+        mapped = changed_genre_list(
+            effective,
+            prior,
+            _name("map_name", name, HORROR),
+            replace=name == "Romantasy",
+        )
+        assert isinstance(mapped, EffectiveGenreList)
+        assert (HORROR_NAME,) == mapped.reader.read(name)
 
 
 def test_the_owner_rows_are_bounded() -> None:

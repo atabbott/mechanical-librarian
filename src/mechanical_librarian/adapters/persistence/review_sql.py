@@ -1351,6 +1351,28 @@ _REDISCOVER_FAILED_LATEST_SCAN_SQL = (
     + _LIBRARY_LATEST_SCAN_SQL
     + " AND discovery_failure IS NOT NULL"
 )
+# A work read again for a transition (ADR-0034) or a genre list change waits
+# for a fresh listing of its library, so the next scan finds its written title
+# and authors already listed and extracts it once. Its library's latest scan, which the restart
+# put it on (#2023), is queued for discovery with the standard reset when
+# idle. A processing scan counts as idle when nothing in it is in flight and
+# every queued work belongs to this transition: an earlier work of the same
+# cohort reopened it. A genre list change names no transition, so for it any
+# other queued work keeps the scan busy. A discovering or busy scan is left as
+# it is. Binds the time twice, the work id twice and the transition id.
+_REQUEUE_SCAN_FOR_DISCOVERY_SQL = (
+    "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
+    "requested_at=?,updated_at=" + _REOPENED_AT_SQL + ","
+    "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
+    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 "
+    "WHERE scan_id=" + _LIBRARY_LATEST_SCAN_SQL + " "
+    "AND (state IN ('completed','completed_with_failures') OR (state='processing' "
+    "AND NOT EXISTS(SELECT 1 FROM review_preparation_work w "
+    "WHERE w.scan_id=review_preparation_scans.scan_id AND w.work_id<>? "
+    "AND (w.state IN ('delayed','running') OR (w.state='queued' AND NOT EXISTS("
+    "SELECT 1 FROM metadata_policy_transition_items i WHERE i.transition_id=? "
+    "AND i.work_id=w.work_id AND i.state='pending'))))))"
+)
 # A closed scan opened again for requeued work starts with none of the three
 # rediscoveries a run may make (#2062): those were the closed run's, so a
 # Scan now made while the scan is open again still rediscovers its library.

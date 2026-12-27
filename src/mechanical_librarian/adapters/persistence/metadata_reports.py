@@ -60,7 +60,12 @@ from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
 from mechanical_librarian.adapters.persistence.file_health import read_file_health
-from mechanical_librarian.adapters.persistence.genre_lists import current_genre_list
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_genre_list,
+    read_genre_name_uses,
+    read_genre_works,
+    record_genre_list_change,
+)
 from mechanical_librarian.adapters.persistence.identifier_imports import (
     identifier_import_by_preview,
     identifier_import_by_request,
@@ -104,6 +109,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     dismiss_preparation_presentation,
+    follow_requeued_works,
     preparation_presentation_snapshot,
 )
 from mechanical_librarian.adapters.persistence.proposal_sets import (
@@ -189,6 +195,13 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.file_health import FileHealthPage
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeOutcome,
+    GenreListChangeRequest,
+    GenreListRefused,
+    GenreNameUse,
+    GenreWork,
+)
 from mechanical_librarian.application.identifier_import import (
     IdentifierImportRecord,
     IdentifierImportRefused,
@@ -255,7 +268,11 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     FieldEffectPlan,
 )
-from mechanical_librarian.domain.genre_list import GenreList, GenreListError
+from mechanical_librarian.domain.genre_list import (
+    EffectiveGenreList,
+    GenreList,
+    GenreListError,
+)
 from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
@@ -394,6 +411,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 lambda work_id, work_stage, report_id, updated_at: (
                     self._restart_metadata_policy_work(
                         work_id, work_stage, report_id, updated_at
+                    )
+                )
+            ),
+            restart_for_changed_reading=(
+                lambda lineage, report_id, updated_at, transition_id: (
+                    self._review_preparation._restart_for_changed_reading(
+                        lineage, report_id, updated_at, transition_id
                     )
                 )
             ),
@@ -2142,6 +2166,63 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 return read_name_variant_counts(self._connection)
         except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]:
+        """The library's genre list revision and its effective list (#1347)."""
+        try:
+            with self.browse_observation():
+                return current_genre_list(self._connection, library, self._documents)
+        except (sqlite3.Error, GenreListError) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]:
+        try:
+            with self.browse_observation():
+                return read_genre_name_uses(self._connection, library)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int
+    ) -> tuple[int, tuple[GenreWork, ...]]:
+        try:
+            with self.browse_observation():
+                return read_genre_works(self._connection, library, name_token, limit)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    @local_operation
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome:
+        """Append one genre list change and restart the works it moves, in
+        one write transaction; a refusal writes nothing (#1347)."""
+        transaction = self._transaction("record_genre_list_change")
+        try:
+            transaction.begin()
+            outcome, restarted = record_genre_list_change(
+                self._connection,
+                request,
+                idempotency_digest,
+                created_at,
+                self._review_preparation._restart_for_changed_reading,
+                self._documents,
+            )
+            follow_requeued_works(self._connection, restarted, created_at)
+            transaction.commit()
+            return outcome
+        except GenreListRefused:
+            transaction.rollback()
+            raise
+        except (sqlite3.Error, GenreListError) as error:
+            transaction.rollback()
+            raise MetadataReportError("genre list change is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int

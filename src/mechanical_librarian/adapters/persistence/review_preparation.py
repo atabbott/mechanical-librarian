@@ -82,6 +82,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REDISCOVER_FAILED_LATEST_SCAN_SQL,
     _REOPEN_LATEST_SCAN_SQL,
     _REOPENED_AT_SQL,
+    _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
     _active_generation_automatic_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
@@ -3764,3 +3765,75 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         _join_latest_scan(self._connection, (work_id,))
         return restart_stage
+
+    def _restart_for_changed_reading(
+        self,
+        lineage: tuple[str, str, str],
+        report_id: str,
+        updated_at: int,
+        transition_id: str | None,
+    ) -> tuple[str | None, str]:
+        """Prepare one work's stored report again because what reads it
+        changed: a policy activation (`transition_id`) or a genre list change.
+
+        Returns the work and what happened to it: `missing` with no work,
+        `stale` for a work in provider with another report (it makes a new
+        one), `moved` for a finished work whose report is not `report_id`
+        (nothing is written), `restarted` for one sent back to proposal, or
+        extraction when its report predates a verified write, and `kept` for
+        one still extracting or researching, which reaches the change itself.
+        """
+        connection, library, item = lineage
+        work = self._connection.execute(
+            "SELECT work_id,stage,state,report_id FROM review_preparation_work "
+            "WHERE connection_name=? AND library_name=? AND item_id=?",
+            (connection, library, item),
+        ).fetchone()
+        if work is None:
+            return None, "missing"
+        work_id, stage, state, work_report = work
+        if stage == "provider" and work_report != report_id:
+            outcome = "stale"
+        elif stage not in {"extraction", "provider"} or state in {"failed", "stale"}:
+            if work_report != report_id and not (
+                stage == "extraction" and work_report is None
+            ):
+                return work_id, "moved"
+            outcome = "restarted"
+            if (
+                self._restart_metadata_policy_work(
+                    work_id, stage, report_id, updated_at
+                )
+                == "extraction"
+                != stage
+            ):
+                self._connection.execute(
+                    _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
+                    (updated_at, updated_at, work_id, work_id, transition_id),
+                )
+        else:
+            outcome = "kept"
+        # A queued or discovering scan has yet to finish discovering its
+        # library: it keeps that discovery, which leaves it processing,
+        # rather than skipping or interrupting it. One whose discovery
+        # failed is queued for another. Only a reopen moves the time past
+        # the close and, as `_REOPEN_LATEST_SCAN_SQL`, starts no
+        # rediscovery on the closed run's count: every work of the cohort
+        # runs this, and an open scan keeps its count and never goes back
+        # in time.
+        self._connection.execute(
+            _REDISCOVER_FAILED_LATEST_SCAN_SQL, (updated_at, updated_at, work_id)
+        )
+        self._connection.execute(
+            "UPDATE review_preparation_scans SET state='processing',"
+            "refresh_count=CASE WHEN state IN ('completed','completed_with_failures') "
+            "THEN 0 ELSE refresh_count END,"
+            "updated_at=CASE WHEN state IN ('completed','completed_with_failures') "
+            "THEN "
+            + _REOPENED_AT_SQL
+            + " ELSE MAX(?,updated_at) END WHERE scan_id="
+            + _LIBRARY_LATEST_SCAN_SQL
+            + " AND state NOT IN ('queued','discovering')",
+            (updated_at, updated_at, work_id),
+        )
+        return work_id, outcome

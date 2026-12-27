@@ -62,10 +62,9 @@ from mechanical_librarian.adapters.persistence.proposal_sets import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_REVIEW_FROM_SQL,
-    _LIBRARY_LATEST_SCAN_SQL,
     _REDISCOVER_FAILED_LATEST_SCAN_SQL,
     _REOPEN_LATEST_SCAN_SQL,
-    _REOPENED_AT_SQL,
+    _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _validate_review_browse_row,
@@ -124,28 +123,6 @@ _UNRETURNED_CASES_SQL = (
 )
 
 
-# A work read again for a transition (ADR-0034) waits for a fresh listing of
-# its library, so the next scan finds its written title and authors already
-# listed and extracts it once. Its library's latest scan, which the restart
-# put it on (#2023), is queued for discovery with the standard reset when
-# idle. A processing scan counts as idle when nothing in it is in flight and
-# every queued work belongs to this transition: an earlier work of the same
-# cohort reopened it. A discovering or busy scan is left as it is.
-_REQUEUE_SCAN_FOR_DISCOVERY_SQL = (
-    "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-    "requested_at=?,updated_at=" + _REOPENED_AT_SQL + ","
-    "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 "
-    "WHERE scan_id=" + _LIBRARY_LATEST_SCAN_SQL + " "
-    "AND (state IN ('completed','completed_with_failures') OR (state='processing' "
-    "AND NOT EXISTS(SELECT 1 FROM review_preparation_work w "
-    "WHERE w.scan_id=review_preparation_scans.scan_id AND w.work_id<>? "
-    "AND (w.state IN ('delayed','running') OR (w.state='queued' AND NOT EXISTS("
-    "SELECT 1 FROM metadata_policy_transition_items i WHERE i.transition_id=? "
-    "AND i.work_id=w.work_id AND i.state='pending'))))))"
-)
-
-
 # Each finished work of a library whose stored proposal set leaves alone a
 # target the policy being read no longer ignores (#2735). It has no case, so
 # the current-review join never lists it, and the change may give it something
@@ -182,6 +159,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         binding: _LinuxDatabaseBinding | None = None,
         *,
         restart_metadata_policy_work: Callable[[str, str, str, int], str],
+        restart_for_changed_reading: Callable[
+            [tuple[str, str, str], str, int, str | None], tuple[str | None, str]
+        ],
         activate_metadata_policy: Callable[..., PolicyTransition | None],
         carry_field_effect_consents: Callable[
             [tuple[tuple[str, str], ...], str, int], None
@@ -195,6 +175,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         # Review preparation owns `review_preparation_work`, so the restart it
         # performs is injected under the name the moved call sites already use.
         self._restart_metadata_policy_work = restart_metadata_policy_work
+        self._restart_for_changed_reading = restart_for_changed_reading
         # `enter_shadow_preview` reconciles through the composing repository
         # rather than calling this class's own `activate_metadata_policy`,
         # because a unit test replaces that call on the repository to prove the
@@ -1166,58 +1147,13 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
     ) -> None:
         """Queue one work's preparation under an activation, and record its item."""
         connection, library, item = lineage
-        work = self._connection.execute(
-            "SELECT work_id,scan_id,stage,state,report_id FROM review_preparation_work WHERE connection_name=? AND library_name=? AND item_id=?",
-            (connection, library, item),
-        ).fetchone()
-        item_state = "failed" if work is None else "pending"
-        failure = "pipeline_unavailable" if work is None else None
-        work_id = None if work is None else work[0]
-        if work is not None:
-            restarted = None
-            if work[2] == "provider" and work[4] != report_id:
-                item_state = "failed"
-                failure = "stale"
-            elif work[2] not in {"extraction", "provider"} or work[3] in {
-                "failed",
-                "stale",
-            }:
-                if work[4] != report_id and not (
-                    work[2] == "extraction" and work[4] is None
-                ):
-                    raise MetadataReportError("metadata policy cohort evidence changed")
-                restarted = self._restart_metadata_policy_work(
-                    work[0], work[2], report_id, activated_at
-                )
-            if restarted == "extraction" != work[2]:
-                self._connection.execute(
-                    _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
-                    (activated_at, activated_at, work[0], work[0], transition_id),
-                )
-            # A queued or discovering scan has yet to finish discovering its
-            # library: it keeps that discovery, which leaves it processing,
-            # rather than skipping or interrupting it. One whose discovery
-            # failed is queued for another. Only a reopen moves the time past
-            # the close and, as `_REOPEN_LATEST_SCAN_SQL`, starts no
-            # rediscovery on the closed run's count: every work of the cohort
-            # runs this, and an open scan keeps its count and never goes back
-            # in time.
-            self._connection.execute(
-                _REDISCOVER_FAILED_LATEST_SCAN_SQL,
-                (activated_at, activated_at, work[0]),
-            )
-            self._connection.execute(
-                "UPDATE review_preparation_scans SET state='processing',"
-                "refresh_count=CASE WHEN state IN ('completed','completed_with_failures') "
-                "THEN 0 ELSE refresh_count END,"
-                "updated_at=CASE WHEN state IN ('completed','completed_with_failures') "
-                "THEN "
-                + _REOPENED_AT_SQL
-                + " ELSE MAX(?,updated_at) END WHERE scan_id="
-                + _LIBRARY_LATEST_SCAN_SQL
-                + " AND state NOT IN ('queued','discovering')",
-                (activated_at, activated_at, work[0]),
-            )
+        work_id, outcome = self._restart_for_changed_reading(
+            lineage, report_id, activated_at, transition_id
+        )
+        if outcome == "moved":
+            raise MetadataReportError("metadata policy cohort evidence changed")
+        item_state = "failed" if outcome in {"missing", "stale"} else "pending"
+        failure = {"missing": "pipeline_unavailable", "stale": "stale"}.get(outcome)
         self._connection.execute(
             "INSERT INTO metadata_policy_transition_items(transition_id,connection_name,library_name,item_id,report_id,work_id,state,failure_code,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (

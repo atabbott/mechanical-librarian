@@ -14,14 +14,32 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Final
 
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _CURRENT_LIBRARY_FROM_SQL,
+    _REPORT_AUTHORS_VALUE_SQL,
+)
+from mechanical_librarian.application.genre_lists import (
+    MOST_GENRE_LIST_CHANGES,
+    GenreListChangeOutcome,
+    GenreListChangeRequest,
+    GenreListRefused,
+    GenreNameUse,
+    GenreWork,
+)
 from mechanical_librarian.domain.genre_list import (
     EffectiveGenreList,
     GenreList,
     GenreListChange,
+    GenreListError,
     apply_genre_list_changes,
+    changed_genre_list,
+    genre_id_for_owner,
+    genre_name_digest,
+    genre_name_key,
     starter_effective_list,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -229,3 +247,220 @@ def record_proposal_genre_list(
             "(proposal_set_id,library_name,revision) VALUES(?,?,?)",
             (proposal_set_id, library, revision),
         )
+
+
+# The genres values of the reports Library shows in one library, as Library
+# selects them (#1347 contract 5): binds the library.
+_LIBRARY_GENRE_NAMES_SQL = (
+    _CURRENT_LIBRARY_FROM_SQL
+    + " JOIN metadata_report_genre_names gn ON gn.report_id=mr.report_id "
+    "WHERE COALESCE(c.outcome,'')<>'tombstoned' AND ml.library_name=?"
+)
+GENRE_NAME_USES_SQL = (
+    "SELECT ml.connection_name,ml.item_id,gn.origin,gn.name,gn.name_key "
+    + _LIBRARY_GENRE_NAMES_SQL
+)
+# What a change can move: each offered value with the work and the report
+# Library shows for it.
+GENRE_OFFERED_VALUES_SQL = (
+    "SELECT ml.connection_name,ml.item_id,ml.report_id,gn.name "
+    + _LIBRARY_GENRE_NAMES_SQL
+    + " AND gn.origin='offered'"
+)
+# The forms a token names in one library: binds the library and the token.
+GENRE_TOKEN_FORMS_SQL = (
+    "SELECT gn.name,gn.name_key,count(*) "
+    + _LIBRARY_GENRE_NAMES_SQL
+    + " AND gn.name_digest=? GROUP BY gn.name,gn.name_key"
+)
+# The works that hold a name, by title as Names orders them: binds the
+# library, the token and the limit.
+GENRE_WORKS_SQL = (
+    "WITH held AS MATERIALIZED (SELECT DISTINCT mr.report_id AS report_id,"
+    "ml.connection_name AS connection_name,ml.item_id AS item_id,"
+    "rc.review_case_id AS review_case_id,facts.title_key AS title_key "
+    + _CURRENT_LIBRARY_FROM_SQL
+    + " JOIN metadata_report_genre_names gn ON gn.report_id=mr.report_id "
+    "AND gn.origin='held' AND gn.name_digest=:token "
+    "JOIN metadata_report_browse_facts facts ON facts.report_id=mr.report_id "
+    "WHERE COALESCE(c.outcome,'')<>'tombstoned' AND ml.library_name=:library),"
+    "totals AS (SELECT count(*) AS total FROM held),"
+    "page AS MATERIALIZED (SELECT report_id,connection_name,item_id,"
+    "review_case_id,title_key FROM held "
+    "ORDER BY title_key,connection_name,item_id LIMIT :limit) "
+    "SELECT totals.total,page.connection_name,page.item_id,page.review_case_id,"
+    "CASE WHEN json_extract(report.document,'$.target.fields[0].state')='value' "
+    "THEN json_extract(report.document,'$.target.fields[0].value') END,"
+    + _REPORT_AUTHORS_VALUE_SQL
+    + " FROM totals LEFT JOIN page ON 1 "
+    "LEFT JOIN metadata_reports report ON report.report_id=page.report_id "
+    "ORDER BY page.title_key,page.connection_name,page.item_id"
+)
+
+Restart = Callable[[tuple[str, str, str], str, int, None], tuple[str | None, str]]
+
+
+def _work(connection_name: str, item_id: str) -> str:
+    return connection_name + "\0" + item_id
+
+
+def read_genre_name_uses(
+    connection: sqlite3.Connection, library: str
+) -> tuple[GenreNameUse, ...]:
+    return tuple(
+        GenreNameUse(_work(row[0], row[1]), row[2], row[3], row[4])
+        for row in connection.execute(GENRE_NAME_USES_SQL, (library,))
+    )
+
+
+def read_genre_works(
+    connection: sqlite3.Connection, library: str, name_token: str, limit: int
+) -> tuple[int, tuple[GenreWork, ...]]:
+    total = 0
+    works: list[GenreWork] = []
+    for row in connection.execute(
+        GENRE_WORKS_SQL, {"library": library, "token": name_token, "limit": limit}
+    ):
+        total = row[0]
+        if row[1] is not None:
+            works.append(
+                GenreWork(
+                    row[1],
+                    row[2],
+                    row[4],
+                    () if row[5] is None else tuple(json.loads(row[5])),
+                    row[3],
+                )
+            )
+    return total, tuple(works)
+
+
+def _named(
+    connection: sqlite3.Connection,
+    effective: EffectiveGenreList,
+    request: GenreListChangeRequest,
+) -> tuple[str, str] | None:
+    """The name a change is about, and its key: typed, or resolved from its
+    token against the list and then the library's own values."""
+    if request.name is not None:
+        return request.name, genre_name_key(request.name)
+    if request.name_token is None:
+        return None
+    for key, name_row in effective.names.items():
+        if genre_name_digest(key) == request.name_token:
+            return name_row.name, key
+    for genre_row in effective.genres:
+        key = genre_name_key(genre_row.name)
+        if (
+            genre_row.state != "removed"
+            and genre_name_digest(key) == request.name_token
+        ):
+            return genre_row.name, key
+    forms = connection.execute(
+        GENRE_TOKEN_FORMS_SQL, (request.library, request.name_token)
+    ).fetchall()
+    if not forms:
+        raise GenreListRefused("invalid")
+    name, key, _ = min(forms, key=lambda form: (-form[2], form[0]))
+    return name, key
+
+
+def record_genre_list_change(
+    connection: sqlite3.Connection,
+    request: GenreListChangeRequest,
+    idempotency_digest: str,
+    created_at: int,
+    restart: Restart,
+    documents: ActivityDocuments | None = None,
+) -> tuple[GenreListChangeOutcome, tuple[str, ...]]:
+    """Check one change, append it, and send back to the proposal stage the
+    works whose offered values it reads otherwise (contract 3.1).
+
+    Call it inside the caller's write transaction. Every refusal is raised
+    before any row is written. Returns the outcome and the restarted works.
+    """
+    replay = connection.execute(
+        "SELECT library_name,revision,request_digest FROM genre_list_changes "
+        "WHERE idempotency_digest=?",
+        (idempotency_digest,),
+    ).fetchone()
+    if replay is not None:
+        if replay[2] != request.digest() or replay[0] != request.library:
+            raise GenreListRefused("idempotency_conflict")
+        return GenreListChangeOutcome(int(replay[1]), True, 0), ()
+    current, effective = current_genre_list(connection, request.library, documents)
+    if request.revision != current:
+        raise GenreListRefused("genre_list_changed")
+    named = _named(connection, effective, request)
+    name, name_key = (None, None) if named is None else named
+    revision = current + 1
+    genre_id = (
+        genre_id_for_owner(request.library, revision)
+        if request.change == "add_genre"
+        else request.genre_id
+    )
+    if request.change in {"remove_genre", "undo_genre"}:
+        name = name_key = None
+    try:
+        change = GenreListChange(
+            request.change, name, name_key, genre_id, request.genres
+        )
+    except GenreListError as error:
+        raise GenreListRefused("invalid") from error
+    prior = genre_list_changes(connection, request.library, current)
+    after = changed_genre_list(effective, prior, change, replace=request.replace)
+    if isinstance(after, str):
+        raise GenreListRefused(after)
+    if current >= MOST_GENRE_LIST_CHANGES:
+        raise GenreListRefused("changes_full")
+    connection.execute(
+        "INSERT INTO genre_list_changes(library_name,revision,change,name,name_key,"
+        "genre_id,genres,idempotency_digest,request_digest,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (
+            request.library,
+            revision,
+            change.kind,
+            change.name,
+            change.name_key,
+            change.genre_id,
+            None if change.genres is None else _canonical_json(list(change.genres)),
+            idempotency_digest,
+            request.digest(),
+            created_at,
+        ),
+    )
+    restarted = _restart_changed_works(
+        connection, request.library, effective, after, created_at, restart
+    )
+    return GenreListChangeOutcome(revision, False, len(restarted)), restarted
+
+
+def _restart_changed_works(
+    connection: sqlite3.Connection,
+    library: str,
+    before: EffectiveGenreList,
+    after: EffectiveGenreList,
+    updated_at: int,
+    restart: Restart,
+) -> tuple[str, ...]:
+    """Restart each work whose current report offers a value the change reads
+    otherwise; unknown and left out both read as no genre (contract 3.1)."""
+    offered = connection.execute(GENRE_OFFERED_VALUES_SQL, (library,)).fetchall()
+    moved: dict[str, bool] = {}
+    candidates: dict[tuple[str, str], str] = {}
+    for connection_name, item_id, report_id, value in offered:
+        if value not in moved:
+            moved[value] = (before.reader.read(value) or ()) != (
+                after.reader.read(value) or ()
+            )
+        if moved[value]:
+            candidates[(connection_name, item_id)] = report_id
+    restarted: list[str] = []
+    for (connection_name, item_id), report_id in sorted(candidates.items()):
+        work_id, outcome = restart(
+            (connection_name, library, item_id), report_id, updated_at, None
+        )
+        if outcome == "restarted" and work_id is not None:
+            restarted.append(work_id)
+    return tuple(restarted)
