@@ -145,7 +145,7 @@ _SOURCE_ISBN = "9780306406157"
 
 
 def sourced_language_report(
-    sources: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[str, ...], ...],
     current: str | None = None,
     *,
     local: tuple[str, ...] = (),
@@ -156,13 +156,14 @@ def sourced_language_report(
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
-    entries naming one authority repeat one upstream record. `local` is what
+    entries naming one authority repeat one upstream record, and a third part is
+    the record's ISBN when it is not the book's own. `local` is what
     the file itself says, and `current` the library's value (#2251). `record`
     is the title and author each source gives the book, either left out as
     `None`, and `library` the title and authors the library gives it (#2256).
     """
     providers = []
-    for index, (authority, value) in enumerate(sources):
+    for index, (authority, value, *isbn) in enumerate(sources):
         name = f"source{index}"
         edition = f"{name}-edition"
         providers.append(
@@ -174,7 +175,7 @@ def sourced_language_report(
                         name,
                         edition,
                         ClaimKind.ISBN,
-                        _SOURCE_ISBN,
+                        isbn[0] if isbn else _SOURCE_ISBN,
                         scope=ClaimScope.EDITION,
                         applicability="ebook",
                     ),

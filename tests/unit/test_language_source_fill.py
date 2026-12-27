@@ -3,13 +3,16 @@ agree and nothing disagrees (#2251), and an ebook's language no source names is
 replaced by the one they all name (#2256)."""
 
 import json
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.field_outcomes import (
     language_names_one,
     library_languages_valid,
@@ -20,6 +23,7 @@ from mechanical_librarian.domain.metadata_report import (
     FieldState,
     MetadataReport,
     ProviderClaim,
+    TargetDestination,
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -32,8 +36,10 @@ from tests.support.language_reports import (
     recording_language_report,
     sourced_language_report,
 )
+from tests.support.metadata_report_doubles import single_track_audio_facts
 
 _THIS_BOOK = ("Current title", "Ada Writer")
+_OTHER_ISBN = "9781861972712"
 _TWO_AGREE = (("hardcover", "en"), ("open_library", "eng"))
 _NO_LANGUAGE = (
     ("und", None),
@@ -231,6 +237,12 @@ def test_a_tag_every_source_contradicts_is_replaced(tmp_path, local, current) ->
             (("hardcover", "en"), ("open_library", "und")), (), id="one-names-none"
         ),
         pytest.param(_TWO_AGREE, ("fr",), id="the-file-names-a-third"),
+        # The second record was not reached through the book's own ISBN.
+        pytest.param(
+            (_TWO_AGREE[0], ("open_library", "eng", _OTHER_ISBN)),
+            (),
+            id="one-has-another-isbn",
+        ),
     ),
 )
 def test_a_tag_not_every_source_contradicts_still_asks(
@@ -255,11 +267,22 @@ def test_a_tag_not_every_source_contradicts_still_asks(
         ("Norwegian Bokmål", "no"),
         ("nb", "nn"),
         ("ms", "id"),
+        ("min", "ms"),
         ("tl", "fil"),
+        ("tw", "ak"),
+        ("fat", "ak"),
+        ("hr", "sr"),
+        ("bs", "hr"),
+        ("cnr", "sr"),
+        # Records often give an older stage its modern name.
+        ("grc", "el"),
+        ("en", "enm"),
         # A group, several languages or none may include the other.
         ("Multiple languages", "en"),
         ("en", "mul"),
         ("zxx", "en"),
+        ("mis", "en"),
+        ("en", "mis"),
         ("fr", "roa"),
     ),
 )
@@ -411,3 +434,33 @@ def test_a_library_language_list_keeps_its_accepted_form(value) -> None:
     assert library_languages_valid(("en", "nl", "zh-Hans", "en-GB")) is False
     assert library_languages_valid(("en", "nl", "zh-Hans")) is True
     assert library_languages_valid((value,)) is False
+
+
+def test_an_audiobooks_language_is_never_replaced_by_its_sources(monkeypatch) -> None:
+    """The same agreeing records settle an ebook and never an audiobook."""
+    rule: Callable[..., Any] = proposal_set._language_sources_contradict
+    asked: list[tuple[Any, ...]] = []
+
+    def recorded(*arguments: Any) -> Any:
+        asked.append(arguments)
+        return rule(*arguments)
+
+    monkeypatch.setattr(proposal_set, "_language_sources_contradict", recorded)
+    ebook = sourced_language_report(_TWO_AGREE, "nl", record=_THIS_BOOK)
+    evaluate_report(ebook)
+    (evidence,) = (
+        arguments[:-1]
+        for arguments in asked
+        if arguments[0] is TargetDestination.LANGUAGE
+    )
+    audiobook = MetadataReport.create(
+        target=replace(ebook.target, library="audio"),
+        file=replace(ebook.file, format="m4b"),
+        local_claims=ebook.local_claims,
+        local_reasons=ebook.local_reasons,
+        providers=ebook.providers,
+        audio=single_track_audio_facts(ebook.file.content_digest),
+    )
+
+    assert rule(*evidence, ebook) is not None
+    assert rule(*evidence, audiobook) is None

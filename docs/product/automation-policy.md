@@ -509,8 +509,8 @@ disagreements stay your choice. No language is inferred.
 An ebook's language is replaced when at least two independent sources, on
 records its own ISBN reached, name one other language, and no source names the
 current one or a third. Sources that repeat one record count once, and each
-must have this title and author. The file's details do not stop this, because
-Audiobookshelf read it there. Any other disagreement, like
+must have this title and author. The file's details do not stop this:
+Audiobookshelf read the current language there. Any other disagreement, like
 Norwegian beside Norwegian Bokmål or "Multiple languages", and every one on an
 audiobook, needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).

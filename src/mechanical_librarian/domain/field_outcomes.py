@@ -128,9 +128,31 @@ _NOT_ONE_LANGUAGE = frozenset(
     sla smi son ssa tai tup tut wak wen ypk znd zxx
     """.split()
 )
-# Languages another code in the table also covers (ISO 639-3 macrolanguages,
-# and Tagalog, whose standard form is Filipino).
-_COVERED_BY = {"nb": "no", "nn": "no", "id": "ms", "fil": "tl"}
+# The family of each base whose books a record may name by another base: every
+# ISO 639-3 macrolanguage with two or more members in the table (Serbo-Croatian
+# itself is not in it), Tagalog, whose standard form is Filipino, and an older
+# stage of a language that records often give its modern name.
+_LANGUAGE_FAMILIES = {
+    base: family
+    for family, bases in {
+        "ak": "tw fat",
+        "de": "goh gmh",
+        "el": "grc",
+        "en": "ang enm",
+        "fr": "fro frm",
+        "ga": "sga mga",
+        "ms": "id min",
+        "new": "nwc",
+        "nl": "dum",
+        "no": "nb nn",
+        "oc": "pro",
+        "sh": "sr hr bs cnr",
+        "syr": "syc",
+        "tl": "fil",
+        "tr": "ota",
+    }.items()
+    for base in bases.split()
+}
 
 
 def language_names_one(base: str) -> bool:
@@ -147,7 +169,7 @@ def languages_exclude(left: str, right: str) -> bool:
     return (
         language_names_one(left)
         and language_names_one(right)
-        and _COVERED_BY.get(left, left) != _COVERED_BY.get(right, right)
+        and _LANGUAGE_FAMILIES.get(left, left) != _LANGUAGE_FAMILIES.get(right, right)
     )
 
 
