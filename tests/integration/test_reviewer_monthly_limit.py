@@ -16,6 +16,7 @@ description attempts all read `time.time`, which the test moves.
 from __future__ import annotations
 
 import calendar
+import json
 import sqlite3
 import time
 from collections.abc import Callable
@@ -164,9 +165,26 @@ def _reach_the_limit(volume: _Limited) -> int:
 
 
 def test_a_new_month_asks_each_question_left_out_at_the_limit_once(
-    volume: _Limited,
+    volume: _Limited, capfd: pytest.CaptureFixture[str]
 ) -> None:
     _reach_the_limit(volume)
+    # No event names an amount, the limit or a question's digest (decision 21).
+    for line in capfd.readouterr().err.splitlines():
+        assert not any(
+            word in line
+            for word in (
+                "450000000",
+                "50000000",
+                "1000000000",
+                "limit_dollars",
+                "worst",
+            )
+        ), line
+        assert not any(
+            word in key
+            for key in json.loads(line)
+            for word in ("cost", "amount", "spend")
+        ), line
     # The first wake of the month releases them, after that read's work, so
     # they go out at the next; once, and no more.
     volume.now = _NEXT_MONTH + 10
