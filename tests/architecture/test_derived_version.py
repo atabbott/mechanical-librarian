@@ -235,10 +235,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # The genres offered to the owner are read through the shipped starter
     # list, whose version joins the digest (#1347; fixed-conservative-v64).
     69: ("f50f3ed5dc0d07b91b8eb1e759943fa0d1927ac5c02944e6f1f8467423ebf09c", 1347),
+    # The genre names each report holds or is sent, and the list revision a
+    # set read under an owner's changes was read under (#1347).
+    70: ("727da0e3ae47b3e6f62ecee232391d56fe04de71cb5ef15f02b19d8479b6797a", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
     1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
+    # The genre names' token index (#1347).
+    2: ("d4c844ec640244dc7a1c17863001f0d09ec7356c35384312c5eb6bceaa8344a1", 1347),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -622,7 +627,7 @@ def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
     finally:
         connection.close()
     assert plain == build.plain_indexes
-    assert len(plain) == 27
+    assert len(plain) == 28
     assert derived - plain == {
         "cover_taste_judgements_pair",
         "review_preparation_presentation_recent",

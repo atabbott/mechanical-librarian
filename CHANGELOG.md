@@ -837,6 +837,12 @@ brackets are GitHub issues.
   name the list leaves out or does not know is not offered, Audible's shelves
   under the top one now count, and two sources that share a genre are offered
   as one list. Automatic still writes genres as the source named them (#1347).
+- **Ledger migration.** Library has a Genres view for each library's genre
+  list. It lists first the names your works hold or your sources send that the
+  list does not know, with how many works use each. Map a name to one or two
+  genres, leave it out or add it as a genre, and rename, add or remove genres.
+  The genres offered for your choice follow your list. No work's genres change,
+  and Automatic still writes them as the source named them (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 

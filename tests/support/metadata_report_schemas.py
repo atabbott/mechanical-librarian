@@ -1301,8 +1301,9 @@ def undo_2038_tables(
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
     request count (#2155), a field's hold steps (#2188), the changes
     noticed in Audiobookshelf (#2367), the library a write permission was
-    given for (#2418) or Activity's change numbers and the triggers that
-    stamp them (#2108) either."""
+    given for (#2418), each library's genre list changes (#1347) or
+    Activity's change numbers and the triggers that stamp them (#2108)
+    either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1317,7 +1318,7 @@ def undo_2038_tables(
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
-        "DROP TABLE field_effect_consent_libraries;"
+        "DROP TABLE field_effect_consent_libraries;DROP TABLE genre_list_changes;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1573,10 +1574,18 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_media_health_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1347's genre names.
+    .replace(
+        "; INSERT INTO metadata_report_genre_names(report_id,origin,name,name_key,"
+        "name_digest) SELECT NEW.report_id,"
+        + persistence_schema.report_genre_name_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_media_health" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_genre_names" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -1584,8 +1593,9 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer: none of
-    them had #1522's name forms or #1343's media-health kinds, the last pairs."""
-    (derived, stored), *unchanged, _name_forms, _media_health = (
+    them had #1522's name forms, #1347's genre names or #1343's media-health
+    kinds, the last pairs."""
+    (derived, stored), *unchanged, _name_forms, _genre_names, _media_health = (
         _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     )
     return (

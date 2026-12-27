@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import unicodedata
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -48,6 +49,13 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.application.review_web import (
     LibraryLensFilter,
     _review_search,
+)
+from mechanical_librarian.domain.genre_list import (
+    GenreList,
+    genre_name_digest,
+    genre_name_key,
+    report_genre_names,
+    starter_genre_list,
 )
 from mechanical_librarian.domain.metadata_report import (
     CreatorFold,
@@ -1220,9 +1228,11 @@ _DROP_BROWSE_FACTS_SQL = (
     "DROP TABLE metadata_report_value_flags;"
     "DROP TABLE metadata_report_name_forms;"
     "DROP TABLE metadata_report_media_health;"
+    "DROP TABLE metadata_report_genre_names;"
     "DROP TABLE metadata_report_browse_facts;"
     "DROP TRIGGER proposal_sets_project_browse_facts;"
     "DROP TABLE proposal_set_browse_facts;"
+    "DROP TABLE proposal_set_genre_lists;"
     "DROP TABLE browse_fact_identity;"
 )
 
@@ -1629,6 +1639,9 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
         ("ml_media_health", 4, schema._review_media_health),
         ("ml_name_form_key", 1, schema._name_form_key),
         ("ml_name_form_digest", 1, schema._name_form_digest),
+        ("ml_report_genre_names", 3, schema._report_genre_names),
+        ("ml_genre_name_key", 1, schema._genre_name_key),
+        ("ml_genre_name_digest", 1, schema._genre_name_digest),
         ("ml_offer_rule", 6, schema._offer_rule),
     ):
         if name != function:
@@ -1637,8 +1650,15 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
 
 @pytest.mark.parametrize(
     "function",
-    ["ml_name_form_key", "ml_name_form_digest", "ml_media_health"],
-    ids=["key", "digest", "media-health"],
+    [
+        "ml_name_form_key",
+        "ml_name_form_digest",
+        "ml_media_health",
+        "ml_report_genre_names",
+        "ml_genre_name_key",
+        "ml_genre_name_digest",
+    ],
+    ids=["key", "digest", "media-health", "genre-names", "genre-key", "genre-digest"],
 )
 def test_connection_without_a_fact_function_writes_and_validates_nothing(
     tmp_path: Path, function: str
@@ -1709,3 +1729,136 @@ def test_name_forms_keyed_under_another_unicode_version_need_regeneration(
     with pytest.raises(DerivedRegenerationRequired):
         open_repository(database, create=False)
     assert database.read_bytes() == before
+
+
+# --- Genre names (#1347) -----------------------------------------------------
+
+
+class _Recording(Mapping[str, tuple[str, ...]]):
+    """A genre list's meanings that note every key a reading looks up."""
+
+    def __init__(self, meanings: Mapping[str, tuple[str, ...]]) -> None:
+        self._meanings = meanings
+        self.looked_up: set[str] = set()
+
+    def __getitem__(self, key: str) -> tuple[str, ...]:
+        self.looked_up.add(key)
+        return self._meanings[key]
+
+    def get(self, key: str, default: object = None) -> Any:
+        self.looked_up.add(key)
+        return self._meanings.get(key, default)  # type: ignore[arg-type]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._meanings)
+
+    def __len__(self) -> int:
+        return len(self._meanings)
+
+
+def _genre_fact_reports() -> dict[str, MetadataReport]:
+    from tests.support import genre_reports
+
+    return {
+        "held_and_sent": genre_reports.genre_report(
+            current=("Fantasy", "Werewolves"),
+            state=TargetFieldState.VALUE,
+            genres=("Fiction / Fantasy / Epic", "Werewolves", "Cozy, Horror"),
+        ),
+        "hardcover_and_library": genre_reports.sourced_genre_report(
+            ("catalogue", "hardcover", ("Fantasy", "Unheard Of"), ("Horror",)),
+            ("library", "open_library", ("Romantasy",), ()),
+        ),
+        "audible_shelves": genre_reports.audiobook_genre_report(
+            None, ("Science Fiction & Fantasy",), tags=("Epic", "Dragons")
+        ),
+        "audnexus_book": genre_reports.audnexus_book_report(current=("Thriller",)),
+    }
+
+
+def _genre_name_rows(
+    repository: SQLiteMetadataReportRepository, report_id: str
+) -> list[tuple[str, str, str, str]]:
+    return repository._connection.execute(
+        "SELECT origin,name,name_key,name_digest FROM metadata_report_genre_names "
+        "WHERE report_id=? ORDER BY origin,name",
+        (report_id,),
+    ).fetchall()
+
+
+def test_genre_names_cover_every_value_the_reading_reads(tmp_path: Path) -> None:
+    """DP2: every key the GENRES reading looks up while a report is evaluated
+    is one the list reads for a stored value of that report, so comparing the
+    stored values' readings finds every report a list change can move, the
+    list's own genre names aside. A Hardcover mood is neither stored nor
+    read."""
+    starter = starter_genre_list()
+    # The reading reads its own genres' names again, each of which a list
+    # always reads as itself; every other key is a stored value's.
+    genres = {genre_name_key(genre) for genre in starter.genres}
+    for name, report in _genre_fact_reports().items():
+        # Each report is one item's: a store of its own for each.
+        (tmp_path / name).mkdir(mode=0o700)
+        repository = open_repository(tmp_path / name / "application.sqlite3")
+        try:
+            _publish(repository, report, propose=False)
+            rows = _genre_name_rows(repository, report.report_id)
+        finally:
+            repository.close()
+        assert rows == [
+            (
+                origin,
+                value,
+                genre_name_key(value),
+                genre_name_digest(genre_name_key(value)),
+            )
+            for origin, value in _expected_genre_pairs(report)
+        ], name
+        evaluated = _Recording(starter.meanings)
+        evaluate_report(report, genre_list=GenreList(starter.genres, evaluated))
+        stored = _Recording(starter.meanings)
+        reader = GenreList(starter.genres, stored)
+        for origin, value, _, _ in rows:
+            if origin == "offered":
+                reader.read(value)
+        assert evaluated.looked_up, name
+        assert evaluated.looked_up - genres <= stored.looked_up, name
+        if name == "hardcover_and_library":
+            assert ("offered", "Horror") not in {row[:2] for row in rows}
+            assert genre_name_key("Horror") not in evaluated.looked_up
+
+
+def _expected_genre_pairs(report: MetadataReport) -> tuple[tuple[str, str], ...]:
+    document = json.loads(report.to_json())
+    return report_genre_names(
+        document["target"]["fields"],
+        document["providers"],
+        document["local"]["claims"],
+    )
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    (
+        "UPDATE metadata_report_genre_names SET name_key='other' WHERE name='Werewolves'",
+        "UPDATE metadata_report_genre_names SET origin='held' WHERE name='Cozy, Horror'",
+        "DELETE FROM metadata_report_genre_names WHERE name='Werewolves' "
+        "AND origin='held'",
+    ),
+    ids=["key", "origin", "missing"],
+)
+def test_open_refuses_genre_names_that_disagree_with_reports(
+    tmp_path: Path, corruption: str
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish(repository, _genre_fact_reports()["held_and_sent"], propose=False)
+    repository.close()
+    connection = sqlite3.connect(database)
+    assert connection.execute(corruption).rowcount >= 1
+    connection.commit()
+    connection.close()
+    with pytest.raises(
+        MetadataReportError, match="database is unavailable or incompatible"
+    ):
+        open_repository(database, create=False)

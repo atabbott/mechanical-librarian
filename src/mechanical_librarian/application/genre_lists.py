@@ -5,7 +5,7 @@ decision 3). The store keeps the changes as ledger rows and the genre names
 each report holds or is sent; this module counts them through the list's own
 reader, bounds every response, and turns a request into one change the store
 checks again and keeps in one transaction. A listed name travels as the token
-`genre_name_token` gives it, never as its text; a name the owner types is
+`genre_name_digest` gives it, never as its text; a name the owner types is
 refused, never repaired, unless it is in its one canonical spelling.
 """
 
@@ -32,6 +32,7 @@ from mechanical_librarian.domain.genre_list import (
     GENRE_LIST_CHANGES,
     EffectiveGenreList,
     GenreMeaning,
+    genre_name_digest,
     genre_name_key,
 )
 from mechanical_librarian.domain.validation import owner_text_value
@@ -68,11 +69,6 @@ class GenreListRefused(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-def genre_name_token(name_key: str) -> str:
-    """The token a name travels as: the digest of its key, never its text."""
-    return hashlib.sha256(name_key.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +224,7 @@ class _Reading:
 
 def _unknown_row(key: str, name: _Name) -> dict[str, object]:
     return {
-        "token": genre_name_token(key),
+        "token": genre_name_digest(key),
         "name": name.shown(),
         "held": len(name.held),
         "offered": len(name.sent - name.held),
@@ -350,7 +346,7 @@ class GenreLists:
             ],
             "names": [
                 {
-                    "token": genre_name_token(key),
+                    "token": genre_name_digest(key),
                     "name": name,
                     "meaning": _meaning(meaning),
                     "starter": None
@@ -439,7 +435,7 @@ class GenreLists:
             "genres": genres,
             "names": [
                 {
-                    "token": genre_name_token(key),
+                    "token": genre_name_digest(key),
                     "name": name,
                     "meaning": _meaning(meaning),
                     "mine": mine,
@@ -449,7 +445,7 @@ class GenreLists:
             ],
             "names_total": len(found),
             "exact_genre_id": live.get(folded),
-            "exact_token": None if exact is None else genre_name_token(exact[0]),
+            "exact_token": None if exact is None else genre_name_digest(exact[0]),
         }
 
     def works(self, labels: Labels, library: str, token: str) -> dict[str, object]:
@@ -553,5 +549,4 @@ __all__ = [
     "ReviewGenreUnknownSchemaVersion",
     "ReviewGenreWorksSchemaVersion",
     "genre_list_change_event",
-    "genre_name_token",
 ]

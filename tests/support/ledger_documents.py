@@ -39,6 +39,7 @@ from mechanical_librarian.application.contained_reviewer_contract import canonic
 from mechanical_librarian.domain import (
     decision_question,
     field_effect,
+    genre_list,
     human_decision,
     metadata_policy,
     owner_field_answer,
@@ -105,6 +106,21 @@ def _names(document: str) -> object:
     value = json.loads(document)
     if type(value) is not list or any(type(name) is not str for name in value):
         raise ValueError("not a list of names")
+    return value
+
+
+def _genre_ids(document: str) -> object:
+    """The one or two genres an owner mapped a name to, by id (#1347)."""
+    value = json.loads(document)
+    if (
+        type(value) is not list
+        or not 1 <= len(value) <= 2
+        or any(
+            type(genre) is not str or re.fullmatch(r"[0-9a-f]{64}", genre) is None
+            for genre in value
+        )
+    ):
+        raise ValueError("not a list of genre ids")
     return value
 
 
@@ -289,6 +305,7 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
         _canonical_json,
         (human_decision.COVER_SELECTION_AUTHORITY_SCHEMA,),
     ),
+    ("genre_list_changes", "genres"): LedgerDocument(_genre_ids, _canonical_json),
     ("owner_field_answers", "value_document"): LedgerDocument(_json, _canonical_json),
     ("owner_library_edits", "observed_value_document"): LedgerDocument(
         _json, _canonical_json
@@ -345,6 +362,7 @@ VOCABULARIES: dict[str, object] = {
     "PROVISIONAL_CARRY_OUTCOMES": sorted(question_check.PROVISIONAL_CARRY_OUTCOMES),
     "CONSENT_BASIS_KINDS": sorted(CONSENT_BASES),
     "CONSENT_ENVELOPE": consent_envelope_probe(),
+    "GENRE_LIST_CHANGES": list(genre_list.GENRE_LIST_CHANGES),
 }
 
 

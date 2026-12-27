@@ -490,6 +490,61 @@ def refuse_genre_list_change(
     return None
 
 
+def genre_name_digest(name_key: str) -> str:
+    """The token a name travels as and is stored by: its key's digest."""
+    return hashlib.sha256(name_key.encode("utf-8")).hexdigest()
+
+
+def _text_values(rows: object, kind: str, value: str) -> list[str]:
+    if type(rows) is not list:
+        return []
+    return [
+        text
+        for row in rows
+        if type(row) is dict
+        and row.get("kind") == kind
+        and row.get("state") == "valid"
+        and type(text := row.get(value)) is str
+    ]
+
+
+def report_genre_names(
+    fields: object, providers: object, local_claims: object
+) -> tuple[tuple[str, str], ...]:
+    """Each genres value one report's target holds (`held`), and each a list
+    reading can read from its sources (`offered`), from the report document's
+    own parts: every valid provider genre, every valid Audnexus tag and every
+    valid local genre. It is a superset of what the reading admits, so it
+    names every value a list change can read differently (#1347)."""
+    pairs: set[tuple[str, str]] = set()
+    for field in fields if type(fields) is list else ():
+        if (
+            type(field) is dict
+            and field.get("destination") == "genres"
+            and field.get("state") == "value"
+            and type(field.get("value")) is list
+        ):
+            pairs.update(
+                ("held", value) for value in field["value"] if type(value) is str
+            )
+    for provider in providers if type(providers) is list else ():
+        candidates = provider.get("candidates") if type(provider) is dict else None
+        audnexus = type(provider) is dict and provider.get("authority") == "audnexus"
+        for candidate in candidates if type(candidates) is list else ():
+            claims = candidate.get("claims") if type(candidate) is dict else None
+            pairs.update(
+                ("offered", value) for value in _text_values(claims, "genre", "value")
+            )
+            if audnexus:
+                pairs.update(
+                    ("offered", value) for value in _text_values(claims, "tag", "value")
+                )
+    pairs.update(
+        ("offered", value) for value in _text_values(local_claims, "genre", "canonical")
+    )
+    return tuple(sorted(pair for pair in pairs if genre_name_key(pair[1])))
+
+
 def changed_genre_list(
     effective: EffectiveGenreList,
     prior: Iterable[GenreListChange],
@@ -526,9 +581,11 @@ __all__ = [
     "changed_genre_list",
     "genre_id_for_owner",
     "genre_id_for_starter",
+    "genre_name_digest",
     "genre_name_key",
     "parse_genre_list",
     "refuse_genre_list_change",
+    "report_genre_names",
     "starter_effective_list",
     "starter_genre_list",
 ]
