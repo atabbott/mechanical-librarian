@@ -381,7 +381,6 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
-    # The cover is blocked by a checked write, with none in flight (#2611).
     # The case's cover decisions whose write is checked; none while a cover
     # write is in flight (#2611).
     written_cover_decision_ids: frozenset[str] = frozenset()

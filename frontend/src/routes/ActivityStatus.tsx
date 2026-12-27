@@ -37,14 +37,6 @@ export const writesFailingHeading = 'Writes are failing'
 export const writesFailingParagraph =
   'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
 
-// What most needs the owner, said once: the heading and paragraph name the
-// first condition that applies, in this order. A reviewer out of credit comes
-// after the owner's own pause and a lapse, which only the owner can end
-// (#2279), the owner's paused preparation after that (#2260), and a reviewer
-// task at its daily limit last (#2773). A checking or failed library
-// connection is said by the shell's connection notice, so the page renders
-// none of this while one holds (#1765), unless writes are failing, which that
-// notice does not say (#2711).
 // The heading above it says preparation is paused; the masthead's popover holds
 // the same command (#2260). Once preparation runs the button goes, and focus
 // moves to the heading that replaces it.
@@ -69,6 +61,14 @@ function ResumePreparation() {
   )
 }
 
+// What most needs the owner, said once: the heading and paragraph name the
+// first condition that applies, in this order. A reviewer out of credit comes
+// after the owner's own pause and a lapse, which only the owner can end
+// (#2279), the owner's paused preparation after that (#2260), and a reviewer
+// task at its daily limit last (#2773). A checking or failed library
+// connection is said by the shell's connection notice, so the page renders
+// none of this while one holds (#1765), unless writes are failing, which that
+// notice does not say (#2711).
 export function ActivityStatusCopy({
   writesFailing,
   recoveryCount,
