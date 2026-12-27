@@ -7733,6 +7733,8 @@ def _register_html_routes(
     def theme_js() -> Response:
         return Response(review_frontend.THEME_JS, media_type="text/javascript")
 
+    review_frontend.add_start_assets(app)
+
     @app.get("/review/{review_case_id}", include_in_schema=False)
     def review_page(
         request: Request,

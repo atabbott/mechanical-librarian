@@ -6,8 +6,8 @@ own server, over loopback, whether it is still serving, and it is what the
 Dockerfile `HEALTHCHECK` and the Compose `healthcheck` block both invoke.
 
 It reads `/health/ready`, which the trust boundary in `interfaces/web/app.py`
-exempts from origin checking and which answers `ready` / 200, or `draining` or
-`upgrade_waiting` / 503. So the probe needs no session, no owner password, and
+exempts from origin checking and which answers `ready` / 200, or `draining`,
+`checking` or `upgrade_waiting` / 503. So the probe needs no session, no owner password, and
 no weakening of any authenticated surface, and the endpoint returns fixed words
 rather than anything drawn from the library.
 

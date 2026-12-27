@@ -55,7 +55,8 @@ owner-operation gate
 
 ### Unauthenticated reach
 
-Without a session a client can reach only liveness, readiness and owner words, the
+Without a session a client can reach only liveness, readiness and owner words,
+a start's fixed page while it checks the database and that page's assets, the
 login form and its assets, the workspace build's scripts, styles and fonts,
 redirects to sign-in or Library, the fixed login failure envelope and, until
 setup finishes, the setup page and its nonce, and, while an upgrade waits,
