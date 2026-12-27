@@ -40,6 +40,10 @@ UNKNOWN_IMAGE_TOKENS: Final = 3_000
 OTHER_IMAGE_TOKENS: Final = 10_000
 # A reported cost above this many worst cases is no report.
 REPORT_CEILING: Final = 10
+# No question costs more, in nanodollars ($1,000): above it a worst case is no
+# usable price and a reported cost no report, so a month's total stays whole.
+# 31 days x 50,000 questions (a daily limit's most) x 10**12 = 1.55e18 < 2**63.
+MAX_QUESTION_COST: Final = 10**12
 # The most a catalogue lists for one token, request or image, in dollars.
 _MAX_CATALOGUE_PRICE: Final = Decimal(1_000_000)
 
@@ -205,17 +209,18 @@ def catalogue_prices(pricing: object) -> CataloguePrices | None:
 
 def openrouter_worst_case(
     prices: CataloguePrices, prompt: int, image_tokens: int, images: int, output: int
-) -> int:
+) -> int | None:
     """The most an OpenRouter question may cost at the doubled prices:
     `prompt` bytes, `images` images taking `image_tokens` together, and
-    `output` tokens."""
+    `output` tokens; None, no usable price, above `MAX_QUESTION_COST`."""
     cost = (prompt + PROMPT_ALLOWANCE + image_tokens) * prices.prompt
     cost += output * prices.completion
     if prices.request is not None:
         cost += prices.request
     if prices.image is not None:
         cost += images * prices.image
-    return nanodollars(cost)
+    worst_case = nanodollars(cost)
+    return worst_case if worst_case <= MAX_QUESTION_COST else None
 
 
 def max_price(prices: CataloguePrices) -> dict[str, object]:
@@ -244,6 +249,7 @@ def openrouter_image_tokens(model: str, payload: bytes) -> int:
 
 
 __all__ = [
+    "MAX_QUESTION_COST",
     "PROMPT_ALLOWANCE",
     "REPORT_CEILING",
     "CataloguePrices",

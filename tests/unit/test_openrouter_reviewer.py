@@ -974,6 +974,69 @@ def test_description_text_model_needs_pricing_without_changing_cover_capability(
         reviewer.close()
 
 
+@pytest.mark.parametrize(("price", "priced"), (("0.001", True), ("1000000", False)))
+def test_a_worst_case_above_any_real_question_is_no_usable_price(
+    price: str, priced: bool
+) -> None:
+    """A catalogue price that is merely high still bounds the question; one
+    whose worst case passes the most any question costs is no usable price:
+    the charge opens unpriced and the request carries no ceiling (ADR-0120)."""
+    from mechanical_librarian.application.reviewer_spending import (
+        MAX_QUESTION_COST,
+    )
+    from mechanical_librarian.domain.description_advice import (
+        DESCRIPTION_INSTRUCTION,
+        DESCRIPTION_OUTPUT_SCHEMA,
+        DescriptionAdviceInput,
+        DescriptionPreferences,
+        description_document,
+    )
+
+    packet = description_document(
+        DescriptionAdviceInput(
+            descriptions=("One synthetic provider description.",),
+            preferences=DescriptionPreferences(),
+        ).model_dump()
+    )
+    posted: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/key":
+            return httpx.Response(200, json=_key())
+        if request.url.path == "/api/v1/models":
+            entry = _models("example/text")
+            [model] = cast("list[dict[str, object]]", entry["data"])
+            model["pricing"] = {"prompt": price, "completion": price}
+            return httpx.Response(200, json=entry)
+        posted.append(json.loads(request.content))
+        return httpx.Response(500, json={})
+
+    charge = RecordingCharge()
+    reviewer = OpenRouterReviewer(
+        "synthetic-secret", "example/text", transport=httpx.MockTransport(handler)
+    )
+    try:
+        with pytest.raises(OpenRouterReviewerError):
+            reviewer.run_description(
+                openrouter_profile("example/text"),
+                DESCRIPTION_INSTRUCTION.encode(),
+                packet.encode(),
+                DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=charge,
+            )
+    finally:
+        reviewer.close()
+    [body] = posted
+    [(_open, worst_case), _settled] = charge.calls
+    provider = cast("dict[str, object]", body["provider"])
+    if priced:
+        assert worst_case is not None and 0 < worst_case <= MAX_QUESTION_COST
+        assert provider["max_price"] == {"prompt": 2000.0, "completion": 2000.0}
+    else:
+        assert worst_case is None
+        assert "max_price" not in provider
+
+
 @pytest.mark.parametrize(
     "model",
     (

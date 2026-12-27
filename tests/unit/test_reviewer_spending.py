@@ -16,6 +16,8 @@ from mechanical_librarian.application.reviewer_model_families import (
     model_families,
 )
 from mechanical_librarian.application.reviewer_spending import (
+    MAX_QUESTION_COST,
+    PROMPT_ALLOWANCE,
     CataloguePrices,
     LabUsage,
     catalogue_prices,
@@ -177,6 +179,21 @@ def test_openrouter_prices_double_the_dearest_of_every_band() -> None:
     assert plain is not None and max_price(plain) == {"prompt": 2.0, "completion": 4.0}
     # The allowance alone: 2,048 x $0.000002.
     assert openrouter_worst_case(plain, 0, 0, 0, 0) == 4_096_000
+
+
+def test_a_worst_case_above_the_most_a_question_costs_is_no_usable_price() -> None:
+    """At the bound a worst case stands; a nanodollar past it is none, so a
+    hostile catalogue entry can open nothing a month's total cannot hold."""
+    # 4,000 prompt tokens, the allowance among them, at $0.25: $1,000.
+    exact = CataloguePrices(Decimal("0.25"), Decimal(0), None, None)
+    assert openrouter_worst_case(exact, 4_000 - PROMPT_ALLOWANCE, 0, 0, 0) == (
+        MAX_QUESTION_COST
+    )
+    over = CataloguePrices(Decimal("0.25"), Decimal(0), Decimal("0.000000001"), None)
+    assert openrouter_worst_case(over, 4_000 - PROMPT_ALLOWANCE, 0, 0, 0) is None
+    dearest = catalogue_prices({"prompt": "1000000", "completion": "1000000"})
+    assert dearest is not None
+    assert openrouter_worst_case(dearest, 0, 0, 0, 0) is None
 
 
 @pytest.mark.parametrize(

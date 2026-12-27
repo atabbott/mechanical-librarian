@@ -24,6 +24,7 @@ from mechanical_librarian.application.reviewer_access import (
     OpenedQuestion,
     QuestionRefusal,
 )
+from mechanical_librarian.application.reviewer_spending import MAX_QUESTION_COST
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
     OpenAITaskSelection,
@@ -891,6 +892,7 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
         ("cover_observation", 1, 1, -1),
         ("cover_observation", 1, 1, True),
         ("cover_observation", 1, 1, 1.5),
+        ("cover_observation", 1, 1, MAX_QUESTION_COST + 1),
     ],
 )
 def test_a_question_outside_its_contract_is_refused(
@@ -988,6 +990,73 @@ def test_a_charge_settles_once_into_the_month_it_was_opened(tmp_path: Path) -> N
         store.settle_question(1, -1)
     with pytest.raises(ReviewerAccessStoreError, match="invalid"):
         store.settle_question(1, cast("Any", True))
+    repository.close()
+
+
+def test_a_month_of_the_most_and_dearest_questions_stays_whole(
+    tmp_path: Path,
+) -> None:
+    """A month holding every question its daily limits allow, each at the
+    most a question costs, still settles and survives a start's settling:
+    no total leaves SQLite's integers. A reported cost above that most is
+    no report (ADR-0120)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    most = 31 * 50_000
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    # All but the last few questions of the month, already settled.
+    store._connection.executemany(
+        "INSERT INTO reviewer_spending(month,task,engine,model,questions,"
+        "reported,unconfirmed_questions,unconfirmed,unpriced_questions) "
+        "VALUES('2026-01',?,'openrouter','example/vision',?,?,?,?,0)",
+        [
+            (
+                "cover_observation",
+                most - 6,
+                0,
+                most - 6,
+                (most - 6) * MAX_QUESTION_COST,
+            ),
+            ("description_rewrite", most - 3, (most - 3) * MAX_QUESTION_COST, 0, 0),
+        ],
+    )
+
+    def charge(task: str, worst_case: int | None = MAX_QUESTION_COST) -> int:
+        opened = _ask(store, _JANUARY_END, task=task, worst_case=worst_case)
+        assert isinstance(opened, OpenedQuestion)
+        return opened.charge_id
+
+    store.settle_question(charge("cover_observation"), None)
+    store.settle_question(charge("cover_observation"), MAX_QUESTION_COST + 1)
+    for _ in range(4):
+        charge("cover_observation")
+    store.settle_question(charge("description_rewrite"), MAX_QUESTION_COST)
+    store.settle_question(charge("description_rewrite"), MAX_QUESTION_COST)
+    store.settle_question(charge("description_rewrite", None), MAX_QUESTION_COST + 1)
+    assert len(_charges(store)) == 4
+    store.settle_open_charges()
+    assert _charges(store) == []
+    dearest = most * MAX_QUESTION_COST
+    assert dearest < 2**63
+    assert _spending(store) == [
+        ("2026-01", "cover_observation", "openrouter", most, 0, most, dearest, 0),
+        (
+            "2026-01",
+            "description_rewrite",
+            "openrouter",
+            most,
+            (most - 1) * MAX_QUESTION_COST,
+            0,
+            0,
+            1,
+        ),
+    ]
+    assert store._connection.execute(
+        "SELECT DISTINCT typeof(reported),typeof(unconfirmed) FROM reviewer_spending"
+    ).fetchall() == [("integer", "integer")]
     repository.close()
 
 

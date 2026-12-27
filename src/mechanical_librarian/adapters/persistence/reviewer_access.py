@@ -28,7 +28,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerDailyLimit,
     ReviewerHold,
 )
-from mechanical_librarian.application.reviewer_spending import REPORT_CEILING
+from mechanical_librarian.application.reviewer_spending import (
+    MAX_QUESTION_COST,
+    REPORT_CEILING,
+)
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
     ReviewerAccessDocument,
@@ -410,7 +413,10 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             or type(revision) is not int
             or (
                 worst_case is not None
-                and (type(worst_case) is not int or worst_case < 0)
+                and (
+                    type(worst_case) is not int
+                    or not 0 <= worst_case <= MAX_QUESTION_COST
+                )
             )
         ):
             raise ReviewerAccessStoreError("reviewer access is invalid")
@@ -475,7 +481,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
     def settle_question(self, charge_id: int, cost: int | None) -> None:
         """Close an open charge into its month's total: the reported
         ``cost``, or its worst case when the service confirmed none or
-        reported more than ten of them; a charge already closed is left."""
+        reported more than ten of them or than any question costs; a charge
+        already closed is left."""
         if type(charge_id) is not int or (
             cost is not None and (type(cost) is not int or cost < 0)
         ):
@@ -536,10 +543,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         worst_case: int | None,
         cost: int | None,
     ) -> None:
-        if (
-            cost is not None
-            and worst_case is not None
-            and (cost > REPORT_CEILING * worst_case)
+        if cost is not None and (
+            cost > MAX_QUESTION_COST
+            or (worst_case is not None and cost > REPORT_CEILING * worst_case)
         ):
             cost = None
         reported = 0 if cost is None else cost

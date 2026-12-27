@@ -253,7 +253,9 @@ class OpenRouterReviewer:
             "messages": [{"role": "user", "content": content}],
             "model": self._model,
             "provider": _provider(
-                {"require_parameters": True, "data_collection": "deny"}, prices
+                {"require_parameters": True, "data_collection": "deny"},
+                prices,
+                worst_case,
             ),
             "response_format": {
                 "type": "json_schema",
@@ -342,6 +344,7 @@ class OpenRouterReviewer:
         )
         text = request.instruction + "\nSealed descriptions:\n" + request.input_document
         schema_value = json.loads(request.output_schema)
+        worst_case = self._worst_case(prices, text, schema_value, (), 8192)
         response = self._http.completion(
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
@@ -351,7 +354,9 @@ class OpenRouterReviewer:
                 "max_tokens": 8192,
                 "messages": [{"role": "user", "content": text}],
                 "provider": _provider(
-                    {"require_parameters": True, "allow_fallbacks": False}, prices
+                    {"require_parameters": True, "allow_fallbacks": False},
+                    prices,
+                    worst_case,
                 ),
                 "response_format": {
                     "type": "json_schema",
@@ -362,7 +367,7 @@ class OpenRouterReviewer:
                     },
                 },
             },
-            worst_case=self._worst_case(prices, text, schema_value, (), 8192),
+            worst_case=worst_case,
             charge=charge,
             usage=_reported_cost,
             sent=sent,
@@ -483,12 +488,15 @@ class OpenRouterReviewer:
         content.extend(
             {"type": "image_url", "image_url": {"url": url}} for url in data_urls
         )
+        worst_case = self._worst_case(prices, text, schema_value, payloads, max_tokens)
         chat_body: dict[str, object] = {
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": content}],
             "model": self._model,
             "provider": _provider(
-                {"require_parameters": True, "data_collection": "deny"}, prices
+                {"require_parameters": True, "data_collection": "deny"},
+                prices,
+                worst_case,
             ),
             "response_format": {
                 "type": "json_schema",
@@ -506,9 +514,7 @@ class OpenRouterReviewer:
             _MAX_CHAT_RESPONSE,
             deadline,
             chat_body,
-            worst_case=self._worst_case(
-                prices, text, schema_value, payloads, max_tokens
-            ),
+            worst_case=worst_case,
             charge=charge,
             usage=_reported_cost,
             phase_seconds=_TASTE_SECONDS,
@@ -542,7 +548,7 @@ class OpenRouterReviewer:
         output: int,
     ) -> int | None:
         """The most a question may cost at the doubled catalogue prices, or
-        None when the entry lists no usable price (ADR-0120)."""
+        None when the entry lists no usable price for it (ADR-0120)."""
         if prices is None:
             return None
         return openrouter_worst_case(
@@ -563,12 +569,16 @@ class OpenRouterReviewer:
 
 
 def _provider(
-    posture: dict[str, object], prices: CataloguePrices | None
+    posture: dict[str, object],
+    prices: CataloguePrices | None,
+    worst_case: int | None,
 ) -> dict[str, object]:
     """The request's provider object: its posture, and the price ceiling at
-    the worst case's own prices when there is one. Neither enters a
+    the worst case's own prices when the question has one. Neither enters a
     profile."""
-    return posture if prices is None else {**posture, "max_price": max_price(prices)}
+    if prices is None or worst_case is None:
+        return posture
+    return {**posture, "max_price": max_price(prices)}
 
 
 def _dollars(value: object) -> Decimal | None:
