@@ -85,6 +85,8 @@ class _Reviewer:
     counts: Counter[str]
     description: dict[str, str] = field(default_factory=dict)
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
+    # The pictures each cover question held, in order asked.
+    pictures: list[int] = field(default_factory=list)
 
     def _asked[Answer](
         self,
@@ -153,6 +155,7 @@ class _Reviewer:
         charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
+        self.pictures.append(len(args[4]))
         return self._asked(
             "cover_observation", charge, sent, lambda: _observer_result(*args)
         )
@@ -176,9 +179,9 @@ class _Reviewer:
         return None
 
 
-def _report(item: str, description: str, pictures: tuple[int, int]) -> MetadataReport:
-    """A work with one source description and two cover pictures, the
-    first the current cover."""
+def _report(item: str, description: str, pictures: tuple[int, ...]) -> MetadataReport:
+    """A work with one source description and its cover pictures: the
+    current cover, an embedded one, and any more from a provider."""
     base = _automatic_no_change_inputs("description_preserved")[0]
     providers = tuple(
         replace(
@@ -193,6 +196,7 @@ def _report(item: str, description: str, pictures: tuple[int, int]) -> MetadataR
     sources = (
         _source(pictures[0], _preview(pictures[0]), incumbent=True),
         _source(pictures[1], _preview(pictures[1]), embedded=True),
+        *(_source(index, _preview(index)) for index in pictures[2:]),
     )
     return MetadataReport.create(
         target=TargetFacts("primary", "ebooks", item, base.target.fields),
@@ -200,7 +204,7 @@ def _report(item: str, description: str, pictures: tuple[int, int]) -> MetadataR
         local_claims=base.local_claims,
         local_reasons=base.local_reasons,
         providers=providers,
-        cover_sources=sources,
+        cover_sources=tuple(sorted(sources, key=lambda value: value.source_id)),
     )
 
 
@@ -213,6 +217,8 @@ class _Volume:
     now: int = 10
     # The code the reviewer's service refuses every question with, if any.
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
+    # The pictures each cover question held (#2277).
+    pictures: list[int] = field(default_factory=list)
     # Reviewer access's daily limits on covers and descriptions (#2773).
     cover_daily_requests: int = 5_000
     description_daily_requests: int = 5_000
@@ -237,7 +243,9 @@ class _Volume:
             repository.reviewer_access_store(),
             openrouter_factory=cast(
                 "OpenRouterFactory",
-                lambda _key, model: _Reviewer(model, self.counts, refusal=self.refusal),
+                lambda _key, model: _Reviewer(
+                    model, self.counts, refusal=self.refusal, pictures=self.pictures
+                ),
             ),
             clock=lambda: self.now,
             cover_daily_requests=self.cover_daily_requests,

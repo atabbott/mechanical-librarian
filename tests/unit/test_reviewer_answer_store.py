@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import threading
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -539,3 +540,140 @@ def test_a_write_killed_mid_commit_is_rolled_back(tmp_path: Path) -> None:
     assert store.get("cover_taste_judge", _KEY) == "earlier"
     assert not Path(f"{path}-journal").exists()
     store.close()
+
+
+def test_kept_reads_one_tasks_answers_in_pages_with_their_times(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    keys = [f"{index:064x}" for index in range(600)]
+    for key in keys:
+        store.put("cover_observation", key, f"answer {key}")
+    store.put("description_rewrite", "f" * 64, "another task's answer")
+    times = dict(
+        store._connection.execute(
+            "SELECT key,stored_at_us FROM reviewer_answers "
+            "WHERE task='cover_observation'"
+        ).fetchall()
+    )
+    before = store._connection.total_changes
+    assert list(store.kept("cover_observation")) == [
+        (times[key], key, f"answer {key}") for key in keys
+    ]
+    assert store._connection.total_changes == before
+    store.close()
+
+
+def test_kept_leaves_the_store_free_between_its_answers(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    for index in range(300):
+        store.put("cover_observation", f"{index:064x}", "answer")
+
+    def free() -> bool:
+        taken = store._lock.acquire(blocking=False)
+        if taken:
+            store._lock.release()
+        return taken
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        assert all(other.submit(free).result() for _ in store.kept("cover_observation"))
+    store.close()
+
+
+def test_kept_skips_a_failing_row_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _path(tmp_path)
+    store = SQLiteReviewerAnswerStore.open(path)
+    for key in "abc":
+        store.put("cover_observation", key * 64, f"answer {key}")
+    store.close()
+    connection = sqlite3.connect(path)
+    tampered = zlib.compress(b"forged a")
+    connection.execute(
+        "UPDATE reviewer_answers SET payload=?,stored_bytes=? WHERE key=?",
+        (tampered, len(tampered), "b" * 64),
+    )
+    connection.commit()
+    connection.close()
+
+    store = SQLiteReviewerAnswerStore.open(path)
+    capsys.readouterr()
+    before = store._connection.total_changes
+    assert [key for _at, key, _answer in store.kept("cover_observation")] == [
+        "a" * 64,
+        "c" * 64,
+    ]
+    assert store._connection.total_changes == before
+    assert store._connection.execute(
+        "SELECT count(*) FROM reviewer_answers"
+    ).fetchone() == (3,)
+    assert capsys.readouterr().err == ""
+    store.close()
+
+
+def test_kept_never_brings_out_a_name_or_digest_past_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _path(tmp_path)
+    store = SQLiteReviewerAnswerStore.open(path)
+    for key in "abc":
+        store.put("cover_observation", key * 64, "answer")
+    store.close()
+    padded = "e" * 64 + "\0" + "x" * 4096
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "UPDATE reviewer_answers SET payload_digest=? WHERE key=?", (padded, "a" * 64)
+    )
+    connection.execute(
+        "UPDATE reviewer_answers SET key=? WHERE key=?", (padded, "b" * 64)
+    )
+    connection.commit()
+    connection.close()
+
+    fetched: list[object] = []
+    verified = reviewer_answers._verified
+
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
+        fetched.append(payload_digest)
+        return verified(payload_digest, payload_bytes, stored, limit)
+
+    monkeypatch.setattr(reviewer_answers, "_verified", spy)
+    store = SQLiteReviewerAnswerStore.open(path)
+    assert [key for _at, key, _answer in store.kept("cover_observation")] == ["c" * 64]
+    assert fetched == [None, hashlib.sha256(b"answer").hexdigest()]
+    store.close()
+
+
+def test_kept_reads_by_the_primary_key(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    plan = " ".join(
+        row[-1]
+        for row in store._connection.execute(
+            "EXPLAIN QUERY PLAN " + reviewer_answers._KEPT,
+            (1, "cover_observation", ""),
+        )
+    )
+    assert "USING PRIMARY KEY (task=? AND key>?)" in plan, plan
+    store.close()
+
+
+def test_kept_from_a_store_that_cannot_be_read_ends_with_one_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store(tmp_path)
+    store.put("cover_observation", _KEY, "kept")
+    store.close()
+    capsys.readouterr()
+    assert list(store.kept("cover_observation")) == []
+    assert _events(capsys.readouterr().err) == [
+        {
+            "event": "reviewer_answer_store",
+            "level": "warning",
+            "reviewer_task": "cover_observation",
+            "store_fault": "read_failed",
+        }
+    ]

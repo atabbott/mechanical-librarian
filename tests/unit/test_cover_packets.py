@@ -3790,6 +3790,32 @@ def test_combined_advisory_policy_never_changes_deterministic_authority(
     assert report["reasons"] == ["deterministic_confirmed_order"]
 
 
+@pytest.mark.parametrize(
+    ("label", "value"),
+    [(name, value) for name, values in TAXONOMY for value, _definition in values],
+)
+def test_no_observation_label_moves_the_policy_result(label: str, value: str) -> None:
+    """Observations kept picture by picture may differ from ones asked beside
+    other pictures (ADR-0112, #2277), so no label may decide anything: only
+    the observation report's digest moves."""
+    policy = CoverPolicy(
+        avoid_promotional_text=True,
+        avoid_tie_in_branding=True,
+        prefer_minimal_composition=True,
+    )
+    baseline = _adjudicate(policy)
+    changed = _adjudicate(
+        policy,
+        observation_mutation=lambda document: [
+            observation.update({label: value})
+            for observation in document["observations"]
+        ],
+    )
+    baseline.pop("observation_report_sha256")
+    changed.pop("observation_report_sha256")
+    assert changed == baseline
+
+
 def test_unavailable_real_observations_leave_deterministic_authority_available() -> (
     None
 ):

@@ -20,7 +20,9 @@ separate authority, and changing it makes current advice stale while keeping
 its history ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)).
 Setup is in [deployment](../operations/deployment.md#optional-reviewers). A
 question the reviewer answered before is answered from its kept answer, which
-passes the same checks as a live reply
+passes the same checks as a live reply. Cover observations are kept per
+picture, so a comparison asks only about the pictures the reviewer has not
+described
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 **Cover observation.** A reviewer looks at report-bound cover previews and
@@ -49,6 +51,7 @@ characters, which must come from one
 Each cover comparison and description request is counted durably just before
 it is sent, against `cover_observation_daily_requests` or
 `description_rewrite_daily_requests`; one answered from a kept answer is not.
+A cover request counts once however many pictures it holds.
 At a limit nothing more is sent for that task until the next UTC midnight
 ([configuration](../reference/configuration.md#cover-advice)).
 
