@@ -82,7 +82,8 @@ reads it, and the answers fetched longest ago are removed past 2 GiB.
 answer the reviewer gave that passed admission, so a later preparation reuses
 it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 An answer is kept under a digest of its question, never the request text, a
-header or a credential. Description answers are rewritten descriptions of the
+header or a credential; a cover observation is kept for each picture, under
+a digest of that picture and the reviewer. Description answers are rewritten descriptions of the
 owner's books, so the file is private evidence like the reports. No report,
 diagnostic or support bundle reads it, and the answers kept longest ago are
 removed past 512 MiB.
