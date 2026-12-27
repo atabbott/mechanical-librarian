@@ -1276,7 +1276,7 @@
     ],
     "media_health": [],
     "sidecars_set_aside": [],
-    "review_case_id": "review_case_7a94b5b2b45a3129e7295247fa2d833dc4acfab94410996c78a99c501da11fb8",
+    "review_case_id": "review_case_dcc2066cf3bfa2b1d0ac640671d956715b61bbdfec88f9007db1282ee7001b8c",
     "schema_version": "review-case-detail-v22",
     "target": {
       "authors": ["Example Author"],
@@ -1406,7 +1406,7 @@
     ],
     "missing_lineage_count": 0,
     "next_cursor": null,
-    "review_case_id": "review_case_7a94b5b2b45a3129e7295247fa2d833dc4acfab94410996c78a99c501da11fb8",
+    "review_case_id": "review_case_dcc2066cf3bfa2b1d0ac640671d956715b61bbdfec88f9007db1282ee7001b8c",
     "schema_version": "review-case-evidence-v6",
     "source_ledger": [
       {

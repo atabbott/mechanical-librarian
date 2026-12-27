@@ -246,9 +246,12 @@ PINNED: dict[int, tuple[str, int]] = {
     # compared person by person; the book's own longer title and a narrator
     # tag joining the names no longer ask (#2901; fixed-conservative-v65).
     72: ("a33832b34ce9cc97caeea919ca5d07e79e17d9d9dc59bc3135ead0d820966b45", 2901),
-    # An ebook offered several series is left to the owner (#2932; shadow
-    # decision policy v40).
-    73: ("3f64c9a69a1d91d5280323a3cf890698b81afcb6d6a6f51efec8dc2eb9954144", 2932),
+    # An ebook's language no source names is replaced by the one they all name
+    # (#2256; fixed-conservative-v66, shadow decision policy v40). An empty
+    # ebook ISBN the file states is written without its own record, and an
+    # unaccepted recording's format-only genres take the one offered list
+    # (#2898). An ebook offered several series is left to the owner (#2932).
+    73: ("3f64c9a69a1d91d5280323a3cf890698b81afcb6d6a6f51efec8dc2eb9954144", 2256),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -21,6 +21,17 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook's language that no source names
+  is replaced automatically when at least two independent sources, matched by
+  the book's ISBN, name one other language and no source disagrees. A record
+  counts only when it names the book's title and author (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
 - The foot of Settings says which release or commit is running and links its
   licence and source (#2910).
 - **Derived regeneration required.** An ebook with no series is left to you

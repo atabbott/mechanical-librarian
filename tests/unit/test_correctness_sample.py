@@ -17,7 +17,6 @@ from typing import Any, cast
 
 import pytest
 import scripts.correctness_sample as correctness
-import scripts.file_isbn_sample as isbn_sample
 import scripts.hardcover_series_sample as series_sample
 import scripts.relaxation_label_sample as relaxation
 
@@ -376,7 +375,7 @@ def test_an_output_inside_the_checkout_or_already_present_is_refused(
         correctness.main(
             ["--database", str(database), "--output", str(inside)], io.StringIO()
         )
-    assert checkout.value.code == isbn_sample._INSIDE_CHECKOUT
+    assert checkout.value.code == correctness._INSIDE_CHECKOUT
     assert not inside.exists()
     present = tmp_path / "present.html"
     present.write_text("kept", encoding="utf-8")
@@ -384,7 +383,7 @@ def test_an_output_inside_the_checkout_or_already_present_is_refused(
         correctness.main(
             ["--database", str(database), "--output", str(present)], io.StringIO()
         )
-    assert existing.value.code == isbn_sample._EXISTS
+    assert existing.value.code == correctness._EXISTS
     assert present.read_text(encoding="utf-8") == "kept"
 
 

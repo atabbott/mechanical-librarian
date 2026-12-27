@@ -11,7 +11,7 @@ from mechanical_librarian.domain.audiobook_corroboration import admitted_audiobo
 
 import re
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Final, TypeGuard, cast
 
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -19,7 +19,11 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
-from mechanical_librarian.domain.field_outcomes import language_equivalence_class
+from mechanical_librarian.domain.field_outcomes import (
+    language_equivalence_class,
+    language_is_unknown,
+    language_names_one,
+)
 from mechanical_librarian.domain.field_value_comparison import (
     DESCRIPTION_VISIBLE_CUTOFFS,
     SYNOPSIS_MARKUP_TAG,
@@ -47,6 +51,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     FieldState,
     IdentifierRelation,
+    LocalClaim,
     MetadataReport,
     ProviderCandidate,
     ProviderClaim,
@@ -80,6 +85,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueKind,
     case_series_names,
+    canonical_target_fields,
     level_evidence,
     malformed_identifier,
     ordinary_provider_description_source_is_safe,
@@ -310,11 +316,11 @@ def _language_gated(
     )
 
 
-def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]:
+def _item_language_values(report: MetadataReport) -> tuple[str, ...]:
     # An `.opf` or `.nfo` language withheld as the target's echo still gates:
     # this only withholds, so the target's value stands in for it (#1481).
-    local = frozenset(
-        language
+    return tuple(
+        value
         for value in (
             *(
                 claim.canonical
@@ -327,12 +333,47 @@ def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]
             ),
         )
         if value is not None
-        and (language := language_equivalence_class(value)) is not None
     )
+
+
+def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]:
+    local = _language_classes(_item_language_values(report))
     if local or len(report.library_languages) != 1:
         return local
-    declared = language_equivalence_class(report.library_languages[0])
-    return frozenset() if declared is None else frozenset({declared})
+    return _language_classes(report.library_languages)
+
+
+def _language_classes(values: Iterable[str]) -> frozenset[tuple[str, str | None]]:
+    return frozenset(
+        language
+        for value in values
+        if (language := language_equivalence_class(value)) is not None
+    )
+
+
+def _language_unreadable(value: str) -> bool:
+    """Whether a value names something, and no language this product reads."""
+    return (
+        bool(value.strip())
+        and not language_is_unknown(value)
+        and language_equivalence_class(value) is None
+    )
+
+
+def _source_language_values(source: ProviderCandidate) -> tuple[str, ...]:
+    return tuple(
+        claim.value
+        for claim in source.claims
+        if claim.kind is ClaimKind.LANGUAGE
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
+
+
+def _stated_languages(
+    source: ProviderCandidate,
+) -> frozenset[tuple[str, str | None]]:
+    return _language_classes(_source_language_values(source))
 
 
 def _source_language_differs(
@@ -341,14 +382,7 @@ def _source_language_differs(
     *,
     taxonomy: bool,
 ) -> bool:
-    stated = {
-        language
-        for claim in source.claims
-        if claim.kind is ClaimKind.LANGUAGE
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-        and (language := language_equivalence_class(claim.value)) is not None
-    }
+    stated = _stated_languages(source)
     if not stated <= known:
         return True
     return (taxonomy or not stated) and any(
@@ -481,6 +515,125 @@ def select_automatic_taxonomy_candidate(
     return candidate, evidence
 
 
+def unaccepted_recording_genre_fill(
+    report: MetadataReport,
+    result: ProposalResult,
+    option: str,
+    level: LevelEvidence | None = None,
+) -> ProposalAlternative | None:
+    """The genre list written beside an audiobook with no accepted recording.
+
+    A genre list describes the work, so the current list's format words are
+    replaced when exactly one source list is offered and Automatic would elect
+    it, from a record that does not contradict the work (ADR-0073 amendment,
+    #2898). The list must be in the book's language, which its files, its
+    library or its current value names, or with none of them its source. A list
+    that holds a format word itself still asks: its source mixes other labels
+    into its genres.
+    Nothing else is automatic there.
+    """
+    if report.audio is None or admitted_audiobook_identity(report):
+        return None
+    current = canonical_target_fields(report.target.fields)[TargetDestination.GENRES]
+    if not audiobook_format_only_genres(_data_value(current.value)):
+        return None
+    offered = _one_list_candidate(
+        result,
+        tuple(
+            alternative
+            for alternative in result.alternatives
+            if not audiobook_format_only_genres(alternative.value.value)
+        ),
+    )
+    if offered is None or any(
+        audiobook_format_only_genres((genre,))
+        for genre in cast("tuple[str, ...]", offered.value.value)
+    ):
+        return None
+    elected, evidence = select_automatic_taxonomy_candidate(
+        report, result, "genres", option, level
+    )
+    if elected != offered:
+        return None
+    retained = _retained_claims(report, level)
+    sources = tuple(
+        source
+        for reference in evidence.references[offered.alternative_id]
+        if reference in retained
+        and type(source := retained[reference].candidate) is ProviderCandidate
+    )
+    if _language_evidence_unreadable(report, sources):
+        return None
+    named = _current_languages(report)
+    known = _item_languages(report) or named or _source_languages(report, sources)
+    if (
+        not known
+        # A current value naming another language leaves the book's own open.
+        or not named <= known
+        or not all(language_names_one(base) for base, _ in known)
+    ):
+        return None
+    if any(
+        _source_language_differs(source, known, taxonomy=True) for source in sources
+    ):
+        return None
+    return offered
+
+
+def _language_evidence_unreadable(
+    report: MetadataReport, sources: tuple[ProviderCandidate, ...]
+) -> bool:
+    """Whether the item, its files or a source may name a language nobody can read."""
+    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
+    values = (
+        *_item_language_values(report),
+        *(value for source in sources for value in _source_language_values(source)),
+        *((current.value,) if type(current.value) is str else ()),
+    )
+    claims: list[LocalClaim | ProviderClaim] = [*report.local_claims]
+    for source in sources:
+        claims.extend(source.claims)
+    return (
+        current.state not in {*_EMPTY, TargetFieldState.VALUE}
+        or any(
+            claim.kind is ClaimKind.LANGUAGE
+            and claim.state not in {FieldState.VALID, FieldState.ABSENT}
+            for claim in claims
+        )
+        or any(map(_language_unreadable, values))
+    )
+
+
+def _source_languages(
+    report: MetadataReport, sources: tuple[ProviderCandidate, ...]
+) -> frozenset[tuple[str, str | None]]:
+    """The one language the sources state, for a book that names none itself.
+
+    A library that declares several languages holds no other, so a source naming
+    one it does not declare leaves the language open.
+    """
+    stated = frozenset(
+        language for source in sources for language in _stated_languages(source)
+    )
+    declared = _language_classes(report.library_languages)
+    if len(stated) != 1 or (declared and not stated <= declared):
+        return frozenset()
+    return stated
+
+
+def _current_languages(
+    report: MetadataReport,
+) -> frozenset[tuple[str, str | None]]:
+    """The language the item's current value names, if it names one."""
+    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
+    language = (
+        language_equivalence_class(current.value)
+        if type(current.value) is str
+        else None
+    )
+    return frozenset() if language is None else frozenset({language})
+
+
 def _project(
     field: str,
     option: str,
@@ -508,7 +661,15 @@ def _project_at(
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
 ) -> RichFieldPreview:
-    if report.audio is not None and not admitted_audiobook_identity(report) and destination == "automatic":
+    if (
+        report.audio is not None
+        and not admitted_audiobook_identity(report)
+        and destination == "automatic"
+        and (
+            field != "genres"
+            or unaccepted_recording_genre_fill(report, result, option, level) is None
+        )
+    ):
         destination = "ask"
     current = _data_value(target.value)
     # An audiobook genre list naming only the recording's format says nothing
@@ -993,8 +1154,7 @@ def _candidate(result: ProposalResult) -> ProposalAlternative | None:
 
 # The reasons an ISBN election names: a verified manifestation, a recording's
 # associated ISBN, or one the file states with a second witness (#2253). Each
-# projects the same way; Automatic holds the file-stated ones until their
-# records exist.
+# projects the same way.
 _ELECTED_ISBN_REASONS = frozenset(
     {
         (VERIFIED_MANIFESTATION_ISBN_REASON,),
@@ -2247,4 +2407,5 @@ __all__ = [
     "project_f20_automatic_decision_value",
     "select_isbn_representation",
     "series_claim_pairs",
+    "unaccepted_recording_genre_fill",
 ]

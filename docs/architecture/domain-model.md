@@ -162,7 +162,8 @@ reads changed. A newer report makes an
 older case historical without rewriting it. An audiobook whose recording is
 not admitted gets at most a work-only case (series, title, description,
 genre, publication date, cover and edition narrator choices, with no automatic
-authority); with no supported book evidence
+authority but the genre fill of
+[ADR-0073](decisions/0073-audiobook-decision-qualification.md)); with no supported book evidence
 either, it completes as evidence only. See
 [review cases](../operations/review-case.md#audiobook-cases).
 
