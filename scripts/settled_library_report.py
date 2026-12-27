@@ -771,8 +771,9 @@ def _write_decision_rows(
     (`retire_stale_cover_decision`). One on a current case stays
     `unresolved`, as does any other the report cannot bind, because a cover's
     authority also stands on the live cover rules and the picture's file,
-    which the copies do not hold. Both are counted for no library. One it cannot read stops the walk there, as it stops the
-    scheduler's. A storage fault is raised, as the scheduler raises it.
+    which the copies do not hold. Both are counted for no library. One it
+    cannot read stops the walk there, as it stops the scheduler's. A storage
+    fault is raised, as the scheduler raises it.
     """
     authority = PersistedFieldEffectAuthority(repository)
     counts: Counter[tuple[object, object, str]] = Counter()

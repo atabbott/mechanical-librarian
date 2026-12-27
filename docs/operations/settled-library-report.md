@@ -55,11 +55,11 @@ discovery compares again now that none is
 (`cover_checks_waiting_on_a_source`), connections waiting to be checked, and
 provider recovery jobs that can still run, including one that runs only if
 another job's try answers or fails. The two cover counts hold finished works
-only, because discovery reads no other work's cover. A finished work's scheduled search, a
-kept case's retirement and the library poll are left out; `scheduled` gives
-when the next of each is due. So is the scheduler's question about a refused
-field asked through a write that waits for the owner: it can lift the
-refusal but cannot write.
+only, because discovery reads no other work's cover. A finished work's
+scheduled search, a kept case's retirement and the library poll are left out;
+`scheduled` gives when the next of each is due. So is the scheduler's question
+about a refused field asked through a write that waits for the owner: it can
+lift the refusal but cannot write.
 
 Writes to the library count too, read through the write scheduler's own
 queries. Under `will_run`: a chosen cover whose case is no longer its work's
@@ -109,16 +109,16 @@ Amendment 7).
 Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
 write deferred until its work is read again, its work's new reading is
-admitted (an automatic write decided on the reading it replaced), its check
-or another write of its field ends, or its field's hold lifts
-(`writes_deferred`); a stopped
-write held by a lost connection, also one whose field the library
-refused, or by an unread book link (`writes_held`); a read-back waiting for its lost connection,
-which the scheduler asks about on every pass (`writes_waiting_for_target`);
-and a pending decision the report cannot read or bind to its case
-(`writes_unresolved`), which includes a chosen cover waiting to be written:
-that also needs the live cover rules and the picture's file. While any is counted, neither flag is true. A storage
-fault reading a decision stops the report, as it stops the scheduler.
+admitted (an automatic write decided on the reading it replaced), its check or
+another write of its field ends, or its field's hold lifts
+(`writes_deferred`); a stopped write held by a lost connection, also one whose
+field the library refused, or by an unread book link (`writes_held`); a
+read-back waiting for its lost connection, which the scheduler asks about on
+every pass (`writes_waiting_for_target`); and a pending decision the report
+cannot read or bind to its case (`writes_unresolved`), which includes a chosen
+cover waiting to be written: that also needs the live cover rules and the
+picture's file. While any is counted, neither flag is true. A storage fault
+reading a decision stops the report, as it stops the scheduler.
 
 A case kept for a recent write goes back to admission at the first discovery
 once the write is 30 days old, and admission retires it unless a pin on the
