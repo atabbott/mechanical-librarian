@@ -209,9 +209,9 @@ CEILING = {
     # import, one call (wiring). Then +6 since #2277 builds the kept cover
     # observations once beside the reviewer-answer store and passes them to
     # the comparisons: one import and one construction (wiring).
-    # 3601 since #2852 moved the listener's Uvicorn configuration to
+    # 3282 since #2852 moved the listener's Uvicorn configuration to
     # infrastructure, shared by both modes' servers and the start's page.
-    "composition.py": 3601,
+    "composition.py": 3282,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
