@@ -1,0 +1,154 @@
+"""An Automatic genres decision the list's reading does not hold (#1347).
+
+The owner is offered genres read through the genre list while Automatic
+still writes them as the source names them (ADR-0118, decision 10). The case
+page and the effect validator both reach the decision's value through the
+source-named reading, so the case opens and the write binds.
+"""
+
+import json
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from mechanical_librarian.adapters.persistence import field_effect_validation
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.genre_reports import (
+    audnexus_book_report,
+    genre_report,
+    publish_genre_case,
+)
+
+CASES = {
+    "ebook": (
+        genre_report(genres=("Fantasy Fiction", "Ghost Stories")),
+        ["Fantasy Fiction", "Ghost Stories"],
+        [["Fantasy", "Horror"]],
+    ),
+    "audiobook": (
+        audnexus_book_report(),
+        [
+            "Literature & Fiction",
+            "Mystery, Thriller & Suspense",
+            "Science Fiction & Fantasy",
+        ],
+        [
+            [
+                "Adventure",
+                "Hard Science Fiction",
+                "Science Fiction",
+                "Space Opera",
+                "Thriller",
+            ]
+        ],
+    ),
+}
+
+
+def _genres(repository, case_id: str) -> dict[str, object]:
+    return next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(case_id)["fields"]
+        if field["destination"] == "genres"
+    )
+
+
+def _decision(repository, case_id: str) -> AutomaticDecision:
+    (decision,) = (
+        AutomaticDecision.from_json(raw)
+        for raw in repository.get_review_case_decisions(case_id)
+        if json.loads(raw)["destination"] == "genres"
+    )
+    return decision
+
+
+@pytest.mark.parametrize("media", CASES)
+def test_the_case_opens_and_automatic_s_source_names_bind(
+    tmp_path: Path, media: str
+) -> None:
+    report, written, offered = CASES[media]
+    report = MetadataReport.from_json(report.to_json())
+    with closing(open_repository(tmp_path / "genres.sqlite")) as repository:
+        case_id, proposal = publish_genre_case(repository, report)
+        decision = _decision(repository, case_id)
+        (alternative,) = next(
+            result.alternatives
+            for result in proposal.results
+            if result.destination.value == "genres"
+        )
+        # The decision is none of the alternatives the owner is offered.
+        assert decision.candidate_id != alternative.alternative_id
+        field = _genres(repository, case_id)
+        assert field["automatic_decision"]["selected_value"] == {
+            "kind": "list",
+            "value": written,
+        }
+        assert [option["value"] for option in field["proposed_values"]] == offered
+        authority = repository.field_effect_authority_source(decision)
+        assert authority["decision_value"] == {"kind": "list", "value": written}
+
+
+def test_a_forged_genres_candidate_is_refused(tmp_path: Path) -> None:
+    report, _, _ = CASES["ebook"]
+    with closing(open_repository(tmp_path / "forged.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        decision = _decision(repository, case_id)
+        fields = {
+            name: getattr(decision, name)
+            for name in (
+                "review_case_id",
+                "report_id",
+                "proposal_set_id",
+                "proposal_id",
+                "target_fingerprint",
+                "destination",
+                "outcome",
+                "resolved_policy_id",
+                "policy_generation",
+                "rule_id",
+                "policy_category",
+                "policy_option",
+                "qualification_manifest_sha256",
+                "source_outcome_id",
+                "bundle_id",
+                "occurred_at",
+            )
+        }
+        forged = AutomaticDecision.create(
+            **fields, candidate_id="alternative_" + "0" * 64
+        )
+        with pytest.raises(FieldEffectError) as refused:
+            repository.field_effect_authority_source(forged)
+        assert refused.value.code == "authority_binding"
+
+
+def test_without_the_source_named_reading_the_case_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Control: read only through the list, the decision no longer binds."""
+    report, _, _ = CASES["ebook"]
+    with closing(open_repository(tmp_path / "closed.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        decision = _decision(repository, case_id)
+        listed = next(
+            result
+            for result in evaluate_report(report).results
+            if result.destination.value == "genres"
+        )
+        with patch.object(
+            field_effect_validation,
+            "source_named_genre_result",
+            lambda _report, _level=None: listed,
+        ):
+            with pytest.raises(FieldEffectError) as refused:
+                repository.field_effect_authority_source(decision)
+            assert refused.value.code == "authority_binding"
+            with pytest.raises(Exception, match="unavailable"):
+                _genres(repository, case_id)

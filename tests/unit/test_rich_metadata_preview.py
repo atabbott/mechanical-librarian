@@ -64,7 +64,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
 from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.description_advice import _description_candidate
-from tests.support.genre_reports import audiobook_genre_report
+from tests.support.genre_reports import audiobook_genre_report, audnexus_book_report
 from tests.support.proposal_evidence import (
     FILE_STATED_ISBN,
     _claim,
@@ -4272,4 +4272,62 @@ def test_an_ebook_credit_line_candidate_is_not_held_to_the_audiobook_floor() -> 
     assert (field.outcome, field.desired_value) == (
         "projected",
         "Narrated by Example Narrator",
+    )
+
+
+@pytest.mark.parametrize("option", ("fill_empty", "add", "replace"))
+def test_automatic_genres_copy_the_source_while_the_owner_is_offered_the_list(
+    option: str,
+) -> None:
+    """Until the owner checks the list, Automatic writes genres as the source
+    names them, and only the owner is offered the list's reading (#1347)."""
+    from mechanical_librarian.domain.metadata_policy import human_review_destinations
+    from mechanical_librarian.domain.proposal_set import source_named_genre_result
+
+    report = audnexus_book_report()
+    builtin = MetadataPolicyProfile.builtin()
+
+    def genres(destination: str):
+        profile = MetadataPolicyProfile.create(
+            "Genres",
+            {**dict(builtin.options), "genres": option},
+            {**dict(builtin.destinations), "genres": destination},
+        )
+        policy = resolve_policy(profile, report.target.library)
+        proposal = evaluate_report(
+            report, policy.resolved_id, human_review_destinations(policy)
+        )
+        preview = compile_rich_metadata_preview(policy, report, proposal)
+        return proposal, next(
+            value for value in preview.fields if value.field == "genres"
+        )
+
+    proposal, automatic = genres("automatic")
+    (offered,) = next(
+        result.alternatives
+        for result in proposal.results
+        if result.destination is TargetDestination.GENRES
+    )
+    (source_named,) = source_named_genre_result(report).alternatives
+    assert (automatic.outcome, automatic.desired_value) == (
+        "projected",
+        (
+            "Literature & Fiction",
+            "Mystery, Thriller & Suspense",
+            "Science Fiction & Fantasy",
+        ),
+    )
+    assert automatic.source_candidate_id == source_named.alternative_id
+    assert automatic.source_candidate_id != offered.alternative_id
+    _, asked = genres("ask")
+    assert (asked.outcome, asked.desired_value, asked.source_candidate_id) == (
+        "projected",
+        (
+            "Adventure",
+            "Hard Science Fiction",
+            "Science Fiction",
+            "Space Opera",
+            "Thriller",
+        ),
+        offered.alternative_id,
     )
