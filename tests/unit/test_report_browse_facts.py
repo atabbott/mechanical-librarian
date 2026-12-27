@@ -69,9 +69,9 @@ from tests.support.audiobook_reports import (
     asserted_asin_report,
     numbered_audiobook_report,
 )
+from tests.support.name_variants import GROUPED, NEVER_GROUPED, named_report
 from tests.support.provider_recovery_rail import provider_failure_report
-from tests.support.review_cases import _report
-from tests.unit.test_name_variants import GROUPED, NEVER_GROUPED, named_report
+from tests.support.review_cases import _report, _resolve_policies
 
 # --- Equality oracle: the statements as they read before #1199 (verbatim). ---
 
@@ -543,38 +543,6 @@ _EDGE_SEARCHES: tuple[str | None, ...] = (
     "a",
 )
 _EDGE_PAGES = ((25, 0), (3, 0), (3, 3), (2, 7), (4, 50))
-
-
-def _resolve_policies(
-    repository: SQLiteMetadataReportRepository, ask_library: str
-) -> None:
-    """Resolve every proposal's policy: one library asks, the rest automate."""
-    connection = repository._connection
-    destinations = (
-        "title_layout",
-        "contributor_names",
-        "series",
-        "description_fill",
-        "isbn_form",
-        "genres",
-        "language_rendering",
-        "subtitle",
-    )
-    for library, resolved in connection.execute(
-        "SELECT DISTINCT mr.library_name,json_extract(p.document,'$.resolved_policy_id') "
-        "FROM proposal_sets p JOIN metadata_reports mr USING(report_id)"
-    ).fetchall():
-        mode = "ask" if library == ask_library else "automatic"
-        connection.execute(
-            "INSERT INTO metadata_policy_resolutions"
-            "(generation,library_name,resolved_policy_id,document) VALUES(1,?,?,?)",
-            (
-                library,
-                resolved,
-                json.dumps({"destinations": dict.fromkeys(destinations, mode)}),
-            ),
-        )
-    connection.commit()
 
 
 def _edge_report(

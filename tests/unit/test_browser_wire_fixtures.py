@@ -101,12 +101,12 @@ from tests.support.file_health_library import (
 )
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
+from tests.support.name_variants import named_report
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
 from tests.support.set_aside import set_aside_of_each_kind
 from tests.support.signed_in_app import NOW, _Live, _signed_in
 from tests.unit.test_identifier_import_web import identifier_web
-from tests.unit.test_name_variants import named_report
 from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")

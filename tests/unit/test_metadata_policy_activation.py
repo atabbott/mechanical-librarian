@@ -63,6 +63,7 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.catalogue_entries import _report_entry
 from tests.support.ledger_partition import (
     copied_store,
     opens,
@@ -76,7 +77,6 @@ from tests.support.policy_activations import (
 from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
 from tests.support.preparation_pipeline import entry as _entry
 from tests.support.review_cases import _report
-from tests.unit.test_review_pipeline import _report_entry
 
 
 def _case_with_target_fields(case: ReviewCase, fields: object) -> ReviewCase:

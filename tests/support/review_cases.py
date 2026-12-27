@@ -10,9 +10,13 @@ one and admits its review case, for tests that read Library across several.
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from typing import TYPE_CHECKING
 
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -163,3 +167,35 @@ def _admit(repository: SQLiteMetadataReportRepository, report: MetadataReport) -
     proposal = evaluate_report(report)
     repository.publish_proposal(proposal)
     repository.admit_review_case(proposal)
+
+
+def _resolve_policies(
+    repository: SQLiteMetadataReportRepository, ask_library: str
+) -> None:
+    """Resolve every proposal's policy: one library asks, the rest automate."""
+    connection = repository._connection
+    destinations = (
+        "title_layout",
+        "contributor_names",
+        "series",
+        "description_fill",
+        "isbn_form",
+        "genres",
+        "language_rendering",
+        "subtitle",
+    )
+    for library, resolved in connection.execute(
+        "SELECT DISTINCT mr.library_name,json_extract(p.document,'$.resolved_policy_id') "
+        "FROM proposal_sets p JOIN metadata_reports mr USING(report_id)"
+    ).fetchall():
+        mode = "ask" if library == ask_library else "automatic"
+        connection.execute(
+            "INSERT INTO metadata_policy_resolutions"
+            "(generation,library_name,resolved_policy_id,document) VALUES(1,?,?,?)",
+            (
+                library,
+                resolved,
+                json.dumps({"destinations": dict.fromkeys(destinations, mode)}),
+            ),
+        )
+    connection.commit()

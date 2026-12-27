@@ -71,7 +71,7 @@ from tests.support.pending_effect_store import (
     _effect,
     _forget_lineage,
 )
-from tests.unit.test_review_read_indexes import (
+from tests.support.representative_library import (
     _plan,
     _traced_selects,
 )

@@ -129,6 +129,11 @@ from mechanical_librarian.domain.preparation_presentation import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
 from mechanical_librarian.domain.review_browse import browse_report
+from tests.support.catalogue_entries import (
+    _audio_entry,
+    _publish_proposal_set,
+    _report_entry,
+)
 from tests.support.file_health_library import (
     FileHealthLibrary,
     audio_files,
@@ -396,45 +401,6 @@ def test_sqlite_proposal_stage_keeps_input_failure_types_distinct(
         "SELECT COUNT(*) FROM proposal_sets"
     ).fetchone() == (proposal_count,)
     repository.close()
-
-
-def _publish_proposal_set(connection: sqlite3.Connection, seed: str) -> str:
-    """Persist one real evaluator output a work can be admitted against.
-
-    A work that completes without a case still names the proposal set it found
-    nothing to ask about, so a fixture that advances the proposal stage has to
-    hand it one (#966).
-    """
-    report = _report(title=f"Proposed {seed}", file_identity=seed)
-    document = report.to_json()
-    connection.execute(
-        "INSERT OR IGNORE INTO metadata_reports(report_id,connection_name,library_name,"
-        "item_id,file_identity,content_digest,schema_version,document_digest,document) "
-        "VALUES(?,?,?,?,?,?,?,?,?)",
-        (
-            report.report_id,
-            report.target.connection,
-            report.target.library,
-            report.target.item,
-            report.file.identity,
-            report.file.content_digest,
-            report.schema_version,
-            hashlib.sha256(document.encode()).hexdigest(),
-            document,
-        ),
-    )
-    proposal = evaluate_report(report)
-    connection.execute(
-        "INSERT OR IGNORE INTO proposal_sets(proposal_set_id,report_id,policy_version,document) "
-        "VALUES(?,?,?,?)",
-        (
-            proposal.proposal_set_id,
-            report.report_id,
-            proposal.policy_version,
-            proposal.to_json(),
-        ),
-    )
-    return proposal.proposal_set_id
 
 
 @pytest.fixture
@@ -7146,14 +7112,6 @@ def test_a_named_cause_is_kept_with_the_failure_it_explains(
     assert row == ("failed", code, failure_root)
 
 
-def _report_entry(report: MetadataReport) -> CatalogueEntry:
-    """The catalogue item ``report`` was read from, in its own library."""
-    return replace(
-        _entry(report.target.item, report.file.identity),
-        library=report.target.library,
-    )
-
-
 def _claim_failing_stage(
     repository: SQLiteMetadataReportRepository, stage: str
 ) -> tuple[PipelineAction, str | None]:
@@ -13056,25 +13014,6 @@ def test_an_ebook_report_still_reaches_the_provider_stage() -> None:
             cast("ReviewPipelineRepository", _Repository()), report.report_id
         )
         == ()
-    )
-
-
-def _audio_entry(item_id: str, file_identity: str) -> CatalogueEntry:
-    return CatalogueEntry(
-        "primary",
-        "fiction",
-        "lib-1",
-        item_id,
-        1,
-        "Recorded work",
-        ("Example Author",),
-        False,
-        False,
-        "singular-supported",
-        file_identity,
-        f"/{item_id}.m4b",
-        "m4b",
-        "audiobooks",
     )
 
 

@@ -29,13 +29,13 @@ from mechanical_librarian.domain.library_visit import (
     ListingPositions,
     record_library_use,
 )
+from tests.support.catalogue_entries import _publish_proposal_set
 from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
 from tests.support.preparation_pipeline import entry as _entry
 from tests.support.preparation_pipeline import (
     install_settings_authority as _install_settings_authority,
 )
 from tests.support.review_cases import _admit, _at, _report
-from tests.unit.test_review_pipeline import _publish_proposal_set
 
 _P = ListingPositions
 

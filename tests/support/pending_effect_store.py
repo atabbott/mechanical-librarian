@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
-from tests.unit.test_review_read_indexes import _representative_database
+from tests.support.representative_library import _representative_database
 
 
 def _digest(label: str) -> str:
