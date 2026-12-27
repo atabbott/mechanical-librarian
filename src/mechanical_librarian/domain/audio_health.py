@@ -21,8 +21,8 @@ Three rules hold the separation, and they are why this module exists beside
 
 ``derive_audio_health`` is pure over a published report: it reads what the
 report already retains and computes nothing new about the bytes.
-``document_audio_health`` states the same from three parts of the report's
-document, for a reader that cannot afford the whole report (#1343).  A provider's
+``document_audio_health`` states the same from the report's document, for a
+reader that cannot afford to build the whole report (#1343).  A provider's
 running time survives into the report only for the lanes that keep an
 edition-scope ``DURATION`` claim, so the truncation class is stated for those
 lanes and silent for the rest rather than guessed at.
@@ -31,6 +31,9 @@ lanes and silent for the rest rather than guessed at.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
@@ -38,6 +41,8 @@ from typing import Any, Final
 from mechanical_librarian.domain.audio_inspection import (
     ADMITTED_AUDIO_CODECS,
     MAX_AUDIO_TRACKS,
+    AudioChapterComposition,
+    AudioInspectionField,
     AudioObservation,
     AudioObservationKind,
 )
@@ -47,18 +52,23 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     RUNTIME_FAR_DIVISOR,
     RUNTIME_FAR_SECONDS,
     CorroborationOutcome,
+    admitted_audiobook_identity,
     chapter_vector_agreement,
+    complete_chapter_runtime_agreement,
     first_divergent_chapter,
     local_chapter_durations_seconds,
     local_claim_runtime_seconds,
     provider_claim_edition_asins,
     provider_claim_runtime_seconds,
+    runtime_agreement,
+    stated_runtime_admits,
     tight_runtime_distance,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     MAX_SHORT_TEXT_LENGTH,
     EvidenceValueError,
     validate_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.metadata_report import (
     COVER_ONLY_AUDIOBOOK_AUTHORITIES,
@@ -71,11 +81,18 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderClaim,
     ProviderEvidence,
     ProviderEvidenceKind,
+    ProviderStatus,
+    RecordingEvidence,
+    TargetFacts,
     _audio_facts_from_data,
+    _candidate_from_data,
     _local_claim_from_data,
     _provider_claim_from_data,
     _provider_evidence_from_data,
+    _strings,
+    echoed_target_values,
     field_evidence_providers,
+    work_title_from_data,
 )
 
 
@@ -95,6 +112,8 @@ class AudioHealthKind(StrEnum):
     RUNTIME_SHORT_OF_EVERY_EDITION = "runtime_short_of_every_edition"
     RUNTIME_LONGER_THAN_EVERY_EDITION = "runtime_longer_than_every_edition"
     CHAPTER_STRUCTURE_MISMATCH = "chapter_structure_mismatch"
+    CHAPTERS_ABSENT = "chapters_absent"
+    CHAPTER_TITLES_POSITIONAL = "chapter_titles_positional"
     TRACK_SEQUENCE_GAP = "track_sequence_gap"
     TRACK_SEQUENCE_DISORDER = "track_sequence_disorder"
     TRACK_DURATION_UNAVAILABLE = "track_duration_unavailable"
@@ -136,6 +155,9 @@ _EVERY_EDITION_BOUND: Final = (
     f"{100 // RUNTIME_FAR_DIVISOR}% of at least one edition’s stated running time."
 )
 
+# A recording this long is expected to carry more than one chapter (#1521).
+CHAPTERS_EXPECTED_SECONDS: Final = 3600
+
 # The one bound each kind violates, in the owner's words. Held in one table
 # because a kind without a stated bound is an accusation without a rule, and a
 # projection that composed its own wording would drift from the rule the
@@ -149,8 +171,14 @@ AUDIO_HEALTH_BOUNDS: Final[dict[AudioHealthKind, str]] = {
     AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION: _EVERY_EDITION_BOUND,
     AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION: _EVERY_EDITION_BOUND,
     AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH: (
-        "The embedded chapter lengths match the edition’s, allowing one "
-        "skipped chapter at each end."
+        "The recording’s chapter lengths, embedded or one per file, match the "
+        "edition’s, allowing one skipped chapter at each end."
+    ),
+    AudioHealthKind.CHAPTERS_ABSENT: (
+        "A recording an hour or longer carries more than one chapter."
+    ),
+    AudioHealthKind.CHAPTER_TITLES_POSITIONAL: (
+        "At least one chapter title says more than its position."
     ),
     AudioHealthKind.TRACK_SEQUENCE_GAP: ("The track numbers run without a gap."),
     AudioHealthKind.TRACK_SEQUENCE_DISORDER: ("The track numbers rise in file order."),
@@ -182,10 +210,32 @@ AUDIO_HEALTH_BOUNDS: Final[dict[AudioHealthKind, str]] = {
         "Every file opens and reads within Mechanical Librarian’s limits."
     ),
 }
-# The kinds a work's Media health holds back until the owner-run qualification
-# of #1343 passes on a real library: the part-number kinds, which no retained
-# library could replay, and the two that compare a running time with every
-# edition. `derive_audio_health` still states them, so the file-health listing
+
+# What a chapter title may hold and still say no more than its position
+# (#1521): these words, a number in digits, words or Roman numerals, and words
+# of the work's own title. English only.
+_POSITION_WORDS: Final = frozenset(
+    "chapter chapters chap chaps ch track tracks trk tr part parts pt pts "
+    "disc discs disk disks cd cds side sides section sections sec sect "
+    "book books bk bks volume volumes vol vols file files "
+    "number numbers num no nos nr".split()
+)
+_JOINING_WORDS: Final = frozenset({"of", "and"})
+_NUMBER_WORDS: Final = frozenset(
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty "
+    "thirty forty fifty sixty seventy eighty ninety hundred".split()
+)
+# Up to CCCXCIX, past any chapter count in Roman numerals, so that "mix" and
+# "mild" stay words.
+_ROMAN_NUMBER: Final = re.compile(r"(?=.)c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
+_APOSTROPHES: Final = re.compile("['‘’`ʼ]")
+_TITLE_TOKENS: Final = re.compile(r"[^\W\d_]+|\d+|[^\w\s]")
+
+# The kinds a work's Media health holds back until their owner-run
+# qualification passes on a real library: #1343's part-number kinds, which no
+# retained library could replay, and its two that compare a running time with
+# every edition; and #1521's two about chapters. `derive_audio_health` still states them, so the file-health listing
 # reads them; only the work's own projection leaves them out.
 AWAITING_OWNER_QUALIFICATION: Final[frozenset[AudioHealthKind]] = frozenset(
     {
@@ -193,6 +243,8 @@ AWAITING_OWNER_QUALIFICATION: Final[frozenset[AudioHealthKind]] = frozenset(
         AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
         AudioHealthKind.TRACK_SEQUENCE_GAP,
         AudioHealthKind.TRACK_SEQUENCE_DISORDER,
+        AudioHealthKind.CHAPTERS_ABSENT,
+        AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
     }
 )
 # One citation per track is the widest an item-wide set observation gets, plus
@@ -348,6 +400,11 @@ class _HealthEvidence:
     # The audio editions Hardcover's admitted book lists, kept as witnesses
     # (ADR-0090): read only by the comparison with every edition.
     audio_editions: tuple[_Edition, ...]
+    # The work's title, and whether its recording was admitted. Called only
+    # when a statement turns on the answer, because a document has to be read
+    # further to give it.
+    work_title: Callable[[], str]
+    admitted: Callable[[], bool]
 
 
 def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation, ...]:
@@ -376,44 +433,104 @@ def derive_audio_health(report: MetadataReport) -> tuple[AudioHealthObservation,
                 for observation in field_evidence_providers(report)
                 for value in observation.audio_editions
             ),
+            lambda: report.target.work_title,
+            lambda: admitted_audiobook_identity(report),
         )
     )
 
 
-def document_audio_health(
-    audio: str | None, local_claims: str, providers: str
-) -> tuple[AudioHealthObservation, ...]:
-    """What ``derive_audio_health`` states, from a report document's own JSON.
+def document_audio_health(document: str) -> tuple[AudioHealthObservation, ...]:
+    """What ``derive_audio_health`` states, from a report's own document.
 
-    Takes the document's ``$.audio``, ``$.local.claims`` and ``$.providers``,
-    and builds only what the derivation reads, so it costs a small part of
-    parsing the report. The document was validated whole when it was
+    Builds only what the derivation reads, so it costs a small part of
+    building the report. The document was validated whole when it was
     published; a part that no longer reads raises rather than states nothing.
     """
-    if audio is None:
-        return ()
     try:
-        facts = _audio_facts_from_data(json.loads(audio))
+        root = json.loads(document)
+        facts = _audio_facts_from_data(root["audio"])
         if facts is None:
             return ()
         observations = [
             observation
-            for observation in json.loads(providers)
+            for observation in root["providers"]
             if observation["authority"] not in COVER_ONLY_AUDIOBOOK_AUTHORITIES
         ]
-        evidence = _HealthEvidence(
-            facts,
-            tuple(
-                _local_claim_from_data(claim)
-                for claim in json.loads(local_claims)
-                if claim["kind"] == ClaimKind.DURATION.value
-            ),
-            _editions_from_data(observations, "candidates"),
-            _editions_from_data(observations, "audio_editions"),
+        durations = tuple(
+            _local_claim_from_data(claim)
+            for claim in root["local"]["claims"]
+            if claim["kind"] == ClaimKind.DURATION.value
+        )
+        editions = _editions_from_data(observations, "candidates")
+        return _observations(
+            _HealthEvidence(
+                facts,
+                durations,
+                editions,
+                _editions_from_data(observations, "audio_editions"),
+                lambda: work_title_from_data(root["target"]),
+                lambda: _document_admitted(
+                    root, observations, facts, durations, editions
+                ),
+            )
         )
     except (KeyError, TypeError, ValueError) as error:
         raise AudioHealthError("audio health input is invalid") from error
-    return _observations(evidence)
+
+
+def _document_admitted(
+    root: dict[str, Any],
+    observations: list[dict[str, Any]],
+    audio: AudioFacts,
+    durations: tuple[LocalClaim, ...],
+    editions: tuple[_Edition, ...],
+) -> bool:
+    """`admitted_audiobook_identity`, building only what the answer needs.
+
+    A running time admits most recordings, so each product whose own agrees
+    with the files is built and asked first. Past that only complete chapters
+    that agree, or the owner's link, can admit; the editions already read say
+    whether either could, and only then is the whole evidence built (#1521).
+    """
+    local = local_claim_runtime_seconds(durations)
+    candidates = (
+        (observation["status"], candidate)
+        for observation in observations
+        for candidate in observation["candidates"]
+    )
+    agreeing = [
+        candidate
+        for (status, candidate), edition in zip(candidates, editions, strict=True)
+        if status == ProviderStatus.CANDIDATES.value
+        and runtime_agreement(
+            local, edition.runtime_seconds, provider_minutes=True
+        ).outcome
+        is CorroborationOutcome.CORROBORATED
+    ]
+    if agreeing and _runtime_admits(root, audio, agreeing):
+        return True
+    if root["owner_link"] is None and not any(
+        complete_chapter_runtime_agreement(audio, durations, chapters)
+        for edition in editions
+        for chapters in edition.chapters
+    ):
+        return False
+    return admitted_audiobook_identity(RecordingEvidence.from_document(root, audio))
+
+
+def _runtime_admits(
+    root: dict[str, Any], audio: AudioFacts, products: list[dict[str, Any]]
+) -> bool:
+    claims = tuple(_local_claim_from_data(claim) for claim in root["local"]["claims"])
+    target = TargetFacts.from_data(root["target"])
+    languages = tuple(_strings(root["library_languages"]))
+    echoed = echoed_target_values(audio, target.fields, AudioInspectionField.LANGUAGE)
+    return any(
+        stated_runtime_admits(
+            _candidate_from_data(product), claims, target.work_title, languages, echoed
+        )
+        for product in products
+    )
 
 
 def _editions_from_data(
@@ -443,6 +560,7 @@ def _observations(evidence: _HealthEvidence) -> tuple[AudioHealthObservation, ..
         *_runtime_observations(evidence),
         *_every_edition_observations(evidence),
         *_chapter_observations(evidence),
+        *_chapter_list_observations(evidence),
         *_set_observations(evidence.audio),
     ]
     return tuple(
@@ -672,10 +790,9 @@ def _runtime_references(evidence: _HealthEvidence) -> tuple[str, ...]:
 def _chapter_observations(evidence: _HealthEvidence) -> list[AudioHealthObservation]:
     """State every retained edition whose chapter cuts this recording does not have.
 
-    The chapter structure a provider states survives publication only on a
-    corroborated candidate, so this class fires exactly on the items whose
-    identity was settled by structure. A vector either side truncated is not
-    comparable and states nothing.
+    Wherever a matched edition's chapter structure was retained, it is
+    compared, whether the running time or the chapters admitted the recording.
+    A vector either side truncated is not comparable and states nothing.
 
     The two counts are always stated; the diverging cut is stated only when
     there is one to name. `first_divergent_chapter` answers `None` both when
@@ -699,11 +816,12 @@ def _chapter_observations(evidence: _HealthEvidence) -> list[AudioHealthObservat
             )
             if signal.outcome is not CorroborationOutcome.CONTRADICTED:
                 continue
-            observed = f"{len(local)} embedded chapters"
-            expected = (
-                f"{len(chapters.durations_seconds)} chapters "
-                "stated by the matched edition"
+            observed = (
+                f"{len(local)} files, one chapter each"
+                if audio.composition is AudioChapterComposition.PER_TRACK
+                else f"{len(local)} embedded chapter{'' if len(local) == 1 else 's'}"
             )
+            expected = _stated_chapters(len(chapters.durations_seconds))
             cut = first_divergent_chapter(local, chapters.durations_seconds)
             if cut is not None:
                 ordinal, ran, stated_ordinal, stated_seconds = cut
@@ -733,6 +851,129 @@ def _chapter_observations(evidence: _HealthEvidence) -> list[AudioHealthObservat
                 )
             )
     return stated
+
+
+def _stated_chapters(count: int) -> str:
+    return f"{count} chapter{'' if count == 1 else 's'} stated by the matched edition"
+
+
+def _chapter_list_observations(
+    evidence: _HealthEvidence,
+) -> list[AudioHealthObservation]:
+    """State an admitted recording's chapter list that leaves a listener lost.
+
+    Either a long single file holds no chapter but the whole of itself, or
+    every chapter's title says no more than its position (#1521). A list that
+    was truncated, lost a row or was never composed is not a complete one and
+    states nothing.
+    """
+    audio = evidence.audio
+    if audio.chapters_truncated or audio.chapter_rows_omitted:
+        return []
+    stated = [
+        value
+        for value in (_chapters_absent(evidence), _titles_positional(evidence))
+        if value is not None
+    ]
+    return stated if stated and evidence.admitted() else []
+
+
+def _chapters_absent(evidence: _HealthEvidence) -> AudioHealthObservation | None:
+    audio = evidence.audio
+    local = local_claim_runtime_seconds(evidence.local_claims)
+    if (
+        audio.composition is not AudioChapterComposition.SINGLE_FILE
+        or len(audio.chapters) > 1
+        or local is None
+        or local < CHAPTERS_EXPECTED_SECONDS
+    ):
+        return None
+    # The edition's count is stated only where every structure retained in
+    # full agrees on it, and only where it is more than the recording may have.
+    counts = {
+        edition.identity: chapters.chapter_count
+        for edition in evidence.editions
+        for chapters in edition.chapters
+        if not chapters.durations_truncated
+    }
+    agreed = len(set(counts.values())) == 1 and min(counts.values()) > 1
+    return AudioHealthObservation(
+        AudioHealthKind.CHAPTERS_ABSENT,
+        (
+            *_runtime_references(evidence),
+            audio.composition.value,
+            *(sorted(counts) if agreed else ()),
+        ),
+        observed=(
+            f"{'1 chapter' if audio.chapters else 'No chapters'} "
+            f"in {hours_minutes(local)} of local audio"
+        ),
+        expected=_stated_chapters(next(iter(counts.values()))) if agreed else None,
+    )
+
+
+def _titles_positional(evidence: _HealthEvidence) -> AudioHealthObservation | None:
+    chapters = evidence.audio.chapters
+    if len(chapters) < 2:
+        return None
+    form = _positional_form(
+        tuple(chapter.title for chapter in chapters), evidence.work_title
+    )
+    if form is None:
+        return None
+    return AudioHealthObservation(
+        AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+        (evidence.audio.composition.value,),
+        observed=f"{len(chapters)} chapters, {form}",
+    )
+
+
+def _positional_form(
+    titles: tuple[str | None, ...], work_title: Callable[[], str]
+) -> str | None:
+    """How a list titles its chapters when none says more than its position.
+
+    None when at least one title does. A chapter without a title says nothing;
+    one title given to every chapter tells none of them apart.
+    """
+    read = [tuple(_title_words(title)) for title in titles if title is not None]
+    present = [words for words in read if words]
+    if not present:
+        return "none with a title"
+    one = len(set(present)) == 1
+    if one and len(present) == len(titles):
+        return "all with the same title"
+    used = {word for words in present for word in words if not _numbers(word)}
+    if not used:
+        form = "titled only by number"
+    elif used <= _POSITION_WORDS:
+        form = "titled only by a word such as “Chapter” and a number"
+    elif used <= _POSITION_WORDS | frozenset(_title_words(work_title())):
+        form = "titled only by the book’s title and a number"
+    else:
+        return None
+    return "only one title among them" if one else form
+
+
+def _title_words(title: str) -> Iterator[str]:
+    """A title's words and numbers, without case, punctuation or apostrophes.
+
+    A symbol that is not punctuation, such as an emoji, counts as a word.
+    """
+    folded = unicodedata.normalize("NFKC", without_spelling_marks(title)).casefold()
+    for token in _TITLE_TOKENS.findall(_APOSTROPHES.sub("", folded)):
+        if token.isalnum() or unicodedata.category(token) in {"So", "Mn", "Mc", "Me"}:
+            yield token
+
+
+def _numbers(word: str) -> bool:
+    """Whether a word is a number, or joins two of them as "of" does."""
+    return (
+        word.isdecimal()
+        or word in _NUMBER_WORDS
+        or word in _JOINING_WORDS
+        or _ROMAN_NUMBER.fullmatch(word) is not None
+    )
 
 
 def _set_observations(audio: AudioFacts) -> list[AudioHealthObservation]:

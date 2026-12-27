@@ -162,15 +162,17 @@ ISBN lane the plan had room for.
 
 ### Media health
 
-Media health is a set of typed observations, separate from claims. None names
-a field or can become a proposal.
+Media health observations are typed, separate from claims. None names a field
+or can become a proposal.
 
-| Observation | Expectation it checks |
+| Observation | Expectation |
 | --- | --- |
-| `runtime_short_of_provider` | a complete recording runs within 1 min 30 s of the edition's stated running time |
+| `runtime_short_of_provider` | a complete recording runs within 90 seconds of the edition's stated running time |
 | `runtime_short_of_every_edition` | a recording runs less than 10 min or 10% from some edition |
 | `runtime_longer_than_every_edition` | the same, when longer |
-| `chapter_structure_mismatch` | the embedded chapter lengths match the edition's, allowing one skipped chapter at each end |
+| `chapter_structure_mismatch` | chapter lengths, embedded or one per file, match the edition's, allowing one skipped chapter at each end |
+| `chapters_absent` | a recording an hour or longer carries more than one chapter |
+| `chapter_titles_positional` | a chapter title says more than its position |
 | `track_sequence_gap` | the track numbers run without a gap |
 | `track_sequence_disorder` | the track numbers rise in file order |
 | `track_duration_unavailable` | every track states a usable running time |
@@ -181,20 +183,18 @@ a field or can become a proposal.
 | `codec_unexpected` | each audio stream is aac or mp3 |
 | `duration_unstated` | each container states its running time |
 | `stream_encrypted` | no file is protected by DRM (Apple-protected sample entries) |
-| `media_unreadable` | every file opens and reads within Mechanical Librarian's limits |
+| `media_unreadable` | every file reads within the limits |
 
-`container_unexpected` to `stream_encrypted` come from headers only; no sample
-is decoded
+`container_unexpected` to `stream_encrypted` come from headers only
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
-ISO common encryption is invisible to the probe and goes unstated. A chapter
-mismatch is stated only where identity was settled by chapters. A shortfall is
-stated once per edition, unless another provider found none. No observation
-refuses an item. Absent evidence shows no Media health section: not an
-all-clear.
+ISO common encryption goes unseen and unstated. A chapter mismatch is stated
+wherever a matched edition's chapter list was kept. A shortfall is stated once
+per edition, unless another provider found none. No observation refuses an
+item. Absent evidence shows no Media health section: not an all-clear.
 `track_sequence_gap` and `track_sequence_disorder` read the disc and track
 numbers Audiobookshelf parsed, not its play position, within each disc. A
-work's Media health omits them and the two every-edition kinds until a check on
-a real library passes.
+work's Media health omits them, the every-edition kinds, `chapters_absent` and
+`chapter_titles_positional` until checked on a real library.
 
 ## Provider discovery
 
@@ -226,7 +226,6 @@ Search and Open Library, never to Google Books or Inventaire
 ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
 iTunes Search is asked only for a cover, while its `cover_enabled` is on. Its
 answer, or failure, never matches or limits an audiobook.
-Discovery has two phases:
 
 1. **The item's own plan.** One lane per ASIN in the tags, associated sidecars
    or path, or a title-and-author search when there is none. An item with no
@@ -361,8 +360,8 @@ a record set admission would admit and any count the lanes contradict.
 
 ### Recording admission
 
-The runtime corroboration gate is a tight band of 90 seconds; the loose band
-is 600 seconds
+The runtime corroboration gate's tight band is 90 seconds; the loose band is
+600 seconds
 ([ADR-0064](../architecture/decisions/0064-audiobook-provider-evidence-vocabularies.md)).
 Whole-minute provider runtimes are read as `[60m, 60m + 59]` seconds, used only
 where the exact band found nothing.
@@ -657,8 +656,8 @@ rule out a recording. Check the provider statuses, title, author and ASIN. If
 runtime disagrees, check the edition, track grouping and completeness. Retry
 only when an input or provider condition has changed.
 
-If settlement cannot commit, preparation stops; see
-[Preparation stopped](observability.md#preparation-stopped).
+If settlement cannot commit, [preparation
+stops](observability.md#preparation-stopped).
 
 ## Replay and identity
 
@@ -671,8 +670,8 @@ which yields the same report again; only the current pointer moves. Replay
 rechecks every invariant above from the stored report. Reports from earlier
 schemas cannot be replayed; do not relabel or rewrite them.
 
-Policy preview replays exact-current reports without changing them; see
-[automation policy](../product/automation-policy.md#policy-preview).
+[Policy preview](../product/automation-policy.md#policy-preview) replays
+exact-current reports without changing them.
 
 ## Authority
 

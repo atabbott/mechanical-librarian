@@ -1,6 +1,7 @@
 import { Isolates } from '../components/Isolates'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { FormattedDescription } from '../descriptionFormatting'
+import { EvidencePassage } from '../components/EvidencePassage'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -576,6 +577,7 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                                 text={fieldObservationText(item, field.destination)}
                                 description={field.destination === 'description'}
                               />
+                              <EvidencePassage passage={item.passage} />
                               <small>
                                 {item.source} · {evidenceRoleLabel(item.role)}
                               </small>

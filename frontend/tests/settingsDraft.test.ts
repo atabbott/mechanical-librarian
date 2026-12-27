@@ -43,6 +43,33 @@ const turnOff = (value: Document) => {
 // The server refuses a library that uses a source that is off, a source that
 // is off with its covers on, and sources out of order (#2528).
 describe('edits rebased onto newer saved settings', () => {
+  // Unset, an optional value has no key at all (#2876).
+  const addressed = (address: string | null, endpoint = 'https://library.example.invalid') =>
+    edited((value) => {
+      for (const connection of value.connections) {
+        connection.endpoint = endpoint
+        if (address) connection.browser_address = address
+        else delete connection.browser_address
+      }
+    })
+  const moved = 'https://moved.example.invalid'
+  it.each([
+    ['cleared here, the endpoint changed elsewhere', null, addressed('old', moved), null, 0],
+    ['cleared here, changed elsewhere', null, addressed('new'), 'new', 1],
+    ['cleared here and elsewhere', null, addressed(null), null, 0],
+    ['changed here, cleared elsewhere', 'mine', addressed(null), null, 1],
+    ['untouched here, cleared elsewhere', 'old', addressed(null), null, 0],
+  ])('keeps a browser address right when %s', (_, here, latest, expected, conflicts) => {
+    const [merged, count] = rebaseSettings(addressed('old'), addressed(here), latest)
+    expect(merged.connections).toEqual(
+      addressed(expected, latest.connections[0]?.endpoint).connections,
+    )
+    expect(merged.connections.some((connection) => 'browser_address' in connection)).toBe(
+      expected !== null,
+    )
+    expect(count).toBe(conflicts)
+  })
+
   it('leaves a source turned off here out of a library changed elsewhere', () => {
     const latest = edited((value) => {
       library(value).provider_connections = ['hardcover', 'open-library']
@@ -419,5 +446,42 @@ describe('what the review says Save would change', () => {
       { fieldId: 'limits.timeout_seconds' },
       { fieldId: 'reduced_motion' },
     ])
+  })
+})
+
+describe('the browser address', () => {
+  it('is listed as a change, and an empty one reads Not set', () => {
+    const changed = edited((value) => {
+      for (const connection of value.connections)
+        connection.browser_address = 'https://books.example.net'
+    })
+    const listed = (from: Document, to: Document) =>
+      describeChanges(from, to, {}, view()).map(({ fieldId, label, before, after }) => [
+        fieldId,
+        label,
+        before,
+        after,
+      ])
+    const row = ['connection.home.browser_address', 'Browser address']
+    expect(listed(document, changed)).toEqual([[...row, 'Not set', 'https://books.example.net']])
+    expect(listed(changed, document)).toEqual([[...row, 'https://books.example.net', 'Not set']])
+  })
+
+  it('is no change once cleared and entered again as saved', () => {
+    const address = 'https://books.example.net'
+    const saved = edited((value) => {
+      value.connections = value.connections.map((connection) => ({
+        browser_address: address,
+        ...connection,
+      }))
+    })
+    const draft = structuredClone(saved)
+    for (const connection of draft.connections) {
+      delete connection.browser_address
+      connection.browser_address = address
+    }
+
+    expect(describeChanges(saved, draft, {}, view())).toEqual([])
+    expect(rebaseSettings(saved, draft, document)).toEqual([document, 0])
   })
 })

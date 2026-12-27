@@ -1266,6 +1266,7 @@ describe('ReviewApiClient', () => {
     const languageRow = {
       language: 'pt-BR',
       observation: 'Language: pt-BR',
+      passage: { basis: 'opening_matter', text: 'Texto em português do Brasil' },
       role: 'local_presence',
       source: 'Local library record',
     }
@@ -1325,6 +1326,7 @@ describe('ReviewApiClient', () => {
           destinations: ['title'],
           language: null,
           observation: 'Title: A Book',
+          passage: null,
           role: 'external_corroboration',
           source: 'Hardcover',
         },
@@ -1354,6 +1356,7 @@ describe('ReviewApiClient', () => {
           destinations: ['title'],
           language: null,
           observation: 'Title: A Book',
+          passage: null,
           role: 'external_corroboration',
           source: 'Hardcover',
         },
@@ -1405,6 +1408,13 @@ describe('ReviewApiClient', () => {
       { ...payload, items: [{ ...payload.items[0], role: 'unknown' }] },
       { ...payload, items: [{ ...payload.items[0], observation: 'x'.repeat(1025) }] },
       { ...payload, items: [{ ...payload.items[0], language: 1 }] },
+      { ...payload, items: [{ ...payload.items[0], passage: 'ISBN 9780306406157' }] },
+      {
+        ...payload,
+        items: [
+          { ...payload.items[0], passage: { basis: 'opening_matter', text: 'x'.repeat(513) } },
+        ],
+      },
       { ...payload, items: [{ ...payload.items[0], language: 'x'.repeat(1025) }] },
       { ...payload, source_ledger: [{ provider: 'Hardcover' }] },
     ])
@@ -3804,7 +3814,7 @@ describe('mapReportDetail', () => {
   it('refuses an evidence kind, basis or state, or a cover surface, outside its closed set (#1286 C6)', async () => {
     const claim = {
       basis: 'sidecar',
-      excerpt: 'Recorded Narrator',
+      passage: null,
       kind: 'contributor',
       role: 'narrator',
       state: 'valid',
@@ -3935,7 +3945,7 @@ describe('mapReportDetail', () => {
   })
 
   it('accepts every media-health kind and refuses one outside the vocabulary', async () => {
-    expect(MEDIA_HEALTH_KINDS).toHaveLength(15)
+    expect(MEDIA_HEALTH_KINDS).toHaveLength(17)
     for (const kind of MEDIA_HEALTH_KINDS) {
       const mapped = await readReport(
         detail({ media_health: [{ ...detail().media_health[0], kind }] }),

@@ -310,6 +310,29 @@ describe('a click on a metadata choice card', () => {
     expect(onChoose).not.toHaveBeenCalled()
   })
 
+  it('quotes the words in the file under the value they gave, and nothing where there are none', () => {
+    const row = { language: null, role: 'local_presence', source: 'Local library record' } as const
+    const { part } = open({
+      context: context({
+        evidence: [
+          {
+            ...row,
+            observation: 'ISBN: 0306406152',
+            passage: { basis: 'opening_matter', text: 'ISBN 0306406152 (ebook)' },
+          },
+          { ...row, observation: 'ASIN: B0XXXXXXXX', passage: null },
+        ],
+      }),
+    })
+    const lines = Array.from(part('.choice-evidence').querySelectorAll('li'), (item) =>
+      Array.from(item.querySelectorAll('p'), (line) => line.textContent),
+    )
+    expect(lines).toEqual([
+      ['ISBN: 0306406152', 'Opening pages: “ISBN 0306406152 (ebook)”'],
+      ['ASIN: B0XXXXXXXX'],
+    ])
+  })
+
   it.each(['begun', 'let go'])(
     'does not choose when a press dragged across the card is %s on another control',
     async (end) => {

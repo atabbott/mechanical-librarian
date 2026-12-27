@@ -413,18 +413,16 @@ def _report_name_form_values_sql(source: str, document: str) -> str:
 
 
 def _report_media_health_values_sql(source: str, document: str) -> str:
-    """A report's media-health kinds, from the four parts of its document the
-    derivation reads (#1343, #2845)."""
+    """A report's media-health kinds (#1343, #2845). An ebook's document is not
+    passed: only its header's encryption can state a kind."""
     return (
         "health.value FROM "
         + source
-        + "json_each(ml_media_health(json_extract("
+        + "json_each(ml_media_health(CASE WHEN json_extract("
         + document
-        + ",'$.audio'),json_extract("
+        + ",'$.audio') IS NOT NULL THEN "
         + document
-        + ",'$.local.claims'),json_extract("
-        + document
-        + ",'$.providers'),json_extract("
+        + " END,json_extract("
         + document
         + ",'$.local.kindle.facts.encryption'))) health"
     )
@@ -487,21 +485,20 @@ def _review_value_flags(target: object, providers: object) -> str:
     )
 
 
-def _review_media_health(
-    audio: object, claims: object, providers: object, encryption: object
-) -> str:
+def _review_media_health(document: object, encryption: object) -> str:
     """A report's distinct media-health kinds as a sorted JSON list.
-    `encryption` is what a Kindle header declares, null for any other file."""
-    if (
-        (audio is not None and type(audio) is not str)
-        or type(claims) is not str
-        or type(providers) is not str
-        or encryption not in (None, *KindleEncryption)
+    `document` is an audiobook's report, null for an ebook; `encryption` is
+    what a Kindle header declares, null for any other file."""
+    if (document is not None and type(document) is not str) or encryption not in (
+        None,
+        *KindleEncryption,
     ):
         raise ValueError("review media health input is invalid")
-    kinds = {
-        value.kind.value for value in document_audio_health(audio, claims, providers)
-    }
+    kinds = (
+        set()
+        if document is None
+        else {value.kind.value for value in document_audio_health(document)}
+    )
     if encryption == KindleEncryption.DECLARED:
         kinds.add(EBOOK_ENCRYPTED)
     return json.dumps(sorted(kinds))
@@ -583,7 +580,7 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
         "ml_value_flags", 2, _review_value_flags, deterministic=True
     )
     connection.create_function(
-        "ml_media_health", 4, _review_media_health, deterministic=True
+        "ml_media_health", 2, _review_media_health, deterministic=True
     )
     connection.create_function(
         "ml_name_form_key", 1, _name_form_key, deterministic=True
@@ -2801,8 +2798,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 68
+LEDGER_FORMAT_VERSION = 12
+DERIVED_VERSION = 69
 
 
 def _whole(column: str, minimum: int) -> str:

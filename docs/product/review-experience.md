@@ -206,9 +206,8 @@ page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
 Works that need you come first, under "Every lookup finished" and then
-"Some lookups gave no usable answer". Then come Could not finish, Not
-matched and the rest. The other
-lenses, except Looks wrong, are alphabetical.
+"Some lookups gave no usable answer". Could not finish, Not matched and the
+rest follow. The other lenses, except Looks wrong, are alphabetical.
 
 A work with no case, nothing to decide and no source evidence accepted for it
 is Not matched, counted beside Works as `7 works · 4 not matched`. Its status
@@ -223,22 +222,21 @@ source matched". An iTunes failure never makes its sources unavailable or puts
 it under "Some lookups gave no usable answer".
 
 A work whose latest preparation could not finish reads Could not finish, counted
-beside Works as `2 could not finish`, even with an earlier report. A decision
-still open on its earlier case keeps it in Needs you. An ebook that a
+beside Works as `2 could not finish`, even with an earlier report. An open
+decision on its earlier case keeps it in Needs you. An ebook that a
 source matched without offering a change worth proposing stays in
 Settled.
 
 ### Rows and selection
 
 Rows show title, authors, library and format, never internal keys. Long titles
-wrap within two lines. A work whose report recorded its library's cover shows
-it, and others show a spine of initials. Search covers title, authors,
-library, Audiobookshelf item ID and format, and takes wildcards literally. It
-finds text in either case, with or without accents or Arabic and Hebrew vowel
-marks. Titles sort by base letter: `Ä` with `A`. A
-work without a case opens a summary with no decision controls. Could not
-finish rows with no report do not open. A prepared audiobook with no case
-counts as recorded, and its summary shows its evidence
+wrap within two lines. A row shows the library cover its report recorded, or
+a spine of initials. Search covers title, authors, library, Audiobookshelf item
+ID and format, takes wildcards literally, and ignores case, accents and Arabic
+and Hebrew vowel marks. Titles sort by base letter: `Ä` with `A`. A work
+without a case opens a summary without decision controls. Could not finish rows
+with no report do not open. A prepared audiobook with no case counts as
+recorded and shows its evidence
 ([ADR-0069](../architecture/decisions/0069-audiobook-review-cases-and-terminal-outcomes.md)).
 
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
@@ -246,12 +244,13 @@ the first reviewable work and records nothing. At 760 or narrower the list
 comes first. A search or outcome that moves the selected work off the page
 leaves it open, reading as not loaded only when its own read fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
-record that is its book.
+record that is its book. With a browser address set, Open in Audiobookshelf is
+under More, or in the header of a work with no case.
 
 ## Attention
 
 Attention is the queue of undecided fields inside Library. Each work appears
-once with its field count, then its fields. The open work shows its Needs you
+once with its field count and fields. The open work shows its Needs you
 and Automatic counts. The queue follows the search, reading
 `Matching: f of a works needing you`, and keeps its own place. An empty
 queue says so, naming any search beside Clear search, which keeps Attention
@@ -514,8 +513,8 @@ unreadable one says whether Audiobookshelf had no image or the old cover could
 not be read. A taste switch names its profile version and rules, and a Show menu under the
 search narrows every page of the list to one version or one fault; a fill has
 neither, so it appears only under All.
-A replacement stays listed only while Mechanical Librarian keeps
-a copy of the old cover. Keep keeps the current cover, releases that copy and
+A replacement stays listed while Mechanical Librarian keeps the old
+cover's copy. Keep keeps the current cover, releases that copy and
 marks it Kept; Others opens the comparison. Both need another cover.
 
 Once a replaced cover's work is prepared again, its row offers Put back,
@@ -531,33 +530,33 @@ fifth tab is [Taste profile](cover-taste-profile.md); its
 
 ## Evidence and History
 
-`/review/{case}` is a read-only page with Evidence and History tabs. Neither
-shows internal identifiers.
+`/review/{case}` is a read-only page with Evidence and History tabs, and no
+internal identifiers.
 
 - Evidence lists what each source said for each field, with each lookup's
-  result under Sources. When source answers are no longer available, it says
-  how many and never calls a field empty. The ISBN lookup for an audiobook's
+  result under Sources. It counts source answers no longer available, and
+  never calls a field empty. The ISBN lookup for an audiobook's
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
-  and comparison footer. An audiobook's iTunes lookup
-  is for a cover only, so a listing it finds reads "Cover found".
-- History lists your choices and automatic outcomes for the case, each with its
-  time, showing a value only where the record links it exactly. An answer kept
+  and comparison footer. An audiobook's iTunes listing, used only for its
+  cover, reads "Cover found".
+- A value read from your own file quotes its words when they say more:
+  `Opening pages: “ISBN 0306406152 (ebook)”`.
+- History lists your choices and automatic outcomes for the case with their
+  times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
   cover choice shows the cover chosen or kept.
 
-Both keep your place in Library, and Back to work returns to the same work and
-field. In Library, History is under More; Activity holds it across
-works.
+Back to work returns to that work and field in Library. There, History is under
+More; Activity holds it across works.
 
 Media health covers audiobook audio, such as an unexpected container or format,
-encryption, or a running time missing or shorter than the edition. It blocks no
-choice, offers no action
+encryption, a running time missing or shorter than the edition, or chapters cut
+differently. It blocks no choice, offers no action
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
 Could not finish rows. [File health](file-health.md) lists every work that has
-any. The first two name each metadata file not fully used,
-and why.
+any. The first two say why a metadata file was not fully used.
 
 ## Policy
 

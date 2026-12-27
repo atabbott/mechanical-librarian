@@ -555,7 +555,7 @@ def series_enterable(
 
 def series_writable(current: object) -> bool:
     """Whether a write can carry the field's own series, which its plan states
-    as the value it replaces: a very long name or number is past that."""
+    as the value it replaces: a very long number is past that."""
     try:
         field_value_version(SERIES_DESTINATION, current)
     except FieldEffectError:
