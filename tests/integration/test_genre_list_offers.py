@@ -15,12 +15,19 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application.metadata_policy import preview_policy
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFieldState
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
+    evaluate_report,
+    source_named_genre_result,
+)
 from tests.support.genre_reports import (
+    audiobook_genre_report,
     audnexus_book_report,
     genre_report,
     publish_genre_case,
@@ -127,27 +134,58 @@ def test_a_no_change_row_for_source_names_lets_the_store_reopen(
         assert _decision(repository, case_id) == decision
 
 
+LEFT_OUT = (
+    "Another source gave a value that is not offered here. "
+    "Choose whether to use this one."
+)
+
+
 @pytest.mark.parametrize(
-    ("audnexus", "withheld"),
+    ("report", "withheld"),
     (
         # Both sources share Horror, so the one list offered holds every name.
-        (("Ghost Stories", "History"), None),
+        pytest.param(
+            sourced_genre_report(
+                ("hardcover", "hardcover", ("Horror Fiction",), ()),
+                ("audnexus", "audnexus", ("Ghost Stories", "History"), ()),
+            ),
+            None,
+            id="two providers",
+        ),
+        # Two records of one provider are combined as two providers are.
+        pytest.param(
+            audiobook_genre_report(
+                None, ("Horror Fiction",), ("Ghost Stories", "History")
+            ),
+            None,
+            id="two records of one provider",
+        ),
         # Control: the second source's only name is left out of the list.
-        (
-            ("Literature & Fiction",),
-            "Another source gave a value that is not offered here. "
-            "Choose whether to use this one.",
+        pytest.param(
+            sourced_genre_report(
+                ("hardcover", "hardcover", ("Horror Fiction",), ()),
+                ("audnexus", "audnexus", ("Literature & Fiction",), ()),
+            ),
+            LEFT_OUT,
+            id="a left-out source",
+        ),
+        # Two sources combine, and the third states only a left-out name:
+        # its value is offered nowhere, so the sentence stays.
+        pytest.param(
+            sourced_genre_report(
+                ("hardcover", "hardcover", ("Horror Fiction",), ()),
+                ("audnexus", "audnexus", ("Ghost Stories", "History"), ()),
+                ("catalogue", "open_library", ("Literature & Fiction",), ()),
+            ),
+            LEFT_OUT,
+            id="two combine and a third is left out",
         ),
     ),
 )
 def test_a_combined_list_is_not_said_to_leave_a_source_out(
-    tmp_path: Path, audnexus: tuple[str, ...], withheld: str | None
+    tmp_path: Path, report: MetadataReport, withheld: str | None
 ) -> None:
     """Automatic abstains over two sources' names; the owner is offered one list."""
-    report = sourced_genre_report(
-        ("hardcover", "hardcover", ("Horror Fiction",), ()),
-        ("audnexus", "audnexus", audnexus, ()),
-    )
     with closing(open_repository(tmp_path / "combined.sqlite")) as repository:
         case_id, _ = publish_genre_case(repository, report)
         field = _genres(repository, case_id)
@@ -155,6 +193,60 @@ def test_a_combined_list_is_not_said_to_leave_a_source_out(
     proposed = field["proposed_values"]
     assert isinstance(proposed, list) and len(proposed) == 1
     assert field["automatic_withheld_reason"] == withheld
+
+
+ODD = "Thriller\u200b"
+
+
+def _ask_except(**chosen: str) -> MetadataPolicyProfile:
+    builtin = MetadataPolicyProfile.builtin()
+    return MetadataPolicyProfile.create(
+        "Preview genres " + chosen.get("genres", "ask"),
+        dict(builtin.options) | {"genres": "fill_empty"},
+        {
+            name: "unsupported" if route == "unsupported" else chosen.get(name, "ask")
+            for name, route in builtin.destinations
+        },
+    )
+
+
+@pytest.mark.parametrize("destination", ("automatic", "ask"))
+@pytest.mark.parametrize(
+    "report",
+    (
+        pytest.param(
+            audiobook_genre_report(None, ("Horror Fiction", ODD), ("Ghost Stories",)),
+            id="audiobook with a second good source",
+        ),
+        pytest.param(
+            sourced_genre_report(
+                ("hardcover", "hardcover", ("Horror Fiction", ODD), ()),
+                ("catalogue", "open_library", ("Ghost Stories",), ()),
+            ),
+            id="ebook",
+        ),
+    ),
+)
+def test_a_source_name_no_value_can_hold_offers_nothing_as_named(
+    tmp_path: Path, report: MetadataReport, destination: str
+) -> None:
+    """A source naming a genre no proposal value can hold (U+200B) offers no
+    genres as named, so Automatic abstains on them rather than decide from
+    the other source, and every preview and projection over the book works."""
+    report = MetadataReport.from_json(report.to_json())
+    named = source_named_genre_result(report)
+    assert (named.outcome, named.alternatives) == (ProposalOutcome.INELIGIBLE, ())
+    store = tmp_path / "odd.sqlite"
+    with closing(open_repository(store)) as repository:
+        case_id, _ = publish_genre_case(repository, report, destination)
+        assert _genres(repository, case_id)["automatic_decision"] is None
+        library = (report.target.library,)
+        for draft in (_ask_except(), _ask_except(genres="automatic")):
+            impact = preview_policy(draft, library, {}, repository).libraries[0]
+            assert impact.cases_total == 1
+        assert repository.persist_shadow_outcome(case_id, 20) is not None
+    with closing(open_repository(store)) as repository:
+        assert _genres(repository, case_id)["automatic_decision"] is None
 
 
 def test_a_forged_genres_candidate_is_refused(tmp_path: Path) -> None:

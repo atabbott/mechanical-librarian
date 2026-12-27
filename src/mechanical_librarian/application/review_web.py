@@ -139,10 +139,13 @@ from mechanical_librarian.domain.owner_settings import (
     provider_source_labels,
 )
 from mechanical_librarian.domain.proposal_set import (
+    ProposalAssessment,
+    ProposalSet,
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
     malformed_identifier,
+    source_named_genre_result,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
@@ -2857,6 +2860,8 @@ class InspectCurrentReviewCase:
                     destination in snapshot.automatic_safety_suspended_destinations
                     or destination in snapshot.suspended_destinations,
                     owner_band and _withheld_by_owner_band(field, outcome, destination),
+                    destination == "genres"
+                    and _genres_read_as_one(report, case.proposal_set),
                 )
                 field["automatic_withheld_reason"] = withheld
                 if (
@@ -4190,16 +4195,31 @@ def _lone_candidate_for_empty(field: Mapping[str, Any]) -> bool:
     )
 
 
-def _genres_read_as_one(field: Mapping[str, Any], destination: str) -> bool:
-    """Two sources' genres read through the genre list as one offered list.
+def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
+    """Records whose genres the genre list read as the one list offered.
 
     Automatic still finds their own names in disagreement (ADR-0118, decision
-    10), yet no source's value is missing from the one list offered.
+    10). Each list a record names, as Automatic reads it, is compared with the
+    records combined: when every one of them is cited by the list offered, no
+    record's value is missing, whether two providers or two records of one
+    gave them. A record whose names the list reads as nothing is cited by no
+    offered list, so its value is still said to be left out.
     """
-    return destination == "genres" and any(
-        context["selection"] == "proposed"
-        and len({row["source"] for row in context["evidence"]}) > 1
-        for context in field.get("choice_contexts", ())
+    offered = {
+        reference
+        for result in proposal.results
+        if result.destination is TargetDestination.GENRES
+        for alternative in result.alternatives
+        if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
+        for reference in alternative.evidence_references
+    }
+    named = tuple(
+        alternative
+        for alternative in source_named_genre_result(report).alternatives
+        if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
+    )
+    return len(named) > 1 and all(
+        offered.intersection(alternative.evidence_references) for alternative in named
     )
 
 
@@ -4263,6 +4283,7 @@ def _automatic_withheld(
     destination: str,
     paused: bool,
     owner_band: bool = False,
+    genres_read_as_one: bool = False,
 ) -> tuple[str | None, AutomaticWithheldCondition | None]:
     """Say why a field was not changed for you, and which condition that states.
 
@@ -4294,7 +4315,7 @@ def _automatic_withheld(
     elif outcome.reason_code == "ambiguous_evidence" and _lone_candidate_for_empty(
         field
     ):
-        if _genres_read_as_one(field, destination):
+        if genres_read_as_one:
             message = None
         else:
             message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
