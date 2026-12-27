@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- You can enter a book's series yourself, each a name and an optional number.
+  Enter series also offers each series a source gives, the previous series and
+  the pinned series. Audiobookshelf keeps the series a book already has first,
+  in its own order and capitals, and adds new ones after them. The field cannot
+  be emptied (#2110).
 - Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
   keys. Another service's `sk-` key is refused, with the same message as any
   key Setup does not recognise, and is sent nowhere (#2777).

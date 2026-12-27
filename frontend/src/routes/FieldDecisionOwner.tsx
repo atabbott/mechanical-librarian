@@ -17,37 +17,29 @@ import {
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
 import type { PinControl } from '../fieldPin'
+import { nameKey, nameText } from '../ownerText'
+import {
+  longNumber,
+  repeatedSeries,
+  sameSeries,
+  seriesList,
+  seriesRows,
+  storedSeries,
+  typedSeries,
+} from '../seriesEntry'
+import type { SeriesRow } from '../seriesEntry'
 import { PinButton } from './FieldDecisionPin'
+import { SeriesRows } from './FieldDecisionSeries'
 
 // F59's owner controls (ADR-0085): enter a value, choose genres, enter names
-// and withdraw a decision. Going back to an earlier value is choosing it
+// or series, and withdraw a decision. Going back to an earlier value is choosing it
 // again, from the same suggestions; emptying a clearable field clears it
 // (ADR-0105). Each is offered only where the store would accept it now; the
 // store still decides, and a refusal is said here, beside the control used.
 export type OwnerOutcome = 'owner_entered' | 'withdraw'
 const ownerText = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
-// A listed name keeps its invisible spelling marks. One of them, U+FEFF, is
-// blank space to a browser but not to the store, so it is left where it stands.
-const nameText = (value: string) =>
-  value
-    .normalize('NFC')
-    .replace(/[^\S\uFEFF]+/gu, ' ')
-    .replace(/^ | $/gu, '')
 // One name per line; a blank line is not a name.
 const namesOf = (text: string) => text.split('\n').map(nameText).filter(Boolean)
-// The marks of `SPELLING_MARKS` on the server, which show nothing.
-const spellingMarks = /[\u00AD\u061C\u200C-\u200F\u2060\uFEFF]/gu
-// Names that differ only by case, composition or an invisible mark are one
-// name, as the store compares them (#1523). The store case-folds; this folds
-// each character the same way: the round trip through capitals takes ß and ẞ
-// to "ss", and a dotless ı stays itself, because case folding keeps it apart
-// from i and I.
-const foldCharacter = (character: string) =>
-  character === 'ı' ? character : character.toUpperCase().toLowerCase().toUpperCase().toLowerCase()
-const nameKey = (name: string) =>
-  Array.from(nameText(name.replace(spellingMarks, '')).normalize('NFC'), foldCharacter)
-    .join('')
-    .normalize('NFC')
 const sameList = (left: readonly string[], right: unknown) =>
   Array.isArray(right) &&
   left.length === right.length &&
@@ -82,9 +74,10 @@ export function OwnerControls({
 }) {
   const control = field.ownerControl ?? null
   const label = destinationLabel(field.destination)
-  const [mode, setMode] = useState<'idle' | 'entry' | 'subset' | 'names'>('idle')
+  const [mode, setMode] = useState<'idle' | 'entry' | 'subset' | 'names' | 'series'>('idle')
   const [draft, setDraft] = useState('')
   const [namesDraft, setNamesDraft] = useState('')
+  const [seriesDraft, setSeriesDraft] = useState<readonly SeriesRow[]>([])
   const [chosen, setChosen] = useState<readonly string[]>([])
   const [problem, setProblem] = useState('')
   // The notice or refusal the owner has moved past by opening or closing a
@@ -127,6 +120,10 @@ export function OwnerControls({
     if (mode === 'idle') refocus.current?.current?.focus({ preventScroll: true })
     refocus.current = null
   }, [mode])
+  // A form of several rows can hold a refusal below the screen's edge.
+  const showNotice = () => {
+    if (notice.current?.textContent) notice.current.scrollIntoView({ block: 'nearest' })
+  }
   // A settled command leaves focus on something named: the recorded value,
   // the withdrawal's own outcome line where its controls were (#1365), or,
   // when a refusal removed the control that was used, the refusal itself.
@@ -140,6 +137,7 @@ export function OwnerControls({
       requestAnimationFrame(() => {
         if (!document.activeElement || document.activeElement === document.body)
           notice.current?.focus({ preventScroll: true })
+        showNotice()
       })
       return
     }
@@ -152,7 +150,7 @@ export function OwnerControls({
     })
   }, [progress])
   if (!control) return null
-  const { entry, subset, names, current } = control
+  const { entry, subset, names, series, current } = control
   const writing = control.withdraw === 'in_progress'
   const noun = destinationPhrase(field.destination)
   const currentEmpty =
@@ -215,8 +213,10 @@ export function OwnerControls({
     changing && Array.isArray(recordedText)
       ? (recordedText as string[])
       : !recordedClear && Array.isArray(current)
-        ? current
+        ? (current as readonly string[])
         : []
+  const seriesOpening =
+    changing && Array.isArray(recordedText) ? seriesList(recordedText) : seriesList(current)
   // A form that opens holding a value changes it (#1523).
   const triggerLabel = (opening: boolean, otherwise: string) =>
     changing || opening ? 'Change' : otherwise
@@ -237,6 +237,12 @@ export function OwnerControls({
     setProblem('')
     setDismissed(status)
     setMode('names')
+  }
+  const openSeries = () => {
+    setSeriesDraft(seriesRows(seriesOpening))
+    setProblem('')
+    setDismissed(status)
+    setMode('series')
   }
   const recordEntry = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -278,6 +284,35 @@ export function OwnerControls({
     else if (sameList(value, current)) setProblem('Those are already the current names.')
     else if (sameList(value, standing)) setProblem('You already entered these names.')
     else send('owner_entered', { kind: 'list', value })
+  }
+  const recordSeries = (event: SyntheticEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!series || blocked) return
+    const typed = typedSeries(seriesDraft, [
+      ...seriesList(current),
+      ...series.offered,
+      ...(series.previous ?? []),
+      ...(series.pinned ?? []),
+    ])
+    const value = storedSeries(typed, current)
+    const long = typed.find((entry) => longNumber(entry.sequence, series.maxNumberBytes))
+    requestAnimationFrame(showNotice)
+    if (!typed.length) setProblem('Enter at least one series.')
+    else if (typed.some((entry) => !entry.name)) setProblem('Enter a name for each series.')
+    else if (typed.length > series.maxItems)
+      setProblem(`Use up to ${String(series.maxItems)} series.`)
+    else if (repeatedSeries(typed)) setProblem('Enter each series once.')
+    else if (typed.some((entry) => Array.from(entry.name).length > series.maxCharacters))
+      setProblem(`Use up to ${String(series.maxCharacters)} characters for each name.`)
+    else if (long) setProblem(`Use a shorter number for “${isolated(long.name)}”.`)
+    else if (sameSeries(value, current))
+      setProblem(
+        sameSeries(typed, current)
+          ? 'Those are already the current series.'
+          : 'Nothing would change. Audiobookshelf keeps the order and capitals of the series a book already has.',
+      )
+    else if (sameSeries(value, standing)) setProblem('You already entered these series.')
+    else send('owner_entered', { kind: 'series', value: value.map((entry) => ({ ...entry })) })
   }
   const recordSubset = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -329,7 +364,7 @@ export function OwnerControls({
   const refusal = problem || (failed ? shown : '')
   const refusalNotice = (
     <p ref={notice} id={problemId} tabIndex={-1} className="owner-notice" role="alert">
-      {refusal}
+      <Isolates text={refusal} />
     </p>
   )
   const recordedLine = recordedCopy ? (
@@ -374,6 +409,20 @@ export function OwnerControls({
           }}
         >
           {triggerLabel(namesOpening.length > 0, 'Enter names')}
+        </button>
+      ) : null}
+      {series && mode !== 'series' && !writing ? (
+        <button
+          ref={trigger}
+          type="button"
+          className="owner-trigger"
+          data-review-key="e"
+          aria-disabled={blocked}
+          onClick={() => {
+            if (!blocked) openSeries()
+          }}
+        >
+          {triggerLabel(seriesOpening.length > 0, 'Enter series')}
         </button>
       ) : null}
       {subset && mode !== 'subset' && !writing ? (
@@ -479,6 +528,20 @@ export function OwnerControls({
             </div>
           ) : null}
           {actions(namesCount === 0, 'Record these names')}
+        </form>
+      ) : null}
+      {series && mode === 'series' ? (
+        <form className="owner-entry" onSubmit={recordSeries} onKeyDown={escape} noValidate>
+          <SeriesRows
+            series={series}
+            rows={seriesDraft}
+            setRows={setSeriesDraft}
+            label={`Your value for ${label}`}
+            problemId={problemId}
+            invalid={refusal !== ''}
+            notice={refusalNotice}
+          />
+          {actions(false, 'Record these series')}
         </form>
       ) : null}
       {subset && mode === 'subset' ? (
