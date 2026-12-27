@@ -3,6 +3,7 @@
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
@@ -126,6 +127,18 @@ def test_the_books_own_isbn_record_alone_turns_a_name_round() -> None:
 
     assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
     assert _selected_value(result) == ("Jane Smith",)
+
+
+def test_one_source_the_books_isbn_did_not_find_never_turns_a_name_round(
+    tmp_path, monkeypatch
+) -> None:
+    """A single record no ISBN lane of this book found is not enough."""
+    report = _authors_report(("Smith, Jane",), (("Jane Smith",),))
+    monkeypatch.setattr(
+        proposal_set, "_target_backed_lookup_contains", lambda *_, **__: False
+    )
+
+    assert _result(report, "authors").outcome is ProposalOutcome.UNRESOLVED_CHOICE
 
 
 def test_one_source_writing_other_letters_never_turns_a_name_round(tmp_path) -> None:

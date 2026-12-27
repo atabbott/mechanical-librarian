@@ -3904,11 +3904,14 @@ def _written_form_material_variance(
     )
 
 
-# A tail after a colon that numbers a volume or part: "Book 2", "Part II",
-# "Volume 3", "#2", "2". Such a tail names another volume, not a subtitle.
+# A tail after a colon that numbers a volume or part: one that is only a
+# number ("2", "II"), or begins with a volume word and a number ("Book 2",
+# "Part II of the Saga", "Volume 3: The Return"). Such a tail names another
+# volume, not a subtitle.
+_VOLUME_NUMBER = r"(?:\d+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)"
 _NUMBERED_TAIL = re.compile(
-    r"\s*(?:(?:book|volume|vol\.?|part|no\.?|number|#)\s*)?"
-    r"(?:\d+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)\s*",
+    rf"\s*(?:#\s*{_VOLUME_NUMBER}|{_VOLUME_NUMBER}\s*$"
+    rf"|(?:book|volume|vol\.?|part|no\.?|number|episode|tome)\s*{_VOLUME_NUMBER}\b)",
     re.IGNORECASE,
 )
 
@@ -3930,7 +3933,8 @@ def _longer_form_of(
     """Whether `longer` is `shorter` plus one closed decoration that names no
     edition, or plus a subtitle after a colon that names no edition and
     numbers no volume (#2901). Without `series_text`, only a decoration that
-    states no series or position counts."""
+    states no series or position counts, and a subtitle neither follows the
+    book's own series name nor reads as series text."""
     key = written_title_key(shorter)
     if any(
         written_title_key(decoration.clean_title) == key
@@ -3945,7 +3949,15 @@ def _longer_form_of(
         and tail.strip()
         and written_title_key(head) == key
         and not edition_named(tail)
-        and not _NUMBERED_TAIL.fullmatch(tail)
+        and not _NUMBERED_TAIL.match(tail)
+        and (
+            series_text
+            or not (
+                names_series(head)
+                or names_series(tail.strip())
+                or reads_as_series(tail.strip(), names_series)
+            )
+        )
     )
 
 
@@ -4568,7 +4580,8 @@ def _written_form_contributor_election(
         }
         own_isbn = width == 1 and any(
             _isbn_record_states(report, provider, claims)
-            for provider, claims, _ in displays
+            for provider, claims, value in displays
+            if value in spoken
         )
         if (width < 2 and not own_isbn) or len(spoken) != 1:
             return result

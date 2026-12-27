@@ -606,11 +606,12 @@ is written, or because one book was entered twice.
    - every record states one title and a complete author list;
    - every pair of records names the same people, compared as in 2;
    - every pair of titles is written alike, or one is the other plus a
-     subtitle after a colon or a generic tail such as `A Novel`.
+     subtitle after a colon, a sales line or a generic tail such as
+     `A Novel`.
 
    A different title, series text, a tail that numbers a volume (`Book 2`,
-   `Part II`, `2`), an edition word or a record without an author list
-   still makes them two works.
+   `Part II`, `2`), a subtitle after the book's own series name, an edition
+   word or a record without an author list still makes them two works.
 2. *Authors person by person.* A record carries this book's authors when its
    list names the same people as each of the book's lists (package metadata
    and current authors). People are matched one to one, in any order, under
@@ -620,12 +621,13 @@ is written, or because one book was entered twice.
    such as translator, narrator or illustrator, is left out of the book's
    side. A name that only one side has still keeps the record out.
 
-   Rule 5 compares lists the same way. A source that names the current
-   people in another order states the current list, and the current list
-   keeps its own order. Rule 5 also turns a `Family, Given` name round on a
+   Rule 5 likewise matches people one to one, in any order, with its own
+   name comparison above. A source that names the current people in another
+   order states the current list, and the current list keeps its own order. Rule 5 also turns a `Family, Given` name round on a
    single source when all of these hold:
-   - that source is the record the book's own ISBN found;
-   - it states the turned list letter for letter, accents included;
+   - the record that states the turned list is one the book's own ISBN
+     found;
+   - it states that list letter for letter, accents included;
    - no source states another list.
 3. *The book's own longer title.* A title that only the book states no
    longer keeps the field asking when both of these hold:

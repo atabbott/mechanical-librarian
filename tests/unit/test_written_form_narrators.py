@@ -97,3 +97,16 @@ def test_anything_else_still_asks(others) -> None:
     asking = _asking(*others)
 
     assert _kept(asking) is asking
+
+
+def test_the_contributor_election_keeps_joined_narrators() -> None:
+    """Wired through rule 5's seam, which the replay switches off."""
+    target = TargetField(TargetDestination.NARRATORS, TargetFieldState.VALUE, CURRENT)
+    result = proposal_set._written_form_contributor_election(
+        None,  # type: ignore[arg-type]  # the narrator path reads no report
+        {TargetDestination.NARRATORS: target},
+        TargetDestination.NARRATORS,
+        _asking(("Ilsa Brandt, Corin Hale",)),
+    )
+
+    assert result.outcome is ProposalOutcome.KEEP

@@ -282,9 +282,10 @@ A title may be elected by any of these, each with its own reason:
 
 A record counts as a source only when it names the book's authors. Authors
 are compared person by person, in any order, and a name the record credits
-as a translator is set aside. A source that returns one book twice under two
-work records names one work when the second title is written alike or is
-longer by a subtitle or generic tail. A longer form of the current title
+in another role, such as translator, is set aside. A source that returns one
+book twice under two work records names one work when the second title is
+written alike or is longer by a subtitle, sales line or generic tail, never
+by series text or a volume number. A longer form of the current title
 that only the book states does not keep the title asking when two sources
 state the current title and none states another (#2901).
 
