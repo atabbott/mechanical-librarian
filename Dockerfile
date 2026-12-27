@@ -92,6 +92,17 @@ RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
     uv sync --frozen --no-dev --no-editable \
     && /opt/mechanical-librarian/bin/python -m compileall -q -f \
         --invalidation-mode unchecked-hash /opt/mechanical-librarian/lib
+# The commit this checkout is on, which Settings shows for a build with no
+# release tag (#2910). A context with no `.git` folder, such as an archive or a
+# linked worktree, leaves the file empty and the commit unknown.
+RUN --mount=type=bind,target=/context \
+    : > /source-commit; \
+    cd /context/.git 2>/dev/null || exit 0; \
+    ref="$(sed -n 's/^ref: //p' HEAD)"; \
+    { if [ -z "$ref" ]; then cat HEAD; \
+      elif [ -f "$ref" ]; then cat "$ref"; \
+      else awk -v ref="$ref" '$2 == ref { print $1 }' packed-refs; fi; } 2>/dev/null \
+    | grep -Ex '[0-9a-f]{40}' > /source-commit || :
 
 # Every third-party component the image and its browser interface carry gets
 # its licence text here (ADR-0116, decision 7). This stage starts from the
@@ -137,6 +148,7 @@ RUN /usr/local/bin/ffprobe -version \
     && install -d -o librarian -g librarian -m 0700 /data
 COPY --from=build /opt/mechanical-librarian /opt/mechanical-librarian
 COPY --from=notices /licenses /opt/mechanical-librarian/licenses
+COPY --from=build /source-commit /opt/mechanical-librarian/source-commit
 USER 65532:65532
 # Two glibc malloc arenas instead of one per thread, so the memory the server
 # frees can be returned to the kernel rather than held in fragmented arenas.

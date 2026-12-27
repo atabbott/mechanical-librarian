@@ -21,6 +21,8 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- The foot of Settings says which release or commit is running and links its
+  licence and source (#2910).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may

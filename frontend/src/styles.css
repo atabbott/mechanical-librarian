@@ -877,6 +877,8 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-saved { position:fixed; z-index:20; inset-inline-end:1rem; bottom:calc(var(--finish-tray-height,0px) + 1rem); max-width:min(28rem,calc(100% - 2rem)); margin:0; padding:.75rem 1rem; border:1px solid var(--accent); border-radius:.6rem; color:var(--accent-strong); background:var(--accent-soft); box-shadow:var(--shadow); overflow-wrap:anywhere; }
 /* The Settings finish tray: the shared shell plus a scrolling change list
    that can never push the tray's own actions off screen. */
+.settings-running { display:flex; flex-wrap:wrap; align-items:center; gap:0 1.25rem; margin:1rem 0 0; color:var(--soft); font-size:.75rem; line-height:1.45; }
+.settings-running a { display:inline-flex; align-items:center; min-height:44px; }
 .settings-tray { margin-inline:0; }
 .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:.75rem; }
 .settings-tray .cm-finish-summary > span,.settings-tray .cm-finish-summary > p { grid-column:1; }

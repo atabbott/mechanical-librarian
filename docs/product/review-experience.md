@@ -638,9 +638,9 @@ taller than a third of the window scrolls with the page. Save settings checks
 every value and goes to the first that needs fixing. An Audiobookshelf
 endpoint with no `http://` or `https://`, or that names no host, is refused
 and nothing is saved. "Settings saved and
-in use." appears once, above the page's end and the tray, so nothing moves. If
+in use." appears once, above the page's end and the tray. If
 settings changed elsewhere, saving loads them under your draft. An edit to a
-value changed in both places takes the newer value, and the tray counts these.
+value changed in both places takes the newer, and the tray counts these.
 In a file-managed deployment the page names `/data/config.json` and offers no
 edits ([configuration](../reference/configuration.md),
 [ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md)).
@@ -654,7 +654,7 @@ paused. A source just added starts the same way. Each source that is on lists
 its libraries as tick boxes, the same choice as Sources under Libraries.
 
 Each library lists its languages by name, the first marked Preferred, with
-buttons to move or remove each and a picker to add one, up to eight.
+buttons to move, remove or add one, up to eight.
 
 Reviewer key checks and tests apply at once, outside Save settings. Services
 holds one key each; Remove first names the tasks it turns off. Tasks
@@ -667,6 +667,8 @@ In Access and diagnostics, Sign out other browsers and, in store mode, Owner
 password sign out every other browser at once
 ([deployment](../operations/deployment.md#owner-sessions)); Delete restore
 point shows only while one is kept.
+
+The foot names the running build, licence and source.
 
 In Appearance, Theme (Follow system, Light or Dark) applies at once and stays
 in this browser, in a file-managed deployment too.
