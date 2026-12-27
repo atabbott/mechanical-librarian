@@ -6778,6 +6778,9 @@ def _language_sources_contradict(
             claim.kind is ClaimKind.LANGUAGE
             and claim.scope is ClaimScope.EDITION
             and claim.state is FieldState.VALID
+            # A record stating "undetermined" names no language.
+            and type(claim.value) is str
+            and language_equivalence_class(claim.value) == named
             for claim in candidate.claims
         )
         and _accepted_provider_manifestation_anchor(

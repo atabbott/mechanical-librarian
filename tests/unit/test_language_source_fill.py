@@ -4,13 +4,19 @@ replaced by the one they all name (#2256)."""
 
 import json
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.field_outcomes import library_languages_valid
-from mechanical_librarian.domain.metadata_report import TargetFieldState
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    FieldState,
+    MetadataReport,
+    TargetFieldState,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -216,6 +222,9 @@ def test_a_tag_every_source_contradicts_is_replaced(tmp_path, local, current) ->
         pytest.param(
             (*_TWO_AGREE, ("google_books", "qqq")), (), id="a-source-is-unreadable"
         ),
+        pytest.param(
+            (("hardcover", "en"), ("open_library", "und")), (), id="one-names-none"
+        ),
         pytest.param(_TWO_AGREE, ("fr",), id="the-file-names-a-third"),
     ),
 )
@@ -276,6 +285,37 @@ def test_only_a_record_that_names_this_book_is_a_witness(
     assert result.reasons == (
         "language_sources_contradict_current" if replaced else "field_policy_conflict",
     )
+
+
+def test_a_source_whose_language_cannot_be_read_stops_the_replacement() -> None:
+    report = sourced_language_report(
+        (*_TWO_AGREE, ("google_books", "en")), "nl", record=_THIS_BOOK
+    )
+    provider = report.providers[2]
+    (candidate,) = provider.candidates
+    broken = replace(
+        candidate,
+        claims=tuple(
+            replace(claim, value=None, state=FieldState.MALFORMED)
+            if claim.kind is ClaimKind.LANGUAGE
+            else claim
+            for claim in candidate.claims
+        ),
+    )
+    result, _, _ = _decided(
+        MetadataReport.create(
+            target=report.target,
+            file=report.file,
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=(
+                *report.providers[:2],
+                replace(provider, candidates=(broken,)),
+            ),
+        )
+    )
+
+    assert result.reasons == ("field_policy_conflict",)
 
 
 def test_an_audiobook_language_is_never_replaced_on_sources(tmp_path) -> None:
