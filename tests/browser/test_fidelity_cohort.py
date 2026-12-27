@@ -551,7 +551,7 @@ def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
     )
     assert first.total == first.works == len(first.items) + len(second.items)
     assert second.items
-    assert sum(count.works for count in first.counts) == first.works + 2
+    assert sum(count.works for count in first.counts) == first.works + 3
     sources = {
         (bool(work.media_health), work.preparation is None, work.excluded is None)
         for work in first.items

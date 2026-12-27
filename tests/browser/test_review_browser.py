@@ -122,6 +122,7 @@ from tests.support.audiobook_reports import (
     asin_lane_observation,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    per_file_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.cover_operations import (
@@ -374,6 +375,7 @@ def _publish_audiobook_case(
     chapter_runtime: bool = False,
     companion_admission: bool = False,
     band_admission: bool = False,
+    per_file_chapters: bool = False,
 ) -> str:
     """Prepare one recording whose work identity is admitted, through to a case.
 
@@ -404,6 +406,8 @@ def _publish_audiobook_case(
         report = _companion_admission("primary", "admission-case-item")
     if band_admission:
         report = _band_admission("band-case-item")
+    if per_file_chapters:
+        report = per_file_audiobook_report(library="ebooks", item="per-file-case-item")
     repository.publish(report, lambda: True)
     proposal = evaluate_report(report)
     repository.publish_proposal(proposal)
@@ -639,6 +643,7 @@ def _server(
     chapter_runtime: bool = False,
     companion_admission: bool = False,
     band_admission: bool = False,
+    per_file_chapters: bool = False,
     audiobook_tranche: bool = False,
     settings_document: OwnerSettingsDocument | None = _DEFAULT_SETTINGS_DOCUMENT,
     on_app: Callable[[Any], None] | None = None,
@@ -1554,7 +1559,11 @@ def _server(
         )
     if audiobook_case:
         _publish_audiobook_case(
-            repository, chapter_runtime, companion_admission, band_admission
+            repository,
+            chapter_runtime,
+            companion_admission,
+            band_admission,
+            per_file_chapters,
         )
     listener_port = ReservedPort() if transport_mode == "proxy" else port
     session_store = SQLiteReviewSessionRepository.open(
@@ -7350,6 +7359,78 @@ def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
                 )
                 assert geometry["lines"] > 1, geometry
                 assert geometry["right"] <= 320, geometry
+                assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            browser.close()
+        assert errors == []
+
+
+def test_a_works_media_health_reads_a_set_of_files_as_one_chapter_each() -> None:
+    """An admitted set of files says how its chapters are held (#1521).
+
+    Its titles are only numbers too, which File health lists and the work's own
+    section does not state before the owner-run qualification. The section stays
+    readable at 320 px with 200% text.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook_case=True,
+                    per_file_chapters=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Ember Tide Protocol")
+                page.get_by_role(
+                    "button", name=re.compile("^Ember Tide Protocol")
+                ).first.click()
+                page.get_by_role("link", name="Evidence", exact=True).click()
+                expect(
+                    page.get_by_role("link", name="Back to work", exact=True)
+                ).to_be_visible()
+                health = page.get_by_role("region", name="Media health")
+                expect(health.get_by_role("listitem")).to_have_count(1)
+                expect(health).to_contain_text("Chapters differ from the edition")
+                expect(health).to_contain_text(
+                    "3 files, one chapter each; chapter 1 runs 5 h 23 min 20 s"
+                )
+                expect(health).to_contain_text(
+                    "The recording’s chapter lengths, embedded or one per file,"
+                    " match the edition’s"
+                )
+                expect(health).not_to_contain_text("only by position")
+
+                page.set_viewport_size({"width": 320, "height": 640})
+                set_root_text(page, "200%")
+                expect(health).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth") <= 320
             browser.close()
         assert errors == []

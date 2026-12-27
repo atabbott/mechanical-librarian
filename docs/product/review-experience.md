@@ -548,8 +548,8 @@ field. In Library, History is under More; Activity holds it across
 works.
 
 Media health covers audiobook audio, such as an unexpected container or format,
-encryption, or a running time missing or shorter than the edition. It blocks no
-choice, offers no action
+encryption, a running time missing or shorter than the edition, or chapters cut
+differently from it. It blocks no choice, offers no action
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
