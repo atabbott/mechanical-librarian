@@ -162,7 +162,7 @@ describe('Library → File health route (#1343)', () => {
       'Split its files into smaller works, then scan this library again.',
       'This ebook is in PDF format, which Mechanical Librarian does not read.',
       'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
-      'Audiobookshelf holds more than one EPUB file in this work, so Mechanical Librarian can’t tell whether it is one book. It decides and writes nothing for the work until it has one EPUB file.',
+      'Audiobookshelf holds more than one EPUB file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one EPUB file.',
       'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again.',
     ])
       expect(within(all).getAllByText(text)[0]).toBeInTheDocument()
@@ -322,6 +322,34 @@ describe('Library → File health route (#1343)', () => {
     await user.click(within(files).getByRole('button', { name: 'Reload' }))
     await waitFor(() => expect(within(files).queryByRole('alert')).toBeNull())
     expect(http.getFileHealth).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[number, string | null, ReviewHttp['getFileHealth']]>([
+    [1_234, '1,234 files to check in the library folder', paged(1)],
+    [1, '1 file to check in the library folder', paged(0)],
+    [0, null, paged(1)],
+  ])('links %i files to check from the top of the page', async (total, name, read) => {
+    const user = userEvent.setup()
+    const getFileCensus = vi.fn<ReviewHttp['getFileCensus']>(async () => ({
+      schema_version: 'review-file-census-v1',
+      page: 1,
+      total,
+      listed: total,
+      mounts: [],
+      files: [],
+    }))
+    renderRoute(entry, { ...fileHealthHttp(read), getFileCensus })
+    const heading = await screen.findByRole('heading', { name: 'Files in the library folder' })
+    await waitFor(() =>
+      expect(screen.queryByText('Loading files in the library folder…')).toBeNull(),
+    )
+    const side = screen.getByRole('region', { name: 'File health' })
+    const link = within(side).queryByRole('link')
+    expect(link?.textContent ?? null).toBe(name)
+    expect(getFileCensus).toHaveBeenCalledTimes(1)
+    if (!link) return
+    await user.click(link)
+    expect(heading).toHaveFocus()
   })
 
   it.each<[string, ReviewHttp['getFileHealth']]>([

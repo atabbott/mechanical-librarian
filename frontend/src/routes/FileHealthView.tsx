@@ -2,12 +2,13 @@ import { Link, Navigate, useNavigate } from '@tanstack/react-router'
 import { useEffect, useId, useRef } from 'react'
 
 import type { FileHealthKind, FileHealthWork, LibrarySearch } from '../api/http'
-import { FilesOnDisk } from '../components/FilesOnDisk'
+import { FilesOnDisk, FilesToCheckLink } from '../components/FilesOnDisk'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListPager } from '../components/ListControls'
 import { MediaHealthRows } from '../components/MediaHealth'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { bookSearch } from '../coverDecision'
+import { useFileCensus } from '../fileCensus'
 import {
   ebookEncryptedGuidance,
   excludedGuidance,
@@ -118,6 +119,8 @@ export default function FileHealthView() {
     }),
     retry: false,
   })
+  const census = useFileCensus(http)
+  const files = useRef<HTMLHeadingElement>(null)
   const go = (next: { kind?: FileHealthKind | undefined; page?: number }, resetScroll: boolean) =>
     navigate({
       search: {
@@ -184,7 +187,7 @@ export default function FileHealthView() {
                 Reload
               </button>
             </div>
-            <FilesOnDisk http={http} />
+            <FilesOnDisk census={census} heading={files} />
           </>
         ) : (
           <p role="status">{copy.loading}</p>
@@ -231,6 +234,7 @@ export default function FileHealthView() {
           <div className="library-works-heading">
             <h2 id={`${id}-title`}>{copy.heading}</h2>
             {empty ? null : <span>{workCount(shown.works)}</span>}
+            <FilesToCheckLink census={census} heading={files} />
           </div>
           {empty ? (
             <p className="covers-empty">{copy.empty}</p>
@@ -270,7 +274,7 @@ export default function FileHealthView() {
           </section>
         )}
       </div>
-      <FilesOnDisk http={http} />
+      <FilesOnDisk census={census} heading={files} />
     </div>
   )
 }

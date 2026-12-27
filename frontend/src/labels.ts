@@ -495,8 +495,8 @@ export const excludedGuidance = ({
       const kind = format?.toUpperCase()
       return {
         reason: kind
-          ? `Audiobookshelf holds more than one ${kind} file in this work, so Mechanical Librarian can’t tell whether it is one book. It decides and writes nothing for the work until it has one ${kind} file.`
-          : 'Audiobookshelf holds more than one ebook file of the same format in this work, so Mechanical Librarian can’t tell whether it is one book. It decides and writes nothing for the work until it has one.',
+          ? `Audiobookshelf holds more than one ${kind} file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one ${kind} file.`
+          : 'Audiobookshelf holds more than one ebook file of the same format in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one.',
         recovery:
           'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again.',
       }

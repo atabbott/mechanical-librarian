@@ -189,6 +189,8 @@ main { width:min(100%,98rem); margin:auto; padding:clamp(1rem,3vw,2.6rem); outli
 .library-works-heading { display:flex; flex-direction:column; align-items:start; gap:.2rem; }
 .library-works-heading h2 { margin:0; font-family:Georgia,serif; font-size:1.45rem; overflow-wrap:normal; }
 .library-works-heading > span { color:var(--soft); font-size:.75rem; }
+/* File health's link to the files in the library folder. */
+.library-works-heading > a { display:inline-flex; min-height:44px; align-items:center; color:var(--accent-strong); font-size:.75rem; font-weight:650; }
 /* One row that scrolls sideways when the panel is narrow; lenses keep their width, so the next one is cut at the edge,
    and an edge with more beyond it fades (LibraryPage marks data-more). The row's inset keeps each lens's focus ring
    inside the scroller, its negative margin keeps lenses aligned, and its scroll padding keeps focus clear of a fade. */
@@ -2669,12 +2671,12 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .file-health-works .library-work-media-health { margin-top:.5rem; }
 /* The files in the library folder (#1344), in a frame of their own under it. */
 .files-on-disk { max-width:1480px; margin:1.1rem auto 0; padding:1.1rem 1.25rem 1.25rem; border:1px solid var(--line); border-radius:16px; background:var(--surface); overflow-wrap:anywhere; }
-.files-on-disk > h2 { margin:0 0 .85rem; font:700 1.15rem/1.25 Georgia,"Times New Roman",serif; }
+.files-on-disk > h2 { margin:0 0 .85rem; font:700 1.15rem/1.25 Georgia,"Times New Roman",serif; scroll-margin-top:calc(var(--sticky-top) + .5rem); }
 .files-on-disk :is(ul, ol) { margin:0; padding:0; list-style:none; }
 .files-on-disk > ul, .files-on-disk section > ol { display:grid; gap:1.4rem; }
 .files-on-disk li { min-width:0; }
 .files-on-disk h3 { margin:0 0 .5rem; font-size:.95rem; line-height:1.35; scroll-margin-top:calc(var(--sticky-top) + .5rem); }
-.files-on-disk h3:focus { outline:none; }
+.files-on-disk :is(h2, h3):focus { outline:none; }
 .files-on-disk h4 { margin:0; font-size:.85rem; line-height:1.4; }
 .files-on-disk p { max-width:72ch; margin:.3rem 0 0; color:var(--soft); font-size:.75rem; line-height:1.45; }
 .files-on-disk > ul > li > p:first-child { margin-top:0; }

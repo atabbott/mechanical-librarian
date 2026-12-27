@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useRef } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { FileCensusView, ReviewHttp } from '../src/api/http'
-import { FilesOnDisk } from '../src/components/FilesOnDisk'
+import { FilesOnDisk, FilesToCheckLink } from '../src/components/FilesOnDisk'
+import { useFileCensus } from '../src/fileCensus'
 import capture from './wire/get-library-file-census.200.json'
 
 // The book files on each media mount beside those Audiobookshelf has added,
@@ -48,12 +50,22 @@ const view = (mounts: Mount[], files: CensusFile[] = []): FileCensusView => ({
   files,
 })
 
+function Section({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> }) {
+  const census = useFileCensus(http)
+  const heading = useRef<HTMLHeadingElement>(null)
+  return (
+    <>
+      <FilesToCheckLink census={census} heading={heading} />
+      <FilesOnDisk census={census} heading={heading} />
+    </>
+  )
+}
 const show = (read: ReviewHttp['getFileCensus']) => {
   const getFileCensus = vi.fn<ReviewHttp['getFileCensus']>(read)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <FilesOnDisk http={{ getFileCensus }} />
+      <Section http={{ getFileCensus }} />
     </QueryClientProvider>,
   )
   return { getFileCensus, queryClient }
@@ -124,7 +136,7 @@ describe('Files in the library folder (#1344)', () => {
     )
     expect(folder('Author C/Sub1')).toContain('holds this file inside “')
     expect(folder('New Author')).toBe(
-      'Not addedAudiobookshelf has not added this file. Rescan the library in Audiobookshelf.New Book.epub Under 0.1 MB',
+      'Not added to AudiobookshelfRescan the library in Audiobookshelf.New Book.epub Under 0.1 MB',
     )
     expect(folder('Kfx/K')).toContain('Format Audiobookshelf does not read')
     expect(folder('Bad/N\ufffd')).toContain('Name Audiobookshelf can’t read')
@@ -158,13 +170,13 @@ describe('Files in the library folder (#1344)', () => {
     ])
     expect(groups).toEqual([
       [
-        'Not added',
-        'Audiobookshelf has not added these files',
+        'Not added to Audiobookshelf',
+        'Rescan the library in Audiobookshelf.',
         ['Book 1.epub 3.3 MB', 'Book 3.epub 1,234 MB', 'Book 8.epub Under 0.1 MB'],
       ],
       [
         'Format Audiobookshelf does not read',
-        'Audiobookshelf does not read this format',
+        'Replace the file with an EPUB, AZW3 or MOBI ebook, or with M4B, M4A or MP3 audio.',
         ['Book 2.epub'],
       ],
       [
@@ -236,12 +248,54 @@ describe('Files in the library folder (#1344)', () => {
     await within(region).findByText('No file to check.')
     for (const note of [
       'Mechanical Librarian first saw 1 file less than an hour before it last read Audiobookshelf. It compares the file after a later scan.',
-      '2,000 files were not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
+      '2,000 files were not compared: Audiobookshelf’s lists for their folders could not be read, or the folders belong to a library that is not set up here.',
       '1 link was not followed, so what it points to is not counted.',
       'Audiobookshelf skips 2 folders that hold a file named .ignore. Their files are not counted.',
       'Mechanical Librarian could not open 1 folder, so its files are not counted.',
     ])
       expect(within(region).getByText(note)).toBeInTheDocument()
+  })
+
+  it.each<[CensusFile['reason'], string, string]>([
+    ['not_added', 'Rescan the library in Audiobookshelf.', 'Rescan the library in Audiobookshelf.'],
+    [
+      'format_not_read',
+      'Replace the file with an EPUB, AZW3 or MOBI ebook, or with M4B, M4A or MP3 audio.',
+      'Replace the files with EPUB, AZW3 or MOBI ebooks, or with M4B, M4A or MP3 audio.',
+    ],
+    [
+      'audiobooks_only',
+      'Move the ebook to another library, or turn that setting off in Audiobookshelf.',
+      'Move the ebooks to another library, or turn that setting off in Audiobookshelf.',
+    ],
+    [
+      'name_unreadable',
+      'Rename the file or the folder that holds the character shown as \ufffd, then rescan the library in Audiobookshelf.',
+      'Rename the files or the folder that hold the character shown as \ufffd, then rescan the library in Audiobookshelf.',
+    ],
+  ])('says what to do about one file and about several for %s', async (reason, one, several) => {
+    show(async () =>
+      view(
+        [mount()],
+        [
+          file(1, { reason, folder: 'One' }),
+          file(2, { reason, folder: 'Two' }),
+          file(3, { reason, folder: 'Two' }),
+        ],
+      ),
+    )
+    const list = await filesToCheck()
+    expect(
+      within(list)
+        .getAllByRole('heading', { level: 4 })
+        .map((heading) => heading.nextElementSibling?.querySelector('p')?.textContent),
+    ).toEqual([one, several])
+  })
+
+  it('lets a folder path break after each slash only', async () => {
+    show(async () => view([mount()], [file(1, { folder: 'Ada Example/Series/One' })]))
+    const heading = within(await filesToCheck()).getByRole('heading', { level: 4 })
+    expect(heading.innerHTML).toBe('<bdi>Ada Example/<wbr>Series/<wbr>One</bdi>')
   })
 
   it('names the libraries of each folder where there are two, and the library folder itself', async () => {

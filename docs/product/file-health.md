@@ -59,7 +59,8 @@ no longer has any work says so.
 ## Files in the library folder
 
 Under the works, the page lists book files in the library folder that
-Audiobookshelf has not added, and extra files it holds inside another work.
+Audiobookshelf has not added, and extra files it holds inside another work. When
+there are any, a link at the top of the page gives their number and moves to them.
 Mechanical Librarian reads the names, sizes and modification times of the files
 in the folder and opens none of them. It compares them with the files
 Audiobookshelf lists for each work.
@@ -73,9 +74,9 @@ Audiobookshelf. Book files loose in the library folder itself are one work
 each. If the extra file is a second copy of the same book, move it out of the
 library folder.
 
-Each file is listed under its folder with its name, size and reason. "Not
-added" means Audiobookshelf's list did not hold the file when Mechanical
-Librarian last read it, at least an hour after it first saw the file.
+Each file is listed under its folder with its name, size and reason. "Not added
+to Audiobookshelf" means Audiobookshelf's list did not hold the file when
+Mechanical Librarian last read it, at least an hour after it first saw the file.
 Audiobookshelf may not have scanned since the file arrived; a rescan there adds
 it. The other reasons are a format Audiobookshelf does not read, an ebook in a
 library set to audiobooks only, and a name it can't read.

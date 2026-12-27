@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, type RefObject } from 'react'
 
-import type { FileCensusView, ReviewHttp } from '../api/http'
+import type { FileCensusView } from '../api/http'
+import type { FileCensus } from '../fileCensus'
 import { listPhrase } from '../labels'
-import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { ListPager } from './ListControls'
 import { RecordedTime } from './RecordedTime'
@@ -29,6 +29,10 @@ const copy = {
   atLeast: (count: number) => `At least ${number(count)}`,
   counted: 'Counted',
   list: counted('1 file to check', '{n} files to check'),
+  link: counted(
+    '1 file to check in the library folder',
+    '{n} files to check in the library folder',
+  ),
   limited: (count: number) => `The first ${number(count)} are listed.`,
   root: 'Library folder',
   empty: 'No file to check.',
@@ -45,7 +49,7 @@ const copy = {
     partial:
       'The count stopped before every folder was read. Files in the folders not read are not listed.',
     unavailable:
-      'Mechanical Librarian can’t read this library’s folder, or finds no book file in it. Check the folder’s volume in compose.yaml.',
+      'Mechanical Librarian can’t read this library’s folder, or finds no book file in it. Check the folder’s volume in your deployment’s settings.',
     folder_mismatch:
       'The folder Mechanical Librarian is given for this library is not the library’s folder in Audiobookshelf, so the files are not compared. Make the media folder in your deployment’s settings name the library’s folder in Audiobookshelf.',
     no_mount:
@@ -62,8 +66,8 @@ const copy = {
     [
       'unknown',
       counted(
-        '1 file was not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
-        '{n} files were not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
+        '1 file was not compared: Audiobookshelf’s list for its folder could not be read, or the folder belongs to a library that is not set up here.',
+        '{n} files were not compared: Audiobookshelf’s lists for their folders could not be read, or the folders belong to a library that is not set up here.',
       ),
     ],
     [
@@ -98,39 +102,43 @@ const copy = {
       ],
     },
     not_added: {
-      label: 'Not added',
-      line: [
-        'Audiobookshelf has not added this file. Rescan the library in Audiobookshelf.',
-        'Audiobookshelf has not added these files. Rescan the library in Audiobookshelf.',
-      ],
+      label: 'Not added to Audiobookshelf',
+      line: ['Rescan the library in Audiobookshelf.', 'Rescan the library in Audiobookshelf.'],
     },
     format_not_read: {
       label: 'Format Audiobookshelf does not read',
       line: [
-        'Audiobookshelf does not read this format. Replace the file with an EPUB, AZW3 or MOBI ebook, or with M4B, M4A or MP3 audio.',
-        'Audiobookshelf does not read the format of these files. Replace them with EPUB, AZW3 or MOBI ebooks, or with M4B, M4A or MP3 audio.',
+        'Replace the file with an EPUB, AZW3 or MOBI ebook, or with M4B, M4A or MP3 audio.',
+        'Replace the files with EPUB, AZW3 or MOBI ebooks, or with M4B, M4A or MP3 audio.',
       ],
     },
     audiobooks_only: {
       label: 'Ebook in an audiobooks-only library',
       line: [
-        'Audiobookshelf adds no ebooks to a library set to audiobooks only. Move the ebook to another library, or turn that setting off in Audiobookshelf.',
-        'Audiobookshelf adds no ebooks to a library set to audiobooks only. Move these ebooks to another library, or turn that setting off in Audiobookshelf.',
+        'Move the ebook to another library, or turn that setting off in Audiobookshelf.',
+        'Move the ebooks to another library, or turn that setting off in Audiobookshelf.',
       ],
     },
     name_unreadable: {
       label: 'Name Audiobookshelf can’t read',
       line: [
-        'Audiobookshelf can’t read a character in this file’s path. Rename the file or the folder, then rescan the library in Audiobookshelf.',
-        'Audiobookshelf can’t read a character in the paths of these files. Rename the files or the folder, then rescan the library in Audiobookshelf.',
+        'Rename the file or the folder that holds the character shown as �, then rescan the library in Audiobookshelf.',
+        'Rename the files or the folder that hold the character shown as �, then rescan the library in Audiobookshelf.',
       ],
     },
   } satisfies Record<CensusFile['reason'], { label: string; line: [string, string] }>,
 }
-// The server's page size.
-const pageSize = 100
+const headingId = 'files-in-the-library-folder'
 
 const libraryNames = (mount: Mount) => listPhrase(mount.libraries)
+// A path too long for its line breaks after a slash before it breaks a name.
+const folderPath = (folder: string) =>
+  folder.split(/(?<=\/)/).map((part, index) => (
+    <Fragment key={index}>
+      {index ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ))
 
 function MountFigures({ mount, named }: { mount: Mount; named: boolean }) {
   const { files, added, checked_at: checkedAt } = mount
@@ -216,15 +224,36 @@ const grouped = (files: readonly CensusFile[], key: (file: CensusFile) => unknow
   return [...groups.values()]
 }
 
-export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> }) {
+/** The number of files to check, as a link to the section's heading. */
+export function FilesToCheckLink({
+  census,
+  heading,
+}: {
+  census: FileCensus
+  heading: RefObject<HTMLHeadingElement | null>
+}) {
+  const total = census.read.data?.total
+  return total ? (
+    <a
+      href={`#${headingId}`}
+      onClick={(event) => {
+        event.preventDefault()
+        heading.current?.focus()
+      }}
+    >
+      {copy.link(total)}
+    </a>
+  ) : null
+}
+
+export function FilesOnDisk({
+  census: { read, settled, page, pages, setPage },
+  heading,
+}: {
+  census: FileCensus
+  heading: RefObject<HTMLHeadingElement | null>
+}) {
   const id = useId()
-  const [page, setPage] = useState(1)
-  const read = useRetainedQuery({
-    queryKey: ['file-census', page] as const,
-    queryFn: (context) => http.getFileCensus(page, context.signal, queryWorkClass(context)),
-    retry: false,
-  })
-  const settled = !read.isPending && !read.isPlaceholderData
   // A page move puts focus on the list's heading once its files are on screen:
   // the button that moved is far from them, or gone.
   const list = useRef<HTMLHeadingElement>(null)
@@ -240,9 +269,6 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
   }
 
   const shown = read.data
-  const pages = shown ? Math.max(1, Math.ceil(shown.listed / pageSize)) : page
-  // Files leave the list as they are put right, so this can be past its last page.
-  if (settled && page > pages) setPage(pages)
   const mounts = new Map(shown?.mounts.map((mount) => [mount.key, mount]))
   const several = mounts.size > 1
   // A count that stopped early can have missed one.
@@ -251,8 +277,10 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
     shown.mounts.some((mount) => mount.state === 'ready') &&
     !shown.mounts.some((mount) => mount.state === 'partial')
   return (
-    <section className="files-on-disk" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{copy.heading}</h2>
+    <section className="files-on-disk" aria-labelledby={headingId}>
+      <h2 id={headingId} ref={heading} tabIndex={-1}>
+        {copy.heading}
+      </h2>
       {shown ? (
         <>
           <ul>
@@ -274,7 +302,7 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
                   return (
                     <li key={first.key}>
                       <h4>
-                        <bdi>{first.folder || copy.root}</bdi>
+                        <bdi>{folderPath(first.folder || copy.root)}</bdi>
                       </h4>
                       {several && mount ? (
                         <p>
