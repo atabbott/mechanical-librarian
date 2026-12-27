@@ -4,9 +4,12 @@ import type { ReactNode } from 'react'
 
 import { displayValue } from '../api/http'
 import type { OwnerControlView } from '../api/http'
-import { nameKey } from '../ownerText'
-import { seriesRow, seriesRows, typedSeries } from '../seriesEntry'
+import { nameKey, nameText } from '../ownerText'
+import { longNumber, seriesRow, seriesRows } from '../seriesEntry'
 import type { SeriesEntry, SeriesRow } from '../seriesEntry'
+
+const sameName = (row: SeriesRow, entry: SeriesEntry) =>
+  row.name !== '' && nameKey(row.name) === nameKey(entry.name)
 
 export function SeriesRows({
   series,
@@ -27,6 +30,7 @@ export function SeriesRows({
 }) {
   const group = useRef<HTMLFieldSetElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
+  const numberWrong = rows.some((row) => longNumber(row.number, series.maxNumberBytes))
   // Where focus goes once the rows it depends on are drawn.
   const next = useRef<{ row: number } | 'add' | null>({ row: rows[0]?.id ?? 0 })
   useEffect(() => {
@@ -53,7 +57,7 @@ export function SeriesRows({
   // A series a source gives joins the list, or gives its number to the one of
   // that name already there.
   const take = (entry: SeriesEntry) => {
-    const same = rows.find((row) => row.name && nameKey(row.name) === nameKey(entry.name))
+    const same = rows.find((row) => sameName(row, entry))
     const row = same ? { ...same, number: entry.sequence ?? '' } : seriesRow(entry)
     next.current = { row: row.id }
     setRows(
@@ -67,11 +71,10 @@ export function SeriesRows({
     next.current = { row: list[0]?.id ?? 0 }
     setRows(list)
   }
-  const typed = typedSeries(rows)
   const offered = series.offered.filter(
     (entry) =>
-      !typed.some(
-        (item) => nameKey(item.name) === nameKey(entry.name) && item.sequence === entry.sequence,
+      !rows.some(
+        (row) => sameName(row, entry) && nameText(row.number) === nameText(entry.sequence ?? ''),
       ),
   )
   const lists = [
@@ -93,7 +96,7 @@ export function SeriesRows({
                 value={row.name}
                 autoComplete="off"
                 aria-label={`Name, series ${String(index + 1)}`}
-                aria-invalid={invalid ? true : undefined}
+                aria-invalid={invalid && !numberWrong ? true : undefined}
                 onChange={(event) => change(row.id, { name: event.target.value })}
               />
             </label>
@@ -105,6 +108,9 @@ export function SeriesRows({
                 value={row.number}
                 autoComplete="off"
                 aria-label={`Number (optional), series ${String(index + 1)}`}
+                aria-invalid={
+                  invalid && longNumber(row.number, series.maxNumberBytes) ? true : undefined
+                }
                 onChange={(event) => change(row.id, { number: event.target.value })}
               />
             </label>
@@ -130,7 +136,8 @@ export function SeriesRows({
               type="button"
               onClick={() => take(entry)}
             >
-              {'Use '}
+              {/* One not in the form joins it; one that is takes its number. */}
+              {rows.some((row) => sameName(row, entry)) ? 'Use ' : 'Add '}
               <span className="owner-suggestion-value">
                 “<bdi>{displayValue(entry)}</bdi>”
               </span>

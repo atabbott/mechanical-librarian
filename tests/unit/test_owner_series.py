@@ -13,6 +13,7 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     offered_series,
     owner_series,
+    series_writable,
     validate_owner_value,
 )
 from mechanical_librarian.domain.metadata_report import TargetSeries
@@ -180,6 +181,44 @@ def test_each_series_a_source_gives_is_offered_once(store: OwnerStore) -> None:
     validate_owner_value(store.case, proposal, entered)
     with pytest.raises(HumanDecisionError):
         validate_owner_value(store.case, {**proposal, "result": {}}, entered)
+
+
+def test_corrected_spacing_is_another_series_to_audiobookshelf(tmp_path: Path) -> None:
+    store = OwnerStore(tmp_path, _report(("Harbour  World", "4")))
+    written = store.write(
+        store.decide("owner_entered", _value(UMBRELLA), destination="series")
+    )
+    assert store.target.read(written.plan).value == _list(UMBRELLA)
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "held",
+    (("Harbour World", "1" * 200), ("\u6e2f" * 400, None)),
+    ids=("long-number", "long-name"),
+)
+def test_a_field_no_write_can_carry_takes_no_entry(
+    tmp_path: Path, held: tuple[str, str | None]
+) -> None:
+    assert not series_writable(_list(held))
+    store = OwnerStore(tmp_path, _report(held))
+    control = _field(store)["owner_control"]
+    assert control is None or control["series"] is None
+    _refused(store, "unsupported", _value(UMBRELLA))
+    store.close()
+
+
+def test_a_pinned_name_is_offered_only_where_it_can_be_recorded(
+    tmp_path: Path,
+) -> None:
+    marked = ("\u0639\u0644\u06cc\u200c\u0631\u0636\u0627", None)
+    store = OwnerStore(tmp_path, _report(marked))
+    store.decide("pin", None, destination="series")
+    assert _field(store)["pin"] is not None
+    store.publish(_report(UMBRELLA))
+    assert _field(store)["owner_control"]["series"]["pinned"] is None
+    _refused(store, "owner_value_invalid", _value(marked))
+    store.close()
 
 
 def test_a_book_can_be_in_a_trilogy_and_the_series_around_it() -> None:

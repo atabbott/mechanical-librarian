@@ -608,15 +608,17 @@ This amends "every other destination stay excluded" under Owner-entered values.
 Series takes a list of 1 to 16 entries, each a name of 1 to 512 code points and
 an optional number of up to 128 bytes of text, with no name repeated ignoring
 case; it is never cleared. The list is sent in the order Audiobookshelf keeps,
-the book's current series first in their own order and spelling and new ones
+the book's current series first in their own order and capitals and new ones
 after them, and the server refuses any other form (`owner_value_invalid`) and
 never rewrites it.
 
 Audiobookshelf ignores a new order, or new capitals, of the series a book
 already has (checked on 2.26.0 and 3.0.1), so entry offers no way to change
-either. A repeat is judged on the name as Audiobookshelf holds it, not on the
-form the sources' series are compared in, because that form drops "The" and
-"Trilogy" and would refuse a trilogy beside the series around it. The write,
-its read-back and its audit are unchanged.
+either. Where the series a case read could not come back in their own order, it
+offers no way back to them beside the entry. A repeat ignores case, composed
+accents and invisible marks. It does not use the form the sources' series are
+compared in, because that form drops "The" and "Trilogy" and would refuse a
+trilogy beside the series around it. The write, its read-back and its audit are
+unchanged.
 
 Proof: `tests/unit/test_owner_series.py`.

@@ -102,6 +102,8 @@ from mechanical_librarian.domain.human_decision import (
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    series_enterable,
+    series_writable,
     target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
@@ -4440,7 +4442,7 @@ def _owner_control(
             # Only an entered value has a recorded line to keep showing.
             resumed = decision.outcome == "owner_entered"
     series = None
-    if open_ and destination == SERIES_DESTINATION:
+    if open_ and destination == SERIES_DESTINATION and series_writable(current):
         # Each series a source gives, and the two earlier lists the owner may
         # go back to; like every suggestion, they only fill the form (#2110).
         series = {
@@ -4452,7 +4454,8 @@ def _owner_control(
             if previous != current and owner_series(previous)
             else None,
             "pinned": pinned
-            if pinned not in (current, previous) and owner_series(pinned)
+            if pinned not in (current, previous)
+            and series_enterable(pinned, proposal, current, previous)
             else None,
         }
     entered = (entry, subset, names, series) != (None, None, None, None)

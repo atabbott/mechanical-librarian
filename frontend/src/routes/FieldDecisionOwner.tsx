@@ -19,6 +19,7 @@ import { StatusPill } from '../components/StatusPill'
 import type { PinControl } from '../fieldPin'
 import { nameKey, nameText } from '../ownerText'
 import {
+  longNumber,
   repeatedSeries,
   sameSeries,
   seriesList,
@@ -119,6 +120,10 @@ export function OwnerControls({
     if (mode === 'idle') refocus.current?.current?.focus({ preventScroll: true })
     refocus.current = null
   }, [mode])
+  // A form of several rows can hold a refusal below the screen's edge.
+  const showNotice = () => {
+    if (notice.current?.textContent) notice.current.scrollIntoView({ block: 'nearest' })
+  }
   // A settled command leaves focus on something named: the recorded value,
   // the withdrawal's own outcome line where its controls were (#1365), or,
   // when a refusal removed the control that was used, the refusal itself.
@@ -132,6 +137,7 @@ export function OwnerControls({
       requestAnimationFrame(() => {
         if (!document.activeElement || document.activeElement === document.body)
           notice.current?.focus({ preventScroll: true })
+        showNotice()
       })
       return
     }
@@ -282,11 +288,15 @@ export function OwnerControls({
   const recordSeries = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!series || blocked) return
-    const typed = typedSeries(seriesDraft)
+    const typed = typedSeries(seriesDraft, [
+      ...seriesList(current),
+      ...series.offered,
+      ...(series.previous ?? []),
+      ...(series.pinned ?? []),
+    ])
     const value = storedSeries(typed, current)
-    const longNumber = typed.find(
-      (entry) => new TextEncoder().encode(entry.sequence ?? '').length > series.maxNumberBytes,
-    )
+    const long = typed.find((entry) => longNumber(entry.sequence, series.maxNumberBytes))
+    requestAnimationFrame(showNotice)
     if (!typed.length) setProblem('Enter at least one series.')
     else if (typed.some((entry) => !entry.name)) setProblem('Enter a name for each series.')
     else if (typed.length > series.maxItems)
@@ -294,7 +304,7 @@ export function OwnerControls({
     else if (repeatedSeries(typed)) setProblem('Enter each series once.')
     else if (typed.some((entry) => Array.from(entry.name).length > series.maxCharacters))
       setProblem(`Use up to ${String(series.maxCharacters)} characters for each name.`)
-    else if (longNumber) setProblem(`Use a shorter number for “${isolated(longNumber.name)}”.`)
+    else if (long) setProblem(`Use a shorter number for “${isolated(long.name)}”.`)
     else if (sameSeries(value, current))
       setProblem(
         sameSeries(typed, current)

@@ -38,29 +38,38 @@ export const sameSeries = (left: readonly SeriesEntry[], right: unknown) => {
     )
   )
 }
-// The rows as typed: blank rows left out, a blank number none.
-export const typedSeries = (rows: readonly SeriesRow[]): readonly SeriesEntry[] =>
-  rows
-    .map((row) => ({ name: nameText(row.name), sequence: nameText(row.number) || null }))
+// The rows as typed: blank rows left out, a blank number none. Text the owner
+// has not changed since the field or a suggestion gave it stays as it was.
+export const typedSeries = (
+  rows: readonly SeriesRow[],
+  listed: readonly SeriesEntry[],
+): readonly SeriesEntry[] => {
+  const names = new Set(listed.map((entry) => entry.name))
+  const numbers = new Set(listed.map((entry) => entry.sequence))
+  return rows
+    .map(({ name, number }) => ({
+      name: names.has(name) ? name : nameText(name),
+      sequence: (numbers.has(number) ? number : nameText(number)) || null,
+    }))
     .filter((entry) => entry.name || entry.sequence)
+}
 // The list Audiobookshelf leaves: the series the book already has come first,
-// in its order and spelling, and new ones after them. The server refuses any
-// other form rather than rewriting it, so the form puts them so (#2110).
+// in its order and capitals, and new ones after them. It knows a series by its
+// name in small letters. The server refuses any other form rather than
+// rewriting it, so the form puts them so (#2110).
 export const storedSeries = (
   typed: readonly SeriesEntry[],
   current: unknown,
 ): readonly SeriesEntry[] => {
   const held = seriesList(current)
-  const kept = held.flatMap((entry) => {
-    const match = typed.filter((item) => nameKey(item.name) === nameKey(entry.name))
-    // Two held names may read as one; each keeps the row spelled as it is.
-    const own = match.find((item) => item.name === nameText(entry.name)) ?? match[0]
-    return own && !held.some((other) => other !== entry && nameText(other.name) === own.name)
-      ? [{ name: entry.name, sequence: own.sequence }]
-      : []
+  const kept = held.flatMap(({ name }) => {
+    const own = typed.find((entry) => entry.name.toLowerCase() === name.toLowerCase())
+    return own ? [{ name, sequence: own.sequence }] : []
   })
-  const keys = new Set(held.map((entry) => nameKey(entry.name)))
-  return [...kept, ...typed.filter((item) => !keys.has(nameKey(item.name)))]
+  const names = new Set(held.map((entry) => entry.name.toLowerCase()))
+  return [...kept, ...typed.filter((entry) => !names.has(entry.name.toLowerCase()))]
 }
 export const repeatedSeries = (typed: readonly SeriesEntry[]) =>
   new Set(typed.map((entry) => nameKey(entry.name))).size !== typed.length
+export const longNumber = (number: string | null, bytes: number) =>
+  new TextEncoder().encode(number ?? '').length > bytes

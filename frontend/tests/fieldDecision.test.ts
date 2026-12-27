@@ -248,6 +248,19 @@ describe('the card that keeps the value the case read', () => {
         pinned: null,
       },
     })
+  const volume = (name: string) => ({ name, sequence: null })
+  const nowSeries = (...current: ReturnType<typeof volume>[]) =>
+    control({
+      current,
+      series: {
+        maxItems: 16,
+        maxCharacters: 512,
+        maxNumberBytes: 128,
+        offered: [],
+        previous: null,
+        pinned: null,
+      },
+    })
   const previousGenres = (...values: string[]) =>
     control({
       subset: {
@@ -385,6 +398,38 @@ describe('the card that keeps the value the case read', () => {
         destination: 'subtitle',
         currentRaw: '',
         humanDecision: decided('owner_entered', { kind: 'empty', value: null }),
+      },
+      null,
+    ],
+    // Audiobookshelf keeps the series a book has now first (#2110).
+    [
+      'is left out where the series would come back in another order',
+      {
+        destination: 'series',
+        currentRaw: [volume('Mistborn'), volume('Alpha')],
+        ownerControl: nowSeries(volume('Alpha')),
+      },
+      null,
+    ],
+    [
+      'goes back to series that would come back as they were',
+      {
+        destination: 'series',
+        currentRaw: [volume('Mistborn'), volume('Alpha')],
+        ownerControl: nowSeries(volume('Mistborn')),
+      },
+      'before',
+    ],
+    [
+      'is left out where the owner entered the same series back in another order',
+      {
+        destination: 'series',
+        currentRaw: [volume('Mistborn'), volume('Alpha')],
+        ownerControl: nowSeries(volume('Alpha'), volume('Mistborn')),
+        humanDecision: decided('owner_entered', {
+          kind: 'series',
+          value: [volume('Alpha'), volume('Mistborn')],
+        }),
       },
       null,
     ],

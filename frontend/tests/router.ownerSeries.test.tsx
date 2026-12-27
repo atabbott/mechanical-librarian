@@ -310,6 +310,7 @@ describe('entering series', () => {
     ],
   ])('says what to change for %s', async (_, added, message) => {
     const user = userEvent.setup()
+    const shown = vi.mocked(Element.prototype.scrollIntoView).mockClear()
     // The previous series fill the whole form at once.
     const http = owner(series([WORLD], { previous: [WORLD, ...added] }))
     const panel = await open(http, 'series')
@@ -318,6 +319,16 @@ describe('entering series', () => {
     await press(user, panel, 'Record these series')
     const alert = within(panel).getByRole('alert')
     expect(alert.textContent.replace(/[\u2066-\u2069]/gu, '')).toBe(message)
+    // Several rows can hold the refusal below the screen's edge.
+    await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: 'nearest' }))
+    expect(shown.mock.contexts).toContain(alert)
+    // Only what is wrong is marked: a long number, or else the names.
+    const wrong = message.startsWith('Use a shorter number')
+    expect(
+      [nameInput(panel, 1), numberInput(panel, 1), numberInput(panel, 2)].map((input) =>
+        input.getAttribute('aria-invalid'),
+      ),
+    ).toEqual(wrong ? [null, null, 'true'] : ['true', null, null])
     expect(http.recordDecision).not.toHaveBeenCalled()
   })
 
@@ -328,7 +339,7 @@ describe('entering series', () => {
     )
     const panel = await open(http, 'series')
     await press(user, panel, 'Change')
-    await press(user, panel, 'Use “The Harbour World Trilogy (1)”')
+    await press(user, panel, 'Add “The Harbour World Trilogy (1)”')
     expect(rowValues(panel)).toEqual([
       ['Harbour World', '4'],
       ['The Harbour World Trilogy', '1'],

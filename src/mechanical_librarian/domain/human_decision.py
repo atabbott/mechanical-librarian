@@ -533,6 +533,40 @@ def offered_series(
     return tuple(offered)
 
 
+def series_enterable(
+    value: object, proposal: Mapping[str, object], current: object, previous: object
+) -> bool:
+    """Whether an owner may enter these series here: each name and number is
+    owner text, or stands as the field, a source or the previous value lists
+    it, such as a name with an invisible spelling mark (#2110)."""
+    listed = [
+        *_series_entries(current),
+        *offered_series(proposal, current),
+        *_series_entries(previous),
+    ]
+    names = {entry["name"] for entry in listed}
+    numbers = {entry.get("sequence") for entry in listed}
+    return owner_series(value) and all(
+        (entry["name"] in names or owner_text(entry["name"]))
+        and (
+            entry["sequence"] is None
+            or entry["sequence"] in numbers
+            or owner_text(entry["sequence"])
+        )
+        for entry in _series_entries(value)
+    )
+
+
+def series_writable(current: object) -> bool:
+    """Whether a write can carry the field's own series, which its plan states
+    as the value it replaces: a very long name or number is past that."""
+    try:
+        field_value_version(SERIES_DESTINATION, current)
+    except FieldEffectError:
+        return False
+    return True
+
+
 def _validate_owner_series(
     value: list[dict[str, str | None]],
     proposal: Mapping[str, object],
@@ -542,28 +576,24 @@ def _validate_owner_series(
     """The case half for series: listed text, and the order the write leaves.
 
     Audiobookshelf keeps the series a book already has first, in its own order
-    and spelling, and adds new ones after them. A list in any other form would
-    be read back differently from what was recorded, so it is refused here
-    rather than rewritten (#2110).
+    and capitals, and adds new ones after them. It knows a series by its name in
+    small letters. A list in any other form would be read back differently from
+    what was recorded, so it is refused here rather than rewritten (#2110).
     """
-    held = _series_entries(current)
-    listed = [*held, *offered_series(proposal, current), *_series_entries(previous)]
-    names = {entry["name"] for entry in listed}
-    numbers = {entry.get("sequence") for entry in listed}
-    places = {entry["name"]: index for index, entry in enumerate(held)}
-    held_keys = {_name_key(str(name)) for name in places}
+    if not series_writable(current):
+        raise HumanDecisionError("unsupported")
+    if not series_enterable(value, proposal, current, previous):
+        raise HumanDecisionError("owner_value_invalid")
+    held = [str(entry["name"]) for entry in _series_entries(current)]
+    held_keys = {name.lower() for name in held}
     kept: list[int] = []
     for position, entry in enumerate(value):
-        name, number = entry["name"], entry["sequence"]
-        if (name not in names and not owner_text(name)) or (
-            number is not None and number not in numbers and not owner_text(number)
-        ):
-            raise HumanDecisionError("owner_value_invalid")
-        if _name_key(str(name)) not in held_keys:
+        name = str(entry["name"])
+        if name.lower() not in held_keys:
             continue
-        if name not in places or len(kept) != position:
+        if name not in held or len(kept) != position:
             raise HumanDecisionError("owner_value_invalid")
-        kept.append(places[name])
+        kept.append(held.index(name))
     if kept != sorted(kept):
         raise HumanDecisionError("owner_value_invalid")
 
