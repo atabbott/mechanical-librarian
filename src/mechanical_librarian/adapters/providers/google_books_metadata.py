@@ -518,7 +518,7 @@ class GoogleBooksMetadataProvider(SchemaRejections):
                 max_results=OWNER_SEARCH_REQUEST_LIMIT,
             )
             return owner_search_page(
-                payload.get("items", []),
+                _listed_volumes(payload, OWNER_SEARCH_REQUEST_LIMIT),
                 lambda item: _owner_search_record(self._name, item, query.isbn),
             )
 
@@ -635,6 +635,23 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
     )
 
 
+def _listed_volumes(payload: dict[str, Any], limit: int) -> list[Any]:
+    """The volumes one search answered, none only where it counted none.
+
+    An empty search states a zero total and no list, so an answer that states
+    neither is malformed, never a no-match (#2585).
+    """
+    total = payload.get("totalItems")
+    if type(total) is not int or total < 0:
+        raise ValueError("provider result count is malformed")
+    items = payload.get("items", [])
+    if type(items) is not list or len(items) > limit:
+        raise ValueError("provider candidate list is malformed")
+    if (total == 0) != (not items):
+        raise ValueError("provider result count is inconsistent")
+    return items
+
+
 def _candidates(
     provider: str,
     payload: dict[str, Any],
@@ -645,14 +662,7 @@ def _candidates(
 ) -> tuple[ProviderCandidate, ...]:
     if set(payload) - {"items", "totalItems"}:
         raise ValueError("provider response is malformed")
-    total = payload.get("totalItems")
-    if type(total) is not int or isinstance(total, bool) or total < 0:
-        raise ValueError("provider result count is malformed")
-    items = payload.get("items", [])
-    if type(items) is not list or len(items) > _MAX_RETURNED_RESULTS:
-        raise ValueError("provider candidate list is malformed")
-    if (total == 0) != (not items):
-        raise ValueError("provider result count is inconsistent")
+    items = _listed_volumes(payload, _MAX_RETURNED_RESULTS)
     admitted: list[ProviderCandidate] = []
     for item in items:
         if type(item) is not dict or set(item) != {"id", "volumeInfo"}:

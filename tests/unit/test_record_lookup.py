@@ -408,9 +408,11 @@ class _OpenLibrary:
 
 # --------------------------------------------------------------- Inventaire
 class _Inventaire:
-    def __init__(self, listed: bool, title: str = TITLE) -> None:
+    def __init__(self, listed: bool, title: str = TITLE, *, names: int = 200) -> None:
         self.listed = listed
         self.title = title
+        # The status the read of the author's name answers with.
+        self.names = names
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/search":
@@ -429,6 +431,8 @@ class _Inventaire:
             }
             return _json({"entities": {"wd:Q100": work}, "redirects": {}})
         assert uris == ["wd:Q42"], uris
+        if self.names != 200:
+            return httpx.Response(self.names, json={"status": self.names})
         return _json(
             {
                 "entities": {
@@ -1024,6 +1028,28 @@ def test_a_failed_lookup_enrols_in_provider_recovery(tmp_path: Path) -> None:
 
 
 # ------------------------------- acceptance 6: replay, refusal, successor
+def test_a_record_whose_author_could_not_be_read_failed_rather_than_changed(
+    tmp_path: Path,
+) -> None:
+    # Only the name failed, so the record may be the same one still (#2585).
+    for name in ("same", "changed"):
+        (tmp_path / name).mkdir(mode=0o700)
+    unread = _Inventaire(False, names=503)
+    _, prior, failed = _searched_then_dropped(
+        tmp_path / "same", _Inventaire(True).binding(), unread.binding()
+    )
+    lane = _record_lane(failed, "inventaire")
+    assert lane is not None and lane.status is ProviderStatus.UNAVAILABLE
+    assert _newly_failed(failed, prior)
+    # Under another title it is changed, whoever wrote it.
+    retitled = _Inventaire(False, CHANGED, names=503)
+    _, _, other = _searched_then_dropped(
+        tmp_path / "changed", _Inventaire(True).binding(), retitled.binding()
+    )
+    lane = _record_lane(other, "inventaire")
+    assert lane is not None and lane.status is ProviderStatus.NO_MATCH
+
+
 def test_a_report_with_a_record_lane_replays_exactly(tmp_path: Path) -> None:
     _, _, kept = _searched_then_dropped(
         tmp_path,

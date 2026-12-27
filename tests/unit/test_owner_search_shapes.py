@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import httpx
@@ -175,7 +176,9 @@ def test_google_books_sends_max_results_eleven_and_the_key_in_its_header(
     query: OwnerSearchQuery, q: str | None
 ) -> None:
     provider, sent = _google(
-        lambda _: _json({"items": [_volume(index) for index in range(1, 12)]})
+        lambda _: _json(
+            {"totalItems": 11, "items": [_volume(index) for index in range(1, 12)]}
+        )
     )
     answer = _search(provider, query)
     (request,) = sent
@@ -599,7 +602,7 @@ def test_a_search_out_of_time_before_it_is_sent_is_not_counted_as_sent() -> None
 def test_an_oversized_page_is_unreadable(source: str) -> None:
     rows: dict[str, object] = {
         "open_library": {"docs": [_ol_doc(1)] * 12},
-        "google_books": {"items": [_volume(1)] * 12},
+        "google_books": {"totalItems": 12, "items": [_volume(1)] * 12},
         "hardcover": books_envelope([_book(index) for index in range(1, 13)]),
         "inventaire": {"results": [{"type": "works", "uri": "wd:Q1"}] * 12},
         "audible_catalog": {"products": [_product(1)] * 12},
@@ -616,9 +619,42 @@ def test_an_oversized_page_is_unreadable(source: str) -> None:
     assert answer.failure is OwnerSearchFailure.UNREADABLE
 
 
+def _answers(body: object, _: httpx.Request) -> httpx.Response:
+    return _json(body)
+
+
+# How each source says that it found nothing.
+_NOTHING_FOUND: dict[str, object] = {
+    "open_library": {"numFound": 0, "docs": []},
+    "google_books": {"totalItems": 0},
+    "hardcover": books_envelope([]),
+    "inventaire": {"results": []},
+    "audible_catalog": {"products": [], "total_results": 0},
+}
+
+
+@pytest.mark.parametrize("source", sorted(_SOURCES), ids=sorted(_SOURCES))
+def test_only_an_answer_that_says_so_found_nothing(source: str) -> None:
+    query = (
+        OwnerSearchQuery(
+            "title_authors", title="Current title", authors=("Ada",), marketplace="us"
+        )
+        if source == "audible_catalog"
+        else TITLE
+    )
+    for body, failure in (
+        (_NOTHING_FOUND[source], None),
+        ({}, OwnerSearchFailure.UNREADABLE),
+        ({"error": "down"}, OwnerSearchFailure.UNREADABLE),
+    ):
+        provider, _ = _SOURCES[source](partial(_answers, body))
+        answer = _search(provider, query)
+        assert (answer.failure, answer.records) == (failure, ()), body
+
+
 _FIRST_PAGES: dict[str, object] = {
     "open_library": {"docs": [_ol_doc(1)]},
-    "google_books": {"items": [_volume(1)]},
+    "google_books": {"totalItems": 1, "items": [_volume(1)]},
     "hardcover": books_envelope([_book(1)]),
     "inventaire": None,
     "audible_catalog": {"products": [_product(1)]},

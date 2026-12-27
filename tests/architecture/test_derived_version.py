@@ -218,6 +218,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # digest began to cover the qualification records (#2706), which had not
     # changed since before version 1.
     65: ("99dd5205c1b564f2e586ce7a12d79f58823edfd46f0ab1deb2e4c8da1e41803e", 2771),
+    # A dramatised audiobook matches a listing that says it is a dramatisation
+    # (#2787), and a title is offered in the capitals most sources give it
+    # (#2728; fixed-conservative-v63).
+    66: ("ab22b16c29a05881e34aa10b3de75474ffd5771d1543c02fdf27793e032c65be", 2787),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

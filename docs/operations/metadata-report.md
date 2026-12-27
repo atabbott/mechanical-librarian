@@ -279,7 +279,9 @@ its ASIN. Edition links are re-checked against the stated format and
 recording links against the variant, narrators and a stated runtime, in
 the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
-`missing`, `not_an_isbn`, `source_disabled` or `medium_changed`.
+`missing`, `not_an_isbn`, `source_disabled` or `medium_changed`. An
+`unavailable` link names `runtime` when that refused a copy before Audible
+answered; recovery without a record then reads `contradicted`.
 
 An admitted link's record supplies the anchor: its work title and creators.
 The other sources get one anchored work lane instead of the local title and
@@ -343,20 +345,19 @@ provider's `identity_refused_candidates`, for the Book matching levels alone
 the union over the rungs and lanes that refused, de-duplicated in rung order,
 at most five per provider. `identity_refused_truncated` counts the records
 dropped, and each work lane's `identity_refused_new` names the identities it
-added that no earlier lane had. Any lane that admits anything leaves both
-empty; an overflowing, malformed or failed answer keeps nothing.
+added first. Any lane that admits anything leaves both empty; an overflowing,
+malformed or failed answer keeps nothing.
 
-The records add at most 524,288 bytes to a report and never take it past its
-2,097,152-byte limit. Report construction drops them first, last provider and
-record first, and only then the byte-order-mark readings an audio section
-keeps. One-file audiobooks shed last-read facts, sidecars' first, unrecorded,
-before and after providers. A set the closed title-and-author comparison would
-admit is kept only as a count. The provider stays `no_match`, and identifier
-evidence and live proposals ignore them. Only the level seam and the
-[level derivation](#book-matching-levels-for-other-fields) decide with them,
-and a provider whose set lost any record admits none of it. The records go
-with their report, superseded ones included, and never reach a support bundle or a diagnostic. Readback refuses a
-record set admission would admit and any count the lanes do not account for.
+The records add at most 524,288 bytes to a report, within its 2,097,152-byte
+limit. Report construction drops them first, last provider and record first,
+then an audio section's byte-order-mark readings. One-file audiobooks shed
+last-read facts, sidecars' first, unrecorded, before and after providers. A set
+the closed comparison would admit is kept only as a count. The provider stays
+`no_match`, and live proposals ignore them. Only the [level
+derivation](#book-matching-levels-for-other-fields) and its seam use them, and
+a provider whose set lost any record admits none of it. The records go with
+their report and never reach a support bundle or a diagnostic. Readback refuses
+a record set admission would admit and any count the lanes contradict.
 
 ### Recording admission
 
@@ -369,8 +370,8 @@ where the exact band found nothing.
 - A promoted, asserted or carried candidate keeps edition-scope claims only
   when the recording's running time corroborates it; otherwise it is demoted to
   work scope. On the carried lane, a product whose narrators share nobody with
-  the recording's own credits is refused. A recording or product with no
-  narrator credits is never disjoint.
+  the recording's own credits is refused. Missing narrator
+  credits never refuse.
 - On an audiobook, band productions admit only on the asserted work lane,
   inside the tight band of a single runtime, with no language or format
   conflict. The band-first and corroborated rules below apply on Audible's
@@ -378,10 +379,10 @@ where the exact band found nothing.
   state what the rung stripped. An ebook's `band_parenthesized_series_name`
   needs no runtime, and a product that states no series may admit it unless the
   bracket names a volume, part or collection or ends in a bare number. A local
-  title with a variant or format term (abridged, "Hörspiel", full cast
-  and similar) never admits.
+  title with a variant or format term (abridged, "Hörspiel") never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
-  product, and the reverse. Audible's own `recording_cut` conflicts
+  product, unless its publisher, title or subtitle says it is dramatised, and
+  a reading with a dramatised one. Audible's own `recording_cut` conflicts
   only with an opposite label.
 - **Listed translator:** an Audible or Audnexus author suffixed `translator`,
   `traducteur`, `übersetzer` or `tradução` after a spaced dash is a
@@ -399,8 +400,8 @@ where the exact band found nothing.
   in the tight band, its title is related to the lane title, its narrator
   or series number agrees, and nothing contradicts it. Related means equal
   after folding, equal with the subtitle joined, one a contiguous run of the
-  other, or sharing at least half their words. Of several, each must state a
-  narrator and none may disagree; the closest runtime wins.
+  other, or sharing at least half their words. Of several, all must state a
+  narrator, none may disagree, and the closest runtime wins.
 - **Chapter fallback:** a complete local chapter table starting at zero can
   corroborate an ASIN lane. It must end within a second of the item's stated
   runtime, unless a one-file item's only track has a `duration_unstated`

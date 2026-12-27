@@ -16,6 +16,7 @@ from mechanical_librarian.domain.audio_inspection import (
 )
 from mechanical_librarian.domain.edition_words import (
     ABRIDGED,
+    closing_dramatisation,
     closing_edition_cut,
     has_closing_edition_label,
 )
@@ -1607,6 +1608,26 @@ PRODUCER_CREDIT_SUFFIXES: Mapping[str, AudioPerformanceType] = MappingProxyType(
         "graphicaudio": AudioPerformanceType.DRAMATIZED,
     }
 )
+
+
+# A product's own title saying that it is a dramatisation (#2787), beside the
+# labels other languages use, which `closing_dramatisation` reads.
+_DRAMATISATION = re.compile(
+    r"\b(?:dramati[sz](?:ed|ation)|(?:radio|audio) drama|hörspiel)\b",
+    re.IGNORECASE,
+)
+
+
+def producer_dramatises(name: str) -> bool:
+    """Whether a publisher is one of the producers of dramatisations (#2787)."""
+    folded = unicodedata.normalize("NFC", without_spelling_marks(name))
+    return " ".join(folded.split()).casefold() in PRODUCER_CREDIT_SUFFIXES
+
+
+def title_states_dramatisation(title: str) -> bool:
+    """Whether a product's title or subtitle says it is a dramatisation (#2787)."""
+    folded = " ".join(unicodedata.normalize("NFC", title).split())
+    return _holds_word(_DRAMATISATION, folded) or closing_dramatisation(title)
 
 
 _CREDIT_DASH = re.compile(

@@ -62,6 +62,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
 from mechanical_librarian.domain.edition_words import (
+    DRAMATIZED,
     closing_edition_cut,
     edition_kind,
 )
@@ -122,8 +123,10 @@ from mechanical_librarian.domain.work_identity import (
     initials_folded_name,
     listed_translator_name,
     narrowing_work_query,
+    producer_dramatises,
     replay_provider_work_identity_admission,
     split_credit_suffix,
+    title_states_dramatisation,
     without_unabridged_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
@@ -2947,6 +2950,21 @@ class ProviderCandidate:
         }
 
 
+def _provider_evidence_order(value: ProviderEvidence) -> tuple[str | int, ...]:
+    return (
+        value.scope.value,
+        value.kind.value,
+        value.value,
+        value.role or "",
+        "" if value.date_event is None else value.date_event.value,
+        "" if value.date_precision is None else value.date_precision.value,
+        value.date_normalized or "",
+        value.taxonomy_type or "",
+        "" if value.date_confidence is None else value.date_confidence.value,
+        value.source_ordinal,
+    )
+
+
 def canonical_provider_evidence(
     evidence: list[ProviderEvidence],
 ) -> tuple[ProviderEvidence, ...]:
@@ -2961,18 +2979,7 @@ def canonical_provider_evidence(
                 replace(value, source_ordinal=index)
                 for index, value in enumerate(evidence)
             ),
-            key=lambda value: (
-                value.scope.value,
-                value.kind.value,
-                value.value,
-                value.role or "",
-                "" if value.date_event is None else value.date_event.value,
-                "" if value.date_precision is None else value.date_precision.value,
-                value.date_normalized or "",
-                value.taxonomy_type or "",
-                "" if value.date_confidence is None else value.date_confidence.value,
-                value.source_ordinal,
-            ),
+            key=_provider_evidence_order,
         )
     )
     if len(ordered) > MAX_PROVIDER_EVIDENCE:
@@ -4047,6 +4054,74 @@ def echoed_target_values(
     )
 
 
+def _states_dramatisation(candidate: ProviderCandidate) -> bool:
+    """Whether a product's publisher, title or subtitle says so (#2787).
+
+    A subtitle can be such a label and nothing else.
+    """
+    stated = [
+        (claim.kind, claim.value)
+        for claim in candidate.claims
+        if claim.state is FieldState.VALID and claim.value is not None
+    ]
+    return any(
+        (kind is ClaimKind.PUBLISHER and producer_dramatises(value))
+        or (
+            kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+            and title_states_dramatisation(value)
+        )
+        or (kind is ClaimKind.SUBTITLE and edition_kind(value) == DRAMATIZED)
+        for kind, value in stated
+    )
+
+
+def dramatised_cut_evidence(
+    candidate: ProviderCandidate,
+) -> tuple[ProviderEvidence, ...]:
+    """A product's evidence, whichever of its claims the report keeps.
+
+    The publisher or subtitle may be all that says a product listed as
+    unabridged is a dramatisation, and a copy no running time confirms loses
+    both. So every copy's cut is kept as Audible's is, compared with a title's
+    own label and never with a dramatised recording (#2787). Two copies of one
+    record stay alike, so the lanes that found them still join.
+    """
+    stated = [
+        value
+        for value in candidate.evidence
+        if value.kind is ProviderEvidenceKind.RECORDING_CUT
+        or value.kind is ProviderEvidenceKind.EDITION_STATEMENT
+        and _stated_format(value.value) in RECORDING_CUTS
+    ]
+    # One recording states one cut; a source that states more keeps them all.
+    if (
+        len(stated) != 1
+        or stated[0].kind is ProviderEvidenceKind.RECORDING_CUT
+        or not _states_dramatisation(candidate)
+    ):
+        return candidate.evidence
+    cut = replace(
+        stated[0],
+        kind=ProviderEvidenceKind.RECORDING_CUT,
+        value=_stated_format(stated[0].value),
+    )
+    return tuple(
+        sorted(
+            (cut if value is stated[0] else value for value in candidate.evidence),
+            key=_provider_evidence_order,
+        )
+    )
+
+
+def _stated_format(statement: str) -> str:
+    """An edition statement as compared: folded, and in English (#2784).
+
+    An invisible spelling mark never hides an edition word (ADR-0018).
+    """
+    folded = without_spelling_marks(statement).strip().casefold()
+    return edition_kind(folded) or folded
+
+
 def recording_variant_conflict(
     candidate: ProviderCandidate,
     local_claims: tuple[LocalClaim, ...],
@@ -4111,14 +4186,11 @@ def recording_variant_conflict(
         )
     ):
         return "recording_language_outside_library"
-    # An invisible spelling mark never hides an edition word (ADR-0018).
     formats = [
-        without_spelling_marks(e.value).strip().casefold()
+        _stated_format(e.value)
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
-    # A statement in another language counts as the English one (#2784).
-    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
@@ -4152,7 +4224,9 @@ def recording_variant_conflict(
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
-    # local claim of either refuses a product stating the other.
+    # local claim of either refuses a product stating the other. Stores list
+    # dramatisations as unabridged, so that alone does not state a reading
+    # where the product says it is a dramatisation (#2787).
     performances = {
         claim.canonical
         for claim in local_claims
@@ -4162,6 +4236,7 @@ def recording_variant_conflict(
     if (
         "dramatized" in performances
         and statements & {"unabridged", "abridged"}
+        and not _states_dramatisation(candidate)
         or (
             performances & {"unabridged", "abridged"}
             or local_variant in {"unabridged", "abridged"}
@@ -6558,8 +6633,9 @@ class OwnerLinkFacts:
 
     The four lookup values are the link's digest, which the report binds, so
     a changed link makes a new report. `outcome` is what the read found,
-    `reason` names a failed edition or recording re-check, and `anchor` is
-    the linked record's title and creators the other sources were asked with.
+    `reason` names a failed edition or recording re-check, also one that waits
+    for Audible's answer (#2349), and `anchor` is the linked record's title and
+    creators the other sources were asked with.
     `runtime_confirmed` is the lookup's own: the owner saw the recording's
     running time, so the loose band kept it (#2220).
     """
@@ -6585,11 +6661,15 @@ class OwnerLinkFacts:
             self.lookup  # noqa: B018 - the lookup validates its own values
         except (OwnerLinkError, ValueError) as error:
             raise ReportValueError("owner link facts are invalid") from error
-        reasons = {value.value for value in OwnerLinkContradiction}
+        reasons: set[str | None] = {None}
+        if self.outcome == OwnerLinkOutcome.CONTRADICTED:
+            reasons = {value.value for value in OwnerLinkContradiction}
+        elif self.outcome == OwnerLinkOutcome.UNAVAILABLE:
+            # The running time a copy was refused on before Audible answered.
+            reasons.add(OwnerLinkContradiction.RUNTIME.value)
         if (
             self.outcome not in {value.value for value in OwnerLinkOutcome}
-            or (self.reason is not None) != (self.outcome == "contradicted")
-            or (self.reason is not None and self.reason not in reasons)
+            or self.reason not in reasons
             or (self.anchor is not None and self.outcome != "admitted")
         ):
             raise ReportValueError("owner link facts are invalid")
