@@ -492,21 +492,21 @@ Every provider asks the
 [provider-response store](../architecture/sqlite-topology.md#provider-response-database)
 before sending a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
-An answer held for the same request counts against the same ceilings and passes
-the same decoder and parser as a live one. Only the pacing wait and the request
-are skipped. The provider's `accessed_at` is set by its first request: the
-fetch time of the held answer that served it, or now when it goes live.
+A held answer counts against the same ceilings and passes the same decoder and
+parser as a live one. Only the pacing wait and the request are skipped. The
+provider's `accessed_at` is set by its first request: the fetch time of the
+held answer that served it, or now when it goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
-  ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
-  the session read and the adapter did not refuse. A request that succeeded
-  only on a retry is not kept.
+  ended `candidates`, `no_match`, `insufficient_input` or
+  `candidate_limit_exceeded` (too many results), and only a 200 body the
+  session read and the adapter did not refuse for another reason. A request
+  that succeeded only on a retry is not kept.
 - A held answer is reused until its book is
   [searched again](#after-the-report); that search and every
   [provider recovery](provider-recovery.md) retry ask live and replace or
   remove what is held.
-- A held answer the decoder or the adapter refuses on reuse is
-  removed, and that request next goes live.
+- A held answer refused on reuse is removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
 
 ### Dates, titles and creators
@@ -641,15 +641,14 @@ If one that answered in the kept report fails by
 [provider recovery](provider-recovery.md)'s count or answers unreadably,
 [any reading](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
 keeps that report and case, retrying within the week.
-A search that now identifies nothing does not take a case away. If the
+A search that identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
-A changed file or book link always prepares the book again, resetting its next
+A changed file or book link prepares the book again, resetting its next
 time; a requested refresh, library-settings reset or other fresh start waits
-until that provider answers. Each
-search's report is kept as history.
+until that provider answers. A reading that keeps the current report stores none.
 
 For an evidence-only item, a work match or an unavailable provider does not
 rule out a recording. Check the provider statuses, title, author and ASIN. If

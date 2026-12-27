@@ -58,6 +58,7 @@ from mechanical_librarian.application.proposal_sets import (
 from mechanical_librarian.application.provider_recovery_evidence import (
     ProviderFailureObserver,
     provider_statuses,
+    record_provider_answers,
     record_provider_recovery_observations,
 )
 from mechanical_librarian.application.review_application import (
@@ -416,6 +417,10 @@ class ReviewPipelineStages:
             # observations it produced are recorded here instead, which is the
             # first moment they exist and the last one before the work closes.
             self._record_recovery(value)
+        else:
+            # An ebook goes on to its proposal, and its failures reach recovery
+            # with its package. Only here are its answers known (#2676).
+            self._record_answers(value)
         return value.report_id, True
 
     def _record_recovery(self, value: MetadataReport) -> None:
@@ -431,6 +436,19 @@ class ReviewPipelineStages:
             now=self._clock(),
             google_burst_remaining=self._google_burst_remaining,
             retry_after_remaining=self._retry_after_remaining,
+        )
+        self._record_answers(value)
+
+    def _record_answers(self, value: MetadataReport) -> None:
+        record_provider_answers(
+            self._recovery_observer,
+            value,
+            adapters={
+                provider.name: provider.adapter
+                for provider in self._configuration.providers
+            },
+            generation=self._configuration.provider_recovery_generation,
+            now=self._clock(),
         )
 
     def _require_eligible_entry(self, action: PipelineAction) -> None:

@@ -23,7 +23,8 @@ The container's own health check reads `/health/ready`; see
 
 Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
-Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
+Retry; a source's lookups wait for Retry now or, after a refused key or
+permission, for the source to answer another lookup; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for

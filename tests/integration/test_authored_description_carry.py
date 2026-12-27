@@ -36,7 +36,7 @@ from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web.app import _DescriptionAdviceResponse
 from tests.support.authored_descriptions import (
@@ -727,6 +727,65 @@ def _change(library: Library, change: str) -> None:
     else:
         assert change == "automatic_switch"
         _store(library, _SETTINGS.model_copy(update={"automatic_application": False}))
+
+
+def _pin_description(library: Library, case_id: str, at: int) -> None:
+    case = ReviewCase.create_from_data(
+        json.loads(library.root.get_review_case(case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "description"
+    )
+    library.root.record_human_decision(
+        HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="description",
+            actor="owner",
+            outcome="pin",
+            selected_value=None,
+            idempotency_key=f"owner-pins-the-description-{at}",
+            occurred_at=at,
+        )
+    )
+
+
+def _description_pin_control(library: Library, case_id: str) -> object:
+    return next(
+        field["pin_control"]
+        for field in InspectCurrentReviewCase(library.root).run(case_id)["fields"]
+        if field["destination"] == "description"
+    )
+
+
+@pytest.mark.parametrize("change", ["cleanup", "adviser"], ids=["cleanup", "adviser"])
+def test_a_choice_asked_again_on_its_case_leaves_the_description_free_to_pin(
+    tmp_path: Path, change: str
+) -> None:
+    """A chosen description waiting to be written refuses a pin, which would
+    drop it unwritten. Once a change to its text asks it again on its case
+    it plans nothing, so the pin is offered and taken (#2873)."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        case_id, chosen = _choose(library, _book())
+        assert _description_pin_control(library, case_id) == {
+            "pin": "change_waiting",
+            "unpin": False,
+        }
+        with pytest.raises(HumanDecisionError) as refused:
+            _pin_description(library, case_id, 800)
+        assert refused.value.code == "pin_change_waiting"
+        _change(library, change)
+        _project_again(library, case_id, 900)
+        _asked_again_on_its_case(library, case_id, chosen, "question_changed")
+        assert _description_pin_control(library, case_id) == {
+            "pin": "available",
+            "unpin": False,
+        }
+        _pin_description(library, case_id, 910)
+        assert library.root.read_current_review_case(case_id, 5).pins
+        assert_record_recomputes(library.root._connection)
 
 
 @pytest.mark.parametrize("change", ["cleanup", "adviser"], ids=["cleanup", "adviser"])
