@@ -2603,6 +2603,12 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- A server with nothing to do uses less of the processor when the library has
+  history. It read every stored change 28 times a minute to see whether a
+  stopped one was due to be tried again. It now does so only after something
+  is saved, or when one is due. On a synthetic library of 10,000 books with
+  100,000 finished changes, idle use fell from about 10% of one processor core
+  to 3% (#2854).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
