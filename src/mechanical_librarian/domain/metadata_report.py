@@ -6558,8 +6558,9 @@ class OwnerLinkFacts:
 
     The four lookup values are the link's digest, which the report binds, so
     a changed link makes a new report. `outcome` is what the read found,
-    `reason` names a failed edition or recording re-check, and `anchor` is
-    the linked record's title and creators the other sources were asked with.
+    `reason` names a failed edition or recording re-check, also one that waits
+    for Audible's answer (#2349), and `anchor` is the linked record's title and
+    creators the other sources were asked with.
     `runtime_confirmed` is the lookup's own: the owner saw the recording's
     running time, so the loose band kept it (#2220).
     """
@@ -6585,11 +6586,15 @@ class OwnerLinkFacts:
             self.lookup  # noqa: B018 - the lookup validates its own values
         except (OwnerLinkError, ValueError) as error:
             raise ReportValueError("owner link facts are invalid") from error
-        reasons = {value.value for value in OwnerLinkContradiction}
+        reasons: set[str | None] = {None}
+        if self.outcome == OwnerLinkOutcome.CONTRADICTED:
+            reasons = {value.value for value in OwnerLinkContradiction}
+        elif self.outcome == OwnerLinkOutcome.UNAVAILABLE:
+            # The running time a copy was refused on before Audible answered.
+            reasons.add(OwnerLinkContradiction.RUNTIME.value)
         if (
             self.outcome not in {value.value for value in OwnerLinkOutcome}
-            or (self.reason is not None) != (self.outcome == "contradicted")
-            or (self.reason is not None and self.reason not in reasons)
+            or self.reason not in reasons
             or (self.anchor is not None and self.outcome != "admitted")
         ):
             raise ReportValueError("owner link facts are invalid")

@@ -2619,6 +2619,11 @@ brackets are GitHub issues.
   synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
   121 seconds of processor time in the container. It looks at the same things
   and refuses the same damaged databases with the same messages (#2852).
+- A link you chose from a search now says the same after a source recovers as
+  it would have at once. When Audible failed, another source's copy of the
+  recording ran more than 90 seconds longer or shorter than your files, and
+  Audible then had no record of it, the link said it needed replacing. It now
+  says the running time does not match (#2349).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

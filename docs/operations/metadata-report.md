@@ -279,7 +279,10 @@ its ASIN. Edition links are re-checked against the stated format and
 recording links against the variant, narrators and a stated runtime, in
 the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
-`missing`, `not_an_isbn`, `source_disabled` or `medium_changed`.
+`missing`, `not_an_isbn`, `source_disabled` or `medium_changed`. An
+`unavailable` link states the reason `runtime` when a copy was refused on its
+running time before Audible answered; if Audible then keeps no record, recovery
+reads `contradicted` with that reason.
 
 An admitted link's record supplies the anchor: its work title and creators.
 The other sources get one anchored work lane instead of the local title and

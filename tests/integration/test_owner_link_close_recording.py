@@ -732,7 +732,7 @@ def test_a_close_link_decides_nothing_beside_a_copy_inside_the_tight_band(
     [
         # Audible may still show the running time the owner saw, so the link
         # waits for it rather than reading contradicted.
-        pytest.param(_fails, ("unavailable", None), id="does-not-answer"),
+        pytest.param(_fails, ("unavailable", "runtime"), id="does-not-answer"),
         pytest.param(_answers_none, ("contradicted", "runtime"), id="has-no-record"),
     ],
 )
@@ -754,6 +754,17 @@ def test_without_audibles_product_another_source_keeps_the_tight_band(
     assert admitted_audiobook_identity(searched)
 
 
+def _connection(
+    name: str, answer: Callable[[httpx.Request], httpx.Response] | None
+) -> ProviderBinding:
+    return ProviderBinding(
+        name,
+        answer is not None,
+        lambda: _audio_client(AudibleCatalogMetadataProvider, name, answer or _fails),
+        authority="audible_catalog",
+    )
+
+
 @pytest.mark.parametrize(
     ("first", "second", "outcome"),
     [
@@ -770,24 +781,12 @@ def test_every_audible_connection_can_show_the_running_time(
     second: Callable[[httpx.Request], httpx.Response],
     outcome: str,
 ) -> None:
-    def connection(
-        name: str, answer: Callable[[httpx.Request], httpx.Response] | None
-    ) -> ProviderBinding:
-        return ProviderBinding(
-            name,
-            answer is not None,
-            lambda: _audio_client(
-                AudibleCatalogMetadataProvider, name, answer or _fails
-            ),
-            authority="audible_catalog",
-        )
-
     report = _report(
         tmp_path,
         instead={
             "audible_catalog": (
-                connection("audible_catalog", first),
-                connection("audible_second", second),
+                _connection("audible_catalog", first),
+                _connection("audible_second", second),
             )
         },
     )
@@ -911,7 +910,7 @@ def test_a_retried_source_is_read_beside_what_audible_listed(
 
 def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
     waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
-    assert _outcome(waiting) == ("unavailable", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
     successor, afresh = _retried(waiting, "audible_catalog", _audible(), CLOSE)
     assert _outcome(successor) == ("admitted", None)
     assert {name for name, _ in owner_band_recordings(successor)} == {"audible_catalog"}
@@ -919,23 +918,63 @@ def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
     assert afresh
 
 
-def test_a_waiting_link_reads_missing_once_audible_has_no_record(
+def test_a_waiting_link_reads_what_one_preparation_would_once_audible_has_no_record(
     tmp_path: Path,
 ) -> None:
     # Audnexus holds a copy past the tight band, which only Audible's own
-    # product could have kept.
+    # product could have kept (#2349).
     waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
-    assert _outcome(waiting) == ("unavailable", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
+    at_once = _report(tmp_path / "at-once", CLOSE, audible=_answers_none)
+    assert _outcome(at_once) == ("contradicted", "runtime")
     # An ordinary recording link, which Audnexus has no record of either.
     ordinary = _report(
         tmp_path / "o", CLOSE, audible=_fails, audnexus=_answers_none, link=FILED
     )
-    for source in (waiting, ordinary):
+    assert _outcome(ordinary) == ("unavailable", None)
+    for source, outcome in (
+        (waiting, _outcome(at_once)),
+        (ordinary, ("missing", None)),
+    ):
         successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
-        assert _outcome(successor) == ("missing", None)
+        assert _outcome(successor) == outcome
         assert all(not lane.candidates for _, lane in owner_link_lanes(successor))
         assert not owner_band_recordings(successor)
         assert not admitted_audiobook_identity(successor)
+
+
+def test_a_copy_read_by_a_retry_waits_for_audible_too(tmp_path: Path) -> None:
+    # Neither answered. Audnexus answers its retry first, then Audible (#2349).
+    source = _report(tmp_path / "r", CLOSE, audible=_fails, audnexus=_fails)
+    assert _outcome(source) == ("unavailable", None)
+    copied, _ = _retried(source, "audnexus", _audnexus(CLOSE // 60), CLOSE)
+    waiting, _ = _retried(source, "audnexus", _audnexus(STATED // 60), CLOSE)
+    # A copy inside the tight band waits for nothing.
+    assert _outcome(copied) == ("admitted", None)
+    assert _outcome(waiting) == ("unavailable", "runtime")
+    for answer, outcome in (
+        (_answers_none, ("contradicted", "runtime")),
+        (_audible(), ("admitted", None)),
+    ):
+        successor, _ = _retried(waiting, "audible_catalog", answer, CLOSE)
+        assert _outcome(successor) == outcome
+
+
+def test_a_withheld_copy_waits_for_every_audible_connection(tmp_path: Path) -> None:
+    # One connection has no record; the other may still show the running time
+    # the owner saw (#2349).
+    source = _report(
+        tmp_path / "r",
+        instead={
+            "audible_catalog": (
+                _connection("audible_catalog", _fails),
+                _connection("audible_second", _fails),
+            )
+        },
+    )
+    assert _outcome(source) == ("unavailable", "runtime")
+    successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
+    assert _outcome(successor) == ("unavailable", "runtime")
 
 
 # --- B6: the recording's values reach the owner -----------------------------
