@@ -64,7 +64,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Verify the lockfile is current
         run: uv lock --check
@@ -151,7 +151,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Install locked development dependencies
         run: uv sync --locked --all-groups
@@ -190,7 +190,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Install locked development dependencies
         run: uv sync --locked --all-groups
@@ -229,7 +229,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Install locked development dependencies
         run: uv sync --locked --all-groups
@@ -267,7 +267,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Verify the lockfile is current
         run: uv lock --check
@@ -320,7 +320,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Verify the lockfile is current
         run: uv lock --check
@@ -452,7 +452,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Verify the lockfile is current
         run: uv lock --check
@@ -512,7 +512,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Verify the lockfile is current
         run: uv lock --check
@@ -622,7 +622,7 @@ jobs:
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
-          version: "0.12.23"
+          version: "0.14.0"
 
       - name: Install locked development dependencies
         run: uv sync --locked --all-groups

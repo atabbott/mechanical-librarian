@@ -1,8 +1,9 @@
 import sqlite3
 import threading
 from _thread import RLock
+from collections.abc import Callable
 from pathlib import Path
-from typing import Never, cast
+from typing import Any, Never, cast
 
 import pytest
 from argon2 import PasswordHasher
@@ -10,7 +11,10 @@ from pydantic import ValidationError
 
 import mechanical_librarian.adapters.persistence.owner_settings as owner_settings_adapter
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     refresh_preparation_presentation,
@@ -1155,6 +1159,174 @@ def test_deferred_settings_authority_corruption_is_value_free(
     assert raised.value.__cause__ is None
     assert raised.value.__context__ is None
     assert path.read_bytes() == before
+
+
+def _edited(
+    revision: int, change: Callable[[dict[str, Any]], object]
+) -> OwnerSettingsDocument:
+    """The seeded document at `revision` with its library on `books` alone,
+    edited by `change`."""
+    value = _settings_with_libraries(revision, ("ebooks",)).model_dump()
+    value["libraries"][0]["provider_connections"] = ["books"]
+    change(value)
+    return OwnerSettingsDocument.model_validate(value)
+
+
+def _add_open_library(value: dict[str, Any]) -> None:
+    value["libraries"][0]["provider_connections"] = ["books", "open"]
+
+
+def _store_with_scan(
+    path: Path, state: str | None
+) -> tuple[SQLiteMetadataReportRepository, OwnerSettingsStore]:
+    """A store at revision 2 whose library uses one source and has a scan in
+    `state`, or none."""
+    seeded, store = _seed_full_store(path)
+    repository = cast(SQLiteMetadataReportRepository, seeded)
+    store.write(_edited(2, lambda _value: None), 1, (), accepted_at=70)
+    if state is not None:
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "library-1",
+            "f" * 64,
+            80,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+        if state != "queued":
+            repository._connection.execute(
+                "UPDATE review_preparation_scans SET state=?,updated_at=81", (state,)
+            )
+            refresh_preparation_presentation(repository._connection, 81)
+        repository._connection.commit()
+    return repository, store
+
+
+def _scan_rows(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...]]:
+    return repository._connection.execute(
+        "SELECT state,producer_fingerprint,requested_at,updated_at,"
+        "rescan_requested,source_added FROM review_preparation_scans"
+    ).fetchall()
+
+
+def _accepted_triggers(
+    repository: SQLiteMetadataReportRepository,
+) -> list[tuple[str, int]]:
+    return repository._connection.execute(
+        "SELECT trigger,accepted_count FROM review_preparation_presentation "
+        "WHERE row_kind='trigger' ORDER BY trigger_ordinal"
+    ).fetchall()
+
+
+@pytest.mark.parametrize(
+    ("state", "scans", "triggers"),
+    [
+        (None, [], []),
+        # Asked for already and not started: the same scan, with its reason.
+        ("queued", [("queued", "f" * 64, 100, 100, 0, 0)], [("manual_scan", 1)]),
+        (
+            "discovering",
+            [("discovering", "f" * 64, 80, 100, 1, 0)],
+            [("manual_scan", 1), ("source_added", 1)],
+        ),
+        (
+            "processing",
+            [("processing", "f" * 64, 80, 100, 1, 0)],
+            [("manual_scan", 1), ("source_added", 1)],
+        ),
+        # Marked, for the start or Resume to request under the new producer.
+        ("completed", [("completed", "f" * 64, 80, 81, 0, 1)], [("manual_scan", 1)]),
+        (
+            "completed_with_failures",
+            [("completed_with_failures", "f" * 64, 80, 81, 0, 1)],
+            [("manual_scan", 1)],
+        ),
+    ],
+)
+def test_a_save_that_gives_a_library_a_source_asks_for_its_scan(
+    tmp_path: Path,
+    state: str | None,
+    scans: list[tuple[Any, ...]],
+    triggers: list[tuple[str, int]],
+) -> None:
+    repository, store = _store_with_scan(tmp_path / "gained.sqlite3", state)
+    store.write(_edited(3, _add_open_library), 2, (), accepted_at=100)
+
+    assert _scan_rows(repository) == scans
+    assert _accepted_triggers(repository) == triggers
+    repository.close()
+
+
+@pytest.mark.parametrize("state", ["processing", "completed"])
+def test_a_save_whose_scan_request_fails_saves_nothing(
+    tmp_path: Path, state: str
+) -> None:
+    repository, store = _store_with_scan(tmp_path / "refused.sqlite3", state)
+    before = _scan_rows(repository), _accepted_triggers(repository)
+    repository._connection.execute(
+        "CREATE TEMP TRIGGER fail_source_scan BEFORE UPDATE OF rescan_requested,"
+        "source_added ON review_preparation_scans "
+        "BEGIN SELECT RAISE(ABORT,'synthetic scan request failure'); END"
+    )
+
+    with pytest.raises(OwnerSettingsError, match="unavailable"):
+        store.write(_edited(3, _add_open_library), 2, (), accepted_at=100)
+
+    assert repository._connection.in_transaction is False
+    assert store.read().document.revision == 2
+    assert (_scan_rows(repository), _accepted_triggers(repository)) == before
+    repository.close()
+
+
+def _add_unused_source(value: dict[str, Any]) -> None:
+    value["providers"].insert(
+        1, {"name": "inventaire", "adapter": "inventaire", "enabled": True}
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "secrets"),
+    [
+        pytest.param(lambda _value: None, (), id="nothing"),
+        pytest.param(
+            lambda value: value["libraries"][0].update(provider_connections=[]),
+            (),
+            id="removed-source",
+        ),
+        pytest.param(_add_unused_source, (), id="source-no-library-uses"),
+        pytest.param(
+            lambda _value: None,
+            (
+                SecretWrite(
+                    field_id="provider.books.key",
+                    operation="replace",
+                    value="another-secret-1234",
+                ),
+            ),
+            id="key",
+        ),
+        pytest.param(
+            lambda value: value["libraries"][0].update(languages=["de"]),
+            (),
+            id="languages",
+        ),
+    ],
+)
+def test_a_save_that_gives_no_library_a_source_asks_for_no_scan(
+    tmp_path: Path,
+    change: Callable[[dict[str, Any]], object],
+    secrets: tuple[SecretWrite, ...],
+) -> None:
+    """A library's sources are always saved in name order, so no save can
+    reorder them."""
+    repository, store = _store_with_scan(tmp_path / "kept.sqlite3", "completed")
+    before = _scan_rows(repository), _accepted_triggers(repository)
+
+    store.write(_edited(3, change), 2, secrets, accepted_at=100)
+
+    assert store.read().document.revision == 3
+    assert (_scan_rows(repository), _accepted_triggers(repository)) == before
+    repository.close()
 
 
 def test_store_rejects_client_authored_restart_state() -> None:

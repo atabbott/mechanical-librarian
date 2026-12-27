@@ -300,10 +300,10 @@ every reading that keeps the current report, including the weekly searches of
 unmatched audiobooks (ADR-0089) and readings held back because a source was
 down (#2713). Reports already stored are not removed.
 
-The match-dropout measurement no longer sees a search that changed nothing, so
-its figures read too high from now on. Activity's Book link row shows the title
-and author in the book's last stored report, not those a later search read and
-did not store.
+The match-dropout measurement no longer sees a search that keeps the current
+report, so its figures can read too high or too low from now on. Activity's
+Book link row shows the title and author in the book's last stored report, not
+those a later search read and did not store.
 
 No decision or write needs these reports, and at four searches a book a year
 they would add up to about 4 GB a year for 10,000 books. The measurement's

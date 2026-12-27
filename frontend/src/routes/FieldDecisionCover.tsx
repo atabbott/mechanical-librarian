@@ -1,6 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
-import { labsKey } from '../reviewerAccess'
+import { useCoverReviewerReady } from '../reviewerAccess'
 import { useId, useLayoutEffect, useRef } from 'react'
 import type { SyntheticEvent } from 'react'
 
@@ -269,29 +268,6 @@ type CoverRadio = ReturnType<typeof choiceRadios<unknown>>[number]['radio']
 interface EvidenceToggle {
   expandedEvidence: { has: (key: string) => boolean }
   revealEvidence: (key: string) => void
-}
-// Whether the configured reviewer can be asked to review the covers again.
-const useCanRetryReviewer = () => {
-  const { http } = useReviewContext()
-  const access = useQuery({
-    queryKey: ['reviewer-access'] as const,
-    queryFn: (context) => http.getReviewerAccess(context.signal, queryWorkClass(context)),
-    retry: false,
-  })
-  // A lab cover reviewer counts while its key is saved (ADR-0109).
-  const labs = useQuery({
-    queryKey: labsKey,
-    queryFn: (context) => http.getReviewerLabAccess(context.signal, queryWorkClass(context)),
-    retry: false,
-  })
-  const lab = labs.isSuccess ? labs.data.mappings.cover_observation : null
-  if (lab !== null && labs.isSuccess && labs.data.keys_configured[lab.engine]) return true
-  const mapping = access.isSuccess ? access.data.mapping : null
-  const currentReviewer = mapping && access.isSuccess ? access.data.openrouter : null
-  return (
-    currentReviewer !== null &&
-    ['configured', 'usable', 'unreachable', 'malformed_response'].includes(currentReviewer.state)
-  )
 }
 // A contradiction says why the cover cannot be chosen, ahead of the matched
 // book (#1790). Every other card the line reaches says Match not confirmed in
@@ -1008,7 +984,8 @@ function LibraryCoverChoicesContent({
   prepareFailure: { failure: CoverPrepareFailure | null; record: RecordCoverPrepareFailure }
 } & EvidenceToggle &
   CoverChoiceWording) {
-  const canRetryReviewer = useCanRetryReviewer()
+  const { http } = useReviewContext()
+  const canRetryReviewer = useCoverReviewerReady(http)
   const cover = useCoverChoiceData(reviewCaseId, prepareFailure.record)
   const failure = prepareFailure.failure
   const consideration = field.coverConsideration
