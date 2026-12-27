@@ -745,8 +745,10 @@ class BoundedProviderSession:
             outcome="terminal",
         )
         # A refused answer is never kept, even when its lane still ends clean,
-        # and a reused one that is refused is removed from the store.
-        if self._responses is not None:
+        # and a reused one that is refused is removed from the store. One whose
+        # only fault is too many results stays: the next observation reads it
+        # the same way and sends the same narrowing retry (#2879).
+        if self._responses is not None and category != "candidate_limit_exceeded":
             self._responses.drop(prior.ordinal)
 
     def refuse_answers_after(self, attempts: int) -> None:

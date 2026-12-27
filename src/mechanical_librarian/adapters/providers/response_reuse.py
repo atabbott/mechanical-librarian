@@ -5,12 +5,14 @@ dispatches a request. A held answer is served in place of the network; a miss
 goes live through the normal path, and the answer is held until the adapter's
 observation ends. `RetainingProvider` is the one commit point: it keeps an
 observation's held answers only when the observation and every lane of it
-ended clean, so a failed, partial or refused answer is never stored. Nor is an
-answer to a request one of whose dispatches failed in that observation: the
-failure is in the live accounting, and a held answer would be served in its
-place. Every answer an observation keeps is dated to its first live dispatch,
-and an observation is dated by its first dispatch, held or live, so one whose
-first answer is held reads as the observation that stored it.
+ended clean, so a failed, partial or refused answer is never stored. A source
+that answered with more results than an adapter reads counts as clean: the same
+answer ends the same way every time (#2879). Nor is an answer to a request one
+of whose dispatches failed in that observation: the failure is in the live
+accounting, and a held answer would be served in its place. Every answer an
+observation keeps is dated to its first live dispatch, and an observation is
+dated by its first dispatch, held or live, so one whose first answer is held
+reads as the observation that stored it.
 
 A request is keyed by the adapter kind and the SHA-256 of its method, URL,
 sorted query, body and the adapter's revision below. Headers never enter the
@@ -48,12 +50,15 @@ _REVISIONS = {
     "open_library": 1,
 }
 # The statuses an observation and each of its lanes must end in for its
-# answers to be kept. `not_needed` is never an adapter's own answer.
+# answers to be kept. `candidate_limit_exceeded` is the source's own answer, too
+# wide to read; `query_limit_exceeded` and `incomplete` are our own ceilings and
+# stay out. `not_needed` is never an adapter's own answer.
 _CLEAN = frozenset(
     {
         ProviderStatus.CANDIDATES,
         ProviderStatus.NO_MATCH,
         ProviderStatus.INSUFFICIENT_INPUT,
+        ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
     }
 )
 # The statuses that say an answer arrived and could not be read.

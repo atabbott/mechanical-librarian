@@ -247,7 +247,7 @@ def test_undetermined_evidence_is_authenticated_paged_and_nonselectable(
             assert len(language) == 2 + provider_fact
             expected = Counter(
                 (
-                    "Local metadata",
+                    "Audio file tags" if audio else "Opening pages",
                     "local_presence",
                     ("language",),
                     f"Language: {claim.observed}. Not offered as a choice. "
