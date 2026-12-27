@@ -154,7 +154,7 @@ Shadow-decision preview opens the database read-only and immutable, with
 
 ### What it holds
 
-Tables fall into six kinds. The kind decides the table's write rule.
+Tables fall into six kinds, each with a write rule.
 
 | Kind | Write rule | Tables |
 | --- | --- | --- |

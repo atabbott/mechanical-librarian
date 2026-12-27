@@ -206,8 +206,9 @@ CEILING = {
     # one: one import and one keyword.
     # Then +6 since #2773 passes the two daily limits to reviewer access and
     # wraps the background wake in application's resume: two keywords, one
-    # import, one call (wiring).
-    "composition.py": 3312,
+    # import, one call (wiring). Then +2 since #2278 settles the charges the
+    # last stop left open at each start: one call per start (wiring).
+    "composition.py": 3314,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -318,7 +319,9 @@ RESIDUAL: dict[str, int | None] = {
     # mode: what stays opens the store and reads its settings. 93 since
     # #2588 asks the store itself whether this is the first preparation. 94
     # since #2418 says whether it composes the starting Settings: one keyword.
-    _C + "compose_store_runtime_generation": 94,
+    # 96 since #2278 settles cut-off charges when it activates the starting
+    # Settings: one call and its comment.
+    _C + "compose_store_runtime_generation": 96,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
@@ -346,8 +349,9 @@ RESIDUAL: dict[str, int | None] = {
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 189 since #1700
     # shares the store's generation builder. 191 since #2108 closes store
-    # mode's activation, and its Activity facts file, once served.
-    _C + "run_review_server": 191,
+    # mode's activation, and its Activity facts file, once served. 192 since
+    # #2278 settles file mode's cut-off charges at start: one call.
+    _C + "run_review_server": 192,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

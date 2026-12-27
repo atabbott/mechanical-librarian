@@ -2382,6 +2382,8 @@ def compose_store_runtime_generation(
             settings_view, stored_credentials, encoded_verifier = (
                 settings_store.activate_runtime()
             )
+            # Charges the last stop cut off settle at their worst (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
         else:
             settings_view, stored_credentials, encoded_verifier = authority_snapshot
         credentials = {
@@ -2481,10 +2483,6 @@ def _compose_review_generation(
     )
     timing = StageTimer(timing_store)
     reviewer_access = _compose_reviewer_access(repository, review)
-    if startup:
-        # A charge still open was cut off by the last stop: it settles at its
-        # worst case before this process asks anything (ADR-0120).
-        repository.reviewer_access_store().settle_open_charges()
     pacers = _provider_pacers(configuration.providers)
     provider_recovery = SQLiteProviderRecoveryStore.open(
         private_root / "provider-recovery.sqlite"
@@ -3081,6 +3079,8 @@ def run_review_server(
                 {item.name for item in configuration.providers},
             )
             projection = file_settings_projection(configuration, credentials)
+            # As at a managed start (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
             runtime = _compose_review_generation(
                 configuration,
                 review,
