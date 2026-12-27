@@ -28,6 +28,11 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     project_decision_value,
 )
+from mechanical_librarian.domain.letter_case import (
+    cased,
+    roman_numeral,
+    single_case,
+)
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -780,7 +785,6 @@ _SMALL_WORDS = frozenset(
         "via",
     }
 )
-_ROMAN = re.compile(r"(?:X{0,3})(?:IX|IV|V?I{0,3})", re.IGNORECASE)
 _ROMAN_ONE_TO_TWENTY = "|".join(
     sorted(
         (
@@ -814,41 +818,15 @@ def _letter(text: str) -> bool:
     return any(unicodedata.category(character).startswith("L") for character in text)
 
 
-def _cased(character: str) -> bool:
-    return unicodedata.category(character) in {"Lu", "Ll", "Lt"}
-
-
 def _capitalized(segment: str) -> str:
     lowered = segment.lower()
     for index, character in enumerate(lowered):
-        if _cased(character):
+        if cased(character):
             titled = character.title()
             if len(titled) != 1:
                 return lowered
             return lowered[:index] + titled + lowered[index + 1 :]
     return lowered
-
-
-def single_case(value: str) -> str | None:
-    """Whether every cased letter of a value is upper case, or every one lower.
-
-    Returns "Lu" or "Ll" when at least two letters are cased and all share
-    that category, otherwise None. Title-case suggestions and the value flags
-    (#1334) read this one test.
-    """
-    cased = [
-        unicodedata.category(character) for character in value if _cased(character)
-    ]
-    if len(cased) >= 2:
-        for category in ("Lu", "Ll"):
-            if all(value == category for value in cased):
-                return category
-    return None
-
-
-def roman_numeral(word: str) -> bool:
-    """Whether a word is a non-empty Roman numeral, as title case keeps it."""
-    return bool(word) and _ROMAN.fullmatch(word) is not None
 
 
 def _title_case(value: str) -> str | None:
