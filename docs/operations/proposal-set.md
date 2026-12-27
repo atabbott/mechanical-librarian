@@ -202,8 +202,7 @@ AI.
   (a repeated digit or the counting sequence), or when
   a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
-  lacks a title or a complete author list. A record reached only through the
-  owner's link can stop the election but is never a witness. A valid
+  lacks a title or a complete author list. A valid
   populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
   ASIN whose stored text is not a valid one is decided as an empty field is,
   so a valid alternative is proposed in its place. Automatic holds that ISBN

@@ -402,7 +402,7 @@ def test_existing_decision_ids_do_not_move() -> None:
     """carried_from enters the request digest only when not null (contract
     T7): an owner request's decision keeps the id it had at human-decision-v8
     (values measured at 881a92c, restated under metadata-report-v94, #2819,
-    metadata-report-v95, #1343, and fixed-conservative-v63, #2787)."""
+    metadata-report-v95, #1343, and fixed-conservative-v65, #2787)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(

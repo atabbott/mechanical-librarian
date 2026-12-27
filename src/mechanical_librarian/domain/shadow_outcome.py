@@ -66,8 +66,8 @@ from mechanical_librarian.domain.shadow_decision import (
 from mechanical_librarian.domain.shadow_review import MAX_CITATIONS
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
-ShadowOutcomeSchemaVersion = Literal["shadow-outcome-set-v12"]
-SHADOW_OUTCOME_SCHEMA: Final[ShadowOutcomeSchemaVersion] = "shadow-outcome-set-v12"
+ShadowOutcomeSchemaVersion = Literal["shadow-outcome-set-v13"]
+SHADOW_OUTCOME_SCHEMA: Final[ShadowOutcomeSchemaVersion] = "shadow-outcome-set-v13"
 MAX_SHADOW_OUTCOME_BYTES = 1_048_576
 
 _POLICY_CATEGORY_BY_DESTINATION = {

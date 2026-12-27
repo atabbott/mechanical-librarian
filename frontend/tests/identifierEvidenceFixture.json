@@ -1277,7 +1277,7 @@
     "media_health": [],
     "sidecars_set_aside": [],
     "review_case_id": "review_case_7a94b5b2b45a3129e7295247fa2d833dc4acfab94410996c78a99c501da11fb8",
-    "schema_version": "review-case-detail-v22",
+    "schema_version": "review-case-detail-v23",
     "target": {
       "authors": ["Example Author"],
       "connection": "primary",

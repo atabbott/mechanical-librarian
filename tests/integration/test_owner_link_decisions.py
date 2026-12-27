@@ -1,22 +1,18 @@
-"""Evidence reached through an owner link decides nothing on its own (#1477).
+"""Records an owner link brings in count like any other match (ADR-0104).
 
 End to end through the real seams: `GenerateMetadataReport` with real
 adapters over synthetic answers and a real report store, then
-`evaluate_report`, the shadow review packet, `decide_shadow_packet` and the
-cover identity classifier. One ebook and one audiobook work link: the report
-publishes, no `recommend_candidate` stands only on records the link or its
-anchor reached, no ASIN proposal cites them, and no such cover verifies: it
-reads `owner_link_match` or `owner_link_anchor_match`, outside the eligible
-identities every switch and automatic cover mode reads. Each
-assertion has an ungated control showing the same records would otherwise
-have decided, been proposed or verified.
+`evaluate_report`, the shadow review packet, `decide_shadow_packet`, the
+published case and the cover identity classifier. Each field keeps its own
+evidence rules, so an ebook description a link reached can still be left to
+the owner.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from contextlib import ExitStack, closing
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -56,7 +52,6 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
-    candidate_admission_basis,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -65,7 +60,6 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
-    owner_link_reached,
     provider_candidate_level_admission,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -85,19 +79,15 @@ from tests.support.linked_books import (
     _open_library,
     _volume,
 )
-from tests.support.metadata_report_doubles import audio_result
 from tests.support.owner_link_audiobooks import (
     _LEAD_EDITION,
     AUDIO_AUTHOR,
     AUDIO_TITLE,
     LEAD_ASIN,
     _audio_report,
-    _audnexus,
     _DescriptorObserver,
-    _ungated,
 )
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
-from tests.support.review_web_doubles import review_web_context
 
 
 def _decisions(report: MetadataReport) -> dict[str, tuple[str, str]]:
@@ -112,17 +102,6 @@ def _decisions(report: MetadataReport) -> dict[str, tuple[str, str]]:
     }
 
 
-def _reached(report: MetadataReport) -> set[str]:
-    """Every claim reference of a record only the link or its anchor reached."""
-    return {
-        claim.reference
-        for provider in report.providers
-        for candidate in provider.candidates
-        if owner_link_reached(report, provider, candidate) is not None
-        for claim in candidate.claims
-    }
-
-
 def _asin_citations(report: MetadataReport) -> set[str]:
     return {
         reference
@@ -133,20 +112,19 @@ def _asin_citations(report: MetadataReport) -> set[str]:
     }
 
 
-_LINK_OUTCOMES = {"owner_link_match", "owner_link_anchor_match"}
 _COVER_KINDS = {
     "audible_catalog": CoverSourceKind.AUDIBLE_CATALOG,
     "hardcover": CoverSourceKind.HARDCOVER,
 }
 
 
-def _cover_outcomes(report: MetadataReport) -> list[str]:
-    """How a cover each reached record states would classify."""
-    outcomes = []
+def _cover_outcomes(report: MetadataReport) -> set[str]:
+    """How a cover each source's records state would classify."""
+    outcomes = set()
     for provider in report.providers:
         kind = _COVER_KINDS.get(provider.authority or "")
         for candidate in provider.candidates:
-            if kind is None or owner_link_reached(report, provider, candidate) is None:
+            if kind is None:
                 continue
             source = CoverSource(
                 cover_source_id(kind, candidate.identity),
@@ -160,7 +138,7 @@ def _cover_outcomes(report: MetadataReport) -> list[str]:
                     candidate.identity,
                 ),
             )
-            outcomes.append(
+            outcomes.add(
                 cover_identity._classify_sources(
                     report, (source,), WorkIdentityLevel.TITLE_AND_CREATOR
                 )[0]
@@ -206,178 +184,50 @@ def _ebook_report(
     )
 
 
-def _link_only(report: MetadataReport) -> dict[str, bool]:
-    """Each proposal's candidates as the packet summarises them for the gate."""
-    proposals = evaluate_report(report)
-    packet = ShadowReviewPacket.create(
-        ReviewCase.create(proposals, report), proposals, report
-    )
-    return {
-        proposal["destination"]: all(
-            value["decision_summary"]["owner_link_only"]
-            for value in proposal["candidates"]
-        )
-        for proposal in json.loads(packet.to_json())["proposals"]
-    }
-
-
-def test_an_ebook_work_link_decides_nothing_on_what_only_it_reached(
+def test_an_ebook_work_links_cover_reads_as_a_title_search_would_find_it(
     tmp_path: Path,
 ) -> None:
     report = _ebook_report(tmp_path)
     assert report.owner_link is not None
     assert report.owner_link.outcome == "admitted"
-    # Google Books' ISBN record names the linked book, not the file's local
-    # title: it represents the work only against the anchor.
-    google = prep._provider(report, "google_books")
-    assert {
-        owner_link_reached(report, google, value) for value in google.candidates
-    } == {"owner_link_anchor"}
-    gated = _link_only(report)
-    assert gated["title"] and gated["authors"] and gated["language"]
-    assert not gated["isbn"]  # The local ISBN claim is the item's own.
-    assert not any(
-        recommendation == "recommend_candidate"
-        for recommendation, _ in _decisions(report).values()
-    )
-    # The linked record's own cover is the linked book's: never verified, so
-    # never selectable, ranked or switched to.
-    assert _cover_outcomes(report) == ["owner_link_match"]
-    assert not set(_cover_outcomes(report)) & _IDENTITY_ELIGIBLE
-    # Control: ungated, the same records count as any other source's. This
-    # single-source ebook stays manual on the engine's own preservation and
-    # sufficiency rules, so the gate's effect shows in the packet summary.
-    with _ungated():
-        assert not any(_link_only(report).values())
-        assert not set(_cover_outcomes(report)) & _LINK_OUTCOMES
-
-
-def test_an_isbn_record_naming_the_items_own_book_is_not_the_links(
-    tmp_path: Path,
-) -> None:
-    report = _ebook_report(tmp_path, isbn_record=(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR))
-    google = prep._provider(report, "google_books")
-    assert [
-        owner_link_reached(report, google, value) for value in google.candidates
-    ] == [None]
+    assert _cover_outcomes(report) == {"title_creator_work_match"}
 
 
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --
 
 
-def test_an_audiobook_work_link_publishes_and_decides_nothing_it_alone_reached(
+def test_an_audiobook_work_link_decides_on_the_records_it_reached(
     tmp_path: Path,
 ) -> None:
     # The main phase searches Audible with the anchor and feeds the ASINs it
-    # promoted to Audnexus: the report publishes, every record those lanes
-    # kept is reached through the link, and nothing decides on them.
+    # promoted to Audnexus. The item's own title finds none of them.
     report = _audio_report(tmp_path)
     assert report.owner_link is not None
     assert report.owner_link.anchor == (AUDIO_TITLE, (AUDIO_AUTHOR,))
-    audnexus = prep._provider(report, "audnexus")
-    assert audnexus.candidates
-    assert all(
-        owner_link_reached(report, audnexus, value) == "owner_link_anchor"
-        for value in audnexus.candidates
-    )
-    reached = _reached(report)
-    gated = _decisions(report)
-    assert not any(
-        recommendation == "recommend_candidate" for recommendation, _ in gated.values()
-    )
-    assert not _asin_citations(report) & reached
-    # The linked record's cover and one Audible kept on the anchor alone.
-    assert set(_cover_outcomes(report)) == {
-        "owner_link_match",
-        "owner_link_anchor_match",
+    audnexus = {
+        claim.reference
+        for candidate in prep._provider(report, "audnexus").candidates
+        for claim in candidate.claims
     }
-    assert not set(_cover_outcomes(report)) & _IDENTITY_ELIGIBLE
-    with _ungated():
-        # Ungated, Audible's record verifies by the work it admitted.
-        assert set(_cover_outcomes(report)) & _IDENTITY_ELIGIBLE
-        ungated = _decisions(report)
-        assert _asin_citations(report) & reached
-    assert any(
-        recommendation == "recommend_candidate"
-        for recommendation, _ in ungated.values()
-    )
+    assert _asin_citations(report) & audnexus
+    assert _cover_outcomes(report) & _IDENTITY_ELIGIBLE
+    assert "recommend_candidate" in {
+        recommendation for recommendation, _ in _decisions(report).values()
+    }
 
 
 _OWN_ASIN = "B0SYNE7P1K"
 
 
-@pytest.mark.parametrize(
-    ("minutes", "basis"),
-    ((970, "target"), (60, None)),
-    ids=("the_recording", "another_running_time"),
-)
-def test_a_record_the_files_own_asin_kept_is_not_the_links(
-    tmp_path: Path, minutes: int, basis: str | None
-) -> None:
-    # The file names its product itself, so what a source answers about that
-    # ASIN is the item's own evidence, even with a running time that keeps it
-    # from being taken as the recording.
-    def audnexus(request: httpx.Request) -> httpx.Response:
-        answer = _audnexus(request)
-        if answer.status_code != 200:
-            return answer
-        return httpx.Response(200, json={**answer.json(), "runtimeLengthMin": minutes})
-
-    report = _audio_report(
-        tmp_path,
-        audio=audio_result(
-            (
-                (ClaimKind.ASIN, _OWN_ASIN, "embedded_tag", None),
-                (ClaimKind.DURATION, "58200.000", "embedded_tag", None),
-            )
-        ),
-        audnexus=audnexus,
-    )
-    provider = prep._provider(report, "audnexus")
-    (candidate,) = provider.candidates
-    assert candidate_admission_basis(provider, candidate) == basis
-    assert owner_link_reached(report, provider, candidate) is None
-
-
-def test_a_record_the_items_own_title_also_admits_is_not_the_links(
-    tmp_path: Path,
-) -> None:
-    # The library's title and author differ from the linked record's in case
-    # alone, so its own ASIN's product is admitted without the anchor.
-    report = _audio_report(
-        tmp_path,
-        current={
-            TargetDestination.TITLE: AUDIO_TITLE.upper(),
-            TargetDestination.AUTHORS: (AUDIO_AUTHOR,),
-            TargetDestination.ASIN: _OWN_ASIN,
-        },
-    )
-    assert report.owner_link is not None
-    assert report.owner_link.anchor == (AUDIO_TITLE, (AUDIO_AUTHOR,))
-    provider = prep._provider(report, "audnexus")
-    reached = {
-        value.identity: owner_link_reached(report, provider, value)
-        for value in provider.candidates
-    }
-    assert reached[f"audnexus-book-{_OWN_ASIN}"] is None
-
-
-def test_hardcover_link_audio_editions_feed_the_asin_sources_as_link_reached(
-    tmp_path: Path,
-) -> None:
+def test_hardcover_link_audio_editions_feed_the_asin_sources(tmp_path: Path) -> None:
     # S18: the linked book's audio editions are leads like a search's. With
     # no Audible match, the lead reaches Audnexus on the anchor's inputs.
     (tmp_path / "lead").mkdir(mode=0o700)
     (tmp_path / "bare").mkdir(mode=0o700)
     report = _audio_report(tmp_path / "lead", search=False, editions=(_LEAD_EDITION,))
-    audnexus = prep._provider(report, "audnexus")
-    assert [value.identity for value in audnexus.candidates] == [
-        f"audnexus-book-{LEAD_ASIN}"
-    ]
-    assert {
-        owner_link_reached(report, audnexus, value) for value in audnexus.candidates
-    } == {"owner_link_anchor"}
-    assert not _asin_citations(report) & _reached(report)
+    assert [
+        value.identity for value in prep._provider(report, "audnexus").candidates
+    ] == [f"audnexus-book-{LEAD_ASIN}"]
     # Control: with no audio edition listed, nothing reaches Audnexus.
     bare = _audio_report(tmp_path / "bare", search=False)
     assert not prep._provider(bare, "audnexus").candidates
@@ -436,12 +286,9 @@ def test_a_recording_link_the_anchored_search_also_finds_prepares(
     assert linked.provenance.designation is CoverDesignation.EXACT_EDITION
 
 
-def test_a_file_recording_link_decides_nothing_it_alone_reached(
+def test_a_file_recording_link_decides_as_the_search_link_to_its_asin(
     tmp_path: Path,
 ) -> None:
-    """An identifiers file's recording link (#1478) is shadow-first too: it
-    prepares as the search link to the same ASIN, and nothing it alone
-    reached decides."""
     asin = payload("audible_search")["products"][0]["asin"]
     (tmp_path / "search").mkdir(mode=0o700)
     (tmp_path / "file").mkdir(mode=0o700)
@@ -456,10 +303,9 @@ def test_a_file_recording_link_decides_nothing_it_alone_reached(
     assert filed.owner_link is not None and searched.owner_link is not None
     assert filed.owner_link.outcome == "admitted"
     assert filed.owner_link == replace(searched.owner_link, runtime_confirmed=False)
-    # What only the link reached is cited by no decision, exactly as for the
-    # search link to the same ASIN.
-    assert not _asin_citations(filed) & _reached(filed)
-    assert _decisions(filed) == _decisions(searched)
+    decisions = _decisions(filed)
+    assert decisions == _decisions(searched)
+    assert "recommend_candidate" in {value for value, _ in decisions.values()}
 
 
 def test_a_successor_keeps_the_anchor_its_carried_lanes_were_asked_with(
@@ -684,7 +530,7 @@ def test_a_link_record_stays_when_the_phases_together_pass_the_bound(
     assert not by_family[OTHER_ISBN].candidates
 
 
-# --- The live automatic policy: rich fields decide nothing a link reached ---
+# --- The live automatic policy: rich fields decide on what a link reached ---
 
 
 _GENRES = ["Synthetic Fantasy"]
@@ -788,9 +634,6 @@ def _genre_report(tmp_path: Path, basis: str) -> MetadataReport:
         if any(claim.kind is ClaimKind.GENRE for claim in candidate.claims)
     ]
     assert genre_records
-    assert {
-        owner_link_reached(report, hardcover, value) for value in genre_records
-    } == {basis}
     return report
 
 
@@ -820,88 +663,36 @@ def _automatic_outcome(
 
 
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
-def test_automatic_genres_decide_nothing_only_the_link_reached(
+def test_automatic_genres_decide_on_what_the_link_reached(
     tmp_path: Path, basis: str
 ) -> None:
-    # The installed qualifier's link phase found an anchor-admitted Hardcover
-    # genre decided and written automatically (#1477 increment 2).
     report = _genre_report(tmp_path, basis)
-    category = destination = "genres"
     outcome, decided, field = _automatic_outcome(
-        tmp_path / "gated", report, category, destination
+        tmp_path / "case", report, "genres", "genres"
     )
-    assert (outcome["policy_destination"], outcome["disposition"]) == (
-        "automatic",
-        "abstention",
-    )
-    assert outcome["reason_code"] == "owner_link_unqualified"
-    assert outcome["candidate_id"] is None
-    # ADR-0092's note names the value the ungated policy would have written.
-    assert outcome["would_admit"]["rule"] == "owner_link"
-    assert destination not in decided
-    assert field["automatic_decision"] is None
-    assert _GENRES in [option["value"] for option in field["proposed_values"]]
-    assert field["automatic_withheld_reason"] == (
-        "Only the book you linked supports this value, so it is left to you."
-    )
-    # Control: the same records with an ordinary admission decide.
-    with _ungated():
-        outcome, decided, field = _automatic_outcome(
-            tmp_path / "ungated", report, category, destination
-        )
     assert (outcome["disposition"], outcome["reason_code"]) == (
         "candidate",
         "unique_supported_candidate",
     )
     assert outcome["candidate_id"] is not None
-    assert "would_admit" not in outcome
-    assert destination in decided
-
-
-def test_preview_results_load_with_a_value_only_the_link_supports(
-    tmp_path: Path,
-) -> None:
-    """The route answers, without the stored note no page shows (#2231)."""
-    (tmp_path / "state").mkdir(mode=0o700)
-    report = _genre_report(tmp_path, "owner_link")
-    path = tmp_path / "state" / "policy.sqlite3"
-    with closing(open_repository(path, cross_thread=True)) as repository:
-        case_id, _ = publish_genre_case(repository, report)
-        stored = json.loads(repository.persist_shadow_outcome(case_id, 4))
-        notes = [value.pop("would_admit", None) for value in stored["outcomes"]]
-        assert any(notes)
-        del stored["schema_version"]
-        served: Any = repository
-        context = review_web_context(lambda *_: served)
-        web = next(context)
-        try:
-            web.login()
-            response = web.client.get(
-                "/api/v1/metadata-policy/preview-mode/outcomes?limit=10"
-            )
-            assert response.status_code == 200, response.text
-            assert response.json()["items"] == [{**stored, "evaluated_at": 4}]
-        finally:
-            next(context, None)
+    assert "genres" in decided
+    assert field["automatic_decision"] is not None
+    assert field["automatic_withheld_reason"] is None
 
 
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
-def test_an_automatic_description_fill_decides_nothing_only_the_link_reached(
+def test_an_ebook_description_keeps_its_own_rules_under_a_link(
     tmp_path: Path, basis: str
 ) -> None:
-    """The linked book's description is offered and never filled for the owner.
-
-    Here the description rules' own applicability check already abstains, with
-    or without the gate; `test_shadow_outcome_owner_link` proves the gate on a
-    projected description.
-    """
-    report = _genre_report(tmp_path, basis)
-    for label, context in (("gated", ExitStack()), ("ungated", _ungated())):
-        with context:
-            outcome, decided, field = _automatic_outcome(
-                tmp_path / label, report, "description_fill", "description"
-            )
-        assert outcome["policy_destination"] == "automatic"
-        assert outcome["candidate_id"] is None
-        assert "description" not in decided
-        assert _DESCRIPTION in [value["value"] for value in field["proposed_values"]]
+    """A link lifts no field's evidence rules: this edition is not shown to be
+    the file's, so its description is offered and not filled."""
+    outcome, decided, field = _automatic_outcome(
+        tmp_path / "case",
+        _genre_report(tmp_path, basis),
+        "description_fill",
+        "description",
+    )
+    assert outcome["policy_destination"] == "automatic"
+    assert outcome["candidate_id"] is None
+    assert "description" not in decided
+    assert _DESCRIPTION in [value["value"] for value in field["proposed_values"]]

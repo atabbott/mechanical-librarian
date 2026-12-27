@@ -60,7 +60,7 @@ from mechanical_librarian.domain.work_identity_levels import (
     WorkIdentityLevel,
 )
 
-SCHEMA_VERSION = "cover-identity-report-v4"
+SCHEMA_VERSION = "cover-identity-report-v5"
 _OUTCOMES = frozenset(
     {
         "verified_manifestation_match",
@@ -117,8 +117,6 @@ _CLASSIFIER_RULES = (
     "level-title-and-creator-nested-author-lists:own-list-comparison",
     "level-title-and-creator-overlapping-author-lists:level-refused",
     "level-contradiction-gate-per-level:exact-and-wide-apart",
-    "owner-link-or-anchor-admitted-records-with-a-link-record:owner-link-match",
-    "owner-link-anchor-admitted-records-only:owner-link-anchor-match",
 )
 CLASSIFIER_REFERENCE = (
     "cover_identity_classifier_"

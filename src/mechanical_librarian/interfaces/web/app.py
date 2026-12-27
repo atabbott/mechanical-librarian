@@ -842,10 +842,8 @@ class _CoverCandidate(_ClosedModel):
     match_state: Literal["same_edition", "same_book", "match_not_confirmed"]
     # A proposed cover from the exactly matched book of an audiobook with no
     # admitted recording, or one whose source record has the book's title and
-    # author at the chosen Book matching level, or one only the owner's link
-    # reached: the linked book's own, or one with its title and author;
-    # display only, its identity and match state stay as stated (#1642,
-    # #1355, #1477).
+    # author at the chosen Book matching level; display only, its identity and
+    # match state stay as stated (#1642, #1355).
     match_reason: (
         Literal[
             "matched_book",

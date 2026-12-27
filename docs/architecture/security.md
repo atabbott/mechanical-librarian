@@ -633,10 +633,10 @@ an exact positive. A level admission under Book matching
 (`review.work_identity`) reaches owner review and the stored would-admit
 note only, and decides nothing automatically (no qualified option, ADR-0093
 switch or fill, or ADR-0095 automatic mode) until #1418. Evidence
-only an owner link or its anchor admitted is shadow-first in the same way: it
-reaches owner review and the shadow decision's would-admit note, never an
-automatic decision, cover switch, description application or identifier
-proposal, until its own rules qualify.
+an owner link or its anchor admitted supports a decision as an ordinary match
+does
+([ADR-0104](decisions/0104-owner-identity-links.md#amendment-a-linked-record-counts-like-any-other-match-2893)):
+the link steers what is read and lifts no field rule, consent or write check.
 
 ### Consent and guarded effects
 

@@ -249,14 +249,9 @@ details always need a confirmed match
 A work you linked to a source record is read through that link, and the
 record's title and authors replace the file's own when other sources are
 asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
-Values that only the link, or that anchor, brought in are offered for you to
-choose at every Book matching level. They take no part in an automatic choice,
-cover switch or description fill, and never supply an ISBN or ASIN, until the
-link rules pass their own qualification (#1479). A field set to Automatic
-then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. While a work is
-linked to a recording whose running time only you accepted, nothing on it is
-decided automatically, and the policy preview shows no write for it
+The records the link brings in count like any other match, at every Book
+matching level and for every field, including a recording whose running time
+only you accepted
 ([Find this book](find-this-book.md#after-a-link-changes)).
 
 Agreement counts only between independent sources. Several metadata sources

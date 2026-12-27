@@ -5423,18 +5423,6 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 None,
             ),
         ),
-        # Only the owner's link or its anchor reached the value (#1477, S26).
-        (
-            "title",
-            "owner_link_unqualified",
-            None,
-            {"current": _EMPTY, "proposed_values": _TWO},
-            False,
-            (
-                "Only the book you linked supports this value, so it is left to you.",
-                None,
-            ),
-        ),
         (
             "title",
             "invented_reason",

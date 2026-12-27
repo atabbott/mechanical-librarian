@@ -42,7 +42,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v63",
+        "fixed-conservative-v65",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -74,7 +74,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_consideration",
         "SCHEMA_VERSION",
-        "cover-consideration-v12",
+        "cover-consideration-v13",
     ),
     (
         "mechanical_librarian.domain.cover_taste",
@@ -129,7 +129,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_DETAIL_SCHEMA",
-        "review-case-detail-v22",
+        "review-case-detail-v23",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -229,12 +229,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_policy",
         "SCHEMA_VERSION",
-        "cover-policy-report-v6",
+        "cover-policy-report-v7",
     ),
     (
         "mechanical_librarian.domain.shadow_outcome",
         "SHADOW_OUTCOME_SCHEMA",
-        "shadow-outcome-set-v12",
+        "shadow-outcome-set-v13",
     ),
     ("mechanical_librarian.domain.setup_state", "SETUP_STATE_SCHEMA", "setup-state-v5"),
     (
@@ -270,7 +270,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.cover_identity",
         "SCHEMA_VERSION",
-        "cover-identity-report-v4",
+        "cover-identity-report-v5",
     ),
     (
         "mechanical_librarian.domain.audio_inspection",
@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v38",
+        "deterministic-shadow-decision-policy-v39",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -325,7 +325,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_review",
         "PACKET_SCHEMA",
-        "shadow-review-packet-v10",
+        "shadow-review-packet-v11",
     ),
     (
         "mechanical_librarian.domain.epub_inspection",

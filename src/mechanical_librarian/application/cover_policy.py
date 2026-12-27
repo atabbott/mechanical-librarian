@@ -96,8 +96,8 @@ from .cover_observation import (
 from .cover_packet_semantics import bind_cover_packet, canonical_packet_json
 from .cover_packets import cover_source_reference
 
-CoverPolicyReportSchemaVersion = Literal["cover-policy-report-v6"]
-SCHEMA_VERSION: Final[CoverPolicyReportSchemaVersion] = "cover-policy-report-v6"
+CoverPolicyReportSchemaVersion = Literal["cover-policy-report-v7"]
+SCHEMA_VERSION: Final[CoverPolicyReportSchemaVersion] = "cover-policy-report-v7"
 CoverPolicySchemaVersion = Literal["cover-policy-v2"]
 POLICY_SCHEMA_VERSION: Final[CoverPolicySchemaVersion] = "cover-policy-v2"
 _IDENTITY_OUTCOMES = frozenset(

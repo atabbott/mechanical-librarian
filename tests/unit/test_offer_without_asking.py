@@ -429,36 +429,6 @@ def test_a_single_source_value_does_not_ask_through_automatics_abstention(
     assert read["field"]["classification_reason"] == _SINGLE_SOURCE
 
 
-def test_an_abstention_no_rule_answers_keeps_the_field_asking(
-    tmp_path: Path,
-) -> None:
-    """A one-source subtitle that only the owner's link supports: Automatic
-    abstains because it cannot qualify the link, a reason the subtitle's rule
-    does not answer, so the rule is void and the field asks as before."""
-    from tests.support.close_recordings import (
-        _LINK_ALONE,
-        _NAMED,
-        CLOSE,
-        _case,
-        _report,
-    )
-
-    report = _report(tmp_path / "report", CLOSE, current=_NAMED)
-    _, outcomes, fields = _case(tmp_path / "case", report)
-    assert outcomes["subtitle"] == ("abstention", "owner_link_unqualified")
-    assert fields["subtitle"]["automatic_withheld_reason"] == _LINK_ALONE
-    database = tmp_path / "case" / "state.sqlite3"
-    with closing(open_repository(database, create=False)) as repository:
-        (case_id,) = repository._connection.execute(
-            "SELECT review_case_id FROM review_cases"
-        ).fetchone()
-    read = _read_field(database, case_id, "subtitle")
-    # The shape is the rule's; the abstention's reason is not.
-    assert read["offer_rule"] == "subtitle_single_source"
-    assert read["queued"] is True
-    assert read["field"]["classification"] == "manual_fallback"
-
-
 # --- New evidence makes the question useful again ----------------------------
 
 
