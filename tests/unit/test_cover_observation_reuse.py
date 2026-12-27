@@ -502,6 +502,17 @@ def test_one_refused_observation_asks_for_its_picture_only(
     assert silent.sent == []
 
 
+def test_a_refused_observation_is_asked_again_though_a_set_answer_names_it(
+    store: SQLiteReviewerAnswerStore, kept: KeptCoverObservations
+) -> None:
+    _main_set_answer(store, (1, 2))
+    _observe(kept, (1, 2), _Reviewer())
+    _plant(store, 2, "wrong_label")
+    asked = _Reviewer()
+    _observe(KeptCoverObservations(store), (1, 2), asked)
+    assert asked.sent == [(_digest(2),)]
+
+
 def test_a_refused_set_answer_is_deleted_and_no_older_one_is_tried(
     store: SQLiteReviewerAnswerStore,
     kept: KeptCoverObservations,
@@ -529,7 +540,9 @@ def test_a_refused_set_answer_is_deleted_and_no_older_one_is_tried(
 def test_a_failed_request_keeps_nothing(
     store: SQLiteReviewerAnswerStore, kept: KeptCoverObservations, failure: str
 ) -> None:
-    _observe(kept, (1, 2), _Reviewer())
+    # One picture has its own answer and one is described only for a set.
+    _main_set_answer(store, (2, 4))
+    _observe(kept, (1,), _Reviewer())
     rows = store._connection.execute(
         "SELECT key,payload_digest,stored_at_us FROM reviewer_answers ORDER BY key"
     ).fetchall()

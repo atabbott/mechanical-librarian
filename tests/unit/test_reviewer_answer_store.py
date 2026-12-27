@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import threading
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -560,6 +561,22 @@ def test_kept_reads_one_tasks_answers_in_pages_with_their_times(
         (times[key], key, f"answer {key}") for key in keys
     ]
     assert store._connection.total_changes == before
+    store.close()
+
+
+def test_kept_leaves_the_store_free_between_its_answers(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    for index in range(300):
+        store.put("cover_observation", f"{index:064x}", "answer")
+
+    def free() -> bool:
+        taken = store._lock.acquire(blocking=False)
+        if taken:
+            store._lock.release()
+        return taken
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        assert all(other.submit(free).result() for _ in store.kept("cover_observation"))
     store.close()
 
 
