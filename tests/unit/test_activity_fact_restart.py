@@ -34,12 +34,7 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
-from tests.support.field_effects import (  # noqa: F401
-    _EffectEnvironment,
-    effects,
-)
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
+from tests.support.activity_fact_witness import (  # noqa: F401
     QUERIES,
     _drop_trigger,
     _facts_path,
@@ -50,6 +45,11 @@ from tests.unit.test_activity_fact_witness import (  # noqa: F401
     _record_decision,
     _restore_trigger,
     ledger,
+)
+from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
+from tests.support.field_effects import (  # noqa: F401
+    _EffectEnvironment,
+    effects,
 )
 
 

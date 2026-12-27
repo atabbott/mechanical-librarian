@@ -49,6 +49,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.activity_fact_witness import _facts_path, _outcome, _pages
 from tests.support.activity_seed import SEED_NOW, _report, seed_activity
 from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
 from tests.support.description_advice import _prepared
@@ -57,7 +58,6 @@ from tests.support.field_effects import (  # noqa: F401
     effects,
 )
 from tests.unit.test_activity_end_to_end import _qualified_no_change_decision
-from tests.unit.test_activity_fact_witness import _facts_path, _outcome, _pages
 
 
 @dataclass

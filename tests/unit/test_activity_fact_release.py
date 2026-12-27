@@ -22,15 +22,15 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
-from tests.unit.test_activity_fact_restart import (
-    _assert_served_exactly,
-    _generation,
-)
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
+from tests.support.activity_fact_witness import (  # noqa: F401
     _facts_path,
     _Ledger,
     _record_decision,
     ledger,
+)
+from tests.unit.test_activity_fact_restart import (
+    _assert_served_exactly,
+    _generation,
 )
 
 
