@@ -2889,6 +2889,39 @@ it('keeps a pending description preferences save focused and sends it once', asy
   expect(pending).toHaveFocus()
 })
 
+it('leaves focus on a control pressed before the late frame that focuses the chapter', async () => {
+  const user = userEvent.setup()
+  // A slow machine runs the page's frame after the owner's first press.
+  const held: FrameRequestCallback[] = []
+  const frames = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation((callback) => held.push(callback))
+  const runFrames = () => act(() => held.splice(0).forEach((callback) => callback(0)))
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  try {
+    renderRoute('/policy?section=curation', http)
+    const region = await screen.findByRole('region', { name: 'Description advice' })
+    const marketing = await within(region).findByRole('group', {
+      name: 'Remove marketing material',
+    })
+    const off = within(marketing).getByRole('button', { name: 'Off' })
+    await user.click(off)
+    expect(held).not.toHaveLength(0)
+    runFrames()
+    expect(off).toHaveFocus()
+
+    // Choosing a chapter still moves focus to it.
+    const chapters = screen.getByRole('navigation', { name: 'Policy chapters' })
+    await user.click(within(chapters).getByRole('button', { name: /^Identity/u }))
+    await waitFor(() => expect(held).not.toHaveLength(0))
+    runFrames()
+    expect(document.getElementById('policy-identity')).toHaveFocus()
+  } finally {
+    frames.mockRestore()
+  }
+})
+
 it('clears the unconfirmed description message once the owner reloads', async () => {
   const user = userEvent.setup()
   const http = createHttp()
