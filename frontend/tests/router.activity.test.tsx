@@ -1421,6 +1421,36 @@ describe('Activity route', () => {
     expect(screen.queryByText('No action needed')).toBeNull()
   })
 
+  it('resumes paused preparation from the status, which then takes focus (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const running = { ...(await http.getPreparation()), paused: false }
+    renderRoute('/activity', http)
+
+    const resume = await screen.findByRole('button', { name: 'Resume preparation' })
+    vi.mocked(http.preparationAction).mockRejectedValueOnce(new Error('offline'))
+    await user.click(resume)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(resume).toHaveFocus()
+
+    vi.mocked(http.getPreparation).mockResolvedValue(running)
+    await user.click(resume)
+    expect(http.preparationAction).toHaveBeenLastCalledWith('resume')
+    const heading = await screen.findByRole('heading', { name: 'No action needed' })
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+    expect(heading).toHaveFocus()
+  })
+
+  it('offers no resume for preparation that stopped until a restart (#2260)', async () => {
+    const http = preparationHttp(2)
+    const stopped = { ...(await http.getPreparation()), recovery_required: true }
+    vi.mocked(http.getPreparation).mockResolvedValue(stopped)
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: 'Preparation is paused' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+  })
+
   it.each([
     ['nothing waits for it', 0, {}, true, 'No action needed'],
     ['preparation runs', 2, {}, false, 'No action needed'],
