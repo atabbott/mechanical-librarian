@@ -42,7 +42,10 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
+from mechanical_librarian.domain.dropped_volume import (
+    leaves_only_the_series,
+    tail_numbers_a_volume,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -3904,18 +3907,6 @@ def _written_form_material_variance(
     )
 
 
-# A tail after a colon that numbers a volume or part: one that is only a
-# number ("2", "II"), or begins with a volume word and a number ("Book 2",
-# "Part II of the Saga", "Volume 3: The Return"). Such a tail names another
-# volume, not a subtitle.
-_VOLUME_NUMBER = r"(?:\d+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)"
-_NUMBERED_TAIL = re.compile(
-    rf"\s*(?:#\s*{_VOLUME_NUMBER}|{_VOLUME_NUMBER}\s*$"
-    rf"|(?:book|volume|vol\.?|part|no\.?|number|episode|tome)\s*{_VOLUME_NUMBER}\b)",
-    re.IGNORECASE,
-)
-
-
 # Decorations that state no series or position: a longer form by one of
 # these can never be another volume.
 _PLAIN_DECORATION_FAMILIES = frozenset(
@@ -3935,6 +3926,9 @@ def _longer_form_of(
     numbers no volume (#2901). Without `series_text`, only a decoration that
     states no series or position counts, and a subtitle neither follows the
     book's own series name nor reads as series text."""
+    if leaves_only_the_series(longer, shorter, ()):
+        # "Example Title: Book 2" may be another volume of "Example Title".
+        return False
     key = written_title_key(shorter)
     if any(
         written_title_key(decoration.clean_title) == key
@@ -3949,7 +3943,7 @@ def _longer_form_of(
         and tail.strip()
         and written_title_key(head) == key
         and not edition_named(tail)
-        and not _NUMBERED_TAIL.match(tail)
+        and not tail_numbers_a_volume(tail)
         and (
             series_text
             or not (

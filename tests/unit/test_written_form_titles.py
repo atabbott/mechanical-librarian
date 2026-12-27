@@ -431,6 +431,8 @@ def test_a_title_the_existing_elections_decide_is_unchanged() -> None:
             "second_work": True,
             "second_work_title": "Example Caf\u00e9: Volume 2: Return",
         },
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Book Eleven"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: 2: Return"},
         {
             "second_work": True,
             "second_work_title": "Example Caf\u00e9: The Second Story",
@@ -449,6 +451,8 @@ def test_a_title_the_existing_elections_decide_is_unchanged() -> None:
         "second_work_series_prefix",
         "second_work_series_label_tail",
         "second_work_volume_then_subtitle",
+        "second_work_spelled_number",
+        "second_work_number_and_name",
         "second_work_after_the_series_name",
         "second_work_extra_author",
         "second_work_other_author",
@@ -500,8 +504,12 @@ def test_one_book_entered_twice_is_not_a_second_work(options) -> None:
 
 @pytest.mark.parametrize(
     "second_title",
-    ("Example Caf\u00e9: A Story of Examples", "Example Caf\u00e9: A Novel"),
-    ids=("subtitle", "generic_tail"),
+    (
+        "Example Caf\u00e9: A Story of Examples",
+        "Example Caf\u00e9: A Novel",
+        "Example Caf\u00e9: 12 Rules for Examples",
+    ),
+    ids=("subtitle", "generic_tail", "counting_subtitle"),
 )
 def test_a_second_record_with_a_longer_form_is_the_same_book(second_title) -> None:
     result = _title(
@@ -812,8 +820,21 @@ def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
         (("Example Title", "Example Title", "Other Words"), "Example Title: A Novel"),
         (("Example Title", "Example Title"), "Example Title: Deluxe Edition"),
         (("Example Title", "Example Title"), "Example Title Two"),
+        *(
+            (("Example Title", "Example Title"), f"Example Title{tail}")
+            for tail in (": Book 2", ": Part II", " (Book 2)", ": 2: Return")
+        ),
     ),
-    ids=("one_source", "another_source_title", "edition", "not_a_longer_form"),
+    ids=(
+        "one_source",
+        "another_source_title",
+        "edition",
+        "not_a_longer_form",
+        "numbered",
+        "roman_part",
+        "bracketed_number",
+        "number_and_name",
+    ),
 )
 def test_the_books_own_longer_form_still_asks_otherwise(titles, content_title):
     result = _title(current="Example Title", titles=titles, content_title=content_title)
