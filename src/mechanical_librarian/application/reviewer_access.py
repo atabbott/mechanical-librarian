@@ -226,8 +226,9 @@ class SpendingMonth:
     (ADR-0120): what the month used, settled and open; what of it the services
     did not confirm; the questions to a model that lists no price; the first
     refusal for not fitting and the largest question refused as more than the
-    whole limit, each under this month and limit revision; and, while
-    preparation is busy and has sent one, its read's questions and cost."""
+    whole limit, each under this month and limit revision; while preparation
+    is busy and has sent one, its read's questions and cost; and the task,
+    service and model of each last lookup that listed no usable price."""
 
     limit: SpendingLimit
     month: str
@@ -239,6 +240,7 @@ class SpendingMonth:
     too_large: int | None
     left_out: int
     read: tuple[int, int] | None
+    unpriced: frozenset[tuple[LimitedTask, ReviewerEngine, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -766,6 +768,9 @@ class ReviewerSpendingView(_Closed):
     left: _Amount | None
     unconfirmed: SpendingUnconfirmedView
     unpriced_questions: _Amount
+    # The tasks whose selected model lists no usable price, so they are not
+    # asked while a limit is set (the settled no-price reading).
+    unpriced_tasks: list[ReviewerTask]
     reached: SpendingReachedView | None
     read: SpendingReadView | None
 
@@ -779,8 +784,16 @@ def _next_month(now: int) -> int:
     return calendar.timegm((year, month, 1, 0, 0, 0, 0, 0, 0))
 
 
-def _spending_view(month: SpendingMonth, now: int) -> ReviewerSpendingView:
+def _spending_view(
+    month: SpendingMonth, now: int, document: ReviewerAccessDocument
+) -> ReviewerSpendingView:
     limit = month.limit.limit
+    unpriced = [
+        task
+        for task in _TASKS
+        if (selection := _openrouter(getattr(document, task))) is not None
+        and (task, "openrouter", selection.model) in month.unpriced
+    ]
     return ReviewerSpendingView(
         revision=month.limit.revision,
         limit=limit,
@@ -791,6 +804,7 @@ def _spending_view(month: SpendingMonth, now: int) -> ReviewerSpendingView:
             questions=month.unconfirmed_questions, amount=month.unconfirmed
         ),
         unpriced_questions=month.unpriced_questions,
+        unpriced_tasks=unpriced,
         reached=(
             None
             if month.reached_at is None and month.too_large is None
@@ -2093,12 +2107,17 @@ class ReviewerAccessOperations:
     def spending(self) -> ReviewerSpendingView:
         """The month's figures and where the limit stands, on this clock."""
         now = int(self._clock())
+        document, _engines = cast(
+            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+            self._serialized(self._repository.read),
+        )
         return _spending_view(
             cast(
                 "SpendingMonth",
                 self._serialized(lambda: self._repository.spending_month(now)),
             ),
             now,
+            document,
         )
 
     def set_monthly_limit(

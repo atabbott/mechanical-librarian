@@ -511,6 +511,15 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         checked = hold is not None and hold[2] <= now
         if hold is not None and not checked and not early:
             return cast("HoldReason", hold[0])
+        if worst_case is None:
+            # The lookup listed no usable price: the model's mark, asked
+            # or refused (the settled no-price reading).
+            self._paused(
+                "INSERT INTO reviewer_question_bounds(task,engine,model,worst_case) "
+                "VALUES(?,?,?,NULL) ON CONFLICT(task,engine,model) DO UPDATE SET "
+                "worst_case=NULL",
+                (task, engine, model),
+            )
         if self._over_the_limit(now, worst_case):
             return "spending_limit"
         if checked:
@@ -522,7 +531,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             self._paused(
                 "INSERT INTO reviewer_question_bounds(task,engine,model,worst_case) "
                 "VALUES(?,?,?,?) ON CONFLICT(task,engine,model) DO UPDATE SET "
-                "worst_case=max(worst_case,excluded.worst_case)",
+                "worst_case=max(coalesce(worst_case,0),excluded.worst_case)",
                 (task, engine, model, worst_case),
             )
         self._paused(
@@ -898,6 +907,13 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 too_large,
                 left_out,
                 (questions, cost) if busy and questions else None,
+                frozenset(
+                    self._paused(
+                        "SELECT task,engine,model FROM reviewer_question_bounds "
+                        "WHERE worst_case IS NULL",
+                        (),
+                    ).fetchall()
+                ),
             )
 
         return self._serialized(read)

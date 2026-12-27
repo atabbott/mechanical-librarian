@@ -2179,6 +2179,19 @@
             "title": "Unpriced Questions",
             "type": "integer"
           },
+          "unpriced_tasks": {
+            "items": {
+              "enum": [
+                "cover_observation",
+                "description_rewrite",
+                "cover_taste_build",
+                "cover_taste_judge"
+              ],
+              "type": "string"
+            },
+            "title": "Unpriced Tasks",
+            "type": "array"
+          },
           "used": {
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
@@ -2194,6 +2207,7 @@
           "left",
           "unconfirmed",
           "unpriced_questions",
+          "unpriced_tasks",
           "reached",
           "read"
         ],
