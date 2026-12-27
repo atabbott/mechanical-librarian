@@ -313,6 +313,29 @@ def creator_list_reordered(current: object, candidate: object) -> bool:
     return left != right and sorted(left) == sorted(right)
 
 
+def audiobookshelf_author_order(
+    current: object, desired: Sequence[str]
+) -> tuple[str, ...]:
+    """`desired` in the order Audiobookshelf stores it beside `current` (#2880).
+
+    Audiobookshelf keeps the authors a book already has in their order and
+    adds new names after them, matching names by lower case. A write in any
+    other order never reads back as sent, so authors are offered and written
+    in this one.
+    """
+    held = _text_sequence(current) or ()
+    wanted = {value.lower() for value in desired}
+    position: dict[str, int] = {}
+    for value in held:
+        if value.lower() in wanted:
+            position.setdefault(value.lower(), len(position))
+    kept = sorted(
+        (value for value in desired if value.lower() in position),
+        key=lambda value: position[value.lower()],
+    )
+    return (*kept, *(value for value in desired if value.lower() not in position))
+
+
 def _isbn_values_match(current: object, candidate: object) -> bool:
     if type(current) is not str or type(candidate) is not str:
         return False
@@ -846,6 +869,7 @@ def _work_genres(value: object) -> frozenset[str] | None:
 
 
 __all__ = [
+    "audiobookshelf_author_order",
     "DESCRIPTION_VISIBLE_CUTOFFS",
     "PRAISE_OPENING",
     "PRAISE_QUOTED_SHARE",

@@ -376,9 +376,9 @@ series merge.
 
 ## Authors and narrators
 
-Authors may be filled, normalised, reordered (ebooks only) or corrected when
-identity evidence supports the people and roles. On a recording, the same
-authors in another order are a preservation, never an Add. A package creator
+Authors may be filled, normalised or corrected when identity evidence supports
+the people and roles. Order is kept, new names last: the same authors in
+another order are a preservation, never an Add. A package creator
 placeholder cannot qualify an authors proposal on its own. Authorship
 conflicts, unmappable roles and ambiguous collective or pseudonym choices go to
 you.

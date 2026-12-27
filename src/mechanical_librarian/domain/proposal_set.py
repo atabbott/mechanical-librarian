@@ -60,6 +60,7 @@ from mechanical_librarian.domain.field_outcomes import (
 )
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
+    audiobookshelf_author_order,
     canonical_text,
     creator_list_reordered,
     description_alternative_immaterial,
@@ -7618,7 +7619,8 @@ def _respelled_people(
 ) -> tuple[ProposalValue, bool]:
     """The value one authors or narrators alternative states, and whether it
     was respelled to the target's own: a stored listed translator kept
-    (#1878), an incumbent spelling (#1283), a recording's order (#1252) or a
+    (#1878), an incumbent spelling (#1283), the order Audiobookshelf keeps
+    (#1252, #2880) or a
     producer-credited author's stored credit (#1880).
     """
     respelled = False
@@ -7646,27 +7648,29 @@ def _respelled_people(
         if spellings != proposal_value and (
             _matches(destination, target.value, spellings)
             or (
-                report.audio is not None
-                and destination is TargetDestination.AUTHORS
+                destination is TargetDestination.AUTHORS
                 and creator_list_reordered(target.value, spellings.value)
             )
         ):
             proposal_value = spellings
             respelled = True
     if (
-        report.audio is not None
-        and destination is TargetDestination.AUTHORS
+        destination is TargetDestination.AUTHORS
         and target.state is TargetFieldState.VALUE
-        and creator_list_reordered(target.value, proposal_value.value)
-    ):
-        # A recording's authors in another order name the same people, so
-        # the alternative states the target's own order and preserves it
-        # rather than adding to it; an ebook's order stays a difference
-        # (#1252). It is then one alternative with any source that names
-        # them in that order (#2074).
-        proposal_value = _value(
-            destination, tuple(cast("tuple[str, ...]", target.value))
+        and type(proposal_value.value) is tuple
+        and (
+            ordered := audiobookshelf_author_order(
+                target.value, cast("tuple[str, ...]", proposal_value.value)
+            )
         )
+        != proposal_value.value
+    ):
+        # Audiobookshelf keeps a book's authors in their order and adds new
+        # names after them, so the alternative states that order (#2880). The
+        # same authors in another order then preserve the field, and are one
+        # alternative with any source that names them in its order (#1252,
+        # #2074).
+        proposal_value = _value(destination, ordered)
         respelled = True
     if (
         destination is TargetDestination.AUTHORS

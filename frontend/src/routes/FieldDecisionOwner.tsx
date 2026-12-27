@@ -44,6 +44,23 @@ const sameList = (left: readonly string[], right: unknown) =>
   Array.isArray(right) &&
   left.length === right.length &&
   left.every((item, index) => item === right[index])
+// Audiobookshelf keeps the authors a work has in their order and adds new
+// names after them, matching names by lower case, so authors are recorded in
+// that order: any other never reads back as sent (#2880).
+const audiobookshelfOrder = (current: unknown, names: readonly string[]) => {
+  const wanted = new Set(names.map((name) => name.toLowerCase()))
+  const position = new Map<string, number>()
+  for (const name of Array.isArray(current) ? current : []) {
+    if (typeof name !== 'string') continue
+    const key = name.toLowerCase()
+    if (wanted.has(key) && !position.has(key)) position.set(key, position.size)
+  }
+  const at = (name: string) => position.get(name.toLowerCase()) ?? 0
+  return [
+    ...names.filter((name) => position.has(name.toLowerCase())).sort((a, b) => at(a) - at(b)),
+    ...names.filter((name) => !position.has(name.toLowerCase())),
+  ]
+}
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
@@ -264,7 +281,9 @@ export function OwnerControls({
   const recordNames = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!names || blocked) return
-    const value = namesOf(namesDraft)
+    const entered = namesOf(namesDraft)
+    const authors = field.destination === 'authors'
+    const value = authors ? audiobookshelfOrder(current, entered) : entered
     setNamesDraft(value.join('\n'))
     if (!value.length) {
       if (clearing(true)) send('owner_entered', EMPTY_VALUE)
@@ -281,6 +300,8 @@ export function OwnerControls({
     else if (new Set(value.map(nameKey)).size !== value.length) setProblem('Enter each name once.')
     else if (value.some((name) => Array.from(name).length > names.maxCharacters))
       setProblem(`Use up to ${String(names.maxCharacters)} characters for each name.`)
+    else if (authors && sameList(value, current) && !sameList(entered, current))
+      setProblem('Audiobookshelf cannot change the order of authors, so there is nothing to write.')
     else if (sameList(value, current)) setProblem('Those are already the current names.')
     else if (sameList(value, standing)) setProblem('You already entered these names.')
     else send('owner_entered', { kind: 'list', value })
@@ -493,6 +514,9 @@ export function OwnerControls({
           <label htmlFor={inputId}>{`Your value for ${label}`}</label>
           <small id={hintId} className="owner-hint">
             One name per line
+            {field.destination === 'authors'
+              ? '. Authors this work already has keep their order, and new names go after them, because Audiobookshelf keeps that order.'
+              : ''}
           </small>
           <textarea
             ref={namesInput}

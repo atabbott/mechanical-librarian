@@ -280,7 +280,7 @@ body is refused before parsing.
 - In a names value, a name the field already lists (current, proposed by a
   source or previous) is taken as it is spelled, even with an invisible
   spelling mark such as a Persian joiner, a soft hyphen or a direction mark, so
-  names can be added beside it or reordered, and previous names with such a
+  names can be added beside it, and previous names with such a
   mark are offered. A mark in a name the owner types or changes is still
   `owner_value_invalid`. Two names that differ only by such a mark count as one
   name, so a list with both is refused the same way.
@@ -291,6 +291,11 @@ body is refused before parsing.
   or an invisible mark is `owner_value_invalid`; an empty list is
   `owner_value_required`. A name or number the field, a source or the previous
   value lists is taken as it is spelled.
+- An authors value lists the authors the field already holds in their
+  current order, matched by lower case, with new names after them, because
+  Audiobookshelf stores authors that way and a write in another order never
+  reads back as sent (#2880). Any other order is `owner_value_invalid`; the
+  names entry arranges what the owner types. Narrators keep the owner's order.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised

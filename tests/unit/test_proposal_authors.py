@@ -26,6 +26,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
+    ProposalResult,
     ProposalSet,
     evaluate_report,
 )
@@ -1121,7 +1122,9 @@ def test_creator_list_reordered_is_the_same_multiset_in_another_order(
     assert creator_list_reordered(current, candidate) is reordered
 
 
-def test_an_ebook_author_reorder_is_still_a_replacement() -> None:
+def _ebook_authors_result(
+    stated: tuple[str, ...], current: tuple[str, ...]
+) -> ProposalResult:
     providers = tuple(
         _provider(
             name,
@@ -1136,21 +1139,19 @@ def test_an_ebook_author_reorder_is_still_a_replacement() -> None:
                     role="author",
                     order=index,
                 )
-                for index, author in enumerate(("Ada Author", "Bea Writer"))
+                for index, author in enumerate(stated)
             ),
             authority=name,
         )
         for name in ("hardcover", "open_library")
     )
-    result = _result(
+    return _result(
         evaluate_report(
             _report(
                 fields=_fields(
                     None,
                     authors=TargetField(
-                        TargetDestination.AUTHORS,
-                        TargetFieldState.VALUE,
-                        ("Bea Writer", "Ada Author"),
+                        TargetDestination.AUTHORS, TargetFieldState.VALUE, current
                     ),
                 ),
                 providers=providers,
@@ -1158,9 +1159,28 @@ def test_an_ebook_author_reorder_is_still_a_replacement() -> None:
         ),
         TargetDestination.AUTHORS,
     )
-    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
-    assert [value.assessment for value in result.alternatives] == [
-        ProposalAssessment.REPLACES_TARGET
+
+
+def test_an_ebook_author_reorder_preserves_its_target() -> None:
+    """Audiobookshelf keeps a book's authors in their order, so another order
+    of the same authors is no change it could write (#2880)."""
+    result = _ebook_authors_result(
+        ("Ada Author", "Bea Writer"), ("Bea Writer", "Ada Author")
+    )
+    assert result.outcome is ProposalOutcome.KEEP
+    assert [(value.assessment, value.value.value) for value in result.alternatives] == [
+        (ProposalAssessment.PRESERVES_TARGET, ("Bea Writer", "Ada Author"))
+    ]
+
+
+def test_a_new_author_is_offered_after_the_ones_a_book_has() -> None:
+    """Audiobookshelf adds a new name after the authors a book has, whatever
+    order a source names them in (#2880)."""
+    result = _ebook_authors_result(
+        ("Cy Newcomer", "Ada Author", "Bea Writer"), ("Bea Writer", "Ada Author")
+    )
+    assert [value.value.value for value in result.alternatives] == [
+        ("Bea Writer", "Ada Author", "Cy Newcomer")
     ]
 
 
