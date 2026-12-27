@@ -2040,16 +2040,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "AND library_name=? AND item_id=? AND review_case_id IS NOT NULL",
                     (action.connection, action.library, entry.item_id),
                 ).fetchone()
-                if lineage is not None:
-                    self._retire_work(
-                        action.connection,
-                        action.library,
-                        entry.item_id,
-                        lineage,
-                        "retired",
-                        "ineligible",
-                        completed_at,
-                    )
+                # A settled work has a package and no case, and a write can
+                # wait for the case a policy change took away.
+                self._retire_work(
+                    action.connection,
+                    action.library,
+                    entry.item_id,
+                    lineage,
+                    "retired",
+                    "ineligible",
+                    completed_at,
+                )
             previous_retirements = self._connection.execute(
                 "SELECT item_id,proposal_set_id,report_id,review_case_id,checkpoint,kind,reason "
                 "FROM review_preparation_absences WHERE scan_id=? ORDER BY item_id",
@@ -2645,19 +2646,21 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         connection: str,
         library: str,
         item_id: str,
-        lineage: tuple[str, str, str, int],
+        lineage: tuple[str, str, str, int] | None,
         kind: str,
         reason: str,
         retired_at: int,
     ) -> None:
-        """Take a work off its case and out of Works (ADR-0031)."""
+        """Take a work off its case, if it has one, and out of Works
+        (ADR-0031)."""
         published = self._connection.execute(
             "SELECT proposal_set_id,report_id,review_case_id,checkpoint "
             "FROM current_review_packages WHERE connection_name=? "
             "AND library_name=? AND item_id=?",
             (connection, library, item_id),
         ).fetchone()
-        self._retire_lineage(connection, library, item_id, lineage, kind, reason)
+        if lineage is not None:
+            self._retire_lineage(connection, library, item_id, lineage, kind, reason)
         # The work has no case now, so every write still waiting on one
         # closes with this transition (#1658).
         self._supersede_displaced_waiting_effects(

@@ -59,7 +59,10 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     admitted_source_records,
@@ -1036,9 +1039,11 @@ def test_a_changed_scheduled_search_meets_an_executing_write_as_a_refresh_does(
     _reopen_fields(library, tmp_path)
 
 
-def _withhold(repository: SQLiteMetadataReportRepository, at: int) -> None:
+def _withhold(
+    repository: SQLiteMetadataReportRepository, at: int, *, finish: bool = False
+) -> None:
     """One scan finds several books' files under the work, and leaves another
-    new work of the library queued."""
+    new work of the library queued, unless it is to finish."""
     connection, library, item = _target(repository)
     withheld = replace(
         _entry(connection, library, item, "", 2, "needs-attention"),
@@ -1048,10 +1053,12 @@ def _withhold(repository: SQLiteMetadataReportRepository, at: int) -> None:
     )
     other = _entry(connection, library, "item-2", "2" * 64, 1)
     repository.request_review_scan(connection, library, "lib-1", _PRODUCER, at)
-    _discover(repository, (withheld, other), at + 1, 2)
+    _discover(repository, (withheld,) if finish else (withheld, other), at + 1, 2)
     assert repository._connection.execute(
         "SELECT item_id,state FROM review_preparation_work"
-    ).fetchall() == [("item-2", "queued")]
+    ).fetchall() == ([] if finish else [("item-2", "queued")])
+    if finish:
+        assert repository.claim_review_pipeline_action(at + 2) is None
 
 
 def _assert_withheld(repository: SQLiteMetadataReportRepository, case_id: str) -> None:
@@ -1234,6 +1241,52 @@ def test_a_work_of_several_books_leaves_a_case_its_failed_scan_read_past(
 
     _assert_withheld(library.root, case_id)
     _reopen_fields(library, tmp_path)
+
+
+def test_a_settled_work_of_several_books_leaves_works(tmp_path: Path) -> None:
+    """A work with nothing left to decide has no case, and Works lists it from
+    its package alone. It comes back once it is one book again."""
+    with prepared(tmp_path, automatic=False, library_model="advance") as library:
+        held = library.held
+        assert held is not None
+        held.write(TargetDestination.AUTHORS, ("Ada Example",))
+        held.write(TargetDestination.TITLE, "Fixture Registry Title")
+        held.write(TargetDestination.LANGUAGE, "English")
+        held.providers = ()
+        library.now[0] = 21
+        _rescan(library, 20)
+        assert _cover_case(library.root) is None
+        assert len(library.library("all")) == 1
+        transitions = _transitions(library.root)
+
+        _withhold(library.root, 40, finish=True)
+
+        assert library.library("all") == []
+        assert _transitions(library.root) == transitions
+        _rescan(library, 60)
+        assert len(library.library("all")) == 1
+
+
+def test_a_write_kept_across_a_policy_change_closes_with_several_books(
+    cover: _CoverLane,
+) -> None:
+    """The policy change takes the case and keeps the write for the next one.
+    The write must not be sent once the work is one book again."""
+    waiting_id = _waiting_cover(cover)
+    repository = cover.repository
+    _activate_cover_policy(cover, MetadataPolicyProfile.builtin(), reconcile=True)
+    assert _cover_case(repository) is None
+    assert repository.get_field_effect(waiting_id).state == "stale"
+
+    _withhold(repository, 300, finish=True)
+
+    left = repository.get_field_effect(waiting_id)
+    assert (left.state, left.failure) == _CLOSED
+    _prepare(cover, _current_report(cover), 400)
+    assert _cover_case(repository) is not None
+    _drive_cleanup(cover)
+    left = repository.get_field_effect(waiting_id)
+    assert (left.state, left.failure) == _CLOSED
 
 
 def test_any_other_ineligible_work_keeps_its_case_until_a_second_read(
