@@ -104,8 +104,9 @@ Counting the files on a mount
 ([ADR-0118](decisions/0118-count-the-files-on-a-mount.md)) opens folders,
 never a file. Each folder is opened below its parent's descriptor without
 following a link, and a file is only read with `lstat`. Names, depth and time
-are bounded. An unreadable or control character in a name shows as a replacement
-character. The route takes a page number, never a path, and needs a session.
+are bounded. A file system mounted below the mount is walked too. An unreadable
+or control character in a name shows as a replacement character. The route takes
+a page number, never a path, and needs a session.
 
 ### Sign-in and sessions
 

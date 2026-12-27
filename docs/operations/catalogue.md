@@ -71,10 +71,12 @@ the fingerprint, so none prepares an item again;
 For each item in a mounted library the catalogue keeps the book files
 Audiobookshelf lists under it, as paths within the library's folder with their
 sizes, from the same details. The list is unknown when Audiobookshelf gives
-none, gives more than 1,152 files, or gives a book file without a usable path;
-an item with an unknown list is prepared as before. For each library it keeps
-the library's folders, whether Audiobookshelf holds audiobooks only in it, and
-when it was last read. [Files on disk](#files-on-disk) reads these.
+none, gives more than 1,152 files, or gives a file without a usable path or
+with one over 4,096 bytes, and when it would take the paths kept from one read
+of the library past 32 MiB; an item with an unknown list is prepared as before.
+For each library it keeps the library's folders, whether Audiobookshelf holds
+audiobooks only in it, when it was last read, and the folders of the
+connection's other libraries. [Files on disk](#files-on-disk) reads these.
 
 An item is an audiobook when it holds audio files Audiobookshelf plays
 (`audioFiles` members not marked `exclude`); `has_audio` records exactly that.
@@ -149,13 +151,17 @@ shows the last finished one while a new walk runs.
   scan, and one in an existing item's folder after that item's details are
   next read, up to a day later. Until then it is counted as recent. An extra
   file inside an item is listed from the item's own list, with no wait.
+- **What is not compared.** A file in an item whose list is unknown, or in a
+  folder of an Audiobookshelf library that is not set up here, whatever its
+  media type, is only counted.
 - **Library folder.** One of the library's folders in Audiobookshelf must be
   the mount's service path. Otherwise nothing is compared.
 - **Limits.** 1,000,000 names, 200,000 folders, 100,000 names in one folder, 64
-  folders deep, 250,000 book files and 30 minutes. A walk that meets one, or a
+  folders deep, 250,000 book files, 64 MiB of their paths and 30 minutes. A walk that meets one, or a
   folder it cannot open, still gives its figures, read as "at least". At most
   50,000 files a mount are listed.
-- **Failure.** A mount that cannot be opened is tried again after an hour. A
+- **Failure.** A mount that cannot be opened, or that holds no book file while
+  Audiobookshelf lists one there, is tried again after an hour. A
   share that does not answer holds up no request or scan, and a stop by two
   seconds at most.
 

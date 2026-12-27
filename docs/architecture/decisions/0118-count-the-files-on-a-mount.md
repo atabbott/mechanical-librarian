@@ -39,12 +39,15 @@ on its file system, to tell a link from a copy. Neither allows opening a file.
    below its parent without following a link and reads each file's name, size,
    modification time, device and inode with `lstat`. It opens no file and
    changes nothing. A link is counted, not followed. Entries, folders, depth,
-   files and time are bounded; a walk that meets a bound reads as "at least".
+   files, their paths and time are bounded; a walk that meets a bound reads as
+   "at least". One that finds no book file where Audiobookshelf lists some says
+   nothing about the mount, as below a volume that is not mounted.
 4. **Audiobookshelf's rules decide what counts.** Names it ignores, and a
    folder below the mount's own that holds `.ignore`, are left out.
 5. **A file is listed only on a claim that holds.** A file is "not added" when
    no list on its connection holds its path, it lies in no item whose list is
-   unknown, Audiobookshelf was read at least an hour after a walk first saw
+   unknown and in no folder of an Audiobookshelf library that is not set up
+   here, Audiobookshelf was read at least an hour after a walk first saw
    the file as it is, and it is still there. No time from the file system or
    another machine is trusted. Every other file is counted, not listed.
 6. **A store of its own.** `/data/private/mount-census.sqlite` holds each
