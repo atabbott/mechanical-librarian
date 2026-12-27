@@ -231,12 +231,11 @@ Settled.
 ### Rows and selection
 
 Rows show title, authors, library and format, never internal keys. Long titles
-wrap within two lines. A work whose report recorded its library's cover shows
-it, and others show a spine of initials. Search covers title, authors,
+wrap within two lines. A row shows the library cover its report recorded, or
+a spine of initials. Search covers title, authors,
 library, Audiobookshelf item ID and format, and takes wildcards literally. It
-finds text in either case, with or without accents or Arabic and Hebrew vowel
-marks. Titles sort by base letter: `Ä` with `A`. A
-work without a case opens a summary with no decision controls. Could not
+ignores case, accents and Arabic and Hebrew vowel marks. Titles sort by base
+letter: `Ä` with `A`. A work without a case opens a summary with no decision controls. Could not
 finish rows with no report do not open. A prepared audiobook with no case
 counts as recorded, and its summary shows its evidence
 ([ADR-0069](../architecture/decisions/0069-audiobook-review-cases-and-terminal-outcomes.md)).
@@ -246,9 +245,8 @@ the first reviewable work and records nothing. At 760 or narrower the list
 comes first. A search or outcome that moves the selected work off the page
 leaves it open, reading as not loaded only when its own read fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
-record that is its book. With a browser address set, Open in Audiobookshelf,
-under More, opens the work's own page there in a new tab. A work with no case
-has it in the header.
+record that is its book. With a browser address set, Open in Audiobookshelf is
+under More, or in the header of a work with no case.
 
 ## Attention
 
@@ -537,20 +535,19 @@ fifth tab is [Taste profile](cover-taste-profile.md); its
 shows internal identifiers.
 
 - Evidence lists what each source said for each field, with each lookup's
-  result under Sources. When source answers are no longer available, it says
-  how many and never calls a field empty. The ISBN lookup for an audiobook's
+  result under Sources. It counts source answers no longer available, and
+  never calls a field empty. The ISBN lookup for an audiobook's
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
-  and comparison footer. An audiobook's iTunes lookup
-  is for a cover only, so a listing it finds reads "Cover found".
-- A value read from your own file quotes its words there when they say more:
+  and comparison footer. An audiobook's iTunes listing, used only for its
+  cover, reads "Cover found".
+- A value read from your own file quotes its words when they say more:
   `Opening pages: “ISBN 0306406152 (ebook)”`.
-- History lists your choices and automatic outcomes for the case, each with its
-  time, showing a value only where the record links it exactly. An answer kept
+- History lists your choices and automatic outcomes for the case with their
+  times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
   cover choice shows the cover chosen or kept.
 
-Both keep your place in Library, and Back to work returns to the same work and
-field. In Library, History is under More; Activity holds it across
+Back to work returns to the same work and field in Library. There, History is under More; Activity holds it across
 works.
 
 Media health covers audiobook audio, such as an unexpected container or format,
