@@ -235,10 +235,17 @@ PINNED: dict[int, tuple[str, int]] = {
     # Media health states a long recording without chapters, and chapters
     # titled only by their position (#1521).
     69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
+    # Titles, authors and covers that differ only in how they are written are
+    # decided as the same value (#2250; fixed-conservative-v64 and shadow
+    # decision policy v39).
+    70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A preparation run can record that a save added a metadata source to a
+    # library as its cause (#1495).
+    71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
     # Where the monthly limit stands, each question's largest worst case, the
     # unconfirmed run that pauses a service, and the codes of a question left
     # out at the limit (#2278).
-    70: ("6b4bb7ee12d786280c83c6d9d265625856941cf116f3d88e253b02ddb2607620", 2278),
+    72: ("6b4bb7ee12d786280c83c6d9d265625856941cf116f3d88e253b02ddb2607620", 2278),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

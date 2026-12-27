@@ -8,7 +8,9 @@ import pytest
 
 import mechanical_librarian.interfaces.web
 from mechanical_librarian.application.configuration import (
+    AUDIOBOOK_DISPATCH_ADAPTERS,
     AUDIOBOOK_PROVIDER_ADAPTERS,
+    EBOOK_DISPATCH_ADAPTERS,
     ConfigurationError,
     ConfigurationFileInvalid,
     ProviderConnectionConfiguration,
@@ -27,6 +29,7 @@ from mechanical_librarian.domain.field_outcomes import (
 )
 from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACES
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_SOURCE_LABELS,
     OWNER_SETTINGS_SCHEMA,
     PROVIDER_LABELS,
     AudibleCatalogProviderSettings,
@@ -450,6 +453,16 @@ def test_the_browser_offers_a_cover_switch_on_every_source_that_can_supply_a_cov
     assert not set(offered) & {"google_books", "audnexus", "audiosilo"}
 
 
+def test_the_browser_offers_a_source_to_the_libraries_it_is_asked_about() -> None:
+    """The browser's source roles are exactly the adapters each kind of work is
+    dispatched to, so Settings ticks no library a source is never asked about
+    (#1495)."""
+    assert _settings_vocabulary()["source_roles"] == {
+        "ebook": sorted(EBOOK_DISPATCH_ADAPTERS),
+        "audiobook": sorted(AUDIOBOOK_DISPATCH_ADAPTERS),
+    }
+
+
 @pytest.mark.parametrize("adapter", ["audible_catalog", "itunes_search"])
 def test_a_disabled_audiobook_source_may_not_carry_cover_evidence(
     adapter: str,
@@ -530,9 +543,12 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         )
     assert provider_label(None) == "Unnamed source"
     assert provider_label("unknown_adapter") == "Unnamed source"
-    assert _choice_source_label({"provider": None, "source": "local"}) == (
-        "Local library record"
-    )
+    # A book's own file is named by where the value was read (#1797).
+    for basis, label in LOCAL_SOURCE_LABELS.items():
+        assert (
+            _choice_source_label({"provider": None, "source": "local", "basis": basis})
+            == label
+        )
     assert _choice_source_label({"provider": None, "source": "provider"}) == (
         "Unnamed source"
     )

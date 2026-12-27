@@ -37,8 +37,9 @@ tests/               # unit, integration, architecture, installed, browser and s
 
 ## Your first pull request
 
-You need [uv](https://docs.astral.sh/uv/), which runs the checkout on the image's
-Python, 3.15, from `.python-version`; 3.13 and 3.14 also work. You also need the
+You need [uv](https://docs.astral.sh/uv/) 0.13.0 or later, which runs the checkout
+on the image's Python, 3.15, from `.python-version`; 3.13 and 3.14 also work. On a
+machine without Python 3.15, an older uv installs a pre-release. You also need the
 exact Node and npm versions pinned in `frontend/package.json` (`engines`), for
 frontend work and for the fast tests: the fast tier builds the wheel, and the
 wheel build refuses any other version. Run the formatting, lint, type and fast

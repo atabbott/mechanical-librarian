@@ -68,6 +68,17 @@ describe('a focused control under the floating finish tray (#2672)', () => {
     expect(scrolled).not.toHaveBeenCalled()
   })
 
+  it('leaves the page where it is when the route around the tray takes focus', () => {
+    const { scrolled, tray } = page('sticky')
+    const route = tray.parentElement
+    if (!route) throw new Error('the tray has no page around it')
+    route.tabIndex = -1
+    vi.spyOn(route, 'getBoundingClientRect').mockReturnValue(box(168, 1152))
+    route.focus()
+    expect(route).toHaveFocus()
+    expect(scrolled).not.toHaveBeenCalled()
+  })
+
   it("leaves the tray's own controls to the browser", () => {
     const { scrolled } = page('sticky')
     const save = screen.getByRole('button', { name: 'Save draft' })

@@ -6,6 +6,17 @@ import html
 import re
 from collections.abc import Iterable
 
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import Response
+
+from mechanical_librarian._version import guide_url
+
+# The guide's recovery steps, as the running version has them (#2904).
+_RECOVERY_GUIDE = html.escape(
+    guide_url("docs/operations/deployment.md#forgotten-owner-password")
+)
+
 
 def login_html(return_path: str | None = None) -> str:
     """The caller validates ``return_path`` as a same-origin workspace page."""
@@ -51,7 +62,9 @@ def login_html(return_path: str | None = None) -> str:
         <p>Mechanical Librarian can't show or reset it here.</p>
         <p>If you set it with a password hash file, write a new Argon2id hash to that file and restart Mechanical Librarian. The restart signs every browser out.</p>
         <p>If you set it during setup, there is no reset yet. Restore a backup of the data volume from when you knew the password, or start again with an empty volume.</p>
-        <p><a href="https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#forgotten-owner-password" rel="noreferrer">Recovery steps in the deployment guide</a></p>
+        <p><a href=\""""
+        + _RECOVERY_GUIDE
+        + """\" rel="noreferrer">Recovery steps in the deployment guide</a></p>
       </details>
     </section>
   </main>
@@ -252,4 +265,107 @@ LOGIN_JS = r"""
 """
 
 
-__all__ = ["LOGIN_CSS", "LOGIN_JS", "THEME_JS", "inter_font_faces", "login_html"]
+# The sign-in stylesheet, plus the reason's body text. A path such as
+# /data/regeneration-backup is wider than the card at 320 px and 200% text,
+# so the reason may break inside a word, and so may a heading.
+WAITING_CSS = LOGIN_CSS + (
+    "main h1{overflow-wrap:anywhere}\n"
+    "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
+    "main ul{margin:.5rem 0 1rem;padding-left:1.25rem;line-height:1.55;overflow-wrap:anywhere}\n"
+    "main p+p{margin-top:.75rem}\n"
+    "main [role=alert]{color:var(--danger);font-weight:700}\n"
+    "#finish-status{min-height:1.3em}\n"
+)
+
+
+# The script of the page a start shows while it checks the database (#2852). It
+# asks readiness after one second, then every three, and loads the page again
+# only for a word of the server or the waiting page, whole and exact, so
+# nothing a proxy answers in between is taken for either. `draining` is a
+# server about to stop: it counts as no answer, as a page of the proxy does.
+# After three of those it says that answers stopped, and keeps asking.
+#
+# The page also refreshes itself, for a tab whose script never arrives. The
+# running script calls that off, or a refresh while nothing answers would
+# replace the page with the browser's own error. A browser without the
+# Navigation API can call it off only by `stop()` once the page has loaded.
+CHECKING_JS = """(() => {
+  let leaving = false;
+  if (window.navigation) {
+    navigation.addEventListener('navigate', (event) => {
+      if (!leaving && !event.userInitiated) {
+        event.preventDefault();
+      }
+    });
+  } else {
+    addEventListener('load', () => setTimeout(() => leaving || stop()));
+  }
+  const states = document.querySelectorAll('[data-state]');
+  const heading = document.getElementById('waiting-title');
+  const show = (name) => states.forEach((state) => {
+    state.hidden = state.dataset.state !== name;
+    if (!state.hidden && heading.textContent !== state.dataset.heading) {
+      heading.textContent = state.dataset.heading;
+      document.title = state.dataset.title;
+    }
+  });
+  let missed = 0;
+  const ask = async () => {
+    let word = '';
+    try {
+      const answer = await fetch('/health/ready', {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+      word = await answer.text();
+    } catch (_) {
+      word = '';
+    }
+    if (word === 'ready\\n' || word === 'upgrade_waiting\\n') {
+      leaving = true;
+      location.reload();
+      return;
+    }
+    if (word === 'checking\\n') {
+      missed = 0;
+      show('checking');
+    } else {
+      missed += 1;
+      if (missed === 3) {
+        show('silent');
+      }
+    }
+    setTimeout(ask, 3000);
+  };
+  setTimeout(ask, 1000);
+})();
+"""
+
+# What that page loads besides the theme script. The server that takes the
+# address over answers both too: a page that arrived just before it asks for
+# them just after.
+START_ASSETS = {
+    "/assets/checking.js": (CHECKING_JS, "text/javascript"),
+    "/assets/waiting.css": (WAITING_CSS, "text/css"),
+}
+
+
+def add_start_assets(app: Starlette) -> None:
+    """Answer the start page's own assets from the server that follows it."""
+
+    async def asset(request: Request) -> Response:
+        body, media_type = START_ASSETS[request.scope["path"]]
+        return Response(body, media_type=media_type)
+
+    for path in START_ASSETS:
+        app.add_route(path, asset, include_in_schema=False)
+
+
+__all__ = [
+    "CHECKING_JS",
+    "LOGIN_CSS",
+    "LOGIN_JS",
+    "START_ASSETS",
+    "THEME_JS",
+    "WAITING_CSS",
+    "add_start_assets",
+    "inter_font_faces",
+    "login_html",
+]

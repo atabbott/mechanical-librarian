@@ -2,10 +2,10 @@
 
 When a metadata provider lookup fails in a way that can clear by itself, such
 as a rate limit or a temporary outage, the failure is recorded and the lookup
-is retried automatically on the schedule below. Authentication, authorisation
-and configuration failures cannot clear by themselves: they stay dormant until
-you fix the cause and press **Retry now**. Recovery never writes to
-Audiobookshelf.
+is retried automatically on the schedule below. A refused key or permission
+stops a source's lookups until the source answers another lookup, or you fix
+the cause and press **Retry now**. A configuration failure waits for
+**Retry now**. Recovery never writes to Audiobookshelf.
 
 The design is in
 [ADR-0053](../architecture/decisions/0053-dormant-provider-recovery.md) and
@@ -23,7 +23,14 @@ A failure sets the next attempt, on the first report and on every retry:
 | Daily quota exhausted | After the provider's daily reset |
 | Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` of 1 second to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
 | Temporary failure | After a 503's valid `Retry-After` of more than 1 minute, up to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day. A `Retry-After` of 1 minute or less is retried within the request itself, and if that fails the same schedule applies |
-| Authentication, authorisation or configuration | Dormant until **Retry now** |
+| Authentication or authorisation | When the source next answers a lookup, or on **Retry now**. After a check that did not end the refusal, no sooner than 24 hours after it |
+| Configuration | Dormant until **Retry now** |
+
+An ebook's refused lookup is checked once more, usually 2 hours later, before
+it stops the source in that library. That check can come within 24 hours of
+one for another library, and so can the check of a new book in a library whose
+stopped lookups had all ended. A check already due in another library keeps its
+time until the source next answers a lookup.
 
 A wait the source asks for replaces the step it falls in, shorter or longer,
 and the attempt that follows still uses one of the item's five tries.
@@ -44,7 +51,8 @@ given up, or when it has no lookups left to retry. Burst, daily-quota and
 pacing waits do not use up an attempt. A later burst or daily-quota response
 can lengthen a wait that follows a temporary failure or other rate limiting,
 but never shortens it. When the wait is itself only a burst or daily-quota
-wait, the latest response replaces it, sooner or later.
+wait, the latest response replaces it, sooner or later, but never within the
+24 hours after a refused check.
 
 Provider specifics:
 
@@ -62,8 +70,8 @@ Provider specifics:
   seconds. It is a rate limit, retried after a short backoff and, for an
   ebook, then on the rate-limit schedule above, never a refused key: iTunes
   sends none. An upgrade does not change an iTunes lookup that an earlier
-  build made dormant on this 403. Press **Retry now** once, and from then on
-  it is retried as a rate limit.
+  build made dormant on this 403. It wakes when iTunes next answers an ebook
+  lookup, or on **Retry now**; from then on it is retried as a rate limit.
 - **Pacing.** Each source has one pacer, shared by normal preparation,
   recovery and owner searches, set inside the source's published limit:
   - iTunes Search starts at most one search every 3 seconds, since Apple
@@ -130,11 +138,14 @@ never left dormant: a dormant one waits to be checked again, one caught
 mid-check ends as exhausted, and any other keeps its state. A lookup that
 fails there later is still retried.
 
-Nothing else wakes dormant recovery: no environment variable, file watcher or
-configuration hash. A dormant authentication or authorisation scope wakes only
-through Retry now. One that had lookups waiting shows as recovered once none
-is waiting or failed: usually because a retry succeeded, but also when every
-waiting lookup was out of date and no provider was asked.
+Only a live answer from the source also wakes a refused key or permission. No
+environment variable, file watcher or configuration hash wakes anything. The
+answer must have been asked for after the last known refusal, so a
+[held answer](metadata-report.md#held-provider-answers) wakes nothing. It
+wakes the source in every library on that connection. A woken scope that had
+lookups waiting shows as recovered once none is waiting or failed: usually
+because a retry succeeded, but also when every waiting lookup was out of date
+and no provider was asked.
 
 The same popover offers **Scan now**, and **Retry** after a scan that ended
 with failures. Both start a new preparation cycle for a library, which tries

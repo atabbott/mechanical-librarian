@@ -232,7 +232,7 @@ and the `review` section:
 
 ### Provider recovery generation
 
-`provider_recovery_generation` is the only way to wake provider recovery.
+`provider_recovery_generation` wakes provider recovery by hand.
 After fixing a provider credential, authorisation or configuration problem:
 
 - in store mode, press **Retry now** in the popover of the status icon in the
@@ -457,10 +457,11 @@ Settings shows a **Cover evidence** switch for every source that can supply a
 cover: `audible_catalog` (its art becomes an audiobook cover source),
 `itunes_search` (a matching audiobook listing's art is offered as a cover for
 ebooks and audiobooks), `hardcover`, `open_library` and `inventaire`. Guided
-setup saves it on for each of these sources it turns on, and switching one on in
-Settings turns its switch on. You can turn it off. While the source is off, the
-switch is off and cannot be changed. Saved values are shown as they are: covers
-saved off stay off until you switch them on, or turn the source off and on again.
+setup saves it on for each of these sources it turns on, and adding one or
+switching one on in Settings turns its switch on. You can turn it off. While the
+source is off, the switch is off and cannot be changed. Saved values are shown
+as they are: covers saved off stay off until you switch them on, or turn the
+source off and on again.
 
 The screens show one fixed display name per adapter. Under Metadata sources,
 Settings also shows the instance `name` beside it.

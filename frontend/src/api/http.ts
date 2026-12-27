@@ -3093,6 +3093,11 @@ export class ReviewApiClient implements ReviewHttp {
         this.onBuildMismatch()
         throw new BuildMismatchError()
       }
+      // A start that is checking its database answers in the server's place
+      // (#2852). A write that met it is a lost answer, as when nothing was
+      // listening: the owner is told to check, never that it was recorded.
+      if (uncertain && error.status === 503 && error.code === 'checking')
+        throw new AmbiguousMutationError()
       throw error
     }
     if (raw) return response as R

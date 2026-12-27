@@ -241,11 +241,16 @@ def lost_rows(
 
 
 def upgrade_events(events: Sequence[Mapping[str, object]]) -> list[str]:
-    """The outcome of each regeneration or index update a start logged."""
+    """The outcome of each regeneration or index update a start logged.
+
+    `checking` is left out: a start logs it before it checks the database,
+    ahead of either, and it changes nothing.
+    """
     return [
         str(event.get("outcome"))
         for event in events
         if event.get("event") in ("derived_regeneration", "derived_index_update")
+        and event.get("outcome") != "checking"
     ]
 
 

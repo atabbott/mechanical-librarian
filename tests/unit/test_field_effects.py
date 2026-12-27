@@ -70,6 +70,7 @@ from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
+    F19A_QUALIFICATION_MANIFEST_SHA256,
     AutomaticDecision,
     AutomaticSafetyState,
     audiobook_title_subtitle_bundle,
@@ -143,7 +144,11 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.cover_images import synthetic_image
-from tests.support.cover_producers import _qualified_cover_report, adapter_cover_value
+from tests.support.cover_producers import (
+    _qualified_cover_report,
+    _source,
+    adapter_cover_value,
+)
 from tests.support.cover_selections import ALL_COVER_POINTERS
 from tests.support.field_effects import (
     CAPABILITY,
@@ -175,9 +180,11 @@ from tests.support.owner_field_record import (
 from tests.support.owner_links import WORK_LINK, set_link
 from tests.support.prepared_library import accept, current_proposal
 from tests.support.proposal_evidence import (
+    _fields,
     _target_work_candidate,
     _target_work_report,
 )
+from tests.support.proposal_evidence import _report as _proposal_report
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
@@ -1512,6 +1519,48 @@ def test_a_plan_file_holds_no_transaction_while_it_sends(
     }
 
 
+@pytest.mark.parametrize(
+    ("option", "reason"),
+    (
+        (
+            "replace_target:provider_consensus_noise",
+            "Title: Use the title sources agree on",
+        ),
+        ("replace_target:decoration_tidy", "Title: Remove extra text"),
+        (
+            "replace_target:isbn_creator_supported",
+            "Title: Use the title the ISBN and author support",
+        ),
+    ),
+)
+def test_an_automatic_title_rule_is_planned_under_a_plain_name(
+    option: str, reason: str
+) -> None:
+    # The write plan names the rule in the owner's words, never by its
+    # internal option name (#2250).
+    decision = AutomaticDecision.create(
+        review_case_id="review_case_" + "a" * 64,
+        report_id="report_" + "b" * 64,
+        proposal_set_id="proposal_set_" + "c" * 64,
+        proposal_id="review_proposal_" + "d" * 64,
+        destination="title",
+        target_fingerprint="e" * 64,
+        outcome="candidate",
+        candidate_id="alternative_" + "f" * 64,
+        resolved_policy_id="resolved_policy_" + "0" * 64,
+        policy_generation=1,
+        policy_category="title",
+        policy_option=option,
+        rule_id="shadow_rule_" + "1" * 64,
+        qualification_manifest_sha256=F19A_QUALIFICATION_MANIFEST_SHA256,
+        source_outcome_id="shadow_outcome_" + "3" * 64,
+        occurred_at=1,
+        bundle_id=None,
+    )
+
+    assert plan_reason(decision) == reason
+
+
 def test_an_automatic_decision_is_planned_under_its_policy_setting(
     effects: _EffectEnvironment,
 ) -> None:
@@ -1536,7 +1585,7 @@ def test_an_automatic_decision_is_planned_under_its_policy_setting(
 def test_a_cover_decision_names_its_cited_cover_sources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D4: a cover names its candidate's sources; a local one is the library record."""
+    """D4: a cover names its candidate's sources; the current one is Audiobookshelf's."""
     from mechanical_librarian.application.cover_packets import cover_source_reference
     from mechanical_librarian.domain import cover_qualification_policy
 
@@ -1567,7 +1616,7 @@ def test_a_cover_decision_names_its_cited_cover_sources(
         )
         # The owner reads words for a cover, never its identity.
         assert inline_row(row)["new"] == "Selected cover"
-        # A citation of the library's own cover is named as the local record.
+        # A citation of the current cover is named as Audiobookshelf's record.
         incumbent = next(
             source
             for source in state.report.cover_sources
@@ -1576,11 +1625,11 @@ def test_a_cover_decision_names_its_cited_cover_sources(
         local = cover_source_reference(state.report.report_id, incumbent.source_id)
         activity = state.repo._field_effect_activity
         assert activity._plan_source_labels(state.report.report_id, (local,)) == [
-            "Local library record"
+            "Audiobookshelf record"
         ]
         assert activity._plan_source_labels(
             state.report.report_id, (*decision.citation_ids, local)
-        ) == ["Audible", "Local library record"]
+        ) == ["Audible", "Audiobookshelf record"]
         # A cover the owner chooses cites its source itself, and names it too.
         proposal = next(
             row for row in state.case.proposals if row["destination"] == "cover"
@@ -1604,9 +1653,97 @@ def test_a_cover_decision_names_its_cited_cover_sources(
         assert state.repo.field_effect_plan_row(chosen)["sources"] == ["Audible"]
         assert activity._plan_source_labels(
             state.report.report_id, (incumbent.source_id,)
-        ) == ["Local library record"]
+        ) == ["Audiobookshelf record"]
         assert activity._plan_source_labels(state.report.report_id, ()) == []
         _resolved_with_and_without_reuse(state.repo, [decision])
+
+
+def _accepted_plan_sources(
+    effects: _EffectEnvironment, report: MetadataReport, destination: str
+) -> object:
+    """The sources a plan row names for the owner's one accepted value."""
+    repository = effects.repository
+    repository.publish(report, lambda: True)
+    proposal_set = evaluate_report(report)
+    repository.publish_proposal(proposal_set)
+    case_id = json.loads(repository.admit_review_case(proposal_set))["review_case_id"]
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(case_id))["case"]
+    )
+    proposal = next(row for row in case.proposals if row["destination"] == destination)
+    (chosen,) = (
+        alternative
+        for alternative in proposal["result"]["alternatives"]
+        if alternative["assessment"] != "preserves_target"
+    )
+    decision = HumanDecision.create(
+        case,
+        proposal_id=proposal["proposal_id"],
+        target_fingerprint=case.target_fingerprint,
+        destination=destination,
+        actor="owner",
+        outcome="accept",
+        selected_value=chosen["value"],
+        idempotency_key="owner-file-source-0001",
+        occurred_at=20,
+    )
+    return repository.field_effect_plan_row(decision)["sources"]
+
+
+def test_an_accepted_file_value_names_each_place_it_was_read(
+    effects: _EffectEnvironment,
+) -> None:
+    """A title in the package, on the opening pages and in the folder name
+    names all three in the plan (#1797)."""
+    claims = tuple(
+        LocalClaim.create(
+            kind=ClaimKind.TITLE,
+            observed="New Title",
+            canonical="New Title",
+            excerpt="New Title",
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.WORK,
+            basis=basis,
+            occurrence=occurrence,
+        )
+        for occurrence, basis in enumerate(
+            ("package_metadata", "opening_matter", "path")
+        )
+    )
+    report = _proposal_report(title="Old Title", local_claims=claims)
+
+    assert _accepted_plan_sources(effects, report, "title") == [
+        "EPUB metadata",
+        "Folder and file name",
+        "Opening pages",
+    ]
+
+
+def test_an_accepted_cover_from_inside_the_book_names_the_epub_file(
+    effects: _EffectEnvironment,
+) -> None:
+    """The plan names it as the cover comparison does (#1797)."""
+    incumbent = _source(0, b"current", incumbent=True)
+    assert incumbent.artifact is not None
+    report = _proposal_report(
+        fields=_fields(
+            cover=TargetField(
+                TargetDestination.COVER,
+                TargetFieldState.VALUE,
+                incumbent.artifact.artifact_id,
+            )
+        ),
+        covers=tuple(
+            sorted(
+                (incumbent, _source(1, b"embedded", embedded=True)),
+                key=lambda source: source.source_id,
+            )
+        ),
+    )
+
+    assert _accepted_plan_sources(effects, report, "cover") == ["EPUB file"]
 
 
 @pytest.mark.parametrize(

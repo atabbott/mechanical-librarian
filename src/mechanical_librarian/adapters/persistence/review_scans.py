@@ -178,6 +178,47 @@ def request_cover_preparation(connection: sqlite3.Connection, now: int) -> None:
         )
 
 
+def request_source_scans(
+    connection: sqlite3.Connection, libraries: tuple[tuple[str, str], ...], now: int
+) -> None:
+    """Ask for a scan of each library a save gave a source, in the save's transaction.
+
+    An open scan takes the request under the producer it has, and recovery
+    then restarts it under the library's new one. A closed scan is only marked:
+    the new producer is not known here, so the next start, or Resume while
+    preparation is paused, requests the scan (`_request_marked_scans`). A
+    library with no scan needs no request: its waiting addition or the first
+    poll scans it (#1495).
+    """
+    repository = SQLiteReviewScanRepository(connection)
+    for target, library in libraries:
+        row = connection.execute(
+            "SELECT scan_id,state,library_id,producer_fingerprint "
+            "FROM review_preparation_scans "
+            "WHERE connection_name=? AND library_name=? "
+            "ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
+            (target, library),
+        ).fetchone()
+        if row is None:
+            continue
+        scan_id, state, library_id, producer = row
+        if state in {"queued", "discovering", "processing"}:
+            repository._request_review_scan_unpaused(
+                target,
+                library,
+                library_id,
+                producer,
+                now,
+                first_boot=False,
+                trigger=PreparationTrigger.SOURCE_ADDED,
+            )
+        else:
+            connection.execute(
+                "UPDATE review_preparation_scans SET source_added=1 WHERE scan_id=?",
+                (scan_id,),
+            )
+
+
 class SQLiteReviewScanRepository(ConnectionScoped):
     """Admit, pause, recover and gate the scans review preparation may run."""
 
@@ -601,7 +642,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 # The failed works that wait for the owner, by the rule
                 # status reads them with (#2198, ADR-0114).
                 "COALESCE(SUM(CASE WHEN w.state='failed' AND w.failure_code IS NOT NULL "
-                "AND w.failed_retry_at IS NULL THEN 1 ELSE 0 END),0) "
+                "AND w.failed_retry_at IS NULL THEN 1 ELSE 0 END),0),"
+                "EXISTS(SELECT 1 FROM review_preparation_scans marked "
+                "WHERE marked.connection_name=s.connection_name "
+                "AND marked.library_name=s.library_name AND marked.source_added=1) "
                 "FROM review_preparation_scans s "
                 "LEFT JOIN review_preparation_work w ON w.scan_id=s.scan_id "
                 f"WHERE ({scope}) AND s.scan_id=(SELECT selected.scan_id "
@@ -646,6 +690,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     row[0] in enrolled,
                     row[7],
                     row[13 + len(_STAGE_BUCKETS)],
+                    bool(row[14 + len(_STAGE_BUCKETS)]),
                 )
                 for row in rows
             }
@@ -855,6 +900,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             # A library added back joins its earlier enrollment, which leaves
             # a gap where its waiting addition stood (#2569).
             self._renumber_enrollments()
+        self._request_marked_scans(configured, updated_at)
         level = self._connection.execute(
             "SELECT work_identity_level FROM review_preparation_owner_control "
             "WHERE singleton=1"
@@ -888,6 +934,67 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     "WHERE row_kind='work' AND scan_id=? AND cycle_id=? AND enrollment_ordinal<>?",
                     (ordinal, scan_id, cycle_id, ordinal),
                 )
+
+    def _request_marked_scans(
+        self,
+        configured: dict[tuple[str, str], tuple[str, str]],
+        updated_at: int,
+    ) -> None:
+        """Request the scans a save that added a source marked (#1495).
+
+        A marked scan opened again since, as a policy change does even during
+        a pause, still has the producer from before the save, so it restarts
+        under the new one first. Only a scan with nothing in flight can: the
+        lanes run through a Resume, and an action whose scan was reset under
+        it cannot settle. Its library stays marked, and the supervisor asks
+        again once the scan has closed.
+        """
+        marked = self._connection.execute(
+            "SELECT s.connection_name,s.library_name,s.scan_id,s.state,"
+            "s.producer_fingerprint FROM review_preparation_scans s "
+            "WHERE EXISTS(SELECT 1 FROM review_preparation_scans marked "
+            "WHERE marked.connection_name=s.connection_name "
+            "AND marked.library_name=s.library_name AND marked.source_added=1) "
+            "AND s.scan_id=(SELECT latest.scan_id "
+            "FROM review_preparation_scans latest "
+            "WHERE latest.connection_name=s.connection_name "
+            "AND latest.library_name=s.library_name "
+            "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1) "
+            "ORDER BY s.connection_name,s.library_name"
+        ).fetchall()
+        for connection, library, scan_id, state, producer in marked:
+            if (connection, library) not in configured:
+                continue
+            library_id, fingerprint = configured[(connection, library)]
+            if (
+                state in {"queued", "discovering", "processing"}
+                and producer != fingerprint
+            ):
+                if (
+                    state == "discovering"
+                    or self._connection.execute(
+                        "SELECT 1 FROM review_preparation_work "
+                        "WHERE scan_id=? AND state='running' LIMIT 1",
+                        (scan_id,),
+                    ).fetchone()
+                    is not None
+                ):
+                    continue
+                self._restart_scan(scan_id, library_id, fingerprint)
+            self._request_review_scan_unpaused(
+                connection,
+                library,
+                library_id,
+                fingerprint,
+                updated_at,
+                first_boot=False,
+                trigger=PreparationTrigger.SOURCE_ADDED,
+            )
+            self._connection.execute(
+                "UPDATE review_preparation_scans SET source_added=0 "
+                "WHERE connection_name=? AND library_name=?",
+                (connection, library),
+            )
 
     def _request_pending_description_scans(
         self,
@@ -947,6 +1054,32 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 first_boot=False,
                 trigger=PreparationTrigger.BOOK_LINKED,
             )
+
+    def _restart_scan(
+        self, scan_id: str, library_id: str, producer_fingerprint: str
+    ) -> None:
+        """Queue an open scan, and each of its works, afresh under a new producer."""
+        mark_preparation_recovery(self._connection, scan_id)
+        self._connection.execute(
+            "UPDATE review_preparation_scans SET state='queued',"
+            "library_id=?,producer_fingerprint=?,catalogue_generation=NULL,"
+            "catalogue_fingerprint=NULL,qualification_epoch=NULL,total=0,refresh_count=0,"
+            "rescan_requested=0 "
+            "WHERE scan_id=?",
+            (library_id, producer_fingerprint, scan_id),
+        )
+        self._connection.execute(
+            "UPDATE review_preparation_work SET stage='extraction',"
+            "state='queued',attempt=0,recovery_attempt=0,library_id=?,producer_fingerprint=?,"
+            "report_id=NULL,recovery_source_report_id=NULL,"
+            "proposal_set_id=NULL,review_case_id=NULL,failure_code=NULL,"
+            # A fresh start, not a scheduled search (ADR-0102).
+            "failure_root=NULL,outcome=NULL,research_not_before=NULL,"
+            # A new producer starts each book's backoff again (#2198).
+            "failure_count=0,failed_retry_at=0 "
+            "WHERE scan_id=?",
+            (library_id, producer_fingerprint, scan_id),
+        )
 
     @local_operation
     def recover_review_pipeline(
@@ -1044,26 +1177,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     and row[1] in {"queued", "discovering", "processing"}
                     and (row[2], row[3]) != (library_id, producer_fingerprint)
                 ):
-                    mark_preparation_recovery(self._connection, cast(str, row[0]))
-                    self._connection.execute(
-                        "UPDATE review_preparation_scans SET state='queued',"
-                        "library_id=?,producer_fingerprint=?,catalogue_generation=NULL,"
-                        "catalogue_fingerprint=NULL,qualification_epoch=NULL,total=0,refresh_count=0,"
-                        "rescan_requested=0 "
-                        "WHERE scan_id=?",
-                        (library_id, producer_fingerprint, row[0]),
-                    )
-                    self._connection.execute(
-                        "UPDATE review_preparation_work SET stage='extraction',"
-                        "state='queued',attempt=0,recovery_attempt=0,library_id=?,producer_fingerprint=?,"
-                        "report_id=NULL,recovery_source_report_id=NULL,"
-                        "proposal_set_id=NULL,review_case_id=NULL,failure_code=NULL,"
-                        # A fresh start, not a scheduled search (ADR-0102).
-                        "failure_root=NULL,outcome=NULL,research_not_before=NULL,"
-                        # A new producer starts each book's backoff again (#2198).
-                        "failure_count=0,failed_retry_at=0 "
-                        "WHERE scan_id=?",
-                        (library_id, producer_fingerprint, row[0]),
+                    self._restart_scan(
+                        cast(str, row[0]), library_id, producer_fingerprint
                     )
             # What preparation shows never moves back in time: a library added
             # while paused is stamped at its own time, which can be later than

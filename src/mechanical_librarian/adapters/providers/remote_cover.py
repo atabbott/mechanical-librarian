@@ -32,6 +32,18 @@ MAX_BYTES = 8 * 1024 * 1024
 _MAX_HEADER_BYTES = 65_536
 _MAX_CHUNK_LINE_BYTES = 1_024
 _IMAGE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+# The headers that decide how an answer is read. A second one is ambiguous and
+# refused. Any other may repeat: Apple's image servers send their own diagnostic
+# headers twice (#2923).
+_READ_HEADERS = frozenset(
+    {
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "location",
+        "transfer-encoding",
+    }
+)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _STATUS = re.compile(r"^HTTP/1\.[01] ([0-9]{3}) [\x20-\x7e]*$")
 # Open Library's closed archive route (security.md › Provider cover admission).
@@ -229,7 +241,7 @@ def _response_headers(
         if (
             not separator
             or not name
-            or lowered in headers
+            or (lowered in headers and lowered in _READ_HEADERS)
             or any(
                 character not in "abcdefghijklmnopqrstuvwxyz0123456789-"
                 for character in lowered

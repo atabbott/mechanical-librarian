@@ -1609,8 +1609,8 @@ describe('Library route', () => {
 
   // Turning on Automatic prepares the current works again (#1573); that is
   // its own cause, never title recovery. Saving Book matching re-checks
-  // current works the same way, as its own cause (#1355), and so does a
-  // reviewer change (#2289).
+  // current works the same way, as its own cause (#1355), and so do a
+  // reviewer change (#2289) and an added metadata source (#1495).
   it.each([
     ['automatic_confirmed', 1, 'Started when Automatic was turned on'],
     ['automatic_confirmed', 2, 'Automatic turned on 2 times'],
@@ -1618,6 +1618,8 @@ describe('Library route', () => {
     ['matching_changed', 2, 'Book matching saved 2 times'],
     ['reviewer_changed', 1, 'Started when the reviewer changed'],
     ['reviewer_changed', 2, 'Reviewer changed 2 times'],
+    ['source_added', 1, 'Started when a metadata source was added to a library'],
+    ['source_added', 2, 'Started when a metadata source was added to a library'],
   ] as const)(
     'names a run started by %s %i time(s) as its own cause',
     async (trigger, count, line) => {
@@ -4523,7 +4525,7 @@ describe('Library route', () => {
                 limitations: [],
                 evidence: [
                   {
-                    source: 'Local library record',
+                    source: 'Audiobookshelf record',
                     language: null,
                     observation: 'Title: Old title',
                     role: 'local_presence',
@@ -4591,11 +4593,11 @@ describe('Library route', () => {
     expect(
       screen.getByRole('button', { name: 'Hide evidence for Current value: Old title' }),
     ).toHaveTextContent('Hide evidence')
-    expect(await screen.findByText('Local library record')).toBeVisible()
+    expect(await screen.findByText('Audiobookshelf record')).toBeVisible()
     // The panel carries the name of the control that opened it (#1894).
     expect(
       screen.getByRole('region', { name: 'Evidence for Current value: Old title' }),
-    ).toHaveTextContent('Local library record')
+    ).toHaveTextContent('Audiobookshelf record')
     expect(screen.getByText(wholeText('Title: Old title'))).toBeVisible()
     expect(screen.getByText('Already in the library')).toBeVisible()
     expect(screen.queryByText('No recommendation retained')).toBeNull()
@@ -7305,7 +7307,7 @@ describe('Library route', () => {
             selection: 'current',
             evidence: [
               {
-                source: 'Local library record',
+                source: 'Audiobookshelf record',
                 role: 'local_presence',
                 language: null,
                 observation: 'Your current cover.',
@@ -7809,7 +7811,7 @@ describe('Library route', () => {
                 selection: 'current',
                 evidence: [
                   {
-                    source: 'Local library record',
+                    source: 'Audiobookshelf record',
                     role: 'local_presence',
                     language: null,
                     observation: 'Local cover retained.',
@@ -8775,7 +8777,7 @@ describe('Library route', () => {
                 limitations: [],
                 evidence: [
                   {
-                    source: 'Local library record',
+                    source: 'Audiobookshelf record',
                     language: null,
                     observation: 'Title: retained current value',
                     role: 'local_presence',
@@ -8811,7 +8813,7 @@ describe('Library route', () => {
     const evidenceButton = (await screen.findAllByRole('button', { name: /Evidence for/u }))[0]
     if (!evidenceButton) throw new Error('current choice evidence control is missing')
     await user.click(evidenceButton)
-    expect(screen.getByText('Local library record')).toBeVisible()
+    expect(screen.getByText('Audiobookshelf record')).toBeVisible()
     expect(screen.getByText(wholeText('Title: retained current value'))).toBeVisible()
     expect(http.getEvidence).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
@@ -17378,7 +17380,7 @@ it('counts linked corroborating authorities once and keeps observations separate
                 role: 'external_observation',
               },
               {
-                source: 'Local library record',
+                source: 'EPUB metadata',
                 language: null,
                 observation: 'Title: Old title',
                 role: 'local_presence',
@@ -17418,7 +17420,7 @@ it('names a language observation as Detail does, in choice evidence and recorded
             recommendationReason: 'No recommendation.',
             evidence: [
               {
-                source: 'Local library record',
+                source: 'Audiobookshelf record',
                 language: 'pt-BR',
                 observation: 'Language: pt-BR',
                 role: 'local_presence',
@@ -17443,7 +17445,7 @@ it('names a language observation as Detail does, in choice evidence and recorded
         language: 'UND',
         observation: 'Language: UND. Not offered as a choice. The language is not known.',
         role: 'local_presence',
-        source: 'Local metadata',
+        source: 'Opening pages',
       },
     ],
     missingLineageCount: 0,
@@ -17579,7 +17581,7 @@ describe('library provider throttling notice (#1282)', () => {
     }).format(tomorrow)
     expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual([
       `Google Books · Synthetic ebooks: Limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
-      'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. No automatic retry. Fix the source, then retry.',
+      'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. Retried once the source answers another lookup. Otherwise fix the source, then retry.',
       `Open Library · Synthetic audiobooks with a long library name: Did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
       `Google Books · Second shelf: Request quota used up. 3 lookups waiting. Next automatic retry ${day}, ${clock(tomorrow)}.`,
       'iTunes · Synthetic ebooks: Limiting requests. 214 lookups waiting. Retrying now.',
@@ -19043,7 +19045,7 @@ describe('a focused field decision (#1519)', () => {
   const base = detail.fields[0]
   if (!base) throw new Error('workspace fixture requires a title field')
   const local = {
-    source: 'Local library record',
+    source: 'Audiobookshelf record',
     language: null,
     observation: 'Title: Old title',
     role: 'local_presence',

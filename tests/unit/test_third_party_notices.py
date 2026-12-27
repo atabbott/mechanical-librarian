@@ -445,13 +445,11 @@ def _venv(tmp_path: Path) -> tuple[Path, Path]:
     (site / "shared_one" / "x.py").write_text("")
     (site / "shared_one" / "__pycache__").mkdir()
     (site / "shared_one" / "__pycache__" / "x.cpython-315.pyc").write_bytes(b"")
-    (site / "_virtualenv.py").write_text("")
-    (site / "_virtualenv.pth").write_text("import _virtualenv")
     (environment / "bin").mkdir()
     (environment / "bin" / "activate").write_text("")
     (environment / "bin" / "python").symlink_to("/usr/local/bin/python3")
     (environment / "lib64").symlink_to("lib")
-    (environment / "pyvenv.cfg").write_text("home = /usr/local/bin\nuv = 0.12.23\n")
+    (environment / "pyvenv.cfg").write_text("home = /usr/local/bin\nuv = 0.14.0\n")
     return environment, site
 
 
@@ -465,15 +463,11 @@ def test_virtualenv_files_get_virtualenvs_notice(tmp_path: Path) -> None:
     )
     assert (component.name, component.version, component.licence) == (
         "virtualenv scripts (written by uv)",
-        "0.12.23",
+        "0.14.0",
         "MIT",
     )
     assert component.texts[0].text == "virtualenv notice\n"
-    assert component.details == (
-        "In the image: bin/activate",
-        "In the image: lib/python3.15/site-packages/_virtualenv.pth",
-        "In the image: lib/python3.15/site-packages/_virtualenv.py",
-    )
+    assert component.details == ("In the image: bin/activate",)
 
 
 @pytest.mark.parametrize(
@@ -604,6 +598,10 @@ def test_ffmpeg_notice_names_its_source_and_configuration(tmp_path: Path) -> Non
     component = notices.ffmpeg_component(tmp_path / "ffmpeg", _ffprobe(tmp_path))
     assert component.licence == "LGPL-2.1-or-later"
     assert "SHA-256 of that archive: " + "a" * 64 in component.details
+    assert any(
+        "release carries that archive" in line and line.endswith("ffmpeg-9.0.2.tar.xz.")
+        for line in component.details
+    )
     assert "  --enable-ffprobe" in component.details
     assert [t.name for t in component.texts] == [
         "COPYING.LGPLv2.1",

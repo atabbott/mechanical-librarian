@@ -155,7 +155,6 @@ from mechanical_librarian.application.operations import NEEDS_OWNER
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
-from mechanical_librarian.application.write_plan import LOCAL_LIBRARY_RECORD
 from mechanical_librarian.domain.activity_records import (
     ReadableActivityEvent,
     activity_search_text,
@@ -173,7 +172,6 @@ from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
     parse_automatic_history,
 )
-from mechanical_librarian.domain.cover_evidence import LOCAL_COVER_SOURCE_KINDS
 from mechanical_librarian.domain.cover_qualification_policy import (
     RECORDED_IDENTITIES,
     TASTE_REPLACEMENT_IDENTITY,
@@ -232,6 +230,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.owner_link import OWNER_LINK_PROVIDERS
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_COVER_LABELS,
+    LOCAL_SOURCE_LABELS,
     provider_label,
     provider_source_labels,
 )
@@ -2803,11 +2803,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Name a resolved decision's work, authors and evidence sources.
 
         Called after the decision resolved in the same snapshot, so its case is
-        current. Sources are provider names only: an owner's accepted value
-        names its alternative's evidence in the offer the choice bound (the
-        live proposals or a stored level offer), an automatic one its outcome's
-        citations, a cover its candidate's citations. An entered or restored
-        value and description advice, which keeps digests only, name none.
+        current. A source is a provider or the place a local value was read
+        (#1797): an owner's accepted value names its alternative's evidence in
+        the offer the choice bound (the live proposals or a stored level
+        offer), an automatic one its outcome's citations, a cover its
+        candidate's citations. An entered or restored value and description
+        advice, which keeps digests only, name none.
         """
         try:
             case = self._current_case(decision.review_case_id)
@@ -2856,12 +2857,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 or cover_source_reference(report.report_id, source.source_id) in cited
             ):
                 labels.add(
-                    LOCAL_LIBRARY_RECORD
-                    if source.kind in LOCAL_COVER_SOURCE_KINDS
-                    else provider_label(source.kind.value)
+                    LOCAL_COVER_LABELS.get(source.kind)
+                    or provider_label(source.kind.value)
                 )
-        if any(claim.reference in cited for claim in report.local_claims):
-            labels.add(LOCAL_LIBRARY_RECORD)
+        labels.update(
+            LOCAL_SOURCE_LABELS[claim.basis]
+            for claim in report.local_claims
+            if claim.reference in cited
+        )
         return sorted(labels)
 
     def _plan_report(self, report_id: str) -> MetadataReport:
