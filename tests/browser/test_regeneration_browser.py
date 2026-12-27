@@ -81,8 +81,8 @@ from tests.support.policy_activations import _draft
 from tests.support.ports import ReservedPort
 from tests.support.restore_point_days import _KEPT_UNTIL, _TAKEN
 from tests.support.review_cases import _report as _policy_report
-from tests.support.review_server import _DEFAULT_SETTINGS_DOCUMENT, _owner_search
 from tests.support.review_web_doubles import idle_preparation
+from tests.support.seeded_review_server import _DEFAULT_SETTINGS_DOCUMENT, _owner_search
 from tests.unit.review_app_fixture import create_transport_test_app
 
 # 1_699_990_000 and the few seconds after it, in en-GB and UTC.

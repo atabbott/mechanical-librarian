@@ -25,7 +25,7 @@ from tests.support.browser_session import (
     _login,
 )
 from tests.support.ports import ReservedPort
-from tests.support.review_server import _server
+from tests.support.seeded_review_server import _server
 
 
 def _rotate(context: BrowserContext, origin: str) -> None:

@@ -45,7 +45,7 @@ from tests.support.browser_session import (
 )
 from tests.support.ports import ReservedPort
 from tests.support.restore_point_days import _DELETES_AT, _KEPT_UNTIL, _TAKEN
-from tests.support.review_server import _server
+from tests.support.seeded_review_server import _server
 
 # Playwright's text match reads the day's no-break spaces as spaces.
 _DESCRIPTION = (

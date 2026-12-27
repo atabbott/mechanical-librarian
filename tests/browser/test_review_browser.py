@@ -103,7 +103,7 @@ from tests.support.page_measures import (
     _TWO_FRAMES,
 )
 from tests.support.ports import ReservedPort, bind_loopback
-from tests.support.review_server import (
+from tests.support.seeded_review_server import (
     _DEFAULT_SETTINGS_DOCUMENT,
     _HOSTILE_DESCRIPTION,
     _HOSTILE_IMAGE,

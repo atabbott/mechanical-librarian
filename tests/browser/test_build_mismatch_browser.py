@@ -31,7 +31,7 @@ from tests.support.browser_session import (
     _login,
 )
 from tests.support.ports import ReservedPort
-from tests.support.review_server import _server
+from tests.support.seeded_review_server import _server
 
 _NEXT_BUILD = "0" * 64
 

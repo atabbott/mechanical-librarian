@@ -34,7 +34,7 @@ from tests.support.browser_session import (
 )
 from tests.support.page_measures import _POLICY_CLIPPED, _POLICY_MID_WORD
 from tests.support.ports import ReservedPort
-from tests.support.review_server import _server
+from tests.support.seeded_review_server import _server
 from tests.support.widened_text import _ROW_PROMISES, _widen_text
 
 
