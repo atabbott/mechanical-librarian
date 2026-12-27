@@ -232,6 +232,12 @@ _SCANS_SQL = (
     "SELECT connection_name,library_name,state,count(*),MIN(requested_at) "
     "FROM review_preparation_scans GROUP BY 1,2,3"
 )
+# A library whose scan had closed when a save gave it a source. The next start,
+# the supervisor or Resume scans it for the new source (#1495).
+_GIVEN_A_SOURCE_SQL = (
+    "SELECT connection_name,library_name,1 "
+    "FROM review_preparation_scans WHERE source_added=1 GROUP BY 1,2"
+)
 _WORK_STATES_SQL = (
     "SELECT connection_name,library_name,state,count(*) "
     "FROM review_preparation_work GROUP BY 1,2,3"
@@ -920,6 +926,7 @@ def settled_snapshot(
             "work_states": rows(connection, _WORK_STATES_SQL),
             "failed_works": rows(connection, _FAILED_WORKS_SQL),
             "marked_works": rows(connection, _MARKED_WORKS_SQL),
+            "given_a_source": rows(connection, _GIVEN_A_SOURCE_SQL),
             "research": rows(connection, _RESEARCH_SQL, (generated_at, generated_at)),
             "outbox": rows(connection, _OUTBOX_SQL),
             "description_requests": rows(connection, _DESCRIPTION_REQUESTS_SQL),
@@ -1173,6 +1180,7 @@ def _quiescence(
         ),
         "works_stale": total("work_states", 3, where=("stale",)),
         "works_marked_to_prepare_again": total("marked_works", 2),
+        "libraries_given_a_source": total("given_a_source", 2),
         "failed_retrying": sum(cast("int", row[8]) for row in failed if not row[5]),
         "failed_retrying_daily": sum(
             cast("int", row[8]) for row in failed if not row[5] and row[6]

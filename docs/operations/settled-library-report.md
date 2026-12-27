@@ -47,8 +47,9 @@ rebuild checks describes.
 count under `will_run` is zero. Those are scans and works in flight, stale
 works, failed works waiting on their backoff, works a written cover or a new
 book link marked for the next discovery to prepare again
-(`works_marked_to_prepare_again`), undelivered recovery handoffs, description
-and reviewer requests, failed cover answers the reviewer is asked again on
+(`works_marked_to_prepare_again`), libraries a save gave a source that no scan
+has looked up yet (`libraries_given_a_source`), undelivered recovery handoffs,
+description and reviewer requests, failed cover answers the reviewer is asked again on
 their own schedule (`cover_answers_retrying`), chosen covers whose check
 waited on a comparison made while a source was still answering, which the next
 discovery compares again now that none is
