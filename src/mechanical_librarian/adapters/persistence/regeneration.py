@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from mechanical_librarian._version import __version__
 from mechanical_librarian.adapters.persistence import ledger_migrations
+from mechanical_librarian.adapters.persistence.activity_fact_file import build_digest
 from mechanical_librarian.adapters.persistence.binding import (
     DatabaseInUse,
     _connect_bound,
@@ -466,7 +467,9 @@ class SQLiteRegenerationStore:
     ) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:
         admission checks it as for a run that regenerates, and the run's
-        audit row says it was the start's own rebuild (#2462). `checking` is
+        audit row says it was the start's own rebuild (#2462); one this build
+        already rebuilt is admitted unchecked, for `rebuilt_at_start` to tell.
+        `checking` is
         called once admission knows a run is needed, before the reserve and
         the dry run, its long and memory-hungry part (#2574)."""
         path = self._database
@@ -559,8 +562,11 @@ class SQLiteRegenerationStore:
             held = None
             # A database of this build has nothing to regenerate: the run
             # writes nothing, so it needs neither the reserve nor the copy.
-            # One the open refused is regenerated, so it needs both.
-            if refused or not _up_to_date(connection):
+            # One the open refused is regenerated, so it needs both, unless
+            # this build's own rebuild left it: the start only waits (#2679).
+            if (refused and not _rebuilt_at_start(connection)) or not _up_to_date(
+                connection
+            ):
                 checking()
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
@@ -721,6 +727,22 @@ def _up_to_date(connection: sqlite3.Connection) -> bool:
         and objects == _expected_schema_objects()
         and browse_fact_identity_is_current(connection) is True
     )
+
+
+def _build_version() -> str:
+    """This build as its audit rows name it: the version, which every build
+    from `main` shares, and the digest of the build's own code (#2679)."""
+    return f"{__version__}+{build_digest().hex()}"
+
+
+def _rebuilt_at_start(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT regeneration.build_version,json_extract("
+        "regeneration.counts_document,'$.rebuilt_at_start') "
+        "FROM derived_regenerations regeneration JOIN ledger_meta meta "
+        "ON regeneration.derived_epoch_after=meta.derived_epoch"
+    ).fetchone()
+    return row == (_build_version(), 1)
 
 
 def _indexes_only(connection: sqlite3.Connection) -> bool:
@@ -958,13 +980,7 @@ class SQLiteRegenerationSession:
         whose open refused it: no regeneration ran since, so another would
         leave the same."""
         with self._named_failures():
-            row = self._connection.execute(
-                "SELECT regeneration.build_version,json_extract("
-                "regeneration.counts_document,'$.rebuilt_at_start') "
-                "FROM derived_regenerations regeneration JOIN ledger_meta meta "
-                "ON regeneration.derived_epoch_after=meta.derived_epoch"
-            ).fetchone()
-        return row is not None and row[0] == __version__ and row[1] == 1
+            return _rebuilt_at_start(self._connection)
 
     def free_space(self) -> tuple[int, int]:
         """Free space counts the held restore point admission found the run
@@ -1521,7 +1537,7 @@ class SQLiteRegenerationSession:
                 build.derived_schema_digest,
                 before[0],
                 LEDGER_FORMAT_VERSION,
-                __version__,
+                _build_version(),
                 self._started_at,
                 max(self._started_at, self._clock()),
                 self._backup_sha256,

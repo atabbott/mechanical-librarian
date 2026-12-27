@@ -1839,19 +1839,36 @@ def test_a_second_rebuild_by_the_same_build_waits_and_changes_nothing(
     assert _rebuild(path) is Waiting.STOPPED
     assert _volume(path) == before
     assert _restore_points(path) == points
-    assert _events(capsys) == [_CHECKING, _waiting("stopped")]
+    assert _events(capsys) == [_waiting("stopped")]
+
+
+def test_a_second_rebuild_on_a_full_volume_waits_for_the_same_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No rebuild follows, so its free space is not asked for: the page never
+    has the owner free space only to say `stopped` at the next start (#2679)."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert _rebuild(path) is True
+    _refused(path)
+    before = _volume(path)
+    monkeypatch.setattr(regeneration, "_space", lambda *_arguments: (0, 1))
+    capsys.readouterr()
+    assert _rebuild(path) is Waiting.STOPPED
+    assert _volume(path) == before
+    assert _events(capsys) == [_waiting("stopped")]
 
 
 def test_a_newer_build_rebuilds_what_an_earlier_builds_rebuild_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The mark holds for the build that wrote it: a newer build tries once
-    more."""
+    more, though every build from `main` has the same version (#2679)."""
     path = _fresh(tmp_path / "data")
     _refused(path)
     assert _rebuild(path) is True
     _refused(path)
-    monkeypatch.setattr(regeneration, "__version__", "9999.0.0")
+    monkeypatch.setattr(regeneration, "build_digest", lambda: b"another build")
     assert _rebuild(path) is True
     assert opens(path)
 
