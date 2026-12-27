@@ -45,8 +45,10 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
+from mechanical_librarian.domain.human_decision import manual_cover_eligible
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    ClaimScope,
     LocalClaim,
     MetadataReport,
     ProviderQueryKind,
@@ -191,6 +193,110 @@ def test_an_ebook_work_links_cover_reads_as_a_title_search_would_find_it(
     assert report.owner_link is not None
     assert report.owner_link.outcome == "admitted"
     assert _cover_outcomes(report) == {"title_creator_work_match"}
+
+
+@pytest.mark.parametrize(
+    ("file_author", "level"),
+    [
+        pytest.param("Unknown Person", WorkIdentityLevel.IDENTIFIER, id="identifier"),
+        pytest.param(
+            "Unknown Person", WorkIdentityLevel.TITLE_AND_CREATOR, id="title-creator"
+        ),
+        pytest.param(None, WorkIdentityLevel.IDENTIFIER, id="no-file-author"),
+    ],
+)
+def test_a_linked_editions_cover_is_not_contradicted_by_the_files_author(
+    tmp_path: Path, file_author: str | None, level: WorkIdentityLevel
+) -> None:
+    # The file's own author is often why the owner linked the book, so the
+    # linked edition's cover is compared with the anchor (ADR-0104 decision 5).
+    path = prep._store(tmp_path)
+    prep._link(
+        path,
+        "ebooks",
+        "ebook",
+        OwnerLinkTarget(
+            OwnerLinkScope.EDITION,
+            "hardcover",
+            prep.ISBN,
+            LINKED_TITLE,
+            (LINKED_AUTHOR,),
+        ),
+    )
+    local = (
+        ()
+        if file_author is None
+        else (
+            LocalClaim.create(
+                kind=ClaimKind.CREATOR,
+                observed=file_author,
+                canonical=file_author,
+                excerpt=file_author,
+                applicability="not_applicable",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                basis="package_metadata",
+                scope=ClaimScope.WORK,
+            ),
+        )
+    )
+
+    def edition(request: httpx.Request) -> httpx.Response:
+        operation = json.loads(request.content)["operationName"]
+        rows = (
+            [{"id": 900, "book_id": 4321, "isbn_13": prep.ISBN, "title": LINKED_TITLE}]
+            if operation == "MetadataEvidenceByIsbn"
+            else []
+        )
+        return prep._json(hardcover_answer(request, rows, _linked_book()))
+
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "hardcover",
+                True,
+                lambda: HardcoverMetadataProvider(
+                    "hardcover",
+                    httpx.Client(transport=httpx.MockTransport(edition)),
+                    65_536,
+                    sleep=lambda _: None,
+                    jitter=lambda: 0.0,
+                ),
+                authority="hardcover",
+            ),
+        ),
+        local,
+    )
+    assert report.owner_link is not None and report.owner_link.stands
+    (linked,) = (
+        candidate
+        for candidate in prep._provider(report, "hardcover").candidates
+        if "edition" in candidate.identity
+    )
+    source = CoverSource(
+        cover_source_id(CoverSourceKind.HARDCOVER, linked.identity),
+        CoverSourceKind.HARDCOVER,
+        CoverSourceState.RETRIEVED,
+        CoverArtifact.create(b"linked", _preview(5), "image/png", 400, 600),
+        provenance=CoverProvenance(
+            "hardcover",
+            CoverDesignation.EXACT_EDITION,
+            linked.work_identity,
+            linked.identity,
+        ),
+    )
+
+    def eligible() -> bool:
+        outcome, reasons, _ = cover_identity._classify_sources(report, (source,), level)
+        return manual_cover_eligible(
+            {"incumbent": False, "identity": {"outcome": outcome, "reasons": reasons}}
+        )
+
+    assert eligible()
+    # Control: without the link the file's author contradicts the record.
+    with mock.patch.object(type(report.owner_link), "stands", False):
+        assert eligible() is (file_author is None)
 
 
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --

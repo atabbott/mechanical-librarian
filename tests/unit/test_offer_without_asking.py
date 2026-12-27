@@ -429,6 +429,30 @@ def test_a_single_source_value_does_not_ask_through_automatics_abstention(
     assert read["field"]["classification_reason"] == _SINGLE_SOURCE
 
 
+def test_an_abstention_no_rule_answers_keeps_the_field_asking(
+    tmp_path: Path,
+) -> None:
+    """Authors only one source proposes: Automatic abstains because authors
+    need stronger evidence, a reason the one-source rule does not answer, so
+    the rule is void and the field asks as before."""
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, _single_source_report())
+        (document,) = repository._connection.execute(
+            "SELECT document FROM shadow_decision_outcomes"
+        ).fetchone()
+    assert [
+        (value["disposition"], value["reason_code"])
+        for value in json.loads(document)["outcomes"]
+        if value["destination"] == "authors"
+    ] == [("abstention", "evidence_sufficiency_manual")]
+    read = _read_field(database, case_id, "authors")
+    # The shape is the rule's; the abstention's reason is not.
+    assert read["offer_rule"] == "single_source"
+    assert read["queued"] is True
+    assert read["field"]["classification"] == "manual_fallback"
+
+
 # --- New evidence makes the question useful again ----------------------------
 
 

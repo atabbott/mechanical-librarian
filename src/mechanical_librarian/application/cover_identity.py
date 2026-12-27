@@ -49,11 +49,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelAdmissionRecord,
-    candidate_title_and_creator_evidence,
     level_contradiction,
     provider_candidate_bound_identifiers,
     provider_candidate_level_admission,
     provider_candidate_represents_target_recording,
+    report_title_and_creator_evidence,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     LevelAdmission,
@@ -502,10 +502,7 @@ def _classify_sources(
                 candidate_title_agreement,
                 candidate_creator_or_contributor_agreement,
                 candidate_creator_or_contributor_disagreement,
-            ) = candidate_title_and_creator_evidence(
-                candidate,
-                getattr(report, "local_claims", ()),
-            )
+            ) = report_title_and_creator_evidence(report, candidate)
             title_agreement = title_agreement or candidate_title_agreement
             creator_or_contributor_agreement = (
                 creator_or_contributor_agreement
@@ -774,7 +771,6 @@ def _classify_listed_edition(
     its identifier reason, and the level seam records the rest exactly as for
     any other unverified record (#1355, S8).
     """
-    local_claims = getattr(report, "local_claims", ())
     contradicted = False
     for _source, observation, candidate, _isbn, _recording in matches:
         conflict = _retained_conflict(
@@ -785,8 +781,8 @@ def _classify_listed_edition(
         )
         if conflict is not None:
             return conflict
-        _title, agreement, disagreement = candidate_title_and_creator_evidence(
-            candidate, local_claims
+        _title, agreement, disagreement = report_title_and_creator_evidence(
+            report, candidate
         )
         contradicted = contradicted or (disagreement and not agreement)
     return _level_outcome(

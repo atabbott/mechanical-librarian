@@ -30,9 +30,8 @@ OfferRule = Literal[
 ]
 OFFER_RULES: Final[tuple[OfferRule, ...]] = get_args(OfferRule)
 # The reasons Automatic abstains for that each rule answers. Automatic
-# abstaining on a rule's field for any other reason, such as a link it cannot
-# qualify or a value in another language, voids the rule, and the field asks
-# as it did before.
+# abstaining on a rule's field for any other reason, such as a value in
+# another language, voids the rule, and the field asks as it did before.
 OFFER_RULE_ABSTENTIONS: Final[dict[OfferRule, tuple[str, ...]]] = {
     "isbn_editions": ("manifestation_verification_required",),
     "asin_confirmed": (),

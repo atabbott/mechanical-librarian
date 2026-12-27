@@ -148,7 +148,7 @@ AI.
   combination's manual review still queues it. Only `subtitle_repeats_title`
   lifts the combination's manual review, and only from the subtitle row. A
   safety pause still queues, and so does Automatic abstaining for a reason the
-  rule does not answer, such as a link it cannot qualify. A new case whose
+  rule does not answer, such as a value in another language. A new case whose
   evidence no longer fits the rule queues as any other.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped

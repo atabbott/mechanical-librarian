@@ -4950,6 +4950,47 @@ def candidate_title_and_creator_evidence(
     return title_agreement, agreement, disagreement
 
 
+def report_title_and_creator_evidence(
+    report: MetadataReport,
+    candidate: ProviderCandidate,
+    *,
+    fold_initials: bool = False,
+) -> tuple[bool, bool, bool]:
+    """`candidate_title_and_creator_evidence` against what the report compares with.
+
+    While the owner's link stands that is its anchor, never the file's own
+    values, which are often why the owner linked the book (ADR-0104 decision
+    5). With no anchor read there is nothing to agree or disagree with.
+    """
+    link = getattr(report, "owner_link", None)
+    if link is None or not link.stands:
+        return candidate_title_and_creator_evidence(
+            candidate,
+            getattr(report, "local_claims", ()),
+            fold_initials=fold_initials,
+        )
+    if link.anchor is None:
+        return False, False, False
+    title, authors = link.anchor
+
+    def keys(values: Iterable[str]) -> set[str]:
+        found = {creator_comparison_key(value) for value in values}
+        if fold_initials:
+            return {initials_folded_name(key) or key for key in found}
+        return found
+
+    creators = keys(_level_work_claims(candidate, ClaimKind.CREATOR))
+    anchored = keys(authors)
+    return (
+        title_key(title)
+        in {
+            title_key(value) for value in _level_work_claims(candidate, ClaimKind.TITLE)
+        },
+        bool(creators & anchored),
+        bool(creators - anchored),
+    )
+
+
 def provider_candidate_bound_identifiers(
     report: MetadataReport, provider: str, candidate: ProviderCandidate
 ) -> tuple[IdentifierEvidence, ...]:
@@ -5151,8 +5192,8 @@ def level_contradiction(
         is not None
     ):
         return True
-    _title, agreement, disagreement = candidate_title_and_creator_evidence(
-        candidate, report.local_claims, fold_initials=True
+    _title, agreement, disagreement = report_title_and_creator_evidence(
+        report, candidate, fold_initials=True
     )
     return disagreement and not agreement
 
@@ -7850,8 +7891,8 @@ def file_stated_isbn_witness(
     file's own accepted claim of the family, no print or ambiguous label of
     it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
-    witness. Owner-link-reached records may refuse but never witness. The
-    caller checks that the ISBN is the only family on offer for an ebook.
+    witness. The caller checks that the ISBN is the only family on offer for
+    an ebook.
     """
     family = isbn_family(
         alternative.value.value
@@ -8857,7 +8898,7 @@ __all__ = [
     "LevelEvidence",
     "LevelAdmissionRecord",
     "LevelIdentityInputs",
-    "candidate_title_and_creator_evidence",
+    "report_title_and_creator_evidence",
     "level_contradiction",
     "level_identity_inputs",
     "provider_candidate_bound_identifiers",
