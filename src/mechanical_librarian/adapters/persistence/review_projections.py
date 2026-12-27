@@ -389,7 +389,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 override_blocked_destinations=tuple(
                     blocked := self._override_blocked_destinations(review_case_id)
                 ),
-                cover_written=blocked.get("cover") is False,
+                written_cover_decision_ids=blocked.get("cover", frozenset()),
                 suspended_destinations=self._field_effect_capability_suspended_destinations(
                     review_case_id
                 ),
@@ -1287,15 +1287,16 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def _override_blocked_destinations(
         self,
         review_case_id: str,
-    ) -> dict[str, bool]:
-        """Each destination whose decision cannot be replaced now, and whether
-        a write of it is in flight; a cover's checked write is not (#2611)."""
+    ) -> dict[str, frozenset[str]]:
+        """Each destination whose decision cannot be replaced now, with the
+        decisions whose write is checked; none while one is in flight (#2611)."""
         # An owner's own recorded decision is superseded by the next one. Only
         # an in-flight effect blocks scalar replacement; verified cover effects
         # remain closed because their incumbent artifact is not a new selectable
         # target. `record_human_decision` enforces this exact boundary on write.
         rows = self._connection.execute(
-            "SELECT recorded.destination,max(effect.state<>'verified') FROM ("
+            "SELECT DISTINCT recorded.destination,recorded.decision_id,"
+            "effect.state<>'verified' FROM ("
             "SELECT destination,decision_id FROM automatic_decisions WHERE review_case_id=? "
             "UNION ALL "
             + " UNION ALL ".join(
@@ -1315,12 +1316,20 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
             "(effect.state='verified' AND recorded.destination='cover') "
-            "GROUP BY recorded.destination ORDER BY recorded.destination",
+            "ORDER BY recorded.destination",
             (review_case_id,) * 4,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
-        return {destination: bool(in_flight) for destination, in_flight in rows}
+        in_flight = {destination for destination, _, flying in rows if flying}
+        return {
+            destination: frozenset(
+                decision_id
+                for written, decision_id, _ in rows
+                if written == destination and destination not in in_flight
+            )
+            for destination, _, _ in rows
+        }
 
     def _field_effect_capability_suspended_destinations(
         self,
