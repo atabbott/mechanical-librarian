@@ -17,6 +17,7 @@ the shipped build can write:
 - a cover comparison day at its daily limit, and a description day that was
   resumed after its midnight (#2773);
 - an identifiers file import with its link, and an authored description;
+- a genre list change giving a shelf name a genre;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
 - a write waiting to be sent;
 - an open Resume request and a policy change still checking works (#2155).
@@ -80,6 +81,7 @@ from mechanical_librarian.application.cover_taste_contract import (
     TasteBuildReply,
 )
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
+from mechanical_librarian.application.genre_lists import GenreListChangeRequest
 from mechanical_librarian.application.identifier_import import preview_digest
 from mechanical_librarian.application.reviewer_access import (
     LabFactory,
@@ -93,6 +95,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
     description_digest,
 )
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.identifier_file import classify_identifier_file
 from mechanical_librarian.domain.metadata_report import (
@@ -692,6 +695,19 @@ def generate(root: Path) -> Path:
             occurred_at=LINKED_AT,
             request_id="ledger-fixture-link-request",
             request_sha256=hashlib.sha256(b"ledger-fixture-link").hexdigest(),
+        )
+        # The owner gives a shelf name a genre in the library's list; no
+        # work is sent it, so no preparation starts again (#1347).
+        library.root.record_genre_list_change(
+            GenreListChangeRequest(
+                "ebooks",
+                0,
+                "map_name",
+                name="Ledger Fixture Shelf",
+                genres=(genre_id_for_starter("Fantasy"),),
+            ),
+            hashlib.sha256(b"ledger-fixture-genre-list").hexdigest(),
+            LINKED_AT + 1,
         )
         # A write waiting to be sent, which the run closes, keeping its answer.
         _decide(library, "title", "accept", "ledger-fixture-title-accept", 900)

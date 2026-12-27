@@ -79,6 +79,7 @@ FIXTURE_SHA256 = {
     9: "04eeab60a6d44efecbad7a53cdf3b748ec0ebe45220f3df777a5be33590f6934",
     10: "75dccb6922ea892d4a3936887a2fc2b95473a3b603d3e65799aca4f0c68e9a8c",
     11: "03deacc3ee1a0afa3e7c4655aadea0e8de5d6d4840bebc0ecba2ed5e408245f6",
+    12: "73e6f405f3ffd783a0c24aa8dd79ca485b30722ccd477cb9408f0fafd89193a0",
 }
 
 

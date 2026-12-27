@@ -918,7 +918,7 @@ def test_an_earlier_ledger_is_checked_against_its_own_formats_objects(
     chain(
         monkeypatch,
         LedgerMigration(
-            11,
+            12,
             _drop_planted,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
@@ -964,7 +964,7 @@ def test_dropping_with_this_builds_ledger_list_would_lose_the_earlier_object(
     chain(
         monkeypatch,
         LedgerMigration(
-            11,
+            12,
             migrate,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
