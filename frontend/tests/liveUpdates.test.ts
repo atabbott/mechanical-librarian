@@ -1624,6 +1624,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
@@ -1631,7 +1632,7 @@ describe('live invalidation', () => {
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(11)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(12)
   })
 
   it('reads only cases again when many case frames were collapsed into one', () => {
@@ -1689,6 +1690,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1740,6 +1742,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
       ['restore-point'],
       ['activity'],
@@ -1798,6 +1801,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1868,6 +1872,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
