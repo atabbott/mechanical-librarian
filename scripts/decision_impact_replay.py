@@ -22,7 +22,8 @@ once. Each works on its own temporary copy, which it deletes:
 3. each field's state is read back: ``asks`` (in Attention), ``owner`` (the
    owner answered it), ``fills`` or ``replaces`` (Automatic writes it),
    ``keeps`` (Automatic keeps the current value), ``none``, or
-   ``unreadable``, with the decision's reason, the proposal's reasons and the
+   ``unreadable`` (Audiobookshelf's value could not be read and nothing is
+   decided), with the decision's reason, the proposal's reasons and the
    value Automatic writes.
 
 Covers are apart. A republished work has no cover comparison, because
@@ -55,8 +56,9 @@ Usage:
 
 A change that appears between two builds comes from what landed between them,
 so name each merge commit to tell the rules apart. Every build must read the
-copy's report schema and be able to migrate its ledger. Exit status 2 means
-nothing was compared.
+copy's report schema, or its works are only counted, and be able to migrate its
+ledger. Exit status 2 means nothing was compared or, with the reports already
+written, that an admission ledger failed; the message says which.
 """
 
 from __future__ import annotations
@@ -73,7 +75,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final, TextIO, cast
@@ -145,6 +147,7 @@ _NO_REASON: Final = "no_reason"
 _UNLISTED: Final = "unlisted_reason"
 _ANOTHER_VALUE: Final = "another_value"
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+_REPORT_SCHEMA: Final = re.compile(r"metadata-report-v[0-9]{1,6}")
 _AT: Final = 1
 _KEYS: Final = frozenset(
     {
@@ -160,6 +163,7 @@ _KEYS: Final = frozenset(
         "read",
         "replayed",
         "not_replayed",
+        "not_prepared",
         "fidelity",
         "same",
         "differs",
@@ -210,6 +214,12 @@ _WORKS_SQL: Final = (
     "LEFT JOIN review_cases rc ON rc.review_case_id=c.review_case_id "
     "LEFT JOIN metadata_reports cr ON cr.report_id=rc.report_id "
     "WHERE c.outcome<>?1 ORDER BY c.package_position"
+)
+# Current readings no finished package holds: still waiting for preparation.
+_WAITING_SQL: Final = (
+    "SELECT count(*) FROM current_metadata_report_lineages reading "
+    "WHERE NOT EXISTS (SELECT 1 FROM current_review_packages c "
+    "WHERE c.report_id=reading.report_id AND c.outcome<>'report_only')"
 )
 _ATTENTION_SQL: Final = (
     "SELECT connection_name,library_name,item_id,destination "
@@ -402,14 +412,22 @@ def _decided(
     return actions, reasons, offers
 
 
-def read_works(connection: sqlite3.Connection) -> tuple[dict[str, Json], Counter[str]]:
-    """Every current work's fields as the store holds them, and the works
-    that could not be read."""
+def _key(*item: str) -> str:
+    return json.dumps(item, ensure_ascii=False)
+
+
+def read_works(
+    connection: sqlite3.Connection, broken: Collection[str] = ()
+) -> tuple[dict[str, Json], Counter[str]]:
+    """Every current work's fields as the store holds them, apart from the
+    ``broken`` ones, and how many could not be read."""
     asking = set(connection.execute(_ATTENTION_SQL).fetchall())
     answered = set(connection.execute(_OWNER_SQL).fetchall())
     works: dict[str, Json] = {}
     missed: Counter[str] = Counter()
     for *item, case_id, text in connection.execute(_WORKS_SQL, ("",)).fetchall():
+        if _key(*item) in broken:
+            continue
         try:
             report = _report(text)
             if report is None:
@@ -446,7 +464,7 @@ def read_works(connection: sqlite3.Connection) -> tuple[dict[str, Json], Counter
                 "reasons": [reasons.get(name, _NO_REASON), *offers.get(name, [])],
             }
         title = targets[TargetDestination.TITLE].value
-        works[json.dumps(item, ensure_ascii=False)] = {
+        works[_key(*item)] = {
             "medium": "audiobook" if report.audio is not None else "ebook",
             "title": title if isinstance(title, str) else None,
             "fields": fields,
@@ -522,15 +540,13 @@ def read_covers(connection: sqlite3.Connection) -> tuple[dict[str, Json], Counte
             missed["comparison_without_pictures"] += 1
         else:
             try:
-                covers[json.dumps(item, ensure_ascii=False)] = cover_stage(
-                    report_text, comparison
-                )
+                covers[_key(*item)] = cover_stage(report_text, comparison)
             except Exception:
                 missed["replay_failed"] += 1
     return covers, missed
 
 
-def recoveries(reports: Iterable[MetadataReport]) -> dict[str, dict[str, int]]:
+def recoveries(reports: Sequence[MetadataReport]) -> dict[str, dict[str, int]]:
     """Covers recovered from malformed EPUB declarations, by the fallbacks
     that agreed, and the refusals (#1357)."""
     recovered: Counter[str] = Counter()
@@ -579,6 +595,7 @@ def emit(database: Path, scratch: Path) -> Json:
         if ledger_format > schema.LEDGER_FORMAT_VERSION:
             raise Refusal("the copy's ledger is newer than this build's")
         texts = [row[-1] for row in source.execute(_WORKS_SQL, ("report_only",))]
+        ((waiting,),) = source.execute(_WAITING_SQL).fetchall()
         covers, covers_missed = read_covers(source)
         stored = read_works(source)[0] if derived == schema.DERIVED_VERSION else None
         with contextlib.closing(sqlite3.connect(copy)) as target:
@@ -590,6 +607,7 @@ def emit(database: Path, scratch: Path) -> Json:
     copy.chmod(0o600)
     rebuild(copy)
     missed: Counter[str] = Counter()
+    broken: set[str] = set()
     reports: list[MetadataReport] = []
     with contextlib.closing(open_repository(copy)) as repository:
         # A lost copy is made again, so it need not reach the disk.
@@ -600,12 +618,20 @@ def emit(database: Path, scratch: Path) -> Json:
                 if report is None:
                     missed["schema_unsupported"] += 1
                     continue
-                reports.append(report)
+            except Exception:
+                missed["replay_failed"] += 1
+                continue
+            reports.append(report)
+            try:
                 prepare(repository, report)
             except Exception:
                 missed["replay_failed"] += 1
+                # It is published by now, and would read as a work on which
+                # nothing was decided.
+                book = report.target
+                broken.add(_key(book.connection, book.library, book.item))
     with contextlib.closing(sqlite3.connect(copy)) as connection:
-        works, unread = read_works(connection)
+        works, unread = read_works(connection, broken)
     fidelity = None
     if stored is not None:
         same = sum(
@@ -624,6 +650,7 @@ def emit(database: Path, scratch: Path) -> Json:
         "ledger_format_version": schema.LEDGER_FORMAT_VERSION,
         "codes": _codes(),
         "read": len(texts),
+        "not_prepared": waiting,
         "not_replayed": dict(missed + unread),
         "fidelity": fidelity,
         "works": works,
@@ -750,6 +777,7 @@ def compare(before: Json, after: Json) -> tuple[Json, list[Json]]:
         ),
         "covers": {
             "works": len(cover_keys),
+            "not_compared": len(before["covers"].keys() ^ after["covers"].keys()),
             "before": _cover_counts(before, cover_keys),
             "after": _cover_counts(after, cover_keys),
             "changes": _counted(
@@ -773,6 +801,7 @@ def _build(emission: Json) -> Json:
         "derived_version": emission["derived_version"],
         "ledger_format_version": emission["ledger_format_version"],
         "read": emission["read"],
+        "not_prepared": emission["not_prepared"],
         "replayed": len(emission["works"]),
         "not_replayed": emission["not_replayed"],
         "covers_not_replayed": emission["covers_not_replayed"],
@@ -799,16 +828,20 @@ def summarise(emissions: Sequence[Json]) -> tuple[Json, list[Json]]:
     return document, detail
 
 
-def vocabulary(emissions: Iterable[Json]) -> frozenset[str]:
+def vocabulary(emissions: Sequence[Json]) -> frozenset[str]:
     """Every string the aggregate may hold, commits apart. A build's reason
     codes are its product's own constants, and must read as such."""
     codes = {code for emission in emissions for code in emission["codes"]}
     if any(re.fullmatch(r"[a-z0-9_]{1,80}", code) is None for code in codes):
         raise Refusal("a build's reason codes are not codes")
+    schemas = {emission["report_schema"] for emission in emissions}
+    if any(_REPORT_SCHEMA.fullmatch(name) is None for name in schemas):
+        raise Refusal("a build's report schema is not one")
     return frozenset(
         _KEYS
         | codes
-        | {SCHEMA, REPORT_SCHEMA, _NO_REASON, _UNLISTED, _ANOTHER_VALUE}
+        | schemas
+        | {SCHEMA, _NO_REASON, _UNLISTED, _ANOTHER_VALUE}
         | set(FIELDS)
         | set(MEDIA_KINDS)
         | set(STATES)
@@ -884,7 +917,8 @@ def _comparison_text(heading: str, value: Json) -> list[str]:
             value["changes"],
             ("medium", "field", "from", "to", "from_reasons", "to_reasons", "count"),
         ),
-        f"Covers, over {covers['works']} stored comparisons:",
+        f"Covers, over {covers['works']} stored comparisons, and "
+        f"{covers['not_compared']} replayed by one build only:",
         "",
         *_table(
             covers["changes"], ("from", "to", "from_reasons", "to_reasons", "count")
@@ -905,6 +939,7 @@ def markdown(document: Json) -> str:
                     **build,
                     "commit": build["commit"][:8],
                     "not replayed": sum(build["not_replayed"].values()),
+                    "covers not replayed": sum(build["covers_not_replayed"].values()),
                     "stored state matched": "not comparable"
                     if build["fidelity"] is None
                     else f"{build['fidelity']['same']} of "
@@ -918,9 +953,13 @@ def markdown(document: Json) -> str:
                 "read",
                 "replayed",
                 "not replayed",
+                "covers not replayed",
                 "stored state matched",
             ),
         ),
+        f"{document['builds'][0]['not_prepared']} current readings in the copy were "
+        "still waiting for preparation, and are not read.",
+        "",
     ]
     for number, step in enumerate(document["steps"], 1):
         lines += _comparison_text(f"Step {number}", step)
@@ -1090,7 +1129,7 @@ def run(
         if ledger and not failed:
             failed = _ledgers(rebuilt, output, repository, commits[-1], scratch)
     if set(failed) & set(commits):
-        raise Refusal("a build could not replay the copy")
+        raise Refusal(f"build {failed[0][:8]} could not replay the copy")
     emissions = [
         {
             **json.loads((private / f"{commit}.json").read_text("utf-8")),

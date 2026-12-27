@@ -26,14 +26,19 @@ by side, and each needs free disk space for one more copy.
 
 Every build must read the copy's reports and its ledger. A copy with a newer
 ledger than a build's is refused. A report of another version is counted under
-`not_replayed`, and never upgraded.
+`not_replayed`, and never upgraded, so a build with another report version
+compares nothing.
+
+Take the copy once the library is prepared. A reading still waiting for
+preparation is not read, and `not_prepared` counts those.
 
 ## What a build does
 
 Each build first runs its own derived regeneration, the one the container runs
 when it starts, so your answers, pins and Settings are carried as an upgrade
-carries them. It then publishes, proposes, admits and decides every current
-report again, as preparation does, and reads each field's state back:
+carries them. It then publishes, proposes, admits and decides the report of
+every prepared work again, as preparation does, and reads each field's state
+back:
 
 | State | Meaning |
 | --- | --- |
@@ -43,10 +48,14 @@ report again, as preparation does, and reads each field's state back:
 | `replaces` | Automatic writes a value over another. |
 | `keeps` | Automatic keeps the current value. |
 | `none` | Nothing is proposed or decided. |
-| `unreadable` | The build stored a state this tool does not know. |
+| `unreadable` | Audiobookshelf's value could not be read, and nothing is decided. |
 
 A field that would be written both times, with two different values, is listed
-as moving to `another_value`.
+as moving to `another_value`. A field that asks under both builds is not
+listed, even when the answers it offers or its reasons differ.
+
+A work that fails under a build is counted under `not_replayed` and left out of
+the comparison, and `not_compared` counts the works only one build replayed.
 
 Where a build has the derived version that wrote the copy, `fidelity` counts
 the fields whose stored state is the replay's state. Read it first: the
@@ -83,7 +92,8 @@ from the replay's own report and not from the ledger's cover rows.
 | `private/changed.json` | Each changed field, with its book's title and both values |
 | `private/<commit>.json` | Everything one build decided |
 
-The files outside `private/` hold counts, field and state names, reason codes
-and commits. Any other text stops the tool before it writes them. The files in
+The two `decision-impact` files hold counts, field and state names, reason
+codes and commits. Any other text stops the tool before it writes them. The
+ledger's pages also describe its rules. The files in
 `private/` hold titles and values from the library: keep them on the computer
 that holds the copy, and delete them with it.

@@ -180,6 +180,7 @@ def test_the_owners_answers_and_pins_are_carried_into_the_replay(
     assert emission["fidelity"]["differs"] == 0
     # `d` was read but never proposed, so the copy holds no decision on it.
     assert (emission["read"], len(emission["works"])) == (3, 3)
+    assert emission["not_prepared"] == 1
 
 
 def test_an_answered_field_that_asks_again_is_counted_apart(
@@ -231,6 +232,15 @@ def test_covers_are_decided_again_from_their_stored_comparison(
     # A cover is never counted as a field, asking or not.
     assert document["total"]["changed_fields"] == 0
     assert "cover" not in document["total"]["attention"]["after"]["by_field"]
+
+    def failing(*_arguments: Any, **_options: Any) -> Any:
+        raise ValueError("a surprising comparison")
+
+    monkeypatch.setattr(replay.cover_policy, "elect_measured_covers", failing)
+    document, _ = replay.summarise([before, _emit(database, tmp_path, "c" * 40)])
+    assert document["builds"][1]["covers_not_replayed"] == {"replay_failed": 1}
+    page = replay.markdown(document)
+    assert "Covers, over 0 stored comparisons, and 1 replayed by one build" in page
 
 
 def _recovered(item: str, recovery: EpubCoverRecovery) -> MetadataReport:
@@ -303,22 +313,28 @@ def test_reports_of_another_schema_are_counted_and_never_upgraded(
     emission = _emit(store, tmp_path)
     assert emission["not_replayed"] == {"schema_unsupported": 3}
     assert (emission["works"], emission["fidelity"]) == ({}, None)
+    document, _ = replay.summarise([emission, {**emission, "commit": "b" * 40}])
+    assert document["builds"][0]["report_schema"] == "metadata-report-v0"
 
 
 def test_one_work_that_fails_does_not_hide_the_others(
     tmp_path: Path, store: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prepare = replay.prepare
+    before = _emit(store, tmp_path)
+    evaluate = replay.evaluate_report
 
-    def failing(repository: Any, report: MetadataReport) -> None:
+    def failing(report: MetadataReport, *arguments: Any, **options: Any) -> Any:
         if report.target.item == "b":
             raise ValueError("a surprising work")
-        prepare(repository, report)
+        return evaluate(report, *arguments, **options)
 
-    monkeypatch.setattr(replay, "prepare", failing)
-    emission = _emit(store, tmp_path)
-    assert emission["not_replayed"] == {"replay_failed": 1}
-    assert len(emission["works"]) == 2
+    # The work is published by now, so the copy holds it with nothing decided.
+    monkeypatch.setattr(replay, "evaluate_report", failing)
+    after = _emit(store, tmp_path, "b" * 40)
+    assert after["not_replayed"] == {"replay_failed": 1}
+    total = replay.summarise([before, after])[0]["total"]
+    assert (total["works"], total["not_compared"]) == (2, 1)
+    assert total["changed_fields"] == total["attention"]["left"] == 0
 
 
 def test_only_the_works_both_builds_replayed_are_compared(
@@ -423,4 +439,6 @@ def test_a_reason_neither_build_lists_is_named_as_such(
     document, _ = replay.summarise([before, {**after, "commit": "b" * 40}])
     assert document["total"]["changes"][0]["to_reasons"] == "unlisted_reason"
     with pytest.raises(replay.Refusal, match="not codes"):
-        replay.vocabulary([{"codes": ["A Title"]}])
+        replay.vocabulary([{**before, "codes": ["A Title"]}])
+    with pytest.raises(replay.Refusal, match="report schema"):
+        replay.vocabulary([{**before, "report_schema": "A Title"}])
