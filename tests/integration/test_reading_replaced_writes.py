@@ -176,13 +176,6 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
         assert _stopped(work) == ("stale", 1, {"waiting_for_preparation"})
         assert _retrying(work) == 0
         assert work.awaiting_preparation() == 1
-        # Resuming reads no library removed from Settings.
-        for libraries, waiting in (
-            ((), 0),
-            (((work.report.target.connection, work.report.target.library),), 1),
-        ):
-            summary = repository.field_effect_activity_summary(configured=libraries)
-            assert summary["awaiting_preparation"] == waiting
 
         work.link(WORK_LINK)
         assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
@@ -203,6 +196,38 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
         )
         # It waits for the owner's Try again first.
         assert work.awaiting_preparation() == 0
+
+
+@pytest.mark.parametrize("stopped", (False, True), ids=("unsent", "stopped"))
+@pytest.mark.parametrize(
+    ("in_settings", "waiting"),
+    ((True, 1), (False, 0)),
+    ids=("library_in_settings", "library_removed"),
+)
+def test_only_a_library_in_settings_counts_as_waiting_for_preparation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_settings: bool,
+    waiting: int,
+    stopped: bool,
+) -> None:
+    """Resuming preparation reads no library removed from Settings, so a
+    change in one does not wait for it (#2260)."""
+    with _work(tmp_path, monkeypatch, "automatic_authors") as work:
+        assert work.application.schedule() == 1
+        if stopped:
+            (plan_id,) = work.repository._connection.execute(
+                "SELECT plan_id FROM field_effects"
+            ).fetchone()
+            work.repository.transition_field_effect(
+                plan_id, "planned", "stale", work.clock(), "retry_exhausted"
+            )
+        _publish(work, _newer(work.report), work.report)
+        target = work.report.target
+        summary = work.repository.field_effect_activity_summary(
+            configured=((target.connection, target.library),) if in_settings else ()
+        )
+        assert summary["awaiting_preparation"] == waiting
 
 
 def test_a_change_held_while_automatic_is_off_keeps_saying_so(

@@ -834,23 +834,30 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
     ).fetchone() == (expected,)
 
 
-def test_the_sql_function_refuses_what_the_facts_never_pass() -> None:
+_REFUSED_RESULT = json.dumps(
+    {
+        "destination": "publisher",
+        "outcome": "unresolved_choice",
+        "reasons": [],
+        "alternatives": [],
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        pytest.param((1, "[]", "ebook", 0, 0, None), id="result_not_text"),
+        pytest.param((_REFUSED_RESULT, "[]", "paperback", 0, 0, None), id="medium"),
+        pytest.param((_REFUSED_RESULT, "[]", "ebook", 2, 0, None), id="asking"),
+        pytest.param((_REFUSED_RESULT, "[]", "ebook", 0, 2, None), id="split_asking"),
+        pytest.param((_REFUSED_RESULT, "{}", "ebook", 0, 0, None), id="alternatives"),
+    ),
+)
+def test_the_sql_function_refuses_what_the_facts_never_pass(
+    arguments: tuple[object, ...],
+) -> None:
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
-    result = json.dumps(
-        {
-            "destination": "publisher",
-            "outcome": "unresolved_choice",
-            "reasons": [],
-            "alternatives": [],
-        }
-    )
-    for arguments in (
-        (1, "[]", "ebook", 0, 0, None),
-        (result, "[]", "paperback", 0, 0, None),
-        (result, "[]", "ebook", 2, 0, None),
-        (result, "[]", "ebook", 0, 2, None),
-        (result, "{}", "ebook", 0, 0, None),
-    ):
-        with pytest.raises(sqlite3.OperationalError):
-            connection.execute("SELECT ml_offer_rule(?,?,?,?,?,?)", arguments)
+    with pytest.raises(sqlite3.OperationalError):
+        connection.execute("SELECT ml_offer_rule(?,?,?,?,?,?)", arguments)
