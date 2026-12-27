@@ -1231,6 +1231,10 @@ _UNREAD_WORK: dict[str | None, tuple[str, str, str | None]] = {
     "changed": ("stale", "stale", None),
     "too_many_audio_files": ("failed", "multi_file_budget_exceeded", "file_count"),
 }
+# The one reason that retires a work's case in the discovery that finds it. The
+# service itself listed several books' files under the item, so no second read
+# can say otherwise, and a write on the case could reach the wrong book (#1344).
+_WITHDRAWN_AT_ONCE = "several_ebook_files"
 # The failure codes a track ordinal is evidence for: exactly the media
 # terminals one file of a composed audiobook can end a whole item on. A root
 # under any of them names the refusing file and nothing else, which is what
@@ -2027,6 +2031,25 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).fetchone()
             if current != ("discovering",):
                 raise MetadataReportError("review preparation state changed")
+            for entry in selected:
+                if entry.excluded != _WITHDRAWN_AT_ONCE:
+                    continue
+                lineage = self._connection.execute(
+                    "SELECT proposal_set_id,report_id,review_case_id,checkpoint "
+                    "FROM current_review_case_lineages WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND review_case_id IS NOT NULL",
+                    (action.connection, action.library, entry.item_id),
+                ).fetchone()
+                if lineage is not None:
+                    self._retire_work(
+                        action.connection,
+                        action.library,
+                        entry.item_id,
+                        lineage,
+                        "retired",
+                        "ineligible",
+                        completed_at,
+                    )
             previous_retirements = self._connection.execute(
                 "SELECT item_id,proposal_set_id,report_id,review_case_id,checkpoint,kind,reason "
                 "FROM review_preparation_absences WHERE scan_id=? ORDER BY item_id",
@@ -2610,30 +2633,45 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).fetchone()
             if current != (proposal_id, report_id, case_id, checkpoint):
                 continue
-            published = self._connection.execute(
-                "SELECT proposal_set_id,report_id,review_case_id,checkpoint "
-                "FROM current_review_packages WHERE connection_name=? "
-                "AND library_name=? AND item_id=?",
-                (connection, library, item_id),
-            ).fetchone()
-            self._retire_lineage(connection, library, item_id, current, kind, reason)
-            # The work has no case now, so every write still waiting on one
-            # closes with this transition (#1658).
-            self._supersede_displaced_waiting_effects(
-                connection, library, item_id, None, retired_at
+            self._retire_work(
+                connection, library, item_id, current, kind, reason, retired_at
             )
-            if published is not None:
-                if (
-                    self._connection.execute(
-                        "DELETE FROM current_review_packages WHERE connection_name=? AND library_name=? AND item_id=? AND proposal_set_id=? AND report_id=? AND review_case_id=? AND checkpoint=?",
-                        (connection, library, item_id, *published),
-                    ).rowcount
-                    != 1
-                ):
-                    raise MetadataReportError("review preparation state changed")
         self._connection.execute(
             "DELETE FROM review_preparation_absences WHERE scan_id=?", (scan_id,)
         )
+
+    def _retire_work(
+        self,
+        connection: str,
+        library: str,
+        item_id: str,
+        lineage: tuple[str, str, str, int],
+        kind: str,
+        reason: str,
+        retired_at: int,
+    ) -> None:
+        """Take a work off its case and out of Works (ADR-0031)."""
+        published = self._connection.execute(
+            "SELECT proposal_set_id,report_id,review_case_id,checkpoint "
+            "FROM current_review_packages WHERE connection_name=? "
+            "AND library_name=? AND item_id=?",
+            (connection, library, item_id),
+        ).fetchone()
+        self._retire_lineage(connection, library, item_id, lineage, kind, reason)
+        # The work has no case now, so every write still waiting on one
+        # closes with this transition (#1658).
+        self._supersede_displaced_waiting_effects(
+            connection, library, item_id, None, retired_at
+        )
+        if published is not None:
+            if (
+                self._connection.execute(
+                    "DELETE FROM current_review_packages WHERE connection_name=? AND library_name=? AND item_id=? AND proposal_set_id IS ? AND report_id=? AND review_case_id IS ? AND checkpoint IS ?",
+                    (connection, library, item_id, *published),
+                ).rowcount
+                != 1
+            ):
+                raise MetadataReportError("review preparation state changed")
 
     def _retire_lineage(
         self,
