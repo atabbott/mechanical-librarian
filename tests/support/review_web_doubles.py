@@ -123,6 +123,7 @@ from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
 )
 from mechanical_librarian.domain.value_flags import report_source_titles, value_flags
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import StoreOwnerPassword
 from tests.support.activity_seed import seed_activity  # noqa: E402
 from tests.support.owner_verifier import owner_verifier
@@ -487,7 +488,11 @@ class FakeReviewRepository:
             1 if self.policy_transition is None else self.policy_transition.generation,
             tuple(
                 PolicyPreviewLibraryCapture(
-                    library, None, self.current_unapplied_count(library), ()
+                    library,
+                    None,
+                    self.current_unapplied_count(library),
+                    (),
+                    WorkIdentityLevel.IDENTIFIER,
                 )
                 for library in libraries
             ),

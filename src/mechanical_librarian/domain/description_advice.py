@@ -25,6 +25,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.field_value_comparison import (
+    catalogue_note,
     mostly_quoted_praise,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
@@ -180,6 +181,7 @@ def automatic_description_floor_met(text: str) -> bool:
         and shows_visible_character(decoded)
         and not recognized_synopsis_placeholder(text)
         and not mostly_quoted_praise(text)
+        and not catalogue_note(text)
     )
 
 

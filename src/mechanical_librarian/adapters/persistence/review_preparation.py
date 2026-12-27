@@ -62,6 +62,10 @@ from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
+    live_proposal_now,
+)
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
@@ -106,7 +110,6 @@ from mechanical_librarian.domain.audiobook_corroboration import recording_unmatc
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
-    human_review_destinations,
 )
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
@@ -3389,11 +3392,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         """
         try:
             policy = self._current_resolved_metadata_policy(report.target.library)
-            evaluated = evaluate_report(
-                report,
-                None if policy is None else policy.resolved_id,
-                None if policy is None else human_review_destinations(policy),
-                derived_epoch=derived_epoch(self._connection),
+            evaluated = (
+                evaluate_report(report, derived_epoch=derived_epoch(self._connection))
+                if policy is None
+                else live_proposal_now(self._connection, report, policy)
             )
         except Exception:
             # As the proposal stage does, any failure to read the policy or
@@ -3528,6 +3530,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 ).rowcount
             if updated != 1:
                 raise MetadataReportError("review preparation state changed")
+            if code == "stale" and (report_id := self._level_refill(action)):
+                # Book matching changed what fills the work's empty fields, so
+                # trying the stage again would only refuse again (#2899).
+                self._restart_metadata_policy_work(
+                    action.action_id, action.stage, report_id, completed_at
+                )
+                state = "queued"
             if state == "failed":
                 self._connection.execute(
                     "UPDATE review_preparation_work SET "
@@ -3716,6 +3725,35 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         trigger: PreparationTrigger,
     ) -> None:
         requeue_projection_work(self._connection, rows, updated_at, trigger)
+
+    def _level_refill(self, action: PipelineAction) -> str | None:
+        """The report to propose from again, when the level refills its fields.
+
+        When the policy in force or a stored document cannot be read, the
+        stage is retried as any stale one is, and meets the fault itself.
+        """
+        if (
+            action.stage not in {"admission", "projection"}
+            or action.proposal_set_id is None
+        ):
+            return None
+        row = self._connection.execute(
+            "SELECT document,report_id FROM proposal_sets WHERE proposal_set_id=?",
+            (action.proposal_set_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            report = self._stored_report(row[1])
+            changed = level_fills_changed(
+                self._connection,
+                report,
+                self._current_resolved_metadata_policy(report.target.library),
+                ProposalSet.from_json(row[0]),
+            )
+        except (MetadataReportError, ValueError):
+            return None
+        return report.report_id if changed else None
 
     def _restart_metadata_policy_work(
         self,

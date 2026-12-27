@@ -9,7 +9,11 @@ from threading import Lock
 from typing import TypeVar, cast
 
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    LevelFills,
+    ProposalSet,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
@@ -98,13 +102,14 @@ class ActivityDocuments:
         policy_destinations: dict[str, str] | None,
         *,
         derived_epoch: int,
+        level_fills: LevelFills | None = None,
     ) -> str:
-        """``evaluate_report(...).to_json()`` at the default identifier level.
+        """``evaluate_report(...).to_json()`` of one live set.
 
-        The memo holds only for that level, which is why none can be passed.
         The caller passes the ``report`` that ``report_document`` parsed to;
-        the report is keyed by that text. The policy id, the destinations and
-        the epoch, which the caller reads on every call, complete the key. An
+        the report is keyed by that text. The policy id, the destinations,
+        the epoch and the level fills, which the caller reads on every call,
+        complete the key. An
         input of any other type is evaluated without the store, so it refuses
         as before; a refusal is never held.
         """
@@ -113,6 +118,7 @@ class ActivityDocuments:
             key is None
             or (resolved_policy_id is not None and type(resolved_policy_id) is not str)
             or type(derived_epoch) is not int
+            or (level_fills is not None and type(level_fills) is not LevelFills)
             or (
                 policy_destinations is not None
                 and (
@@ -129,6 +135,7 @@ class ActivityDocuments:
                 resolved_policy_id,
                 policy_destinations,
                 derived_epoch=derived_epoch,
+                level_fills=level_fills,
             ).to_json()
         memo = (
             *key,
@@ -137,12 +144,17 @@ class ActivityDocuments:
             if policy_destinations is None
             else tuple(sorted(policy_destinations.items())),
             derived_epoch,
+            level_fills,
         )
         held = self._held(self._reviewed, memo)
         if held is not _MISSING:
             return cast(str, held)
         value = evaluate_report(
-            report, resolved_policy_id, policy_destinations, derived_epoch=derived_epoch
+            report,
+            resolved_policy_id,
+            policy_destinations,
+            derived_epoch=derived_epoch,
+            level_fills=level_fills,
         ).to_json()
         self._hold(self._reviewed, memo, value, len(value))
         return value

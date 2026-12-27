@@ -252,6 +252,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # unaccepted recording's format-only genres take the one offered list
     # (#2898). An ebook offered several series is left to the owner (#2932).
     73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
+    # An empty description or genre list the Book matching level fills is decided
+    # by the live set, and a short catalogue note is never the description chosen
+    # (#2899; shadow decision policy v41).
+    74: ("2e0b7160187cf6c052ab330162a9fb4929634608d8af7994bc0ee676b80a4cc5", 2899),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

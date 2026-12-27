@@ -50,6 +50,9 @@ from collections.abc import Callable
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
 )
@@ -573,6 +576,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                         resolution,
                         total,
                         pairs,
+                        target_level(self._connection),
                         tuple(self._preview_cover(report) for report, _ in pairs),
                     )
                 )

@@ -68,6 +68,9 @@ from mechanical_librarian.adapters.persistence.identifier_imports import (
     record_identifier_import,
     withdraw_identifier_import,
 )
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     reconcile_case_level_in_transaction,
@@ -1988,6 +1991,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def derived_epoch(self) -> int:
         return self._proposal_sets.derived_epoch()
 
+    def book_matching_level(self) -> WorkIdentityLevel:
+        return self._proposal_sets.book_matching_level()
+
     def get_proposal(self, proposal_set_id: str) -> str:
         return self._proposal_sets.get_proposal(proposal_set_id)
 
@@ -2420,7 +2426,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         The projection's first step (#1355, S10), from stored data only: the
         case's level storage is written and each field whose offer changed is
         asked again, in one transaction that moves the case's marker. A case no
-        longer current, or already reconciled, writes nothing. A failure
+        longer current, or already reconciled, writes nothing, and neither does
+        one whose empty fields the level now fills differently: "refill" sends
+        that work back to its proposal, and to a case of its own (#2899). A failure
         leaves the case gated, so its owner writes keep waiting.
         """
         if (
@@ -2449,12 +2457,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             library = case.target["library"]
             if type(library) is not str:
                 raise MetadataReportError("level reconciliation source is invalid")
+            policy = self.current_resolved_metadata_policy(library)
+            if level_fills_changed(self._connection, report, policy, proposal):
+                transaction.commit()
+                return "refill"
             reconcile_case_level_in_transaction(
                 self._connection,
                 case,
                 proposal,
                 report,
-                self.current_resolved_metadata_policy(library),
+                policy,
                 lambda decision_id, at: (
                     self._revoke_field_effect_authority_in_transaction(
                         decision_id, at, required=False, failure="matching_changed"

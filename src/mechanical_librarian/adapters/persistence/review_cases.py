@@ -51,6 +51,9 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.catalogue import CatalogueReadAdmission
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     reconcile_case_level_in_transaction,
 )
@@ -471,6 +474,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 if current_policy is None
                 else human_review_destinations(current_policy),
                 derived_epoch=derived_epoch(self._connection),
+                level_fills=proposal_set.level_fills,
             ).to_json()
         ):
             raise ReviewAdmissionIncompatibleError
@@ -480,6 +484,8 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             current_policy is None
             or proposal_set.resolved_policy_id != current_policy.resolved_id
         ):
+            raise ReviewAdmissionStaleError
+        if level_fills_changed(self._connection, report, current_policy, proposal_set):
             raise ReviewAdmissionStaleError
         if self._connection.execute(
             "SELECT report_id FROM current_metadata_report_lineages WHERE connection_name=? AND library_name=? AND item_id=?",
@@ -815,6 +821,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                     proposal.resolved_policy_id,
                     policy_destinations,
                     derived_epoch=derived_epoch(self._connection),
+                    level_fills=proposal.level_fills,
                 )
                 or report.target.to_data() != case.target
                 or report.target.fingerprint != case.target_fingerprint
