@@ -26,7 +26,6 @@ from mechanical_librarian.adapters.persistence.activity_facts import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
-    open_repository,
 )
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -36,11 +35,14 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.activity_fact_witness import (  # noqa: F401
     QUERIES,
+    _assert_served_exactly,
     _drop_trigger,
     _facts_path,
     _full_witness,
+    _generation,
     _Ledger,
     _pages,
+    _previous,
     _raw,
     _record_decision,
     _restore_trigger,
@@ -51,33 +53,6 @@ from tests.support.field_effects import (  # noqa: F401
     _EffectEnvironment,
     effects,
 )
-
-
-def _generation(
-    root: SQLiteMetadataReportRepository, path: Path, facts: Path
-) -> tuple[SQLiteMetadataReportRepository, ActivityFactStore]:
-    """A new reader generation over ``path`` holding the fact file ``facts``."""
-    store = ActivityFactStore(facts)
-    reader = open_repository(path, create=False, authority=root.authority)
-    reader.configure_activity_page_reader(store)
-    return reader, store
-
-
-def _previous(
-    root: SQLiteMetadataReportRepository, path: Path, facts: Path
-) -> activity_facts._Contents:
-    """Leave ``facts`` as a checked generation that then stopped left it."""
-    reader, store = _generation(root, path, facts)
-    try:
-        reader.initialize_activity_facts()
-        head = store.status(reader._field_effect_activity._activity_fact_borrower)
-        assert head is not None and head.serving
-        contents = store.contents()
-        assert contents is not None
-        return contents
-    finally:
-        reader.close()
-        store.close()
 
 
 def _recording(
@@ -94,38 +69,6 @@ def _recording(
 
     monkeypatch.setattr(projection, "_project_activity_facts", recorded)
     return calls
-
-
-def _assert_served_exactly(
-    root: SQLiteMetadataReportRepository,
-    path: Path,
-    reader: SQLiteMetadataReportRepository,
-    store: ActivityFactStore,
-) -> None:
-    """The file is checked, holds what a full witness and a cold build hold,
-    and the reader's pages are the canonical projection's."""
-    head = store.status(reader._field_effect_activity._activity_fact_borrower)
-    assert head is not None and head.serving
-    current = store.contents()
-    assert current is not None and not current.pending
-    full = _full_witness(path)
-    assert current.witnesses == full.witnesses
-    assert current.marks == full.marks
-    cold_path = _facts_path(path)
-    cold, cold_store = _generation(root, path, cold_path)
-    canonical = open_repository(path, create=False, authority=root.authority)
-    try:
-        cold.initialize_activity_facts()
-        rebuilt = cold_store.contents()
-        assert rebuilt is not None
-        assert current.facts == rebuilt.facts
-        assert current.ordered == rebuilt.ordered
-        assert _pages(reader) == _pages(canonical)
-    finally:
-        canonical.close()
-        cold.close()
-        cold_store.close()
-        cold_path.unlink(missing_ok=True)
 
 
 def test_a_restart_with_a_current_file_renders_no_unchanged_event(

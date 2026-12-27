@@ -47,6 +47,7 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json,
 )
 from mechanical_librarian.domain.human_decision import HumanDecisionError
+from tests.support.activity_ledger_reads import _facts, _ledger
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.field_effects import (
@@ -69,7 +70,6 @@ from tests.support.field_effects import (
 from tests.support.genre_reports import genre_report, publish_genre_case
 from tests.support.ledger_partition import copied_store, opens, run_regeneration
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_activity_end_to_end import _facts, _ledger
 
 
 def _sent(effects: _EffectEnvironment) -> list[str]:
