@@ -316,21 +316,20 @@ def creator_list_reordered(current: object, candidate: object) -> bool:
 def audiobookshelf_author_order(
     current: object, desired: Sequence[str]
 ) -> tuple[str, ...]:
-    """`desired` in the order Audiobookshelf stores it beside `current` (#2880).
+    """`desired` as Audiobookshelf stores it beside `current` (#2880, #2884).
 
     Audiobookshelf keeps the authors a book already has in their order and
-    adds new names after them, matching names by lower case. A write in any
-    other order never reads back as sent, so authors are offered and written
-    in this one.
+    spelling and adds new names after them, matching names by lower case. A
+    write in any other order or spelling never reads back as sent, so authors
+    are offered and written in this one.
     """
-    held = _text_sequence(current) or ()
+    held: dict[str, str] = {}
+    for value in _text_sequence(current) or ():
+        held.setdefault(value.lower(), value)
     wanted = {value.lower() for value in desired}
-    position: dict[str, int] = {}
-    for value in held:
-        if value.lower() in wanted:
-            position.setdefault(value.lower(), len(position))
+    position = {key: index for index, key in enumerate(k for k in held if k in wanted)}
     kept = sorted(
-        (value for value in desired if value.lower() in position),
+        (held[value.lower()] for value in desired if value.lower() in position),
         key=lambda value: position[value.lower()],
     )
     return (*kept, *(value for value in desired if value.lower() not in position))

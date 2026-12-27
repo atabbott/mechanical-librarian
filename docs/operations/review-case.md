@@ -291,11 +291,15 @@ body is refused before parsing.
   or an invisible mark is `owner_value_invalid`; an empty list is
   `owner_value_required`. A name or number the field, a source or the previous
   value lists is taken as it is spelled.
-- An authors value lists the authors the field already holds in their
-  current order, matched by lower case, with new names after them, because
-  Audiobookshelf stores authors that way and a write in another order never
-  reads back as sent (#2880). Any other order is `owner_value_invalid`; the
-  names entry arranges what the owner types. Narrators keep the owner's order.
+- An authors value lists the authors the field already holds in their current
+  order and in the spelling Audiobookshelf holds, matched by lower case, with
+  new names after them, because Audiobookshelf stores authors that way and a
+  write in another order or spelling never reads back as sent (#2880, #2884).
+  Any other order or spelling is `owner_value_invalid`; the names entry
+  arranges what the owner types and records the held spelling. A keep or
+  accept of authors on the case that wrote them is `unsupported` when
+  Audiobookshelf would store the value in another order or spelling (#2884).
+  Narrators keep the owner's order.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised

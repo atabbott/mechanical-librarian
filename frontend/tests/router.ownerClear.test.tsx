@@ -448,7 +448,31 @@ describe('names entry', () => {
     await user.paste('Cy Writer\nbo writer\nAda Example')
     await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
     expect(sent(http)[0]).toMatchObject({
-      selectedValue: { kind: 'list', value: ['Ada Example', 'bo writer', 'Cy Writer'] },
+      selectedValue: { kind: 'list', value: ['Ada Example', 'Bo Writer', 'Cy Writer'] },
+    })
+  })
+
+  it('records authors in the capitals Audiobookshelf keeps', async () => {
+    const user = userEvent.setup()
+    const current = ['Ada Example', 'Bo Writer']
+    const http = owner(field('authors', current, namesControl(current, false)))
+    const panel = await open(http, 'authors')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Authors' })
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('ada example\nBo Writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(within(panel).getByRole('alert')).toHaveTextContent(
+      'Audiobookshelf keeps the capitals it already has for an author, so there is nothing to write.',
+    )
+    expect(http.recordDecision).not.toHaveBeenCalled()
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('Cy Writer\nbo writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: ['Bo Writer', 'Cy Writer'] },
     })
   })
 

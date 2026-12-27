@@ -17,7 +17,7 @@ import {
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
 import type { PinControl } from '../fieldPin'
-import { nameKey, nameText } from '../ownerText'
+import { nameKey, nameText, storedAuthors } from '../ownerText'
 import {
   longNumber,
   repeatedSeries,
@@ -44,23 +44,9 @@ const sameList = (left: readonly string[], right: unknown) =>
   Array.isArray(right) &&
   left.length === right.length &&
   left.every((item, index) => item === right[index])
-// Audiobookshelf keeps the authors a work has in their order and adds new
-// names after them, matching names by lower case, so authors are recorded in
-// that order: any other never reads back as sent (#2880).
-const audiobookshelfOrder = (current: unknown, names: readonly string[]) => {
-  const wanted = new Set(names.map((name) => name.toLowerCase()))
-  const position = new Map<string, number>()
-  for (const name of Array.isArray(current) ? current : []) {
-    if (typeof name !== 'string') continue
-    const key = name.toLowerCase()
-    if (wanted.has(key) && !position.has(key)) position.set(key, position.size)
-  }
-  const at = (name: string) => position.get(name.toLowerCase()) ?? 0
-  return [
-    ...names.filter((name) => position.has(name.toLowerCase())).sort((a, b) => at(a) - at(b)),
-    ...names.filter((name) => !position.has(name.toLowerCase())),
-  ]
-}
+// Shown when the names differ from the authors the work has only in capitals.
+const CAPITALS_ONLY =
+  'Audiobookshelf keeps the capitals it already has for an author, so there is nothing to write.'
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
@@ -283,7 +269,7 @@ export function OwnerControls({
     if (!names || blocked) return
     const entered = namesOf(namesDraft)
     const authors = field.destination === 'authors'
-    const value = authors ? audiobookshelfOrder(current, entered) : entered
+    const value = authors ? storedAuthors(current, entered) : entered
     setNamesDraft(value.join('\n'))
     if (!value.length) {
       if (clearing(true)) send('owner_entered', EMPTY_VALUE)
@@ -301,7 +287,11 @@ export function OwnerControls({
     else if (value.some((name) => Array.from(name).length > names.maxCharacters))
       setProblem(`Use up to ${String(names.maxCharacters)} characters for each name.`)
     else if (authors && sameList(value, current) && !sameList(entered, current))
-      setProblem('Audiobookshelf cannot change the order of authors, so there is nothing to write.')
+      setProblem(
+        entered.every((name) => value.includes(name))
+          ? 'Audiobookshelf cannot change the order of authors, so there is nothing to write.'
+          : CAPITALS_ONLY,
+      )
     else if (sameList(value, current)) setProblem('Those are already the current names.')
     else if (sameList(value, standing)) setProblem('You already entered these names.')
     else send('owner_entered', { kind: 'list', value })
@@ -515,7 +505,7 @@ export function OwnerControls({
           <small id={hintId} className="owner-hint">
             One name per line
             {field.destination === 'authors'
-              ? '. Authors this work already has keep their order, and new names go after them, because Audiobookshelf keeps that order.'
+              ? '. Authors this work already has keep their order and capitals, and new names go after them, because Audiobookshelf keeps them that way.'
               : ''}
           </small>
           <textarea

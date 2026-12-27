@@ -1521,11 +1521,13 @@ def test_two_sources_naming_a_producer_credited_author_never_recommend_it(
             ProposalAssessment.REPLACES_TARGET,
             ("Other Writer",),
         ),
+        # Audiobookshelf keeps its own capitals, so the kept value is the
+        # one it holds (#2884).
         (
             ("Example Author",),
             ("EXAMPLE AUTHOR",),
             ProposalAssessment.PRESERVES_TARGET,
-            ("EXAMPLE AUTHOR",),
+            ("Example Author",),
         ),
     ),
     ids=(
@@ -1617,4 +1619,19 @@ def test_a_bare_name_and_the_full_credit_are_one_preserving_alternative() -> Non
     assert result.outcome is ProposalOutcome.KEEP
     assert [(alt.assessment, alt.value.value) for alt in result.alternatives] == [
         (ProposalAssessment.PRESERVES_TARGET, ("X Writer - Graphic Audio",))
+    ]
+
+
+def test_a_change_of_capitals_only_preserves_its_target() -> None:
+    """Audiobookshelf keeps its own spelling of an author it knows by small
+    letters, so a source that corrects only capitals offers no change it could
+    write (#2884)."""
+    result = _ebook_authors_result(("Ada Author", "Bea Writer"), ("ada author",))
+    assert [(value.assessment, value.value.value) for value in result.alternatives] == [
+        (ProposalAssessment.REPLACES_TARGET, ("ada author", "Bea Writer"))
+    ]
+    result = _ebook_authors_result(("Ada Author",), ("ada author",))
+    assert result.outcome is ProposalOutcome.KEEP
+    assert [(value.assessment, value.value.value) for value in result.alternatives] == [
+        (ProposalAssessment.PRESERVES_TARGET, ("ada author",))
     ]
