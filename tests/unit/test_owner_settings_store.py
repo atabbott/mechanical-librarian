@@ -443,6 +443,27 @@ def test_library_languages_are_stored_in_order_and_read_back() -> None:
     assert "languages" not in store.read().document.model_dump()["libraries"][0]
 
 
+def test_a_browser_address_is_stored_only_while_set() -> None:
+    """The endpoint is one thing and where the owner opens it another (#2876);
+    unset, it leaves the stored text exactly as an earlier version wrote it."""
+    store = _store()
+    unset = _canonical_json(_document(3).model_dump())
+    assert "browser_address" not in unset
+    value = _document(2).model_dump()
+    value["connections"][0]["browser_address"] = "https://books.example.net"
+
+    store.write(OwnerSettingsDocument.model_validate(value), 1, ())
+
+    document = store.read().document
+    assert document.connections[0].browser_address == "https://books.example.net"
+    assert document.connections[0].endpoint == _document().connections[0].endpoint
+    assert document.pending_restart == []
+    cleared = document.model_dump() | {"revision": 3}
+    cleared["connections"][0]["browser_address"] = None
+    store.write(OwnerSettingsDocument.model_validate(cleared), 2, ())
+    assert _canonical_json(store.read().document.model_dump()) == unset
+
+
 @pytest.mark.parametrize(
     "languages",
     (

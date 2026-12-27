@@ -232,9 +232,12 @@ PINNED: dict[int, tuple[str, int]] = {
     # or undetermined language is filled on two independent sources with no
     # local evidence (#2251; shadow decision policy v38).
     68: ("190e433a76454f6effa3654e337ee5492d9515043e6bf354afbfa713af206372", 2175),
+    # Media health states a long recording without chapters, and chapters
+    # titled only by their position (#1521).
+    69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
     # A preparation run can record that a save added a metadata source to a
     # library as its cause (#1495).
-    69: ("b37fca39984e6abdb6ce46f4b14ccbb0245f89cac57cd2b42beac6e85c5ba4c0", 1495),
+    70: ("28f2cb864a64cdfe1df914c71acd557865bdc4ed38216403d64aa5d519085ee7", 1495),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -378,7 +381,9 @@ def _media_health() -> list[list[str]]:
 
     The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
     each. A recording of 3,601 s stands beside the last four editions, at ten
-    minutes; the long one stands at a tenth of an edition's running time.
+    minutes; the long one stands at a tenth of an edition's running time. The
+    last reports hold no chapters at an hour and just under it, then chapter
+    lists whose titles do and do not say more than their position.
     """
     chapters = (
         tuple(
@@ -413,7 +418,21 @@ def _media_health() -> list[list[str]]:
                     ("3601.000", "4201.000"),
                     ("3601.000", "3002.000"),
                     ("3601.000", "3001.000"),
+                    ("3600.000", "3600.000"),
+                    ("3599.000", "3599.000"),
                 )
+            ),
+            *(
+                admitted_audiobook_report(
+                    chapters=tuple(
+                        AudioChapter(ordinal, start, start + 29_100_000, title)
+                        for ordinal, start, title in (
+                            (1, 0, first),
+                            (2, 29_100_000, "Part II"),
+                        )
+                    )
+                )
+                for first in ("Chapter 1", "Ember Tide Protocol 1", "Prologue")
             ),
         )
     ]
@@ -445,6 +464,11 @@ def derived_digest() -> str:
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
         "media_health": _media_health(),
+        "position_words": sorted(
+            audio_health._POSITION_WORDS
+            | audio_health._NUMBER_WORDS
+            | audio_health._JOINING_WORDS
+        ),
         "qualification": _qualification_records(),
     }
     encoded = json.dumps(
@@ -494,11 +518,12 @@ def test_the_pin_moves_with_an_evaluation_constant(
 
 
 def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
+    absent, positional = "chapters_absent", "chapter_titles_positional"
     assert _media_health() == [
-        [],
+        [absent],
         ["runtime_short_of_provider"],
-        [],
-        ["chapter_structure_mismatch"],
+        [positional],
+        ["chapter_structure_mismatch", positional],
         ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
         ["runtime_short_of_provider"],
         ["runtime_short_of_every_edition", "runtime_short_of_provider"],
@@ -508,6 +533,11 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
         ["runtime_short_of_every_edition", "runtime_short_of_provider"],
         [],
         ["runtime_longer_than_every_edition"],
+        [absent],
+        [],
+        [positional],
+        [positional],
+        [],
     ]
 
 
@@ -518,6 +548,8 @@ def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
         ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
         ("audio_health", "RUNTIME_FAR_SECONDS", 601),
         ("audio_health", "RUNTIME_FAR_DIVISOR", 9),
+        ("audio_health", "CHAPTERS_EXPECTED_SECONDS", 3601),
+        ("audio_health", "_POSITION_WORDS", frozenset({"chapter"})),
         ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
     ),
 )

@@ -876,7 +876,10 @@ describe('owner settings route', () => {
       await user.click(screen.getByRole('button', { name: 'Try again' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
       await user.clear(screen.getByDisplayValue('https://library.invalid'))
-      await user.type(screen.getByRole('textbox'), 'https://other.invalid')
+      await user.type(
+        screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' }),
+        'https://other.invalid',
+      )
       await user.click(screen.getByRole('button', { name: 'Save settings' }))
       const staleAlert = await screen.findByText(message)
       await waitFor(() => expect(staleAlert).toHaveFocus())
@@ -1153,6 +1156,28 @@ describe('owner settings route', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Audiobookshelf' })).toBeVisible()
     expect(screen.getByText(/values need fixing before saving/)).toBeVisible()
     expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('takes an optional browser address, refuses one that cannot carry a link, and clears it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings?group=connection', http)
+
+    const address = await screen.findByRole('textbox', { name: 'Browser address' })
+    expect(address).toHaveValue('')
+    expect(address).not.toHaveAttribute('aria-invalid', 'true')
+    await user.type(address, 'https://books.example.net?a=b')
+    expect(address).toHaveAttribute('aria-invalid', 'true')
+    expect(address).toHaveAccessibleDescription(
+      /Enter the address you open Audiobookshelf at, such as https:\/\/books\.example\.net\. Leave out any user name, password, \? or #\./,
+    )
+    await user.clear(address)
+    await user.type(address, 'https://books.example.net/shelf')
+    expect(address).not.toHaveAttribute('aria-invalid', 'true')
+    await user.clear(address)
+    // Empty again is what was saved, so nothing is left to save.
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
   })
 
   it('says what is wrong with an Audiobookshelf address that names no server (#2576)', async () => {

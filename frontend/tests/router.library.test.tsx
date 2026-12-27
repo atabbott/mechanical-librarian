@@ -2884,7 +2884,7 @@ describe('Library route', () => {
         evidence: [
           {
             basis: 'sidecar',
-            excerpt: 'B0CW1KL2QD',
+            passage: null,
             kind: 'asin',
             role: null,
             state: 'valid',
@@ -2892,7 +2892,7 @@ describe('Library route', () => {
           },
           {
             basis: 'sidecar',
-            excerpt: 'Recorded Narrator',
+            passage: null,
             kind: 'contributor',
             role: 'narrator',
             state: 'valid',
@@ -2900,7 +2900,7 @@ describe('Library route', () => {
           },
           {
             basis: 'embedded_tag',
-            excerpt: '43200.000',
+            passage: null,
             kind: 'duration',
             role: null,
             state: 'valid',
@@ -2908,7 +2908,7 @@ describe('Library route', () => {
           },
           {
             basis: 'path',
-            excerpt: 'B0XXXXXXXX',
+            passage: null,
             kind: 'asin',
             role: null,
             state: 'malformed',
@@ -2916,7 +2916,7 @@ describe('Library route', () => {
           },
           {
             basis: 'path',
-            excerpt: '7200',
+            passage: null,
             kind: 'duration',
             role: null,
             state: 'malformed',
@@ -3089,7 +3089,7 @@ describe('Library route', () => {
     }
     const claim = (state: 'oversized' | 'valid', value: string) => ({
       basis: 'package_metadata' as const,
-      excerpt: value,
+      passage: null,
       kind: 'description' as const,
       role: null,
       state,

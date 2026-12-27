@@ -854,6 +854,33 @@ const SettingsEditor = ({
                       )}
                     </FieldRow>
                     <FieldRow
+                      {...recordRow(`connection.${connection.name}.browser_address`)}
+                      title="Browser address"
+                      description="Optional. Works link to their page in Audiobookshelf at this address, such as https://books.example.net."
+                    >
+                      {locked ? (
+                        <span>{connection.browser_address ?? 'Not set'}</span>
+                      ) : (
+                        <FieldInput
+                          fieldId={`connection.${connection.name}.browser_address`}
+                          error={fieldError(`connection.${connection.name}.browser_address`)}
+                          type="text"
+                          inputMode="url"
+                          maxLength={2048}
+                          value={connection.browser_address ?? ''}
+                          onChange={(event) =>
+                            update((value) => {
+                              const item = value.connections.at(index)
+                              const address = event.currentTarget.value.trim()
+                              // Unset is a missing key, as the saved document has it.
+                              if (item && address) item.browser_address = address
+                              else delete item?.browser_address
+                            })
+                          }
+                        />
+                      )}
+                    </FieldRow>
+                    <FieldRow
                       {...recordRow(`connection.${connection.name}.key`)}
                       group={!locked}
                       title="Access key"

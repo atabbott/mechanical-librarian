@@ -21,6 +21,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Ledger migration.** A work opens its own page in Audiobookshelf from More,
+  in a new tab, once Settings, Audiobookshelf has a browser address. The
+  address is optional, and separate from the endpoint, which your browser may
+  not be able to open. The start converts your stored settings, and nothing in
+  them changes (#2876).
+- A value read from your own file shows the words it was read from, such as
+  the opening-page line with the ISBN, in a case's evidence and in Recorded
+  evidence (#2877).
 - You can enter a book's series yourself, each a name and an optional number.
   Enter series also offers each series a source gives, the previous series and
   the pinned series. Audiobookshelf keeps the series a book already has first,
@@ -371,6 +379,11 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- A write limited each author, narrator, genre, tag or series name to 1,024
+  bytes, which a name of about 342 Chinese or Japanese characters passes. If
+  you accepted such a value, no write went out for any book. Every name of up
+  to 512 characters is now written, in any script. A value too large to write
+  at all is left unwritten, and holds back no other change (#2110).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -838,6 +851,11 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** File health lists a one-file audiobook of
+  an hour or more with one chapter or none, and an audiobook whose chapter
+  titles say no more than their position. A work's Media health leaves both out
+  until they have been checked on a real library. "Chapters differ from the
+  edition" now says when a set of files is cut one chapter per file (#1521).
 - **Derived regeneration required.** File health lists an audiobook at least
   10 minutes and 10% shorter, or longer, than every edition compared. A work's
   Media health leaves both out until a check on a real library passes. "Shorter

@@ -1395,6 +1395,19 @@ def validate_observed_title(value: object) -> str:
     return exact
 
 
+def _current_title(title: TargetField) -> str | None:
+    if title.state is not TargetFieldState.VALUE:
+        return None
+    if type(title.value) is not str:
+        raise ReportValueError("target title is inconsistent")
+    return validate_observed_title(title.value)
+
+
+def _work_title(field: TargetField) -> str:
+    title = _current_title(field)
+    return "" if title is None else normalize_title(title)
+
+
 @dataclass(frozen=True, slots=True)
 class TargetFacts:
     connection: str
@@ -1416,12 +1429,7 @@ class TargetFacts:
 
     @property
     def current_title(self) -> str | None:
-        title = self.fields[0]
-        if title.state is not TargetFieldState.VALUE:
-            return None
-        if type(title.value) is not str:
-            raise ReportValueError("target title is inconsistent")
-        return validate_observed_title(title.value)
+        return _current_title(self.fields[0])
 
     @property
     def work_title(self) -> str:
@@ -1429,8 +1437,7 @@ class TargetFacts:
 
         One Unicode form and single spaces; empty when there is no title.
         """
-        title = self.current_title
-        return "" if title is None else normalize_title(title)
+        return _work_title(self.fields[0])
 
     @property
     def fingerprint(self) -> str:
@@ -6793,7 +6800,7 @@ def owner_link_facts_from_data(value: object) -> OwnerLinkFacts | None:
 
 
 def owner_link_lanes(
-    report: MetadataReport,
+    report: MetadataReport | RecordingEvidence,
 ) -> tuple[tuple[ProviderObservation, ProviderLaneObservation], ...]:
     """Every lane the report's owner link was read through (#1477).
 
@@ -8370,8 +8377,44 @@ class MetadataReport:
             raise ReportValueError("report document is invalid") from error
 
 
+@dataclass(frozen=True, slots=True)
+class RecordingEvidence:
+    """The parts of a report that decide whether its recording was admitted.
+
+    Admission reads these and nothing else, so a reader that holds only the
+    report's document can decide it as the report does, for a fraction of the
+    cost of reading the whole report (#1521).
+    """
+
+    target: TargetFacts
+    local_claims: tuple[LocalClaim, ...]
+    providers: tuple[ProviderObservation, ...]
+    audio: AudioFacts | None
+    library_languages: tuple[str, ...]
+    owner_link: OwnerLinkFacts | None
+
+    @classmethod
+    def from_document(cls, root: dict[str, Any], audio: AudioFacts) -> Self:
+        """Read the rest from a published document's own members."""
+        return cls(
+            TargetFacts.from_data(root["target"]),
+            tuple(
+                _local_claim_from_data(item) for item in _list(root["local"]["claims"])
+            ),
+            tuple(_provider_from_data(item) for item in _list(root["providers"])),
+            audio,
+            tuple(_strings(root["library_languages"])),
+            owner_link_facts_from_data(root["owner_link"]),
+        )
+
+
+def work_title_from_data(target: dict[str, Any]) -> str:
+    """`TargetFacts.work_title`, from a report's `target` member alone."""
+    return _work_title(_target_field_from_data(target["fields"][0]))
+
+
 def provider_supplies_field_evidence(
-    report: MetadataReport, observation: ProviderObservation
+    report: MetadataReport | RecordingEvidence, observation: ProviderObservation
 ) -> bool:
     """Whether a report reads this observation as evidence beyond its cover.
 
@@ -8385,7 +8428,9 @@ def provider_supplies_field_evidence(
     )
 
 
-def field_evidence_providers(report: MetadataReport) -> tuple[ProviderObservation, ...]:
+def field_evidence_providers(
+    report: MetadataReport | RecordingEvidence,
+) -> tuple[ProviderObservation, ...]:
     """The report's observations that `provider_supplies_field_evidence` admits."""
     return tuple(
         observation
@@ -11076,6 +11121,7 @@ __all__ = [
     "CORROBORATED_RULE_AUTHORITY",
     "COVER_ONLY_AUDIOBOOK_AUTHORITIES",
     "RecordingCorroboration",
+    "RecordingEvidence",
     "lane_work_ladder",
     "provider_candidate_identity_title_claims",
     "recording_corroboration",

@@ -1313,9 +1313,30 @@ class _ReviewField(_ClosedModel):
     description_advice: _DescriptionAdviceResponse | None = None
 
 
+_ClaimBasis = Literal[
+    "opening_matter",
+    "package_metadata",
+    "target_metadata",
+    "embedded_tag",
+    "sidecar",
+    "path",
+    "prior_admission",
+    "kindle_header",
+]
+
+
+class _EvidencePassage(_ClosedModel):
+    """The words in the owner's file a value was read from, and where."""
+
+    basis: _ClaimBasis
+    text: str = Field(max_length=512)
+
+
 class _ChoiceEvidence(_ClosedModel):
     language: str | None
     observation: str
+    # Null when the file's words say no more than the value.
+    passage: _EvidencePassage | None = None
     role: Literal["external_corroboration", "local_presence", "external_observation"]
     source: str
 
@@ -1609,6 +1630,7 @@ class _EvidenceItem(_ClosedModel):
     ]
     language: str | None = Field(max_length=1024)
     observation: str = Field(max_length=1024)
+    passage: _EvidencePassage | None = None
     role: Literal["external_corroboration", "external_observation", "local_presence"]
     source: str = Field(max_length=128)
 
@@ -1904,6 +1926,8 @@ _MediaHealthKind: TypeAlias = Literal[
     "runtime_short_of_every_edition",
     "runtime_longer_than_every_edition",
     "chapter_structure_mismatch",
+    "chapters_absent",
+    "chapter_titles_positional",
     "track_sequence_gap",
     "track_sequence_disorder",
     "track_duration_unavailable",
@@ -2796,17 +2820,7 @@ class _ReportEmbeddedCover(_ClosedModel):
 
 
 class _ReportEvidence(_ClosedModel):
-    basis: Literal[
-        "opening_matter",
-        "package_metadata",
-        "target_metadata",
-        "embedded_tag",
-        "sidecar",
-        "path",
-        "prior_admission",
-        "kindle_header",
-    ]
-    excerpt: str = Field(max_length=1024)
+    basis: _ClaimBasis
     kind: Literal[
         "title",
         "subtitle",
@@ -2830,6 +2844,8 @@ class _ReportEvidence(_ClosedModel):
         "performance_type",
         "adult_product",
     ]
+    # The words the value was read from; null when they say no more than it.
+    passage: str | None = Field(max_length=512)
     # Distinct fixed roles joined with `+` run to 94 characters
     # (`evidence_bounds.validate_role_projection`).
     role: str | None = Field(default=None, max_length=94)

@@ -139,6 +139,27 @@ describe('MediaHealth set-aside files', () => {
     ])
   })
 
+  it.each(['single_file', 'embedded_concatenated', 'per_track'])(
+    'names the recording’s own chapters as local evidence, never as %s',
+    (composition) => {
+      render(
+        <MediaHealth
+          observations={[
+            {
+              bound: 'A recording an hour or longer carries more than one chapter.',
+              cited: ['local_0a1b', composition, 'audible-product-B0SYNE7P1K'],
+              expected: '12 chapters stated by the matched edition',
+              kind: 'chapters_absent',
+              observed: 'No chapters in 2 h of local audio',
+              tracks: [],
+            },
+          ]}
+        />,
+      )
+      expect(screen.getByText('Read from local evidence, Audible product B0SYNE7P1K')).toBeVisible()
+    },
+  )
+
   it('lets a long file name wrap after a full stop', () => {
     render(
       <MediaHealth
