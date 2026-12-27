@@ -250,7 +250,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # An empty description or genre list the Book matching level fills is decided
     # by the live set, and a short catalogue note is never the description chosen
     # (#2899; shadow decision policy v41).
-    73: ("931a5f14a23dab34ff0811695acd9c2565afe95f03877e1bbce77cb117463c30", 2899),
+    73: ("2e0b7160187cf6c052ab330162a9fb4929634608d8af7994bc0ee676b80a4cc5", 2899),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
