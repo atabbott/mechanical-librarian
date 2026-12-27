@@ -597,7 +597,7 @@ regeneration required**; no clean rebuild.
 
 ### Wider written-form rules (#2901)
 
-Proposed 2026-12-27 for the owner's acceptance. The rules above now also
+Accepted by the owner on 2026-12-27. The rules above now also
 decide in four cases where a field kept asking only because of how a value
 is written, or because one book was entered twice.
 
