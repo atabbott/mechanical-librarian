@@ -219,11 +219,11 @@ const genrePill = (genre: GenreRow) =>
 const focusSoon = (target: () => HTMLElement | null | undefined) =>
   window.setTimeout(() => window.setTimeout(() => target()?.focus({ preventScroll: true })))
 
-/** A work opens its review case when it has one, else Library searched for its title. */
+/** A work opens its review case when it has one, else its own Library row, as Names does. */
 const workSearch = (work: GenreWork): LibrarySearch =>
   work.review_case_id
     ? bookSearch(work.review_case_id)
-    : { lens: 'all', q: boundedSearchName(work.title) }
+    : { lens: 'all', q: boundedSearchName(work.title), work: work.work_id }
 
 // ---------------------------------------------------------------- changes
 
@@ -501,7 +501,7 @@ function NameWorks({ name, total, list }: { name: OpenName; total: number; list:
       </p>
       <ol className="names-work-list">
         {list.slice(0, 4).map((work) => (
-          <li key={`${work.connection}\u0000${work.item_id}`}>
+          <li key={work.work_id}>
             <Link to="/library" search={workSearch(work)}>
               <bdi>{work.title}</bdi>
             </Link>

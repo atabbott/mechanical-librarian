@@ -235,6 +235,7 @@ function genresHttp(list = startingList()) {
             title: 'The Lantern Keeper',
             authors: ['Ada Marsh'],
             review_case_id: `review_case_${'a'.repeat(64)}`,
+            work_id: `library_work_${'b'.repeat(64)}`,
           },
           {
             connection: 'primary',
@@ -242,6 +243,7 @@ function genresHttp(list = startingList()) {
             title: 'Harbour Lights',
             authors: ['Ben Rowe'],
             review_case_id: null,
+            work_id: `library_work_${'c'.repeat(64)}`,
           },
         ].slice(0, total),
       }
@@ -490,7 +492,7 @@ describe('Library → Genres route (#1347)', () => {
     expect(screen.getByText('5 more works')).toBeVisible()
     expect(screen.getByRole('link', { name: 'Harbour Lights' })).toHaveAttribute(
       'href',
-      '/library?lens=all&q=Harbour+Lights',
+      `/library?lens=all&q=Harbour+Lights&work=library_work_${'c'.repeat(64)}`,
     )
     expect(document.body.textContent).not.toMatch(/Apply|reaches 200/u)
     await user.click(screen.getByRole('button', { name: 'Next unknown name' }))
