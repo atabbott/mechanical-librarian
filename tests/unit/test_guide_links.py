@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from mechanical_librarian._version import guide_url, release_tag
-from mechanical_librarian.interfaces.web import (
-    review_frontend,
-    setup_frontend,
-    upgrade_waiting,
-)
 
 _REPOSITORY = "https://github.com/atabbott/mechanical-librarian/blob/"
 # Each page's guide, as the page links it.
@@ -39,17 +36,36 @@ def test_a_guide_link_names_the_tag_of_a_released_build(version: str, ref: str) 
     assert release_tag(version) == (None if ref == "main" else ref)
 
 
-def test_every_page_links_its_guide_for_the_running_version() -> None:
-    assert guide_url(_GUIDES[0]) in review_frontend.login_html()
-    assert f"const mountGuide={guide_url(_GUIDES[1])!r}".replace("'", '"') in (
-        setup_frontend.SETUP_JS
+# Each page's guide links, as a build of `version` renders them: the pages
+# compute them when imported, so a fresh interpreter sets the version first.
+_RENDERED = r"""
+import re, sys
+from mechanical_librarian import _version
+_version.__version__ = sys.argv[1]
+from mechanical_librarian.interfaces.web import (
+    review_frontend, setup_frontend, upgrade_waiting,
+)
+pages = review_frontend.login_html() + setup_frontend.SETUP_JS + upgrade_waiting._GUIDE
+print("\n".join(re.findall(r"https://github\.com/[\w./#-]+", pages)))
+"""
+
+
+@pytest.mark.parametrize(
+    ("version", "ref"), (("1.0.0rc1", "v1.0.0-rc.1"), ("0.0.0", "main"))
+)
+def test_every_page_links_its_guide_as_the_running_build_has_it(
+    version: str, ref: str
+) -> None:
+    rendered = subprocess.run(
+        (sys.executable, "-c", _RENDERED, version),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+
+    assert sorted(rendered) == sorted(
+        f"{_REPOSITORY}{ref}/{guide}" for guide in _GUIDES
     )
-    assert upgrade_waiting._GUIDE == guide_url(_GUIDES[2])
-    pages = (
-        review_frontend.login_html() + setup_frontend.SETUP_JS + upgrade_waiting._GUIDE
-    )
-    # No guide link names a branch of its own.
-    assert re.findall(r"blob/main/", pages) == ["blob/main/"] * 3
 
 
 @pytest.mark.parametrize("guide", _GUIDES)

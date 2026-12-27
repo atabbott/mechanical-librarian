@@ -17,10 +17,12 @@ _RELEASED = re.compile(
 )
 
 
-def release_tag(version: str = __version__) -> str | None:
-    """The release tag ``version`` was built from, such as ``v1.0.0-rc.1`` for
-    ``1.0.0rc1``; ``None`` for the pre-stable ``0.0.0`` and a development build,
-    which have no tag (#2904)."""
+def release_tag(version: str | None = None) -> str | None:
+    """The release tag ``version``, the running one by default, was built from,
+    such as ``v1.0.0-rc.1`` for ``1.0.0rc1``; ``None`` for the pre-stable
+    ``0.0.0`` and a development build, which have no tag (#2904). The default
+    is read when called, so a test can set ``__version__`` first."""
+    version = __version__ if version is None else version
     match = _RELEASED.fullmatch(version)
     if match is None or version == "0.0.0":
         return None
@@ -28,7 +30,7 @@ def release_tag(version: str = __version__) -> str | None:
     return f"v{base}" if match[4] is None else f"v{base}-rc.{match[4]}"
 
 
-def guide_url(document: str, version: str = __version__) -> str:
+def guide_url(document: str, version: str | None = None) -> str:
     """The repository's ``document``, a path with its heading, as ``version`` has it.
 
     A released build links to its own tag, so a guide moved on after the
