@@ -37,11 +37,11 @@ from mechanical_librarian.domain.proposal_set import (
 from tests.support.cold_start_stores import (
     publish_current_cover_consideration as _publish_current_cover_consideration,
 )
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
 )
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
 )
 
 Profile = Literal["v26-like", "v57-like"]

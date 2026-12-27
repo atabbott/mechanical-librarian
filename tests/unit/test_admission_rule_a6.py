@@ -28,6 +28,12 @@ from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.support.proposal_evidence import consensus_provider_title
 from tests.unit.test_admission_rule_ledger import (
     _SENTINEL,
@@ -42,8 +48,6 @@ from tests.unit.test_admission_rule_ledger import (
     _strings,
     _test_vocabulary,
 )
-from tests.unit.test_bibliographic_bundles import _bibliographic_report
-from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
 
 V22 = "deterministic-shadow-decision-policy-v22"
 SCALAR = ("authors", "language", "narrators", "publishedDate", "publisher", "title")

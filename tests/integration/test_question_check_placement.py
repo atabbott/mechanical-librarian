@@ -35,6 +35,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from tests.integration.test_owner_field_record import _read_back
 from tests.support.audiobook_reports import admitted_audiobook_report
+from tests.support.automatic_title import SOURCES
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import title_profile as _profile
+from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
@@ -43,13 +48,6 @@ from tests.support.owner_field_record import (
 )
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
-from tests.unit.test_owner_answer_holds import (
-    SOURCES,
-    _activate,
-    _automatic,
-    _profile,
-    _store,
-)
 
 
 def _outcomes(store: OwnerStore) -> list[tuple[str, str, int, str | None]]:

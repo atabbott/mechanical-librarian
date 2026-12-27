@@ -19,9 +19,10 @@ from mechanical_librarian.application.review_web import (
     REVIEW_CASE_HISTORY_SCHEMA,
 )
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
+from tests.support.automatic_title import SOURCES
+from tests.support.automatic_title import title_store as _store
 from tests.support.level_offers import field_of, owner_client
 from tests.support.owner_values import rewritten
-from tests.unit.test_owner_answer_holds import SOURCES, _store
 
 
 @pytest.mark.parametrize(

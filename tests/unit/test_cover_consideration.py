@@ -65,6 +65,8 @@ from tests.support.audiobook_reports import asserted_asin_report
 from tests.support.cover_consideration_store import (
     InMemoryCoverConsiderationStore as _Store,
 )
+from tests.support.cover_producers import _preview, _source
+from tests.support.cover_reviewer_results import _observer_result
 from tests.support.hardcover_work_route import (
     WORK,
     hardcover_work_report,
@@ -74,10 +76,7 @@ from tests.support.metadata_report_schemas import retained_report_as_current
 from tests.unit.test_cover_packets import (
     _audiobook_cover_source,
     _audiobook_report,
-    _observer_result,
-    _preview,
     _report,
-    _source,
 )
 
 

@@ -42,6 +42,8 @@ from tests.integration.test_cover_rules_activation import (
 )
 from tests.integration.test_cover_taste_automatic import _keep_cover
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.automatic_title import SOURCES
+from tests.support.automatic_title import title_store as _owner_store
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import (
     assert_record_recomputes,
@@ -62,8 +64,6 @@ from tests.support.prepared_library import (
 )
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import preview_library as preview_library
-from tests.unit.test_owner_answer_holds import SOURCES
-from tests.unit.test_owner_answer_holds import _store as _owner_store
 
 
 def _confirm_automatic(library: Library, at: int) -> None:
@@ -1322,8 +1322,9 @@ def test_the_audit_cases_write_nothing_of_automatic_over_the_answer(
     later read nothing of Automatic's is planned or written over the owner's
     answer, and Resume is offered on each case, never reading as nothing to
     decide (ADR-0108, V1, C2b-15)."""
+    from tests.support.automatic_title import case_field as _field
+    from tests.support.automatic_title import queued_write as _queued
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _field, _queued
 
     store, report, destination, held = _audit_case(tmp_path, case)
     try:
@@ -1813,8 +1814,9 @@ def test_resume_completed_with_nothing_to_rearm_asks_the_field(
     """P8: Resume completes on a field Automatic abstains on, so there is
     nothing to re-arm: the record is empty and the field is asked, by
     Automatic's abstention; the same once Automatic is left."""
+    from tests.support.automatic_title import case_field as _field
+    from tests.support.automatic_title import title_store as _store
     from tests.support.evidence_led_titles import isbn_title_report
-    from tests.unit.test_owner_answer_holds import _field, _store
     from tests.unit.test_owner_pins import _asked as asked_in_attention
 
     store, _, _ = _store(tmp_path)

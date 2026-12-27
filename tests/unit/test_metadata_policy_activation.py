@@ -68,7 +68,10 @@ from tests.support.ledger_partition import (
     opens,
     regenerate,
 )
-from tests.unit.test_review_pipeline import _PRODUCER, _entry, _report, _report_entry
+from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
+from tests.support.preparation_pipeline import entry as _entry
+from tests.support.review_cases import _report
+from tests.unit.test_review_pipeline import _report_entry
 
 
 def _case_with_target_fields(case: ReviewCase, fields: object) -> ReviewCase:

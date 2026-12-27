@@ -57,6 +57,7 @@ from mechanical_librarian.domain.owner_settings import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.cover_producers import _preview, _source
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.owner_settings_stores import (
     owner_settings_document as _document,
@@ -64,7 +65,6 @@ from tests.support.owner_settings_stores import (
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import prepared as _prepared
-from tests.unit.test_cover_packets import _preview, _source
 
 _PAYLOAD = _preview(2)
 _LISTED_PAYLOAD = _preview(7)

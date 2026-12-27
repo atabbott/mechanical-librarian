@@ -45,6 +45,8 @@ from tests.integration.test_owner_field_record import (
     _writes,
 )
 from tests.support.author_evidence import author_report
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import title_profile as _profile
 from tests.support.decorated_titles import _DECORATED, _title_report
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
@@ -64,7 +66,6 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
-from tests.unit.test_owner_answer_holds import _activate, _profile
 
 
 def _outcomes(library: Library) -> list[tuple[str, str, str | None]]:

@@ -22,6 +22,12 @@ import scripts.admission_rule_ledger as ledger
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.unit.test_admission_rule_a6 import _breakdown_run
 from tests.unit.test_admission_rule_ledger import (
     _SENTINEL,
@@ -36,8 +42,6 @@ from tests.unit.test_admission_rule_ledger import (
     _strings,
     _test_vocabulary,
 )
-from tests.unit.test_bibliographic_bundles import _bibliographic_report
-from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
 
 POLICY = "fixed-conservative-v12"
 SCALAR = ("authors", "language", "narrators", "publishedDate", "publisher", "title")

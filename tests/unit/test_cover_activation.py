@@ -89,20 +89,24 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.cover_producers import adapter_cover_value
+from tests.support.cover_pipeline import (
+    _measured_record,
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
+from tests.support.cover_producers import (
+    _preview,
+    _qualified_cover_report,
+    _source,
+    adapter_cover_value,
+)
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
 from tests.support.pending_case_reads import assert_case_reads_partition
-from tests.unit.test_cover_packets import _preview, _report, _source
-from tests.unit.test_shadow_outcome_persistence import (
-    _measured_record,
-    _pipeline_configuration,
-    _qualified_cover_report,
-    _run_qualified_cover_pipeline,
-    _test_reviewer_access,
-)
+from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.unit.test_cover_packets import _report
 
 
 @pytest.mark.parametrize(

@@ -100,19 +100,18 @@ from tests.support.audiobook_covers import (
     SYNTHETIC_MEASURED_RECORD,
     SYNTHETIC_UNCONFIRMED_RECORD,
 )
-from tests.support.cover_producers import incumbent_identity
+from tests.support.cover_pipeline import (
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
+from tests.support.cover_producers import _qualified_cover_report, incumbent_identity
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.owner_field_record import mark_cover_taken_over
 from tests.support.owner_links import read_under, set_link
+from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.prepared_library import current_proposal
-from tests.unit.test_shadow_outcome_persistence import (
-    _pipeline_configuration,
-    _qualified_cover_report,
-    _run_qualified_cover_pipeline,
-    _test_reviewer_access,
-)
 
 
 @dataclass

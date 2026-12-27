@@ -131,10 +131,18 @@ from tests.support.cover_operations import (
     record_cover_operation,
     retained_source,
 )
+from tests.support.cover_producers import _preview as _cover_preview
+from tests.support.cover_producers import _source as _cover_source
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.metadata_report_doubles import audio_result
 from tests.support.ports import ReservedPort, bind_loopback
 from tests.support.proposal_evidence import _fields as _bibliographic_fields
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.support.review_proxy import review_tls_proxy
 from tests.support.review_web_doubles import (
     FakeActivityApplication,
@@ -142,20 +150,8 @@ from tests.support.review_web_doubles import (
 )
 from tests.support.setup_server import real_setup_server
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
-from tests.unit.test_cover_packets import (
-    _preview as _cover_preview,
-)
 from tests.unit.test_cover_packets import (
     _report as _cover_report,
-)
-from tests.unit.test_cover_packets import (
-    _source as _cover_source,
 )
 
 _PASSWORD = "synthetic browser password"

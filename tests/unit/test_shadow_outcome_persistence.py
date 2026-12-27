@@ -208,7 +208,12 @@ from tests.support.cover_pipeline import (
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
+from tests.support.cover_producers import _preview as _cover_preview
 from tests.support.cover_producers import _qualified_cover_report, held_measured_stage
+from tests.support.cover_producers import _source as _cover_source
+from tests.support.cover_reviewer_results import (
+    _observer_result as _cover_observer_result,
+)
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
@@ -234,35 +239,26 @@ from tests.support.proposal_evidence import (
     _report as _proposal_report,
 )
 from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
+from tests.support.proposal_evidence import (
     consensus_local_title as _consensus_local_title,
 )
 from tests.support.proposal_evidence import (
     consensus_provider_title as _consensus_provider_title,
 )
-from tests.support.review_cases import _report
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-    _source,
-)
-from tests.unit.test_cover_consideration import _audiobook_case
-from tests.unit.test_cover_packets import (
-    _observer_result as _cover_observer_result,
-)
-from tests.unit.test_cover_packets import (
-    _preview as _cover_preview,
-)
-from tests.unit.test_cover_packets import (
-    _report as _cover_report,
-)
-from tests.unit.test_cover_packets import (
-    _source as _cover_source,
-)
-from tests.unit.test_provider_recovery import _job as _provider_recovery_job
-from tests.unit.test_rich_metadata_preview import (
+from tests.support.provider_recovery_rail import (
     _automatic_series_report,
     _series_claims,
     _series_provider,
 )
+from tests.support.review_cases import _report
+from tests.unit.test_cover_consideration import _audiobook_case
+from tests.unit.test_cover_packets import (
+    _report as _cover_report,
+)
+from tests.unit.test_provider_recovery import _job as _provider_recovery_job
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
 

@@ -40,8 +40,8 @@ from mechanical_librarian.infrastructure.configuration import (
 from tests.support.owner_settings_stores import (
     owner_settings_document as _document,
 )
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
 from tests.unit.test_metadata_configuration import _review_with_work_identity
-from tests.unit.test_owner_settings_store import _seed_full_store
 
 
 def _with_level(revision: int, level: str) -> OwnerSettingsDocument:
