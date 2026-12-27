@@ -14,6 +14,7 @@ from urllib.parse import quote
 import httpx
 
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    MAX_ITEM_FILE_RECORDS,
     declared_part_numbers,
     included_audio_records,
     target_connection_code,
@@ -44,7 +45,6 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
 )
 from mechanical_librarian.domain.audio_inspection import (
-    MAX_AUDIO_FILE_RECORDS,
     MAX_AUDIO_TRACKS,
     AudioInspectionOutcome,
 )
@@ -370,11 +370,6 @@ def _snapshot(
     )
 
 
-# The widest item file list read: every audio record the payload may state,
-# and room for the ebooks, images and documents beside them.
-_MAX_OWN_FILE_RECORDS = MAX_AUDIO_FILE_RECORDS + 128
-
-
 def _own_file_names(
     root: dict[str, Any],
     media: dict[str, Any],
@@ -398,7 +393,7 @@ def _own_file_names(
         )
         audio = media.get("audioFiles")
         records = [*ebooks, *(audio if type(audio) is list else [])]
-    if type(records) is not list or len(records) > _MAX_OWN_FILE_RECORDS:
+    if type(records) is not list or len(records) > MAX_ITEM_FILE_RECORDS:
         return None
     names: list[str] = []
     for record in records:

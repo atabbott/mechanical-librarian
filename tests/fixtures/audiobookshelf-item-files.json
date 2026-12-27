@@ -1,0 +1,664 @@
+{
+ "about": "What Audiobookshelf 2.39.0 and 3.0.1 list after one scan of a synthetic folder tree (measured 27 December 2026, the two alike). Every name is made up. A name that is not UTF-8 is written with surrogate escapes.",
+ "folder": "/books",
+ "planted": [
+  [
+   ".hidden/H/H.epub",
+   909
+  ],
+  [
+   "Audio A/Book/Part 1.mp3",
+   12452
+  ],
+  [
+   "Audio A/Book/Part 2.mp3",
+   12452
+  ],
+  [
+   "Audio A/Disc/CD 1/01.mp3",
+   12452
+  ],
+  [
+   "Audio A/Disc/CD 2/01.mp3",
+   12452
+  ],
+  [
+   "Audio B/With Ebook/Other.epub",
+   917
+  ],
+  [
+   "Audio B/With Ebook/With Ebook.epub",
+   927
+  ],
+  [
+   "Audio B/With Ebook/a.m4b",
+   1352
+  ],
+  [
+   "Audio C/Loose.m4b",
+   1352
+  ],
+  [
+   "Audio C/Sub/Sub.m4b",
+   1352
+  ],
+  [
+   "Audio D/Root/Extras/extra.mp3",
+   12452
+  ],
+  [
+   "Audio D/Root/r.mp3",
+   12452
+  ],
+  [
+   "Author A/Formats/Formats.azw3",
+   200
+  ],
+  [
+   "Author A/Formats/Formats.epub",
+   921
+  ],
+  [
+   "Author A/Formats/Formats.mobi",
+   320
+  ],
+  [
+   "Author A/Formats/Formats.pdf",
+   81
+  ],
+  [
+   "Author A/Single/Single.epub",
+   919
+  ],
+  [
+   "Author B/Loose in author 2.epub",
+   941
+  ],
+  [
+   "Author B/Loose in author.epub",
+   937
+  ],
+  [
+   "Author B/Title B/Title B.epub",
+   921
+  ],
+  [
+   "Author C/Loose C1.epub",
+   923
+  ],
+  [
+   "Author C/Sub1/Sub1.epub",
+   915
+  ],
+  [
+   "Author C/Sub2/Sub2.epub",
+   915
+  ],
+  [
+   "Author D/Series/Deep/Deeper/Deep.epub",
+   915
+  ],
+  [
+   "Back/Sl\\ash/Sl\\ash.epub",
+   915
+  ],
+  [
+   "Bad/N\udcff/B\udcff.epub",
+   913
+  ],
+  [
+   "Caps/UP/UP.EPUB",
+   911
+  ],
+  [
+   "Comic/Com/Com.cbz",
+   913
+  ],
+  [
+   "Copies/One/Same.epub",
+   919
+  ],
+  [
+   "Dot/.Dotfile.epub",
+   921
+  ],
+  [
+   "Empty/Zero/Zero.epub",
+   0
+  ],
+  [
+   "Flat Folder/Flat 0.epub",
+   919
+  ],
+  [
+   "Flat Folder/Flat 1.epub",
+   919
+  ],
+  [
+   "Flat Folder/Flat 2.epub",
+   919
+  ],
+  [
+   "Flat Folder/Flat 3.epub",
+   919
+  ],
+  [
+   "Flat Folder/Flat 4.epub",
+   919
+  ],
+  [
+   "Ignored/X/.ignore",
+   0
+  ],
+  [
+   "Ignored/X/X.epub",
+   909
+  ],
+  [
+   "Kfx/K/K.kfx",
+   1
+  ],
+  [
+   "Links/L/Hard.epub",
+   919
+  ],
+  [
+   "Loose Root Book Two.epub",
+   945
+  ],
+  [
+   "Loose Root Book.epub",
+   937
+  ],
+  [
+   "Loose.m4b",
+   1352
+  ],
+  [
+   "Partial/P/P.epub.part",
+   1
+  ],
+  [
+   "Unicode/Cafe\u0301/Cafe\u0301.epub",
+   915
+  ],
+  [
+   "Unsupported/Doc/Doc.docx",
+   7
+  ],
+  [
+   "Unsupported/Fb2/Fb2.fb2",
+   6
+  ],
+  [
+   "Unsupported/Txt/Only.txt",
+   5
+  ]
+ ],
+ "links": [
+  [
+   "LinkedDir",
+   "Author D"
+  ],
+  [
+   "Links/S/Soft.epub",
+   "../../Author A/Single/Single.epub"
+  ]
+ ],
+ "items": [
+  {
+   "path": "/books/Audio A/Book",
+   "isFile": false,
+   "title": "Book",
+   "ebookFile": null,
+   "audioFiles": [
+    "/books/Audio A/Book/Part 1.mp3",
+    "/books/Audio A/Book/Part 2.mp3"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Audio A/Book/Part 1.mp3",
+     12452,
+     "audio",
+     null
+    ],
+    [
+     "/books/Audio A/Book/Part 2.mp3",
+     12452,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Audio A/Disc",
+   "isFile": false,
+   "title": "Disc",
+   "ebookFile": null,
+   "audioFiles": [
+    "/books/Audio A/Disc/CD 1/01.mp3",
+    "/books/Audio A/Disc/CD 2/01.mp3"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Audio A/Disc/CD 1/01.mp3",
+     12452,
+     "audio",
+     null
+    ],
+    [
+     "/books/Audio A/Disc/CD 2/01.mp3",
+     12452,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Audio B/With Ebook",
+   "isFile": false,
+   "title": "With Ebook",
+   "ebookFile": "/books/Audio B/With Ebook/Other.epub",
+   "audioFiles": [
+    "/books/Audio B/With Ebook/a.m4b"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Audio B/With Ebook/Other.epub",
+     917,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Audio B/With Ebook/With Ebook.epub",
+     927,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Audio B/With Ebook/a.m4b",
+     1352,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Audio C",
+   "isFile": false,
+   "title": "Audio C",
+   "ebookFile": null,
+   "audioFiles": [
+    "/books/Audio C/Loose.m4b",
+    "/books/Audio C/Sub/Sub.m4b"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Audio C/Loose.m4b",
+     1352,
+     "audio",
+     null
+    ],
+    [
+     "/books/Audio C/Sub/Sub.m4b",
+     1352,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Audio D/Root",
+   "isFile": false,
+   "title": "Root",
+   "ebookFile": null,
+   "audioFiles": [
+    "/books/Audio D/Root/Extras/extra.mp3",
+    "/books/Audio D/Root/r.mp3"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Audio D/Root/Extras/extra.mp3",
+     12452,
+     "audio",
+     null
+    ],
+    [
+     "/books/Audio D/Root/r.mp3",
+     12452,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Author A/Formats",
+   "isFile": false,
+   "title": "Formats",
+   "ebookFile": "/books/Author A/Formats/Formats.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Author A/Formats/Formats.azw3",
+     200,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Author A/Formats/Formats.epub",
+     921,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Author A/Formats/Formats.mobi",
+     320,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Author A/Formats/Formats.pdf",
+     81,
+     "ebook",
+     true
+    ]
+   ]
+  },
+  {
+   "path": "/books/Author A/Single",
+   "isFile": false,
+   "title": "Single",
+   "ebookFile": "/books/Author A/Single/Single.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Author A/Single/Single.epub",
+     919,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Author B",
+   "isFile": false,
+   "title": "Loose in author 2",
+   "ebookFile": "/books/Author B/Loose in author 2.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Author B/Loose in author 2.epub",
+     941,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Author B/Loose in author.epub",
+     937,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Author B/Title B/Title B.epub",
+     921,
+     "ebook",
+     true
+    ]
+   ]
+  },
+  {
+   "path": "/books/Author C",
+   "isFile": false,
+   "title": "Loose C1",
+   "ebookFile": "/books/Author C/Loose C1.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Author C/Loose C1.epub",
+     923,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Author C/Sub1/Sub1.epub",
+     915,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Author C/Sub2/Sub2.epub",
+     915,
+     "ebook",
+     true
+    ]
+   ]
+  },
+  {
+   "path": "/books/Author D/Series/Deep/Deeper",
+   "isFile": false,
+   "title": "Deep",
+   "ebookFile": "/books/Author D/Series/Deep/Deeper/Deep.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Author D/Series/Deep/Deeper/Deep.epub",
+     915,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Author D/Series/Deep/Deeper/Deep.epub",
+     915,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Back/Sl\\ash",
+   "isFile": false,
+   "title": "Back",
+   "ebookFile": "/books/Back/Sl\\ash/Sl\\ash.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Back/Sl\\ash/Sl\\ash.epub",
+     915,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Caps/UP",
+   "isFile": false,
+   "title": "UP",
+   "ebookFile": "/books/Caps/UP/UP.EPUB",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Caps/UP/UP.EPUB",
+     911,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Comic/Com",
+   "isFile": false,
+   "title": "Com",
+   "ebookFile": "/books/Comic/Com/Com.cbz",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Comic/Com/Com.cbz",
+     913,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Copies/One",
+   "isFile": false,
+   "title": "Single",
+   "ebookFile": "/books/Copies/One/Same.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Copies/One/Same.epub",
+     919,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Empty/Zero",
+   "isFile": false,
+   "title": "Zero",
+   "ebookFile": "/books/Empty/Zero/Zero.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Empty/Zero/Zero.epub",
+     0,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Flat Folder",
+   "isFile": false,
+   "title": "Flat 0",
+   "ebookFile": "/books/Flat Folder/Flat 0.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Flat Folder/Flat 0.epub",
+     919,
+     "ebook",
+     false
+    ],
+    [
+     "/books/Flat Folder/Flat 1.epub",
+     919,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Flat Folder/Flat 2.epub",
+     919,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Flat Folder/Flat 3.epub",
+     919,
+     "ebook",
+     true
+    ],
+    [
+     "/books/Flat Folder/Flat 4.epub",
+     919,
+     "ebook",
+     true
+    ]
+   ]
+  },
+  {
+   "path": "/books/Links/L",
+   "isFile": false,
+   "title": "Single",
+   "ebookFile": "/books/Links/L/Hard.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Links/L/Hard.epub",
+     919,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Links/S",
+   "isFile": false,
+   "title": "Single",
+   "ebookFile": "/books/Links/S/Soft.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Links/S/Soft.epub",
+     919,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Loose Root Book Two.epub",
+   "isFile": true,
+   "title": "Loose Root Book Two",
+   "ebookFile": "/books/Loose Root Book Two.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Loose Root Book Two.epub",
+     945,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Loose Root Book.epub",
+   "isFile": true,
+   "title": "Loose Root Book",
+   "ebookFile": "/books/Loose Root Book.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Loose Root Book.epub",
+     937,
+     "ebook",
+     false
+    ]
+   ]
+  },
+  {
+   "path": "/books/Loose.m4b",
+   "isFile": true,
+   "title": "Loose",
+   "ebookFile": null,
+   "audioFiles": [
+    "/books/Loose.m4b"
+   ],
+   "libraryFiles": [
+    [
+     "/books/Loose.m4b",
+     1352,
+     "audio",
+     null
+    ]
+   ]
+  },
+  {
+   "path": "/books/Unicode/Cafe\u0301",
+   "isFile": false,
+   "title": "Cafe",
+   "ebookFile": "/books/Unicode/Cafe\u0301/Cafe\u0301.epub",
+   "audioFiles": [],
+   "libraryFiles": [
+    [
+     "/books/Unicode/Cafe\u0301/Cafe\u0301.epub",
+     915,
+     "ebook",
+     false
+    ]
+   ]
+  }
+ ]
+}

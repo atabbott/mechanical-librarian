@@ -500,6 +500,10 @@ def test_a_report_that_does_not_read_makes_the_listing_unavailable(
 def test_the_response_states_the_listings_own_kinds() -> None:
     """One closed vocabulary, with no word for two things."""
     assert len(set(FILE_HEALTH_KINDS)) == len(FILE_HEALTH_KINDS)
-    assert set(EXCLUDED_KINDS) == EXCLUDED_CODES - {"too_many_audio_files"}
+    # `several_ebook_files` is listed once File health names it (#1344).
+    assert set(EXCLUDED_KINDS) == EXCLUDED_CODES - {
+        "too_many_audio_files",
+        "several_ebook_files",
+    }
     published = _FileHealthCount.model_json_schema()["properties"]["kind"]
     assert tuple(published["enum"]) == FILE_HEALTH_KINDS
