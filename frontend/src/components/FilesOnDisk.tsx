@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
 import type { FileCensusView, ReviewHttp } from '../api/http'
+import { listPhrase } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { ListPager } from './ListControls'
 import { RecordedTime } from './RecordedTime'
-import { SettingsPathText } from './SettingsPathText'
 
 // The book files on each media mount beside those Audiobookshelf has added
 // (#1344): the figures for each mount, then the files to check. Read only.
@@ -17,155 +17,203 @@ const number = (value: number) => value.toLocaleString('en-US')
 const counted =
   (one: string, many: string) =>
   (count: number): string =>
-    count === 1 ? one : `${number(count)} ${many}`
+    count === 1 ? one : many.replace('{n}', number(count))
+
+const separate =
+  'Give each book there a folder of its own and leave no book file beside those folders, then rescan the library in Audiobookshelf.'
 
 const copy = {
-  heading: 'Files on disk',
-  loading: 'Loading files on disk…',
-  found: 'Book files found',
-  added: 'Added by Audiobookshelf',
-  works: 'Works in Mechanical Librarian',
+  heading: 'Files in the library folder',
+  loading: 'Loading files in the library folder…',
+  figures: { files: 'Book files', added: 'In Audiobookshelf', works: 'Works' },
   atLeast: (count: number) => `At least ${number(count)}`,
-  checked: 'Checked',
-  list: 'Files to check',
-  files: counted('1 file', 'files'),
-  limited: (count: number) => `The first ${number(count)} files are listed.`,
+  counted: 'Counted',
+  list: counted('1 file to check', '{n} files to check'),
+  limited: (count: number) => `The first ${number(count)} are listed.`,
   root: 'Library folder',
-  empty: 'Every book file found is in Audiobookshelf.',
+  empty: 'No file to check.',
+  size: (bytes: number) => {
+    const size = bytes / 1_048_576
+    return size < 0.1
+      ? 'Under 0.1 MB'
+      : `${size.toLocaleString('en-US', { maximumFractionDigits: 1 })} MB`
+  },
   states: {
     waiting: 'Files are counted once this library has been scanned.',
     counting: 'Counting files…',
     ready: null,
     partial:
-      'Some files were not counted, because the library folder is too large or a folder could not be opened.',
+      'The count stopped before every folder was read. Files in the folders not read are not listed.',
     unavailable:
-      'Mechanical Librarian can’t open this library’s folder. Check its media mount in Settings → Libraries.',
+      'Mechanical Librarian can’t read this library’s folder, or finds no book file in it. Check the folder’s volume in compose.yaml.',
     folder_mismatch:
-      'The media mount and the library folder in Audiobookshelf are not the same folder. Check the mount in Settings → Libraries.',
+      'The folder Mechanical Librarian is given for this library is not the library’s folder in Audiobookshelf, so the files are not compared. Make the media folder in your deployment’s settings name the library’s folder in Audiobookshelf.',
     no_mount:
-      'Files can’t be counted, because this library has no media mount. Add one in Settings → Libraries.',
+      'Mechanical Librarian is given no folder for this library, so its files are not counted. Add it as a media folder in your deployment’s settings, then start Mechanical Librarian again.',
   } satisfies Record<Mount['state'], string | null>,
   notes: [
     [
       'recent',
       counted(
-        '1 file changed recently and will be checked after a later scan.',
-        'files changed recently and will be checked after a later scan.',
+        'Mechanical Librarian first saw 1 file less than an hour before it last read Audiobookshelf. It compares the file after a later scan.',
+        'Mechanical Librarian first saw {n} files less than an hour before it last read Audiobookshelf. It compares them after a later scan.',
       ),
     ],
     [
       'unknown',
       counted(
-        '1 file could not be checked, because Audiobookshelf did not list the files of its work.',
-        'files could not be checked, because Audiobookshelf did not list the files of their work.',
+        '1 file was not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
+        '{n} files were not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
       ),
     ],
-    ['links', counted('1 link was not followed.', 'links were not followed.')],
+    [
+      'links',
+      counted(
+        '1 link was not followed, so what it points to is not counted.',
+        '{n} links were not followed, so what they point to is not counted.',
+      ),
+    ],
     [
       'hidden_folders',
-      counted('1 folder is hidden by an .ignore file.', 'folders are hidden by an .ignore file.'),
+      counted(
+        'Audiobookshelf skips 1 folder that holds a file named .ignore. Its files are not counted.',
+        'Audiobookshelf skips {n} folders that hold a file named .ignore. Their files are not counted.',
+      ),
     ],
     [
       'unreadable_folders',
-      counted('1 folder could not be opened.', 'folders could not be opened.'),
+      counted(
+        'Mechanical Librarian could not open 1 folder, so its files are not counted.',
+        'Mechanical Librarian could not open {n} folders, so their files are not counted.',
+      ),
     ],
   ] as const,
+  // What each reason says of one file, and of several.
   reasons: {
     several_in_item: {
-      label: 'Extra book in one folder',
-      recovery: 'Give it its own folder, then rescan the library in Audiobookshelf.',
+      label: 'Extra file in a work',
+      line: [
+        `Audiobookshelf holds this file inside another work. ${separate}`,
+        `Audiobookshelf holds these files inside another work. ${separate}`,
+      ],
     },
     not_added: {
       label: 'Not added',
-      recovery: 'Audiobookshelf has not added this file. Rescan the library in Audiobookshelf.',
+      line: [
+        'Audiobookshelf has not added this file. Rescan the library in Audiobookshelf.',
+        'Audiobookshelf has not added these files. Rescan the library in Audiobookshelf.',
+      ],
     },
     format_not_read: {
-      label: 'Format not read',
-      recovery:
-        'Audiobookshelf does not read this format. Replace the file with an EPUB, or with M4B, M4A or MP3 audio.',
+      label: 'Format Audiobookshelf does not read',
+      line: [
+        'Audiobookshelf does not read this format. Replace the file with an EPUB, AZW3 or MOBI ebook, or with M4B, M4A or MP3 audio.',
+        'Audiobookshelf does not read the format of these files. Replace them with EPUB, AZW3 or MOBI ebooks, or with M4B, M4A or MP3 audio.',
+      ],
     },
     audiobooks_only: {
-      label: 'Ebook in an audiobook library',
-      recovery:
-        'This library is set to audiobooks only in Audiobookshelf. Move the ebook to another library, or change that setting.',
+      label: 'Ebook in an audiobooks-only library',
+      line: [
+        'Audiobookshelf adds no ebooks to a library set to audiobooks only. Move the ebook to another library, or turn that setting off in Audiobookshelf.',
+        'Audiobookshelf adds no ebooks to a library set to audiobooks only. Move these ebooks to another library, or turn that setting off in Audiobookshelf.',
+      ],
     },
     name_unreadable: {
-      label: 'File name unreadable',
-      recovery:
-        'The file’s name holds characters Audiobookshelf can’t read. Rename it, then rescan the library in Audiobookshelf.',
+      label: 'Name Audiobookshelf can’t read',
+      line: [
+        'Audiobookshelf can’t read a character in this file’s path. Rename the file or the folder, then rescan the library in Audiobookshelf.',
+        'Audiobookshelf can’t read a character in the paths of these files. Rename the files or the folder, then rescan the library in Audiobookshelf.',
+      ],
     },
-  } satisfies Record<CensusFile['reason'], { label: string; recovery: string }>,
+  } satisfies Record<CensusFile['reason'], { label: string; line: [string, string] }>,
 }
 // The server's page size.
 const pageSize = 100
 
-const libraryNames = (mount: Mount) => mount.libraries.join(', ')
+const libraryNames = (mount: Mount) => listPhrase(mount.libraries)
 
-function MountFigures({ mount }: { mount: Mount }) {
+function MountFigures({ mount, named }: { mount: Mount; named: boolean }) {
   const { files, added, checked_at: checkedAt } = mount
   const state = copy.states[mount.state]
   const seen = mount.state === 'partial' ? copy.atLeast : number
   return (
     <li>
-      <h3>
-        <bdi>{libraryNames(mount)}</bdi>
-      </h3>
-      {files === null || added === null ? null : (
-        <dl>
-          <dt>{copy.found}</dt>
-          <dd>{seen(files)}</dd>
-          <dt>{copy.added}</dt>
-          <dd>{seen(added)}</dd>
-          <dt>{copy.works}</dt>
-          <dd>{number(mount.works)}</dd>
-        </dl>
-      )}
-      {state ? (
-        <p>
-          <SettingsPathText text={state} />
-        </p>
+      {named ? (
+        <h3>
+          <bdi>{libraryNames(mount)}</bdi>
+        </h3>
       ) : null}
+      {files === null || added === null ? null : (
+        <>
+          <dl>
+            <div>
+              <dt>{copy.figures.files}</dt>
+              <dd>{seen(files)}</dd>
+            </div>
+            <div>
+              <dt>{copy.figures.added}</dt>
+              <dd>{seen(added)}</dd>
+            </div>
+            <div>
+              <dt>{copy.figures.works}</dt>
+              <dd>{number(mount.works)}</dd>
+            </div>
+          </dl>
+          {checkedAt === null ? null : (
+            <p>
+              {copy.counted} <RecordedTime seconds={checkedAt} />
+            </p>
+          )}
+        </>
+      )}
+      {state ? <p>{state}</p> : null}
       {copy.notes.map(([count, words]) =>
         mount[count] ? <p key={count}>{words(mount[count])}</p> : null,
       )}
-      {checkedAt === null ? null : (
-        <p>
-          {copy.checked} <RecordedTime seconds={checkedAt} />
-        </p>
-      )}
     </li>
   )
 }
 
-function FileToCheck({ file }: { file: CensusFile }) {
-  const { label, recovery } = copy.reasons[file.reason]
+/** The files of one folder that share a reason and, inside a work, its title. */
+function FilesToCheck({ files }: { files: readonly [CensusFile, ...CensusFile[]] }) {
+  const [{ reason, item_title: title }] = files
+  const { label, line } = copy.reasons[reason]
+  const several = files.length > 1
   return (
     <li>
-      <strong>
-        <bdi>{file.name}</bdi>
-      </strong>
-      <span>{label}</span>
+      <strong>{label}</strong>
       <p>
-        {file.item_title === null ? null : (
+        {title === null ? (
+          line[several ? 1 : 0]
+        ) : (
           <>
-            Audiobookshelf holds this file under “<bdi>{file.item_title}</bdi>”.{' '}
+            Audiobookshelf holds {several ? 'these files' : 'this file'} inside “<bdi>{title}</bdi>
+            ”. {separate}
           </>
         )}
-        {recovery}
       </p>
+      <ul>
+        {files.map((file) => (
+          <li key={file.key}>
+            <bdi>{file.name}</bdi> {file.size === null ? null : <span>{copy.size(file.size)}</span>}
+          </li>
+        ))}
+      </ul>
     </li>
   )
 }
 
-/** The page's files under their folders, in the server's order. */
-const byFolder = (files: readonly CensusFile[]) => {
-  const folders: { first: CensusFile; files: CensusFile[] }[] = []
+type Group = [CensusFile, ...CensusFile[]]
+/** `files` in groups of one `key`, each where its first file is. */
+const grouped = (files: readonly CensusFile[], key: (file: CensusFile) => unknown[]) => {
+  const groups = new Map<string, Group>()
   for (const file of files) {
-    const last = folders.at(-1)
-    if (last?.first.mount === file.mount && last.first.folder === file.folder) last.files.push(file)
-    else folders.push({ first: file, files: [file] })
+    const name = JSON.stringify(key(file))
+    const group = groups.get(name)
+    if (group) group.push(file)
+    else groups.set(name, [file])
   }
-  return folders
+  return [...groups.values()]
 }
 
 export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> }) {
@@ -196,12 +244,12 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
   // Files leave the list as they are put right, so this can be past its last page.
   if (settled && page > pages) setPage(pages)
   const mounts = new Map(shown?.mounts.map((mount) => [mount.key, mount]))
-  const several = (shown?.mounts.filter((mount) => mount.service_path !== null).length ?? 0) > 1
-  // Said only where files were found and none of them is left unchecked.
-  const every =
+  const several = mounts.size > 1
+  // A count that stopped early can have missed one.
+  const none =
     shown?.total === 0 &&
-    shown.mounts.some((mount) => mount.files) &&
-    shown.mounts.every((mount) => !mount.recent && !mount.unknown)
+    shown.mounts.some((mount) => mount.state === 'ready') &&
+    !shown.mounts.some((mount) => mount.state === 'partial')
   return (
     <section className="files-on-disk" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>{copy.heading}</h2>
@@ -209,19 +257,19 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
         <>
           <ul>
             {shown.mounts.map((mount) => (
-              <MountFigures key={mount.key} mount={mount} />
+              <MountFigures key={mount.key} mount={mount} named={several} />
             ))}
           </ul>
-          {every ? <p>{copy.empty}</p> : null}
+          {none ? <p>{copy.empty}</p> : null}
           {shown.total ? (
             <section aria-labelledby={`${id}-list`} aria-busy={read.isPlaceholderData || undefined}>
               <h3 id={`${id}-list`} ref={list} tabIndex={-1}>
-                {copy.list}
+                {copy.list(shown.total)}
               </h3>
-              <p>{copy.files(shown.total)}</p>
               {shown.listed < shown.total ? <p>{copy.limited(shown.listed)}</p> : null}
               <ol>
-                {byFolder(shown.files).map(({ first, files }) => {
+                {grouped(shown.files, (file) => [file.mount, file.folder]).map((files) => {
+                  const [first] = files
                   const mount = mounts.get(first.mount)
                   return (
                     <li key={first.key}>
@@ -234,8 +282,8 @@ export function FilesOnDisk({ http }: { http: Pick<ReviewHttp, 'getFileCensus'> 
                         </p>
                       ) : null}
                       <ul>
-                        {files.map((file) => (
-                          <FileToCheck key={file.key} file={file} />
+                        {grouped(files, (file) => [file.reason, file.item_title]).map((group) => (
+                          <FilesToCheck key={group[0].key} files={group} />
                         ))}
                       </ul>
                     </li>

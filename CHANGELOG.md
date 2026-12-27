@@ -829,11 +829,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
-- A work whose folder holds several ebooks of one format is no longer decided
-  or written as one book: it leaves Works in the next scan and File health says
-  why. File health also counts the book files on each media mount and lists
-  those Audiobookshelf has not added. No file is opened. The catalogue starts
-  fresh and the next scan fills it (#1344).
+- File health lists the book files in a library folder that Audiobookshelf has
+  not added, and extra files it holds inside another work, reading only names,
+  sizes and times. A work with more than one ebook file of a format has the new
+  finding "Several ebook files in one work": nothing is decided or written for
+  it until each book has a folder of its own and the library is scanned again.
+  The first scan after the upgrade reads every work again (#1344).
 - **Derived regeneration required.** File health lists a one-file audiobook of
   an hour or more with one chapter or none, and an audiobook whose chapter
   titles say no more than their position. A work's Media health leaves both out

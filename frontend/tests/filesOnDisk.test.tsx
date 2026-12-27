@@ -1,12 +1,4 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  Outlet,
-  RouterProvider,
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-} from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -58,32 +50,22 @@ const view = (mounts: Mount[], files: CensusFile[] = []): FileCensusView => ({
 
 const show = (read: ReviewHttp['getFileCensus']) => {
   const getFileCensus = vi.fn<ReviewHttp['getFileCensus']>(read)
-  // A router with only the two routes the section needs.
-  const root = createRootRoute({ component: () => <Outlet /> })
-  const router = createRouter({
-    routeTree: root.addChildren([
-      createRoute({
-        getParentRoute: () => root,
-        path: '/library',
-        component: () => <FilesOnDisk http={{ getFileCensus }} />,
-      }),
-      createRoute({ getParentRoute: () => root, path: '/settings' }),
-    ]),
-    history: createMemoryHistory({ initialEntries: ['/library'] }),
-  })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <FilesOnDisk http={{ getFileCensus }} />
     </QueryClientProvider>,
   )
   return { getFileCensus, queryClient }
 }
-const section = () => screen.findByRole('region', { name: 'Files on disk' })
+const section = () => screen.findByRole('region', { name: 'Files in the library folder' })
 const figures = (of: HTMLElement) =>
-  [...of.querySelectorAll('dl')].map((list) => [...list.children].map((part) => part.textContent))
+  [...of.querySelectorAll('dl')].map((list) =>
+    [...list.querySelectorAll('dt, dd')].map((part) => part.textContent),
+  )
+const filesToCheck = () => screen.findByRole('region', { name: /files? to check$/u })
 
-describe('Files on disk (#1344)', () => {
+describe('Files in the library folder (#1344)', () => {
   it('shows the captured figures, and each file to check with what to do', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(capture.body))
     const client = new ReviewApiClient({
@@ -94,24 +76,28 @@ describe('Files on disk (#1344)', () => {
     expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/v1/library/file-census?page=3'])
 
     show(async () => answer)
+    const list = await filesToCheck()
     const region = await section()
-    await within(region).findByText('Files to check')
     expect(figures(region)).toEqual([
-      [
-        'Book files found',
-        '42',
-        'Added by Audiobookshelf',
-        '38',
-        'Works in Mechanical Librarian',
-        '20',
-      ],
+      ['Book files', '42', 'In Audiobookshelf', '38', 'Works', '20'],
     ])
-    expect(within(region).getByText('2 links were not followed.')).toBeInTheDocument()
-    expect(within(region).getByText('1 folder is hidden by an .ignore file.')).toBeInTheDocument()
-    expect(within(region).queryByText(/could not be/u)).toBeNull()
+    expect(within(region).getByText(/^Counted /u)).toBeInTheDocument()
+    expect(
+      within(region).getByText('2 links were not followed, so what they point to is not counted.'),
+    ).toBeInTheDocument()
+    expect(
+      within(region).getByText(
+        'Audiobookshelf skips 1 folder that holds a file named .ignore. Its files are not counted.',
+      ),
+    ).toBeInTheDocument()
+    expect(region).not.toHaveTextContent('could not')
 
-    const list = within(region).getByRole('region', { name: 'Files to check' })
-    expect(within(list).getByText('12 files')).toBeInTheDocument()
+    // One library folder needs no caption.
+    expect(
+      within(region)
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual(['12 files to check'])
     // One heading for the four extra files of one folder.
     expect(
       within(list)
@@ -122,91 +108,161 @@ describe('Files on disk (#1344)', () => {
       'Author B/Title B',
       'Author C/Sub1',
       'Author C/Sub2',
-      'Bad/N�',
+      'Bad/N\ufffd',
       'Flat Folder',
       'Kfx/K',
       'New Author',
       'Unsupported/Fb2',
     ])
-    const row = (name: string) => within(list).getByText(name).closest('li')?.textContent
-    expect(row('Flat 4.epub')).toBe(
-      'Flat 4.epubExtra book in one folderAudiobookshelf holds this file under “Flat 0”. Give it its own folder, then rescan the library in Audiobookshelf.',
+    const folder = (name: string) =>
+      within(list).getByRole('heading', { name }).nextElementSibling?.textContent
+    const separate =
+      'Give each book there a folder of its own and leave no book file beside those folders, then rescan the library in Audiobookshelf.'
+    expect(folder('Flat Folder')).toBe(
+      `Extra file in a workAudiobookshelf holds these files inside “Flat 0”. ${separate}` +
+        ['1', '2', '3', '4'].map((n) => `Flat ${n}.epub Under 0.1 MB`).join(''),
     )
-    expect(row('New Book.epub')).toContain('Not added')
-    expect(row('K.kfx')).toContain('Format not read')
-    expect(row('B�.epub')).toContain('File name unreadable')
+    expect(folder('Author C/Sub1')).toContain('holds this file inside “')
+    expect(folder('New Author')).toBe(
+      'Not addedAudiobookshelf has not added this file. Rescan the library in Audiobookshelf.New Book.epub Under 0.1 MB',
+    )
+    expect(folder('Kfx/K')).toContain('Format Audiobookshelf does not read')
+    expect(folder('Bad/N\ufffd')).toContain('Name Audiobookshelf can’t read')
     expect(within(list).getByText('New Book.epub').tagName).toBe('BDI')
-    expect(within(region).queryByText('Every book file found is in Audiobookshelf.')).toBeNull()
+    expect(region).not.toHaveTextContent('No file to check.')
+  })
+
+  it('says each reason once for the files of a folder it applies to', async () => {
+    const megabyte = 1_048_576
+    show(async () =>
+      view(
+        [mount()],
+        [
+          file(1, { size: 3.25 * megabyte }),
+          file(2, { reason: 'format_not_read', size: null }),
+          file(3, { size: 1_234 * megabyte }),
+          file(4, { folder: 'Ada Example/Sub' }),
+          file(5, { reason: 'several_in_item', item_title: 'One' }),
+          file(6, { reason: 'several_in_item', item_title: 'Two' }),
+          file(7, { reason: 'several_in_item' }),
+          file(8),
+        ],
+      ),
+    )
+    const list = await filesToCheck()
+    const [folder] = within(list).getAllByRole('heading', { level: 4 })
+    const groups = [...(folder?.nextElementSibling?.children ?? [])].map((group) => [
+      group.querySelector('strong')?.textContent,
+      group.querySelector('p')?.textContent.split('. ')[0],
+      [...group.querySelectorAll('li')].map((row) => row.textContent.trim()),
+    ])
+    expect(groups).toEqual([
+      [
+        'Not added',
+        'Audiobookshelf has not added these files',
+        ['Book 1.epub 3.3 MB', 'Book 3.epub 1,234 MB', 'Book 8.epub Under 0.1 MB'],
+      ],
+      [
+        'Format Audiobookshelf does not read',
+        'Audiobookshelf does not read this format',
+        ['Book 2.epub'],
+      ],
+      [
+        'Extra file in a work',
+        'Audiobookshelf holds this file inside “One”',
+        ['Book 5.epub Under 0.1 MB'],
+      ],
+      [
+        'Extra file in a work',
+        'Audiobookshelf holds this file inside “Two”',
+        ['Book 6.epub Under 0.1 MB'],
+      ],
+      [
+        'Extra file in a work',
+        'Audiobookshelf holds this file inside another work',
+        ['Book 7.epub Under 0.1 MB'],
+      ],
+    ])
+    expect(within(list).getAllByRole('heading', { level: 4 })).toHaveLength(2)
   })
 
   it.each<[Mount['state'], string]>([
     ['waiting', 'Files are counted once this library has been scanned.'],
     ['counting', 'Counting files…'],
-    ['unavailable', 'can’t open this library’s folder'],
-    ['folder_mismatch', 'are not the same folder'],
-    ['no_mount', 'this library has no media mount'],
-  ])('says why a mount in state %s has no figures', async (state, reason) => {
-    show(async () => view([mount({ state, files: null, added: null, checked_at: null })]))
+    [
+      'unavailable',
+      'Mechanical Librarian can’t read this library’s folder, or finds no book file in it.',
+    ],
+    ['folder_mismatch', 'is not the library’s folder in Audiobookshelf'],
+    ['no_mount', 'Mechanical Librarian is given no folder for this library'],
+  ])('says why a library folder in state %s has no figures', async (state, reason) => {
+    // The page states a time for a count that could not be compared too.
+    show(async () => view([mount({ state, files: null, added: null })]))
     const region = await section()
     await waitFor(() => expect(region).toHaveTextContent(reason))
     expect(figures(region)).toEqual([])
-    expect(region).not.toHaveTextContent('Checked')
-    expect(region).not.toHaveTextContent('Every book file')
-    const settings = within(region).queryByRole('link', { name: 'Settings → Libraries' })
-    if (state === 'waiting' || state === 'counting') expect(settings).toBeNull()
-    else expect(settings).toHaveAttribute('href', '/settings?group=libraries')
+    expect(region).not.toHaveTextContent('Counted ')
+    expect(region).not.toHaveTextContent('No file to check')
   })
 
   it('reads a partial count as at least that many', async () => {
     show(async () => view([mount({ state: 'partial', files: 250_000, added: 1 })]))
     const region = await section()
-    await waitFor(() => expect(region).toHaveTextContent('Some files were not counted'))
+    await waitFor(() => expect(region).toHaveTextContent('The count stopped before'))
     expect(figures(region)[0]).toEqual([
-      'Book files found',
+      'Book files',
       'At least 250,000',
-      'Added by Audiobookshelf',
+      'In Audiobookshelf',
       'At least 1',
-      'Works in Mechanical Librarian',
+      'Works',
       '10',
     ])
+    expect(region).not.toHaveTextContent('No file to check')
   })
 
-  it('says every file is in Audiobookshelf only where files were found and all were checked', async () => {
-    const every = 'Every book file found is in Audiobookshelf.'
-    const { queryClient, getFileCensus } = show(async () => view([mount()]))
-    expect(await screen.findByText(every)).toBeInTheDocument()
-    for (const over of [{ files: 0, added: 0 }, { recent: 1 }, { unknown: 1 }]) {
-      getFileCensus.mockResolvedValue(view([mount(over)]))
-      await queryClient.invalidateQueries({ queryKey: ['file-census'] })
-      await waitFor(() => expect(screen.queryByText(every)).toBeNull())
-      getFileCensus.mockResolvedValue(view([mount()]))
-      await queryClient.invalidateQueries({ queryKey: ['file-census'] })
-      expect(await screen.findByText(every)).toBeInTheDocument()
-    }
+  it('counts what it leaves out in words, and lists nothing where nothing is left', async () => {
+    show(async () =>
+      view([
+        mount({
+          recent: 1,
+          unknown: 2_000,
+          links: 1,
+          hidden_folders: 2,
+          unreadable_folders: 1,
+        }),
+      ]),
+    )
+    const region = await section()
+    await within(region).findByText('No file to check.')
+    for (const note of [
+      'Mechanical Librarian first saw 1 file less than an hour before it last read Audiobookshelf. It compares the file after a later scan.',
+      '2,000 files were not compared. Mechanical Librarian could not read which files Audiobookshelf lists there, or the folder belongs to an Audiobookshelf library that is not set up here.',
+      '1 link was not followed, so what it points to is not counted.',
+      'Audiobookshelf skips 2 folders that hold a file named .ignore. Their files are not counted.',
+      'Mechanical Librarian could not open 1 folder, so its files are not counted.',
+    ])
+      expect(within(region).getByText(note)).toBeInTheDocument()
   })
 
-  it('names the library of a folder where there are two mounts, and the mount’s own folder', async () => {
+  it('names the libraries of each folder where there are two, and the library folder itself', async () => {
     show(async () =>
       view(
-        [
-          mount(),
-          mount({ key: 'm2', libraries: ['Audio', 'Spoken'], service_path: '/audio', recent: 1 }),
-        ],
+        [mount(), mount({ key: 'm2', libraries: ['Audio', 'Spoken'], service_path: '/audio' })],
         [file(1, { folder: '' }), file(2, { key: 'm2-1', mount: 'm2', folder: '' })],
       ),
     )
-    const list = await screen.findByRole('region', { name: 'Files to check' })
+    const list = await filesToCheck()
     expect(
       within(list)
         .getAllByRole('heading', { level: 4 })
         .map((heading) => [heading.textContent, heading.nextElementSibling?.textContent]),
     ).toEqual([
       ['Library folder', 'Ebooks'],
-      ['Library folder', 'Audio, Spoken'],
+      ['Library folder', 'Audio and Spoken'],
     ])
     expect(
-      screen.getByText('1 file changed recently and will be checked after a later scan.'),
-    ).toBeInTheDocument()
+      screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent),
+    ).toEqual(['Ebooks', 'Audio and Spoken', '2 files to check'])
   })
 
   it('turns pages, keeps the shown one meanwhile, and leaves a page that is gone', async () => {
@@ -223,16 +279,16 @@ describe('Files on disk (#1344)', () => {
       total: listed + 7,
       listed,
     }))
-    const list = await screen.findByRole('region', { name: 'Files to check' })
-    expect(within(list).getByText('157 files')).toBeInTheDocument()
-    expect(within(list).getByText('The first 150 files are listed.')).toBeInTheDocument()
+    const list = await filesToCheck()
+    expect(within(list).getByText('157 files to check')).toBeInTheDocument()
+    expect(within(list).getByText('The first 150 are listed.')).toBeInTheDocument()
     expect(within(list).queryByRole('button', { name: /Previous/u })).toBeNull()
 
     await user.click(within(list).getByRole('button', { name: /Next/u }))
     expect(await screen.findByText('Book 150.epub')).toBeInTheDocument()
     expect(getFileCensus.mock.lastCall?.[0]).toBe(2)
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: 'Files to check' })).toHaveFocus(),
+      expect(screen.getByRole('heading', { name: '157 files to check' })).toHaveFocus(),
     )
     expect(screen.queryByRole('button', { name: /Next/u })).toBeNull()
 
@@ -250,7 +306,7 @@ describe('Files on disk (#1344)', () => {
     const alert = await screen.findByRole('alert')
     getFileCensus.mockResolvedValue(view([mount()]))
     await user.click(within(alert).getByRole('button', { name: 'Reload' }))
-    expect(await screen.findByText('Book files found')).toBeInTheDocument()
+    expect(await screen.findByText('Book files')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
