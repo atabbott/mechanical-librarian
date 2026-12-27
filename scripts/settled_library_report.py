@@ -56,6 +56,9 @@ from typing import TextIO, cast
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence.cover_considerations import (
+    _STALE_COVER_DECISION_SQL,
+)
 from mechanical_librarian.adapters.persistence.cover_question_check import (
     cover_answer_owed,
 )
@@ -244,6 +247,14 @@ _FAILED_WORKS_SQL = (
     "LEFT JOIN metadata_reports mr ON mr.report_id=work.report_id "
     "WHERE work.state='failed' GROUP BY 1,2,3,4,5,6,7,8"
 )
+# Works prepared to an end, finished or failed, that a verified cover write or
+# an admitted book link marked (`mark_preparation_work_fresh`): the next
+# discovery prepares each afresh whatever its failure waits for, and nothing
+# else says so. A work in any other state is counted by its state.
+_MARKED_WORKS_SQL = (
+    "SELECT connection_name,library_name,count(*) FROM review_preparation_work "
+    "WHERE refresh_requested=1 AND state IN ('complete','failed') GROUP BY 1,2"
+)
 _RESEARCH_SQL = (
     "SELECT connection_name,library_name,count(*),"
     "SUM(research_not_before<=?),MIN(CASE WHEN research_not_before>? "
@@ -269,7 +280,16 @@ _CONDITIONS_SQL = (
     "WHERE state IN ('paused','checking')"
 )
 _PAUSED_SQL = "SELECT paused FROM review_preparation_owner_control WHERE singleton=1"
-# Each current case's current cover comparison whose reviewer answer failed
+# The work of package `ml`, prepared to its end: the only state in which
+# discovery reads the work's cover comparison (`_reconcile_discovered_work`).
+# A work in any other state is counted by that state.
+_FINISHED_WORK_JOIN_SQL = (
+    "JOIN review_preparation_work work "
+    "ON work.connection_name=ml.connection_name "
+    "AND work.library_name=ml.library_name AND work.item_id=ml.item_id "
+    "AND work.state='complete' "
+)
+# Each finished work's current cover comparison whose reviewer answer failed
 # and that the owner has not decided (#2289), with its proposal set and
 # whether the answer's pace asks it again at all. Bound to `_END_OF_TIME` as
 # `:now`, the pace's hours always pass, leaving its limit: five failed attempts
@@ -278,21 +298,23 @@ _COVER_ANSWERS_SQL = (
     "SELECT ml.connection_name,ml.library_name,ml.proposal_set_id,"
     + _FAILED_ANSWER_PACE_SQL
     + " FROM current_review_packages ml "
-    "JOIN current_cover_considerations pointer "
+    + _FINISHED_WORK_JOIN_SQL
+    + "JOIN current_cover_considerations pointer "
     "ON pointer.review_case_id=ml.review_case_id "
     "JOIN cover_considerations consideration "
     "ON consideration.consideration_id=pointer.consideration_id "
     "WHERE " + _FAILED_ANSWER_SQL
 )
 _END_OF_TIME = 2**63 - 1
-# Each current case whose current cover comparison was made while a source
+# Each finished work whose current cover comparison was made while a source
 # was still answering, now that none is (`_ANSWERING_ENDED_SQL`, #2268). A
 # copy comes from a stopped install, where no source answers, so the live
 # test reads every comparison inactive, as the read-only connection binds it.
 _COVER_CHECKS_SQL = (
     "SELECT ml.connection_name,ml.library_name,ml.review_case_id,"
     "ml.proposal_set_id FROM current_review_packages ml "
-    "JOIN current_cover_considerations pointer "
+    + _FINISHED_WORK_JOIN_SQL
+    + "JOIN current_cover_considerations pointer "
     "ON pointer.review_case_id=ml.review_case_id "
     "JOIN cover_considerations consideration "
     "ON consideration.consideration_id=pointer.consideration_id "
@@ -744,8 +766,12 @@ def _write_decision_rows(
     scheduler asks the library again on each walk, and every refusal it
     records moves the database on, so an unsolicited walk, which starts once
     ten minutes have passed since the last one ended, asks again about every
-    ten minutes. One it cannot bind is `unresolved`, counted for no
-    library; one it cannot read stops the walk there, as it stops the
+    ten minutes. A cover decision whose case is no longer current is
+    `retiring`: the scheduler's next walk retires it, consented or not
+    (`retire_stale_cover_decision`). One on a current case stays
+    `unresolved`, as does any other the report cannot bind, because a cover's
+    authority also stands on the live cover rules and the picture's file,
+    which the copies do not hold. Both are counted for no library. One it cannot read stops the walk there, as it stops the
     scheduler's. A storage fault is raised, as the scheduler raises it.
     """
     authority = PersistedFieldEffectAuthority(repository)
@@ -767,7 +793,17 @@ def _write_decision_rows(
             except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                 if getattr(error, "code", None) == "persistence":
                     raise
-                counts[(None, None, "unresolved")] += 1
+                retiring = (
+                    decision.destination == "cover"
+                    and not repository._review_case_accepts_authority(
+                        decision.review_case_id
+                    )
+                    and repository._connection.execute(
+                        _STALE_COVER_DECISION_SQL, (decision.decision_id,)
+                    ).fetchone()
+                    is not None
+                )
+                counts[(None, None, "retiring" if retiring else "unresolved")] += 1
                 continue
             key = (snapshot.connection, snapshot.library)
             try:
@@ -813,6 +849,7 @@ def settled_snapshot(
             "scans": rows(connection, _SCANS_SQL),
             "work_states": rows(connection, _WORK_STATES_SQL),
             "failed_works": rows(connection, _FAILED_WORKS_SQL),
+            "marked_works": rows(connection, _MARKED_WORKS_SQL),
             "research": rows(connection, _RESEARCH_SQL, (generated_at, generated_at)),
             "outbox": rows(connection, _OUTBOX_SQL),
             "description_requests": rows(connection, _DESCRIPTION_REQUESTS_SQL),
@@ -981,13 +1018,14 @@ def _write_queue(
         if paused and paused[0][0]
         else ()
     )
-    unbound = sum(
-        cast("int", row[3])
+    unbound = {
+        cast("str", row[2]): cast("int", row[3])
         for row in cast("list[tuple[object, ...]]", settled["write_decisions"])
         if row[0] is None
-    )
+    }
     return (
         {
+            "cover_decisions_to_retire": unbound.get("retiring", 0),
             "writes_pending": decisions["pending"],
             "writes_refused_by_library": decisions["refused"],
             "writes_held_by_library_refusal": plans["library_refused"],
@@ -1016,7 +1054,7 @@ def _write_queue(
             "writes_deferred": 0 if on_pause else plans["deferred"],
             "writes_held": 0 if on_pause else plans["held"],
             "writes_waiting_for_target": plans["waiting_for_target"],
-            "writes_unresolved": decisions["unresolved"] + unbound,
+            "writes_unresolved": decisions["unresolved"] + unbound.get("unresolved", 0),
         },
     )
 
@@ -1064,6 +1102,7 @@ def _quiescence(
             "work_states", 3, where=("queued", "delayed", "running")
         ),
         "works_stale": total("work_states", 3, where=("stale",)),
+        "works_marked_to_prepare_again": total("marked_works", 2),
         "failed_retrying": sum(cast("int", row[8]) for row in failed if not row[5]),
         "failed_retrying_daily": sum(
             cast("int", row[8]) for row in failed if not row[5] and row[6]

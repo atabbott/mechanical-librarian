@@ -1418,7 +1418,9 @@ brackets are GitHub issues.
   library and medium, the questions asked per 100 books, the automatic
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
-  `settled-library-report.json` (#2340).
+  `settled-library-report.json` (#2340). It also counts as still to run a work
+  that a written cover or a new book link marked to be prepared again, and a
+  chosen cover the scheduler is about to retire (#2665).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian
