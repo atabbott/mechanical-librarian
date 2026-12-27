@@ -7578,15 +7578,32 @@ def test_an_answer_wakes_only_the_refused_key_that_was_answered(
     store.close()
 
 
+@pytest.mark.parametrize(
+    "answered_at",
+    (
+        pytest.param(9, id="before-both-refusals"),
+        pytest.param(10, id="at-the-first-refusal"),
+        pytest.param(15, id="between-the-refusals"),
+        pytest.param(20, id="at-the-last-refusal"),
+    ),
+)
 def test_an_answer_asked_no_later_than_the_last_refusal_wakes_nothing(
+    tmp_path: Path, answered_at: int
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 10)
+    _refuse(store, 20, scope="comics")
+    _answer(store, answered_at, now=50)
+    assert {"dormant"} == {row[1] for row in _scope_health(store)}
+    store.close()
+
+
+def test_an_answer_asked_after_the_last_refusal_wakes_every_library(
     tmp_path: Path,
 ) -> None:
     store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
     _refuse(store, 10)
     _refuse(store, 20, scope="comics")
-    for answered_at in (9, 10, 15, 20):
-        _answer(store, answered_at, now=50)
-        assert {"dormant"} == {row[1] for row in _scope_health(store)}
     _answer(store, 21, now=50)
     assert {"waiting"} == {row[1] for row in _scope_health(store)}
     store.close()
