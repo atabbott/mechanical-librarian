@@ -346,6 +346,9 @@ _WAITING_STAMP_APPENDED = (
 _WAITING_STAMP_ROWS = {
     "automatic_cover_pointers": "*",
     "automatic_safety_state": "*",
+    # A chosen description the question check asked again plans nothing
+    # (#2175).
+    "carry_outcomes": "*",
     "current_cover_considerations": "*",
     "current_description_decisions": "*",
     "current_metadata_report_lineages": "*",
