@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import time
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.binding import (
@@ -77,6 +78,15 @@ _GET = (
     "CASE WHEN length(CAST(payload_digest AS BLOB))=64 THEN payload_digest END,"
     "payload_bytes,CASE WHEN length(payload)<=? THEN payload END "
     "FROM reviewer_answers WHERE task=? AND key=?"
+)
+# One page of a task's answers by the primary key; a row whose key is out of
+# bounds is never selected, so its value never leaves SQLite.
+_KEPT = (
+    "SELECT key,stored_at_us,"
+    "CASE WHEN length(CAST(payload_digest AS BLOB))=64 THEN payload_digest END,"
+    "payload_bytes,CASE WHEN length(payload)<=? THEN payload END "
+    "FROM reviewer_answers WHERE task=? AND key>? "
+    "AND length(CAST(key AS BLOB))=64 ORDER BY key LIMIT 256"
 )
 _DELETE_READ = (
     "DELETE FROM reviewer_answers WHERE task=? AND key=? "
@@ -174,6 +184,42 @@ class SQLiteReviewerAnswerStore:
                 raise
         emit_reviewer_answer_fault(task, "row_corrupt")
         return None
+
+    def kept(self, task: ReviewerAnswerTask) -> Iterator[tuple[int, str, str]]:
+        """Every verified answer `task` holds, by key, 256 to a read.
+
+        It writes nothing: a row that fails its check is skipped, and `get`
+        deletes it when it is asked for. A failed read ends the answers with
+        one event.
+        """
+        after = ""
+        while True:
+            with self._lock:
+                try:
+                    rows = self._connection.execute(
+                        _KEPT, (_MAX_STORED_BYTES, task, after)
+                    ).fetchall()
+                except (sqlite3.Error, ValueError, TypeError):
+                    emit_reviewer_answer_fault(task, "read_failed")
+                    return
+            for key, stored_at_us, payload_digest, payload_bytes, stored in rows:
+                body = _verified(
+                    payload_digest, payload_bytes, stored, MAX_PAYLOAD_BYTES
+                )
+                if (
+                    body is None
+                    or type(stored_at_us) is not int
+                    or not 0 <= stored_at_us <= _LATEST_STORED_AT_US
+                ):
+                    continue
+                try:
+                    document = body.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                yield stored_at_us, key, document
+            if len(rows) < 256:
+                return
+            after = rows[-1][0]
 
     def put(self, task: ReviewerAnswerTask, key: str, document: str) -> None:
         """Keep one admitted answer under `key`.
