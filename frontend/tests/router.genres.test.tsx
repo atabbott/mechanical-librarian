@@ -138,9 +138,12 @@ function genresHttp(list = startingList()) {
         next.unknown.total = next.unknown.names.length
       }
     } else if (change.change === 'add_genre') {
+      // As the server answers: the new genre, and no name row for its own name.
       const name = textOf ?? ''
-      next.genres.push(genreRow(name, row?.works ?? 0, 'added'))
-      if (row ?? unknown) Object.assign(ensure(), { meaning: means(name) })
+      next.genres.push(genreRow(name, row?.works ?? unknown?.held ?? 0, 'added'))
+      next.names = next.names.filter((item) => item.token !== tokenOf)
+      next.unknown.names = next.unknown.names.filter((item) => item.token !== tokenOf)
+      next.unknown.total = next.unknown.names.length
     } else if (change.change === 'rename_genre') {
       const genre = next.genres.find((item) => item.id === change.genre_id)
       if (genre) Object.assign(genre, { name: change.name, state: 'renamed' })
@@ -429,7 +432,15 @@ describe('Library → Genres route (#1347)', () => {
         { library: 'audiobooks', label: 'Audiobooks' },
       ],
     })
+    let answer: (view: GenreListView) => void = () => undefined
     const { router } = renderRoute(entry, http)
+    const picker = await screen.findByRole('combobox', { name: 'Library' })
+    http.getGenreList.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+    )
     await pick(user, 'Library', 'Audiobooks')
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
@@ -438,6 +449,22 @@ describe('Library → Genres route (#1347)', () => {
         library: 'audiobooks',
       }),
     )
+    // While the other library reads, the picker stays, with focus on it.
+    expect(screen.queryByText('Loading genres…')).toBeNull()
+    expect(picker).toBeInTheDocument()
+    await waitFor(() => expect(picker).toHaveFocus())
+    expect(picker).toHaveTextContent('Audiobooks')
+    act(() =>
+      answer({
+        ...startingList(),
+        library: 'audiobooks',
+        libraries: [
+          { library: 'books', label: 'Books' },
+          { library: 'audiobooks', label: 'Audiobooks' },
+        ],
+      }),
+    )
+    await waitFor(() => expect(picker).toHaveFocus())
     await waitFor(() =>
       expect(http.getGenreList).toHaveBeenCalledWith(
         'audiobooks',
@@ -547,15 +574,24 @@ describe('Library → Genres route (#1347)', () => {
     )
     cleanup()
     const added = genresHttp()
-    renderRoute(open(`name:${token('Dark Academia')}`), added)
+    const { router } = renderRoute(open(`name:${token('Dark Academia')}`), added)
     await user.click(await screen.findByRole('button', { name: 'Add as a genre' }))
     expect(added.changeGenreList).toHaveBeenLastCalledWith(
       expect.objectContaining({ change: 'add_genre', name_token: token('Dark Academia') }),
       expect.any(String),
     )
-    expect(await screen.findByText('Means Dark Academia')).toBeVisible()
-    // The name is the genre's own: no works are said to still hold it.
-    expect(screen.queryByText(/No work has changed/u)).toBeNull()
+    // The name has no row of its own now: the new genre opens, its heading
+    // focused, with Remove to take it back.
+    const genre = await screen.findByRole('heading', { level: 2, name: /^Dark Academia/u })
+    expect(genre).toHaveTextContent(/^Dark Academia\s*Added by you$/u)
+    await waitFor(() => expect(genre).toHaveFocus())
+    expect(router.state.location.search).toEqual({
+      lens: 'all',
+      view: 'genres',
+      open: `genre:${genreId('Dark Academia')}`,
+    })
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeVisible()
+    expect(screen.queryByText('Choose a name or a genre.')).toBeNull()
   })
 
   it('opens a genre with its names, renames it with Enter and cancels with Escape', async () => {
@@ -770,6 +806,40 @@ describe('Library → Genres route (#1347)', () => {
     await user.click(within(alert).getByRole('button', { name: 'Reload genres' }))
     await waitFor(() => expect(http.getGenreList.mock.calls.length).toBe(reads + 1))
     expect(screen.queryByRole('alert')).toBeNull()
+    // Focus returns to the control that was refused.
+    await waitFor(() => expect(leave).toHaveFocus())
+    cleanup()
+    // A typed name is kept, and its field has focus again.
+    const typed = genresHttp()
+    typed.changeGenreList.mockRejectedValueOnce(new ApiError(409, 'genre_list_changed'))
+    renderRoute(open(`genre:${genreId('Horror')}`), typed)
+    await user.click(await screen.findByRole('button', { name: 'Rename' }))
+    await user.keyboard('Dread{Enter}')
+    await user.click(
+      within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload genres' }),
+    )
+    const field = screen.getByRole('textbox', { name: 'Genre name' })
+    await waitFor(() => expect(field).toHaveFocus())
+    expect(field).toHaveValue('Dread')
+  })
+
+  it('clears a refusal left beside one control once a change starts from another', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    http.changeGenreList
+      .mockRejectedValueOnce(new ApiError(422, 'name_unsafe'))
+      .mockRejectedValueOnce(new ApiError(422, 'name_too_long'))
+    renderRoute(open(`genre:${genreId('Horror')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Rename' }))
+    await user.keyboard('{Control>}a{/Control}https://example.invalid{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Use a name without a web address, a file path or hidden characters.',
+    )
+    await user.type(screen.getByRole('textbox', { name: 'Add a name' }), 'Folk Horror Tales{Enter}')
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Use a name of 512 characters or fewer.'),
+    )
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
   })
 
   it('says an answer was not saved and tries the same change again under the same key', async () => {
@@ -840,8 +910,11 @@ describe('Library → Genres route (#1347)', () => {
     await user.click(screen.getByRole('button', { name: 'Show 100 more' }))
     expect(http.getGenreUnknown).toHaveBeenCalledWith({ library: 'books', cursor: 'page-2' })
     await waitFor(() => expect(within(unknown).getAllByRole('button')).toHaveLength(105))
+    // Focus goes to the first row shown now, so Tab goes on through the new rows.
+    await waitFor(() => expect(within(unknown).getAllByRole('button')[5]).toHaveFocus())
     await user.click(screen.getByRole('button', { name: 'Show 25 more' }))
     expect(within(unknown).getAllByRole('button')).toHaveLength(130)
+    await waitFor(() => expect(within(unknown).getAllByRole('button')[105]).toHaveFocus())
     expect(http.getGenreUnknown).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('button', { name: /^Show/u })).toBeNull()
   })
@@ -862,12 +935,21 @@ describe('Library → Genres route (#1347)', () => {
     expect(await list('Unknown names')).toBeVisible()
     cleanup()
     const failing = genresHttp()
-    failing.getGenreList.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    failing.getGenreList
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
     renderRoute(entry, failing)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Genres could not be loaded.Try again')
+    // A second failure keeps focus on Try again; a read puts it on the list's heading.
     await user.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(failing.getGenreList).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await list('Unknown names')).toBeVisible()
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 2, name: 'Genres' })).toHaveFocus(),
+    )
     cleanup()
     renderRoute(entry, createHttp())
     const none = await screen.findByText(/No works yet\. Add a library in/u)

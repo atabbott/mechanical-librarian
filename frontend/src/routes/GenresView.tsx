@@ -1,6 +1,14 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 
 import { ApiError } from '../api/http'
@@ -250,6 +258,16 @@ const failureOf = (error: unknown): Failure => {
 }
 
 /**
+ * The view's one change in progress, by the id of the control set that started
+ * it: only that set shows a failure, so a refusal left from an earlier change
+ * goes once another starts.
+ */
+const ChangeOwner = createContext<{ active: string; claim: (id: string) => void }>({
+  active: '',
+  claim: () => undefined,
+})
+
+/**
  * One change at a time to the list at the revision on screen. A retry sends
  * the same change under the same key, so a change that landed is replayed,
  * never made twice. Success waits for the list to be read again.
@@ -257,10 +275,15 @@ const failureOf = (error: unknown): Failure => {
 function useGenreChange(list: GenreListView) {
   const { http } = useReviewContext()
   const client = useQueryClient()
+  const id = useId()
+  const owner = useContext(ChangeOwner)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure>()
   const last = useRef<{ change: GenreChange; key: string } | null>(null)
+  // The control a change was sent from, where Reload genres returns focus.
+  const sentFrom = useRef<HTMLElement | null>(null)
   const run = async (attempt: { change: GenreChange; key: string }) => {
+    owner.claim(id)
     last.current = attempt
     setBusy(true)
     setFailure(undefined)
@@ -278,26 +301,31 @@ function useGenreChange(list: GenreListView) {
   }
   return {
     busy,
-    failure,
+    failure: owner.active === id ? failure : undefined,
     send: (
       change: Omit<GenreChange, 'library' | 'revision' | 'replace'> & { replace?: boolean },
-    ) =>
-      busy
-        ? Promise.resolve(false)
-        : run({
-            change: {
-              library: list.library ?? '',
-              revision: list.revision,
-              replace: false,
-              ...change,
-            },
-            key: requestKey(),
-          }),
+    ) => {
+      if (busy) return Promise.resolve(false)
+      sentFrom.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      return run({
+        change: {
+          library: list.library ?? '',
+          revision: list.revision,
+          replace: false,
+          ...change,
+        },
+        key: requestKey(),
+      })
+    },
     retry: () => (last.current && !busy ? run(last.current) : Promise.resolve(false)),
     reload: () => {
       setFailure(undefined)
       last.current = null
-      void invalidateForegroundQueries(client, { queryKey: ['genres'] })
+      const back = sentFrom.current
+      void invalidateForegroundQueries(client, { queryKey: ['genres'] }).then(() =>
+        focusSoon(() => (back?.isConnected ? back : null)),
+      )
     },
     clear: () => setFailure(undefined),
   }
@@ -406,12 +434,15 @@ function NameAnswer({
   change,
   pickRef,
   onAnswered,
+  onAdded,
 }: {
   name: OpenName
   list: GenreListView
   change: ReturnType<typeof useGenreChange>
   pickRef: RefObject<HTMLDivElement | null>
   onAnswered: () => void
+  /** The name is a genre of its own now, with no name row: open the genre. */
+  onAdded: (name: string) => void
 }) {
   const [first, setFirst] = useState('')
   const [second, setSecond] = useState('')
@@ -482,7 +513,11 @@ function NameAnswer({
           <Button
             type="button"
             aria-disabled={change.busy || undefined}
-            onClick={() => void give({ change: 'add_genre', name_token: name.token })}
+            onClick={() =>
+              void change
+                .send({ change: 'add_genre', name_token: name.token })
+                .then((done) => done && onAdded(name.name))
+            }
           >
             {copy.addAs}
           </Button>
@@ -528,12 +563,14 @@ function NameDetail({
   titleRef,
   titleId,
   next,
+  onAdded,
 }: {
   name: OpenName
   list: GenreListView
   titleRef: RefObject<HTMLHeadingElement | null>
   titleId: string
   next: (() => void) | undefined
+  onAdded: (name: string) => void
 }) {
   const { http } = useReviewContext()
   const change = useGenreChange(list)
@@ -588,6 +625,7 @@ function NameDetail({
             setChanging(false)
             focusState()
           }}
+          onAdded={onAdded}
         />
       ) : (
         <div className="genres-answer-actions">
@@ -1144,7 +1182,17 @@ const heading = (
   </header>
 )
 
+/** The view, with the one change in progress shared by every control set. */
 export default function GenresView() {
+  const [active, claim] = useState('')
+  return (
+    <ChangeOwner.Provider value={{ active, claim }}>
+      <GenresPage />
+    </ChangeOwner.Provider>
+  )
+}
+
+function GenresPage() {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
   const { http } = useReviewContext()
@@ -1152,7 +1200,9 @@ export default function GenresView() {
   const noLibraryConnected = usePreparation().data?.libraries.length === 0
   const phone = useSyncExternalStore(subscribePhone, isPhone, () => false)
   const id = useId()
-  const read = useQuery({
+  // Another library's list stays on screen while it reads, so the picker that
+  // asked for it keeps focus.
+  const read = useRetainedQuery({
     queryKey: ['genres', 'list', search.library ?? ''] as const,
     queryFn: (context) =>
       http.getGenreList(search.library, context.signal, queryWorkClass(context)),
@@ -1176,6 +1226,7 @@ export default function GenresView() {
   const [shownUnknown, setShownUnknown] = useState({ at: '', count: 5 })
   const shownCount = shownUnknown.at === at ? shownUnknown.count : 5
   const [moreFailed, setMoreFailed] = useState(false)
+  const retryRef = useRef<HTMLButtonElement>(null)
 
   const [q, setQ] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
@@ -1229,7 +1280,18 @@ export default function GenresView() {
         {read.isError ? (
           <div className="covers-failure" role="alert">
             <p>{copy.failed}</p>
-            <button type="button" onClick={() => void read.refetch()}>
+            <button
+              type="button"
+              ref={retryRef}
+              onClick={() =>
+                // The list's heading once it reads, or Try again once more.
+                void read
+                  .refetch()
+                  .then((again) =>
+                    focusSoon(() => (again.isError ? retryRef.current : listTitle.current)),
+                  )
+              }
+            >
               {copy.retry}
             </button>
           </div>
@@ -1323,10 +1385,12 @@ export default function GenresView() {
   const reveal = Math.min(Math.max(remaining, 0), 100)
   const showMore = async () => {
     setMoreFailed(false)
+    let loaded = unknown
     if (unknown.length - shownCount < reveal && unknownCursor) {
       try {
         const page = await http.getGenreUnknown({ library, cursor: unknownCursor })
         setPages({ at, names: [...(extra?.names ?? []), ...page.names], cursor: page.cursor })
+        loaded = [...unknown, ...page.names]
       } catch (error) {
         if (error instanceof ApiError && error.code === 'genre_list_changed') void read.refetch()
         else setMoreFailed(true)
@@ -1334,6 +1398,16 @@ export default function GenresView() {
       }
     }
     setShownUnknown({ at, count: shownCount + reveal })
+    // The first row shown now, so the next Tab goes on through the new rows.
+    const first = loaded[shownCount]
+    if (first) focusSoon(() => rows.current.get(`name:${first.token}`))
+  }
+  const openAdded = (name: string) => {
+    // The list read again after the change: the genre just added.
+    const added = client
+      .getQueryData<GenreListView>(['genres', 'list', search.library ?? ''])
+      ?.genres.find((genre) => fold(genre.name) === fold(name))
+    void go(added ? { kind: 'genre', id: added.id } : undefined, true)
   }
   const results = needle ? found.read.data : undefined
   const foundGenres = results
@@ -1357,7 +1431,7 @@ export default function GenresView() {
                 <Dropdown
                   ariaLabel={copy.library}
                   compact
-                  value={library}
+                  value={search.library ?? library}
                   options={list.libraries.map((item) => ({
                     value: item.library,
                     label: item.label,
@@ -1508,6 +1582,7 @@ export default function GenresView() {
                   titleRef={titleRef}
                   titleId={`${id}-detail`}
                   next={next ? () => choose({ kind: 'name', token: next.token }) : undefined}
+                  onAdded={openAdded}
                 />
               ) : openGenre ? (
                 <GenreDetail
@@ -1533,13 +1608,7 @@ export default function GenresView() {
                   list={list}
                   titleRef={titleRef}
                   titleId={`${id}-detail`}
-                  onAdded={(name) => {
-                    // The list read again after the change: the genre just added.
-                    const added = client
-                      .getQueryData<GenreListView>(['genres', 'list', search.library ?? ''])
-                      ?.genres.find((genre) => fold(genre.name) === fold(name))
-                    void go(added ? { kind: 'genre', id: added.id } : undefined, true)
-                  }}
+                  onAdded={openAdded}
                 />
               )}
             </section>
