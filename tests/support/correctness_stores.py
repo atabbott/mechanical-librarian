@@ -61,6 +61,7 @@ from tests.support.proposal_evidence import (
 
 CURRENT_TITLE = "Example Series 03 - Example Title"
 SOURCE_TITLE = "Example Title"
+NUMBERED_TITLE = "Example Title: Book 2"
 HOSTILE = "<img src=x onerror=alert(1)>"
 
 
@@ -172,7 +173,7 @@ def decision_store(database: Path) -> None:
     """Four works under a title policy Automatic decides.
 
     `a`: Automatic replaces the title, and the owner accepted the language.
-    `b`: the title already reads as the sources say, so it asks.
+    `b`: the title states a volume number the sources leave out, so it asks.
     `c`: an unreadable subtitle, a marked-up description, and a pin that keeps
     Automatic off the replaced title. `d`: a report only, not a work.
     """
@@ -182,7 +183,7 @@ def decision_store(database: Path) -> None:
         first = cast("str", _admit(repository, title_report("a"), policy))
         _admit(
             repository,
-            title_report("b", title=(TargetFieldState.VALUE, SOURCE_TITLE)),
+            title_report("b", title=(TargetFieldState.VALUE, NUMBERED_TITLE)),
             policy,
         )
         pinned = cast(

@@ -242,9 +242,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # A preparation run can record that a save added a metadata source to a
     # library as its cause (#1495).
     71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
+    # A source listing one book twice is not a second work; authors are
+    # compared person by person; the book's own longer title and a narrator
+    # tag joining the names no longer ask (#2901; fixed-conservative-v65).
+    72: ("a33832b34ce9cc97caeea919ca5d07e79e17d9d9dc59bc3135ead0d820966b45", 2901),
     # A record an owner's link keeps decides like any other match, so the
     # link's own outcomes, reason and note are gone (#2893).
-    72: ("35480808dfb11fbf463acda805d6f3d2eb47863a82635ed1e784d2d78fc36c60", 2893),
+    73: ("35480808dfb11fbf463acda805d6f3d2eb47863a82635ed1e784d2d78fc36c60", 2893),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

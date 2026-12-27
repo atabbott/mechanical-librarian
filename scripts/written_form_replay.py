@@ -729,10 +729,10 @@ def direct_title_verdict(
     target = targets[TargetDestination.TITLE]
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return "no_current_title", None
-    if proposal_set._written_form_material_variance(report):
+    names_series = proposal_set._book_series_names(report, targets)
+    if proposal_set._written_form_material_variance(report, names_series):
         return "material_variance", None
     titles = proposal_set._written_titles(report, targets)
-    names_series = proposal_set._book_series_names(report, targets)
     current_key = title_key(target.value)
     if proposal_set._current_title_kept(current_key, titles, names_series):
         return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key

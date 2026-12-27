@@ -248,7 +248,7 @@
               "selection": "proposed"
             }
           ],
-          "consideration_id": "cover_consideration_287c785b503fd6c55956969539fbe73d0a04cf982c1dadb3ffb7ab4790c731a1",
+          "consideration_id": "cover_consideration_4d54189986e651d3d995441d18b1404cc495452a2b3e562ab1b51fc9b32a92a6",
           "current": true,
           "incumbent": {
             "reference": null,
@@ -259,8 +259,8 @@
             "acceptable_candidate_references": [],
             "actual_target_state": "known_empty",
             "cover_packet_reference": "cover_packet_cf6d948b778f5c2ed9b303f9f088c959fdc89b83193c3cca19aacf5eaabbfeab",
-            "identity_classifier_reference": "cover_identity_classifier_a9d1f045404fb5e3843d31cc56ba6957bb4aca1325317cad2178f891cdf00c98",
-            "identity_report_sha256": "fb3eede0222c0235c57e957008fbff55dd142bafdaa7ef56bec0a984490252d8",
+            "identity_classifier_reference": "cover_identity_classifier_a8d5740a463c72bdc5b2dad1f518f510cd71fbf9005e0290f317eba2dfa070d6",
+            "identity_report_sha256": "7a18007d5035deacd8cd39d3fdd8ed2712e2b61bf53cf78189d08a68921950e9",
             "observation_report_sha256": null,
             "observation_taxonomy_reference": "cover_taxonomy_2d0840acea1a8fadc096cf3f66749e3e089b69fb56e583b3f00c6124154ea081",
             "owner_ready": false,
@@ -1342,7 +1342,7 @@
     "recording_identity_basis": null,
     "recording_match_basis": null,
     "review_case_id": "review_case_508e80f5f054ead38ad590f70f6931ce03d7868c4c783f19051498664f61dd48",
-    "schema_version": "review-case-detail-v23",
+    "schema_version": "review-case-detail-v22",
     "sidecars_set_aside": [],
     "target": {
       "authors": ["Corin Halloway"],

@@ -40,7 +40,10 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
+from mechanical_librarian.domain.dropped_volume import (
+    leaves_only_the_series,
+    tail_numbers_a_volume,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -170,7 +173,8 @@ from mechanical_librarian.domain.written_form import (
     DecorationFamily,
     TitleDecoration,
     edition_named,
-    lists_written_alike,
+    names_written_alike,
+    people_written_alike,
     reads_as_series,
     title_decorations,
     written_span,
@@ -3666,8 +3670,15 @@ def _record_carries_book_authors(
     candidate: ProviderCandidate,
     book_authors: tuple[tuple[str, ...], ...],
 ) -> bool:
-    """Whether a record's complete authors are the book's, as the ISBN-led
-    title election compares them."""
+    """Whether a record's complete authors are the book's.
+
+    The lists are compared person by person (#2901), as ADR-0096 compares a
+    record's creators: in any order, one to one, with the dotted-initials
+    fold and a middle name or initial stated on one side only. A name on the
+    book's list that the record credits in another role (a translator,
+    narrator or illustrator) is left out of the book's side; any other name
+    either side lacks still fails.
+    """
     claims = tuple(
         claim
         for claim in candidate.claims
@@ -3681,9 +3692,30 @@ def _record_carries_book_authors(
     ):
         return False
     authors = tuple(cast("str", claim.value) for claim in claims)
-    return bool(book_authors) and all(
-        creator_sequence_methods(authors, values) for values in book_authors
+    credited = tuple(
+        claim.value
+        for claim in candidate.claims
+        if claim.kind in {ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR}
+        and claim.role not in {None, "author"}
+        and claim.scope is ClaimScope.WORK
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+        and not any(names_written_alike(claim.value, author) for author in authors)
     )
+
+    def same_people(values: tuple[str, ...]) -> bool:
+        if creator_sequence_methods(authors, values):
+            return True
+        book = tuple(
+            value
+            for value in values
+            if not any(names_written_alike(value, name) for name in credited)
+        )
+        return bool(book) and (
+            creator_list_relation(book, authors, fold_initials=True) == "same"
+        )
+
+    return bool(book_authors) and all(same_people(values) for values in book_authors)
 
 
 def _written_titles(
@@ -3784,13 +3816,17 @@ def _book_series_names(
     return names_series
 
 
-def _written_form_material_variance(report: MetadataReport) -> bool:
+def _written_form_material_variance(
+    report: MetadataReport, names_series: Callable[[str], bool]
+) -> bool:
     """Whether anything but how the title is written sets the sources apart.
 
     The ISBN-led election's conflict also covers a provider naming two works,
     an author the book's opening pages name that a record does not, and
     explicit language, translator, adapter or abridger identities that
-    disagree; the written-form rules never decide over any of them.
+    disagree; the written-form rules never decide over any of them. Two work
+    records from one provider count as two works unless they are one book
+    entered twice (#2901, `_one_work_entered_twice`).
     """
     opening_authors = tuple(
         claim.observed
@@ -3818,7 +3854,7 @@ def _written_form_material_variance(report: MetadataReport) -> bool:
             for candidate in provider.candidates
             if candidate.work_identity != "unresolved"
         }
-        if len(works) > 1:
+        if len(works) > 1 and not _one_work_entered_twice(provider, names_series):
             return True
         for candidate in provider.candidates:
             authors = tuple(
@@ -3856,6 +3892,117 @@ def _written_form_material_variance(report: MetadataReport) -> bool:
         for values in identities.values()
         for first in values
         for second in values
+    )
+
+
+# Decorations that state no series or position: a longer form by one of
+# these can never be another volume.
+_PLAIN_DECORATION_FAMILIES = frozenset(
+    {DecorationFamily.GENERIC_TAIL, DecorationFamily.SALES_BLURB_SEGMENT}
+)
+
+
+def _longer_form_of(
+    longer: str,
+    shorter: str,
+    names_series: Callable[[str], bool],
+    *,
+    series_text: bool,
+) -> bool:
+    """Whether `longer` is `shorter` plus one closed decoration that names no
+    edition, or plus a subtitle after a colon that names no edition and
+    numbers no volume (#2901). Without `series_text`, only a decoration that
+    states no series or position counts, and a subtitle neither follows the
+    book's own series name nor reads as series text."""
+    if leaves_only_the_series(longer, shorter, ()):
+        # "Example Title: Book 2" may be another volume of "Example Title".
+        return False
+    key = written_title_key(shorter)
+    if any(
+        written_title_key(decoration.clean_title) == key
+        and not edition_named(decoration.removed)
+        and (series_text or decoration.family in _PLAIN_DECORATION_FAMILIES)
+        for decoration in _closed_decorations(longer, names_series)
+    ):
+        return True
+    head, colon, tail = longer.partition(":")
+    return bool(
+        colon
+        and tail.strip()
+        and written_title_key(head) == key
+        and not edition_named(tail)
+        and not tail_numbers_a_volume(tail)
+        and (
+            series_text
+            or not (
+                names_series(head)
+                or names_series(tail.strip())
+                or reads_as_series(tail.strip(), names_series)
+            )
+        )
+    )
+
+
+def _one_work_entered_twice(
+    provider: ProviderObservation, names_series: Callable[[str], bool]
+) -> bool:
+    """Whether a provider's work records are one book entered more than once.
+
+    Every record states one work title and a complete author list, every
+    pair names the same people (ADR-0096's person-by-person comparison), and
+    every pair of titles is written alike or one is the other's longer form
+    by a subtitle or a generic tail. A different title, series text or a
+    numbered tail, an edition word, or a record without an author list keeps
+    them two works (#2901).
+    """
+    records: list[tuple[str, tuple[str, ...]]] = []
+    for candidate in provider.candidates:
+        if candidate.work_identity == "unresolved":
+            continue
+        titles = tuple(
+            claim.value
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.TITLE
+            and claim.scope is ClaimScope.WORK
+            and claim.state is FieldState.VALID
+            and type(claim.value) is str
+        )
+        authors = tuple(
+            claim
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.CREATOR
+            and claim.role == "author"
+            and claim.scope is ClaimScope.WORK
+        )
+        if (
+            len(titles) != 1
+            or not authors
+            or any(
+                claim.state is not FieldState.VALID or type(claim.value) is not str
+                for claim in authors
+            )
+        ):
+            return False
+        records.append(
+            (
+                titles[0],
+                tuple(cast("str", claim.value) for claim in authors),
+            )
+        )
+    return all(
+        (
+            written_title_key(first_title) == written_title_key(second_title)
+            or _longer_form_of(
+                first_title, second_title, names_series, series_text=False
+            )
+            or _longer_form_of(
+                second_title, first_title, names_series, series_text=False
+            )
+        )
+        and creator_list_relation(first_authors, second_authors, fold_initials=True)
+        == "same"
+        for index, (first_title, first_authors) in enumerate(records)
+        for second_title, second_authors in records[index + 1 :]
     )
 
 
@@ -4174,18 +4321,29 @@ def _written_form_title_election(
     target = targets[TargetDestination.TITLE]
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return result, {}
-    if _written_form_material_variance(report):
+    names_series = _book_series_names(report, targets)
+    if _written_form_material_variance(report, names_series):
         return result, {}
     current = target.value
     titles = _written_titles(report, targets)
-    names_series = _book_series_names(report, targets)
     current_key = written_title_key(current)
     # A title only the book itself states, such as one its contents name, is
-    # never outvoted or dropped by how the sources write theirs.
+    # never outvoted or dropped by how the sources write theirs; except that
+    # the book's own longer form of a current title two sources state, with
+    # no source stating another, does not outvote it (#2901).
+    agreed = len(titles.supported.get(current_key, ())) >= 2 and not (
+        set(titles.stated) - {current_key}
+    )
     if any(
         type(alternative.value.value) is str
         and written_title_key(alternative.value.value)
         not in {current_key, *titles.stated}
+        and not (
+            agreed
+            and _longer_form_of(
+                alternative.value.value, current, names_series, series_text=True
+            )
+        )
         for alternative in result.alternatives
     ):
         return result, {}
@@ -4346,6 +4504,8 @@ def _written_form_contributor_election(
     and outnumber every other list. A current `Family, Given` name is turned
     round as a source writes that same name.
     """
+    if destination is TargetDestination.NARRATORS:
+        return _joined_narrators_kept(targets[destination], result)
     target = targets[destination]
     if (
         destination is not TargetDestination.AUTHORS
@@ -4371,25 +4531,27 @@ def _written_form_contributor_election(
     stated = tuple(
         (_provider_correlation(provider), value) for provider, _, value in displays
     )
+    # A list naming the same people in another order states the current one
+    # (#2901); the current order is what stays.
     supporting = tuple(
         (source, value)
         for source, value in stated
-        if lists_written_alike(value, current)
+        if people_written_alike(value, current)
     )
     others = tuple(
-        value for _, value in stated if not lists_written_alike(value, current)
+        value for _, value in stated if not people_written_alike(value, current)
     )
     if (
         not supporting
         or any(
-            not lists_written_alike(first, second)
+            not people_written_alike(first, second)
             for _, first in supporting
             for _, second in supporting
         )
         or any(
             type(alternative.value.value) is tuple
             and not any(
-                lists_written_alike(
+                people_written_alike(
                     cast("tuple[str, ...]", alternative.value.value), value
                 )
                 for value in (current, *(value for _, value in stated))
@@ -4407,7 +4569,7 @@ def _written_form_contributor_election(
                 {
                     source
                     for source, value in stated
-                    if lists_written_alike(value, other)
+                    if people_written_alike(value, other)
                 }
             )
             >= width
@@ -4416,7 +4578,8 @@ def _written_form_contributor_election(
     ):
         return result
     # A `Family, Given` name is turned round only into a list some source
-    # states letter for letter, accents included, and only on two sources.
+    # states letter for letter, accents included, and only on two sources or
+    # on the record the book's own ISBN found (#2901).
     own = tuple(comma_inverted_name(name) or name for name in current)
     turned = current
     if own != current and not others:
@@ -4429,12 +4592,17 @@ def _written_form_contributor_election(
                 for first, second in zip(value, own, strict=True)
             )
         }
-        if width < 2 or len(spoken) != 1:
+        own_isbn = width == 1 and any(
+            _isbn_record_states(report, provider, claims)
+            for provider, claims, value in displays
+            if value in spoken
+        )
+        if (width < 2 and not own_isbn) or len(spoken) != 1:
             return result
         turned = spoken.pop()
     # Nor does counting outvote the authors of the book the owner linked.
     if any(
-        not lists_written_alike(authors, turned)
+        not people_written_alike(authors, turned)
         for authors in _linked_work_authors(report)
     ):
         return result
@@ -4487,6 +4655,75 @@ def _written_form_contributor_election(
         elected.alternative_id,
         (CONTRIBUTOR_NAME_TURNED_ROUND_REASON,),
         _dependencies(destination),
+    )
+
+
+def _joined_narrators_kept(
+    target: TargetField, result: ProposalResult
+) -> ProposalResult:
+    """Keep a narrator list every other offer writes as one string (#2901).
+
+    A recording's tag often holds the cast as one value, the names joined by
+    a comma or a semicolon. When every value offered beside the current list
+    is that list joined so, in the same order and written alike, it names
+    the same people and the current list stays, with no write. A string
+    naming anyone else, or in another order, still asks.
+    """
+    if (
+        result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        or result.reasons != ("competing_evidence",)
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not tuple
+        or len(target.value) < 2
+        or not all(type(value) is str for value in target.value)
+    ):
+        return result
+    current = cast("tuple[str, ...]", target.value)
+    joined = {written_title_key(separator.join(current)) for separator in (", ", "; ")}
+    preserving = tuple(
+        alternative
+        for alternative in result.alternatives
+        if alternative.assessment is ProposalAssessment.PRESERVES_TARGET
+    )
+    if len(preserving) != 1 or not all(
+        alternative is preserving[0]
+        or (
+            type(alternative.value.value) is tuple
+            and len(alternative.value.value) == 1
+            and type(alternative.value.value[0]) is str
+            and written_title_key(alternative.value.value[0]) in joined
+        )
+        for alternative in result.alternatives
+    ):
+        return result
+    return ProposalResult(
+        TargetDestination.NARRATORS,
+        ProposalOutcome.KEEP,
+        preserving,
+        None,
+        (CONTRIBUTOR_NAMES_WRITTEN_ALIKE_REASON,),
+        _dependencies(TargetDestination.NARRATORS),
+    )
+
+
+def _isbn_record_states(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    claims: tuple[ProviderClaim, ...],
+) -> bool:
+    """Whether the record stating these claims is one the book's own ISBN
+    found, through a lane `_target_backed_lookup_contains` accepts."""
+    references = {claim.reference for claim in claims}
+    return any(
+        references <= {claim.reference for claim in candidate.claims}
+        and any(
+            lane.kind is ProviderQueryKind.ISBN
+            and _target_backed_lookup_contains(
+                report, provider, candidate, required_lane=lane
+            )
+            for lane in provider.lanes
+        )
+        for candidate in provider.candidates
     )
 
 

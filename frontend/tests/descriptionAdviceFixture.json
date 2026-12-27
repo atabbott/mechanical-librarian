@@ -783,7 +783,7 @@
       "asked_again": null,
       "automatic_decision": {
         "candidate_id": null,
-        "decision_id": "automatic_decision_025fc179451f33f3b216779679cfff8dede93a4cf2eb732b421492856c05e1de",
+        "decision_id": "automatic_decision_cc1b1e9351fba28b377201cada66a715040190d4f95f6b39ce653cc63e08b428",
         "destination": "description",
         "occurred_at": 4,
         "outcome": "keep_current",
@@ -869,7 +869,7 @@
           "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
           "created_at": 10,
           "engine": "openrouter",
-          "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
+          "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
           "model": "openai/gpt-5.6-sol",
           "output": {
             "description": "Authored synthetic description.",
@@ -878,8 +878,8 @@
           "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
           "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
           "provenance": "authored_content",
-          "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
-          "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
+          "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
+          "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
           "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
         },
         "current": true,
@@ -1234,7 +1234,7 @@
   "recording_identity_basis": null,
   "recording_match_basis": null,
   "review_case_id": "review_case_bbb63bb52c5bafcd461f084fe0ccf1c8d7837aabbfee8a3f9558533849237327",
-  "schema_version": "review-case-detail-v23",
+  "schema_version": "review-case-detail-v22",
   "sidecars_set_aside": [],
   "target": {
     "authors": ["Mick Herron"],

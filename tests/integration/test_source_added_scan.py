@@ -157,6 +157,25 @@ def test_a_source_added_while_paused_is_scanned_on_resume(
     assert _scans(model) == {"ebooks": "completed"}
 
 
+def test_a_marked_library_removed_before_resume_is_passed_over(
+    model: PreparationStoreModel,
+) -> None:
+    """Its scan row keeps the mark, and neither the save's own start nor
+    Resume may ask for a library that Settings no longer has."""
+    both = ("fiction", "ebooks")
+    _save(model, both, ())
+    _work_through(model)
+    model.play(Step(0, "pause"))
+    _save(model, both)
+    _save(model, ("ebooks",))
+
+    model.play(Step(0, "resume"))
+
+    assert _scans(model)["ebooks"] == "queued"
+    assert _scans(model)["fiction"].startswith("completed")
+    assert _triggers(model)["source_added"] == 1
+
+
 @pytest.mark.parametrize("paused", [False, True])
 def test_a_scan_under_way_starts_again_with_the_new_source(
     model: PreparationStoreModel, paused: bool
