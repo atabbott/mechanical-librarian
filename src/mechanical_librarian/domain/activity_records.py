@@ -499,8 +499,11 @@ def _decision_facts(
             chosen,
         ] + (
             # A write-back that did not land says why, as its write's row does.
+            # One still being checked has no result yet (#2839).
             [{"label": "What happened", "value": failure_reason(failure)}]
-            if type(failure := went_back.get("failure")) is str and failure
+            if went_back.get("state") != "reconciling"
+            and type(failure := went_back.get("failure")) is str
+            and failure
             else []
         )
     if state == "keep_current":

@@ -52,7 +52,11 @@ from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
 )
-from mechanical_librarian.application.metadata_policy import PolicyTransition
+from mechanical_librarian.application.file_health import FileHealthPage, FileHealthWork
+from mechanical_librarian.application.metadata_policy import (
+    PolicyContentionError,
+    PolicyTransition,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.name_variants import (
     HeldNameForm,
@@ -2865,6 +2869,80 @@ def test_duplicates_answer_unavailable_when_the_store_fails(
     assert response.status_code == 503
 
 
+def test_file_health_is_read_only_signed_in_and_closed(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1343: a signed-in GET of the first page of every kind; both parameters
+    are closed."""
+    route = "/api/v1/library/file-health"
+    web.repository.file_health = FileHealthPage(
+        {"format_not_prepared": 51},
+        51,
+        51,
+        (
+            FileHealthWork(
+                "primary",
+                "ebooks",
+                "item-1",
+                "Synthetic work",
+                tuple(f"Author {index}" for index in range(40)),
+                False,
+                None,
+                excluded=("format_not_prepared", "pdf", False),
+            ),
+        ),
+    )
+    refused = web.client.get(route)
+    assert refused.status_code == 401
+    assert web.repository.file_health_reads == []
+    web.login()
+    response = web.client.get(route)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store, private"
+    body = response.json()
+    assert (body["schema_version"], body["page"], body["total"]) == (
+        "review-file-health-v1",
+        1,
+        51,
+    )
+    (item,) = body["items"]
+    assert item["authors"] == [f"Author {index}" for index in range(32)]
+    assert item["excluded"] == {
+        "reason": "format_not_prepared",
+        "format": "pdf",
+        "audiobook": False,
+    }
+    paged = web.client.get(route, params={"kind": "format_not_prepared", "page": "2"})
+    assert (paged.status_code, paged.json()["page"]) == (200, 2)
+    assert [read[1:] for read in web.repository.file_health_reads] == [
+        (None, 50, 0),
+        ("format_not_prepared", 50, 50),
+    ]
+    for params in (
+        # Its work fails as `multi_file_budget_exceeded`, so it is no kind here.
+        {"kind": "too_many_audio_files"},
+        {"kind": "multi_file_time_exceeded"},
+        {"kind": ""},
+        {"page": "0"},
+        {"page": "1000001"},
+    ):
+        assert web.client.get(route, params=params).status_code == 422, params
+    assert web.client.post(route).status_code in {403, 405}
+
+
+def test_file_health_answers_unavailable_when_the_store_fails(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web.login()
+    monkeypatch.setattr(
+        web.repository,
+        "read_file_health",
+        lambda *_: (_ for _ in ()).throw(MetadataReportError("unavailable")),
+    )
+    response = web.client.get("/api/v1/library/file-health")
+    assert response.status_code == 503
+
+
 _NAME_LABELS = {("primary", "ebooks"): "Ebooks"}
 _NAME_TOKEN = "a" * 64
 _NAME_ROUTES: tuple[tuple[str, dict[str, str]], ...] = (
@@ -3202,6 +3280,41 @@ def test_admission_closed_after_committed_automatic_pause_is_not_a_refusal(
     assert web.repository.automatic_safety.paused is True
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    (
+        (
+            PolicyContentionError("processing", "state moved"),
+            409,
+            "policy_transition_is_processing",
+        ),
+        (MetadataReportError("state moved"), 503, "persistence"),
+    ),
+)
+def test_entering_preview_says_when_a_policy_change_is_still_running(
+    web: ReviewWebContext[FakeReviewRepository],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    status: int,
+    code: str,
+) -> None:
+    """A refusal that changed nothing is not an answer that never came (#2715)."""
+    login = web.login()
+
+    def refused(*_: object) -> str:
+        raise failure
+
+    monkeypatch.setattr(web.repository, "enter_shadow_preview", refused)
+
+    response = web.client.post(
+        "/api/v1/metadata-policy/preview-mode/enter",
+        headers={**web.origin, "x-csrf-token": login["csrf_token"]},
+    )
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
 
 
 @pytest.mark.parametrize(
@@ -3727,6 +3840,8 @@ def test_review_page_rotates_one_memory_only_csrf_token(
         "first_boot_works": None,
         "presentation": None,
         "provider_throttling": None,
+        "reviewer_pauses": [],
+        "reviewer_limits": [],
     }
     page = web.client.get(f"/review/{web.case.review_case_id}")
     assert page.status_code == 200, page.text
@@ -4412,6 +4527,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library"),
         ("get", "/api/v1/library/cover"),
         ("get", "/api/v1/library/duplicates"),
+        ("get", "/api/v1/library/file-health"),
         ("get", "/api/v1/library/names"),
         ("get", "/api/v1/library/names/groups"),
         ("get", "/api/v1/library/names/works"),
@@ -4519,11 +4635,13 @@ def test_openapi_is_deterministic_and_secret_free(
     }
     assert response_statuses[("get", "/api/v1/restore-point")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("delete", "/api/v1/restore-point")] == {
         "204",
+        "400",
         "401",
         "403",
         "409",
@@ -4547,6 +4665,7 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4567,12 +4686,23 @@ def test_openapi_is_deterministic_and_secret_free(
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-cases/{review_case_id}/decisions")
-    ] == {"200", "400", "401", "403", "404", "409", "413", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     for operation in _REVIEWER_MUTATIONS:
         assert "413" in response_statuses[operation]
     for path in (
@@ -4590,14 +4720,22 @@ def test_openapi_is_deterministic_and_secret_free(
             "422",
         }
     for path in ("/api/v1/library", "/api/v1/attention"):
-        assert response_statuses[("get", path)] == {"200", "400", "401", "422", "503"}
+        assert response_statuses[("get", path)] == {
+            "200",
+            "400",
+            "401",
+            "422",
+            "503",
+        }
     assert response_statuses[("get", "/api/v1/review-preparation")] == {
         "200",
+        "400",
         "401",
         "503",
     }
     assert response_statuses[("get", "/api/v1/field-effects/{plan_id}")] == {
         "200",
+        "400",
         "401",
         "404",
         "422",
@@ -4609,10 +4747,12 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "200",
+            "400",
             "401",
             "403",
             "404",
             "409",
+            "413",
             "422",
             "503",
         }
@@ -4622,18 +4762,22 @@ def test_openapi_is_deterministic_and_secret_free(
     ):
         assert response_statuses[("post", path)] == {
             "204",
+            "400",
             "401",
             "403",
             "409",
+            "413",
             "422",
             "503",
         }
     assert response_statuses[("post", "/api/v1/field-effects/{plan_id}/retry")] == {
         "204",
+        "400",
         "401",
         "403",
         "404",
         "409",
+        "413",
         "422",
         "503",
     }
@@ -4642,29 +4786,63 @@ def test_openapi_is_deterministic_and_secret_free(
             "post",
             "/api/v1/review-preparation/{connection}/{library_name}/scan",
         )
-    ] == {"202", "400", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[("post", "/api/v1/review-preparation/pause")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[("post", "/api/v1/review-preparation/resume")] == {
         "200",
+        "400",
         "401",
         "403",
         "409",
+        "413",
         "422",
         "503",
     }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/{library_name}/retry")
-    ] == {"202", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "202",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     assert response_statuses[
         ("post", "/api/v1/review-preparation/{connection}/check-connection")
-    ] == {"200", "401", "403", "404", "409", "422", "503"}
+    ] == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "503",
+    }
     headers = {
         value["name"]: value
         for value in decision_operation["parameters"]
@@ -4896,7 +5074,7 @@ def test_store_composition_fault_preserves_pending_restart_acknowledgement(
             side_effect=FileNotFoundError,
         ),
         patch(
-            "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+            "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
             return_value=SimpleNamespace(
                 tls_certificate_file=Path(tls.certificate_file),
                 tls_private_key_file=Path(tls.private_key_file),

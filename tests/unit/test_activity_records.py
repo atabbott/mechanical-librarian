@@ -310,6 +310,8 @@ def test_an_owner_keep_states_one_retained_value_and_no_new_one() -> None:
         # Until its write back verifies, it reads in that write's own word.
         ("planned", None, "planned", "Planned"),
         ("applying", None, "applying", "Writing"),
+        # Still being checked, so no failed check is claimed (#2839).
+        ("reconciling", "restart_readback", "reconciling", "Checking"),
         ("stale", "restore_unavailable", "stale", "Closed"),
         ("stale", "connection", "stale", "Waiting to retry"),
         # Not planned yet: recorded, never Kept current.
@@ -350,7 +352,7 @@ def test_a_keep_that_goes_back_on_a_write_reads_as_that_change(
         "Value before your change": "The Dispossessed",
         "Chosen by": "You",
     }
-    assert ("What happened" in facts) is (failure is not None)
+    assert ("What happened" in facts) is (written == "stale")
     assert "Kept" not in str(event) and "Current value" not in str(event)
 
 
@@ -536,7 +538,9 @@ def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
     assert event["change"] == "Kept The Farthest Shore"
     assert facts["Previous value"] == "The Farthest Shore"
     assert facts["New value"] == "The Farthest Shore"
-    assert facts["Policy option"] == "Title and subtitle: Keep the current layout"
+    assert (
+        facts["Policy option"] == "Title and subtitle: Ask me before splitting a title"
+    )
     assert "Policy setting" not in facts
 
 
@@ -1831,7 +1835,7 @@ def test_the_searched_words_take_the_form_a_typed_search_takes(
         None,
     )
     assert search_fold("RÄUBER") in searched
-    assert "rauber" not in searched
+    assert search_fold("Rauber") in searched  # an accent may be left out (#2794)
 
 
 def test_a_value_with_no_copy_or_another_field_carries_none() -> None:

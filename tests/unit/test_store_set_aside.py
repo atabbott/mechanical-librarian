@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
     SQLiteCoverDownloadStore,
     open_cover_download_store,
 )
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -152,6 +153,18 @@ def test_a_healthy_store_of_another_schema_is_set_aside_and_replaced(
     assert not path.exists()
     assert _events(capsys) == [{"event": "store_set_aside", "store": store}]
     _open(store, path)
+
+
+def test_a_catalogue_others_may_read_and_run_is_set_aside(tmp_path: Path) -> None:
+    """Its opener admits any mode but one others may write, so a volume that
+    shows every file as `0755` is upgraded as any other is."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "exact").chmod(0o755)
+    _open("catalogue", data / PATHS["catalogue"])
+    (data / PATHS["catalogue"]).unlink()
+    _build(data, "catalogue", "earlier").chmod(0o755)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
 
 
 @pytest.mark.parametrize("store", list(PATHS))
@@ -350,6 +363,58 @@ def test_a_private_store_not_in_rollback_journal_mode_is_left(
     connection.close()
     before = _snapshot(data)
     assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+def test_a_session_store_in_another_journal_mode_is_left_with_its_journal(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = _build(data, "review_sessions", "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    connection.close()
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("store", COPIED)
+def test_a_journaled_store_naming_a_table_that_is_not_utf8_is_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """SQLite reads the schema but Python cannot decode the name: the start
+    goes on, and the store and its journal stay for the opener."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.execute("CREATE TABLE marked_table(value TEXT)")
+    connection.close()
+    path.write_bytes(path.read_bytes().replace(b"marked_table", b"marked_tabl\xff"))
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+
+
+def test_a_store_whose_journal_cannot_be_checked_is_left(tmp_path: Path) -> None:
+    """The file beside it may be a journal, so the store alone decides
+    nothing."""
+    data = _volume(tmp_path)
+    path = _build(data, "catalogue", "earlier")
+    before = _snapshot(data)
+    lstat = os.lstat
+
+    def fails(name: object, *arguments: object, **keywords: object) -> os.stat_result:
+        if str(name) == f"{path}-journal":
+            raise OSError(errno.EIO, "failed")
+        return lstat(name, *arguments, **keywords)  # type: ignore[arg-type]
+
+    with patch.object(store_set_aside.os, "lstat", side_effect=fails):
+        assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
 
 
@@ -748,6 +813,8 @@ def test_a_held_volume_lock_shows_in_use_and_moves_nothing(
 ) -> None:
     data = _volume(tmp_path)
     _build(data, "catalogue", "earlier")
+    # A database another process may still be making.
+    _own_file(data / _UNFINISHED)
     before = _snapshot(data)
     holder = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -827,6 +894,33 @@ def test_a_move_that_fails_after_moving_a_file_shows_set_aside_unfinished(
     assert set_aside_stores(data, clock=lambda: NOW + 5) is None
     assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
     assert sorted(os.listdir(data)) == ["private", "set-aside"]
+
+
+def test_a_move_that_fails_beside_an_unreadable_folder_shows_set_aside_unfinished(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether a file already moved cannot be read, so no store opens."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    rename = os.rename
+    renamed: list[object] = []
+
+    def second_fails(*arguments: object, **keywords: object) -> None:
+        if renamed:
+            raise OSError(errno.EIO, "failed")
+        renamed.append(arguments)
+        rename(*arguments, **keywords)  # type: ignore[arg-type]
+
+    with (
+        patch.object(store_set_aside.os, "rename", side_effect=second_fails),
+        patch.object(Path, "iterdir", side_effect=OSError(errno.EIO, "failed")),
+    ):
+        assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
+    assert not path.exists()
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
 
 
 def test_an_unsynced_last_rename_shows_set_aside_unfinished(
@@ -913,6 +1007,28 @@ def _same(synced: list[os.stat_result], paths: list[Path]) -> bool:
         os.path.samestat(information, os.stat(path))
         for information, path in zip(synced, paths, strict=True)
     )
+
+
+def test_an_earlier_move_is_synced_on_a_volume_without_a_private_folder(
+    tmp_path: Path,
+) -> None:
+    """The volume itself is synced too, so the catalogue's move is durable
+    before a fresh one is made."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    (data / "private").rmdir()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    synced: list[os.stat_result] = []
+    fsync = os.fsync
+
+    def recorded(descriptor: int) -> None:
+        synced.append(os.fstat(descriptor))
+        fsync(descriptor)
+
+    with patch.object(store_set_aside.os, "fsync", side_effect=recorded):
+        assert set_aside_stores(data, clock=lambda: NOW + 5) is None
+    final = data / "set-aside" / f"catalogue-{STAMP}"
+    assert _same(synced, [final, data / "set-aside", data])
 
 
 @pytest.mark.parametrize("failing", ["listdir", "open"])
@@ -1235,6 +1351,140 @@ def test_a_check_copy_left_by_the_catalogue_open_is_removed(tmp_path: Path) -> N
     assert (elsewhere / "file").read_bytes() == b"x"
 
 
+_UNFINISHED = f".metadata-report-creation-{'0a' * 16}.sqlite"
+
+
+def _own_file(path: Path) -> None:
+    path.write_bytes(b"x")
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (_UNFINISHED,),
+        (f"{_UNFINISHED}-journal",),
+        (_UNFINISHED, f"{_UNFINISHED}-journal"),
+    ],
+    ids=["database", "journal", "both"],
+)
+def test_what_a_stopped_database_creation_left_is_removed(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    data = _volume(tmp_path)
+    for name in names:
+        _own_file(data / name)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data) == ["private"]
+
+
+def _group_readable(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o640)
+
+
+def _read_only(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o400)
+
+
+def _symbolic_link(path: Path) -> None:
+    _own_file(path.parent / "private" / "file")
+    path.symlink_to(path.parent / "private" / "file")
+
+
+def _two_links(path: Path) -> None:
+    _own_file(path)
+    os.link(path, path.parent / "private" / "file")
+
+
+def _folder(path: Path) -> None:
+    path.mkdir(mode=0o600)
+
+
+def _pipe(path: Path) -> None:
+    os.mkfifo(path, 0o600)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"),
+    [
+        (_UNFINISHED, _group_readable),
+        (_UNFINISHED, _read_only),
+        (_UNFINISHED, _symbolic_link),
+        (_UNFINISHED, _two_links),
+        (_UNFINISHED, _folder),
+        (_UNFINISHED, _pipe),
+        (f"{_UNFINISHED}-journal", _group_readable),
+        (_UNFINISHED.replace("0a", "0A"), _own_file),
+        (_UNFINISHED.replace("0a0a", "0a", 1), _own_file),
+        (f"{_UNFINISHED}-wal", _own_file),
+        (f"{_UNFINISHED}\n", _own_file),
+        (f"x{_UNFINISHED}", _own_file),
+        (_UNFINISHED.replace("creation", "binding"), _own_file),
+        (_UNFINISHED.replace("creation", "recovery"), _own_file),
+        ("application.sqlite3", _own_file),
+    ],
+)
+def test_any_other_file_a_database_creation_did_not_leave_stays(
+    tmp_path: Path, name: str, make: Callable[[Path], None]
+) -> None:
+    data = _volume(tmp_path)
+    make(data / name)
+    before = (data / name).lstat()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    after = (data / name).lstat()
+    assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+    assert sorted(os.listdir(data)) == sorted([name, "private"])
+
+
+def test_an_unfinished_database_of_another_user_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _volume(tmp_path)
+    _own_file(data / _UNFINISHED)
+    monkeypatch.setattr(os, "geteuid", lambda: data.stat().st_uid + 1)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (data / _UNFINISHED).exists()
+
+
+def test_clearing_an_unfinished_database_leaves_the_real_one_unchanged(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    _own_file(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_the_second_name_a_stopped_move_left_on_the_real_one_is_removed(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    os.link(path, data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_a_second_name_of_another_file_stays_beside_the_real_one(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    _two_links(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert sorted(os.listdir(data)) == sorted([_UNFINISHED, path.name, "private"])
+
+
 def test_the_journal_applied_copy_decides_not_the_live_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1427,6 +1677,34 @@ def test_an_interrupted_move_missing_a_recorded_file_waits(
     ]
 
 
+@pytest.mark.parametrize("case", ["unreadable_record", "unrecorded_file"])
+def test_an_interrupted_move_its_record_does_not_account_for_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """A record cut short, or one that does not name a file in the partial
+    folder, cannot say what the move took: nothing changes, and the start
+    waits."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    _killed_after(data, 1)
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    if case == "unreadable_record":
+        (partial / ".origin").write_text("- 1")
+    else:
+        (partial / "catalogue.sqlite3-journal").touch(mode=0o600)
+    before = _snapshot(data)
+
+    assert (
+        set_aside_stores(data, clock=lambda: NOW + 60) is Waiting.SET_ASIDE_UNFINISHED
+    )
+
+    assert _snapshot(data) == before
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
+
+
 def test_an_interrupted_move_whose_folder_name_is_taken_changes_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1479,35 +1757,35 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
     data = _volume(tmp_path)
     folder = data / "set-aside"
     folder.mkdir(mode=0o700)
-
-    def stamp(seconds: float) -> str:
-        return time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime(seconds))
+    # Each folder arrives now and a folder counts from the later of its name
+    # and its arrival, so the check runs 31 days ahead for the name to decide.
+    now = time.time() + 31 * DAY
 
     due = [
-        folder / f"{store}-{stamp(NOW - 30 * DAY)}"
+        folder / f"{store}-{_stamp(now - 30 * DAY)}"
         for store in ("review_sessions", *CACHES)
     ]
-    kept = folder / f"catalogue-{stamp(NOW - 30 * DAY + 1)}"
-    kept_cover = folder / f"cover_downloads-{stamp(NOW - 30 * DAY + 1)}"
+    kept = folder / f"catalogue-{_stamp(now - 30 * DAY + 1)}"
+    kept_cover = folder / f"cover_downloads-{_stamp(now - 30 * DAY + 1)}"
     for copy in (*due, kept, kept_cover):
         copy.mkdir(mode=0o700)
         (copy / "file").write_bytes(b"x")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o700)
     (elsewhere / "file").write_bytes(b"x")
-    (folder / f"provider_recovery-{stamp(NOW - 90 * DAY)}").symlink_to(elsewhere)
+    (folder / f"provider_recovery-{_stamp(now - 90 * DAY)}").symlink_to(elsewhere)
     for name in ("catalogue-2026-13-01T000000Z", "notes", "catalogue-old"):
         (folder / name).mkdir(mode=0o700)
     (folder / ".probe").mkdir(mode=0o700)
     (folder / ".probe" / "catalogue.sqlite3").write_bytes(b"x")
 
-    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert set_aside_stores(data, clock=lambda: now) is None
 
     assert sorted(os.listdir(folder)) == sorted(
         [
             kept.name,
             kept_cover.name,
-            f"provider_recovery-{stamp(NOW - 90 * DAY)}",
+            f"provider_recovery-{_stamp(now - 90 * DAY)}",
             "catalogue-2026-13-01T000000Z",
             "notes",
             "catalogue-old",
@@ -1519,3 +1797,246 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
         {"event": "set_aside_deleted", "store": store}
         for store in sorted(("review_sessions", *CACHES))
     ]
+
+
+def test_a_copy_set_aside_under_a_clock_behind_keeps_30_days_from_its_arrival(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder whose name is 40 days old but which arrived on this volume
+    now, as one moved while the clock was behind, waits 30 days from its
+    arrival (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    (copy / "file").write_bytes(b"x")
+    arrived = copy.lstat().st_ctime
+
+    assert set_aside_stores(data, clock=lambda: arrived + 30 * DAY - 1) is None
+    assert os.listdir(folder) == [copy.name]
+    assert _events(capsys) == []
+
+    assert set_aside_stores(data, clock=lambda: arrived + 30 * DAY) is None
+    assert os.listdir(folder) == []
+    assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def _tick(tmp_path: Path) -> int:
+    """A status-change time on the kernel's own clock, later than every one
+    made before the call."""
+    time.sleep(0.05)
+    marker = tmp_path / "marker"
+    marker.write_bytes(b"")
+    try:
+        return marker.lstat().st_ctime_ns
+    finally:
+        marker.unlink()
+
+
+def _restamp(data: Path) -> None:
+    volume = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        store_set_aside.restamp_set_aside(volume)
+    finally:
+        os.close(volume)
+
+
+def test_a_restamp_renews_only_the_private_copies_set_aside(tmp_path: Path) -> None:
+    """After a clock step the server renews each copy's arrival, leaving its
+    mode, and every entry this module does not make, as it is (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    private = [folder / f"{store}-{STAMP}" for store in ("catalogue", *CACHES)]
+    for copy in private:
+        copy.mkdir(mode=0o700)
+        (copy / "file").write_bytes(b"x")
+    wide = folder / f"review_sessions-{STAMP}"
+    wide.mkdir(mode=0o700)
+    wide.chmod(0o755)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    linked = folder / f"provider_recovery-{STAMP}"
+    linked.symlink_to(elsewhere)
+    other = [folder / "notes", folder / "catalogue-old"]
+    for entry in other:
+        entry.mkdir(mode=0o700)
+    partial = folder / f".catalogue-{STAMP}.partial"
+    partial.mkdir(mode=0o700)
+    untouched = [wide, linked, elsewhere, partial, folder, *other]
+    before = {entry: entry.lstat() for entry in (*private, *untouched)}
+    since = _tick(tmp_path)
+
+    _restamp(data)
+
+    for copy in private:
+        after = copy.lstat()
+        assert after.st_ctime_ns >= since, copy.name
+        assert (after.st_mode, after.st_mtime_ns) == (
+            before[copy].st_mode,
+            before[copy].st_mtime_ns,
+        )
+        assert (copy / "file").read_bytes() == b"x"
+    for entry in untouched:
+        assert entry.lstat().st_ctime_ns == before[entry].st_ctime_ns, entry.name
+
+
+@pytest.mark.parametrize(
+    "case", ["absent", "wide", "file"], ids=["absent", "wide", "file"]
+)
+def test_a_restamp_leaves_a_set_aside_folder_it_does_not_make(
+    tmp_path: Path, case: str
+) -> None:
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    if case == "file":
+        folder.write_bytes(b"")
+    elif case == "wide":
+        folder.mkdir(mode=0o700)
+        (folder / f"catalogue-{STAMP}").mkdir(mode=0o700)
+        folder.chmod(0o755)
+    before = {str(path): path.lstat().st_ctime_ns for path in (data, *data.rglob("*"))}
+    time.sleep(0.05)
+
+    _restamp(data)
+
+    assert {
+        str(path): path.lstat().st_ctime_ns for path in (data, *data.rglob("*"))
+    } == before
+
+
+def test_a_restamp_never_moves_a_copy_s_arrival_earlier(tmp_path: Path) -> None:
+    """After the clock stepped back, a folder whose arrival is already later
+    than now keeps it, so its 30 days never shrink (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{STAMP}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime_ns
+    time.sleep(0.05)
+    volume = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        store_set_aside.restamp_set_aside(
+            volume, clock=lambda: arrived / 1_000_000_000 - DAY
+        )
+        assert copy.lstat().st_ctime_ns == arrived
+        store_set_aside.restamp_set_aside(volume)
+    finally:
+        os.close(volume)
+    assert copy.lstat().st_ctime_ns > arrived
+
+
+@pytest.mark.parametrize("stepped", [True, False], ids=["stepped", "steady"])
+def test_a_start_after_a_clock_step_renews_old_copies_before_it_deletes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stepped: bool
+) -> None:
+    """A start that sees a clock step forward first renews each copy set
+    aside earlier, so one whose name and arrival both read 30 days old under
+    the stepped clock counts 30 days from now and is kept (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    (copy / "file").write_bytes(b"x")
+    arrived = copy.lstat().st_ctime
+    time.sleep(0.05)
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=lambda: stepped
+        )
+        is None
+    )
+
+    if stepped:
+        assert os.listdir(folder) == [copy.name]
+        assert copy.lstat().st_ctime > arrived
+        assert _events(capsys) == []
+    else:
+        assert os.listdir(folder) == []
+        assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def test_a_failing_step_question_counts_as_no_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime
+
+    def clock_stepped() -> bool:
+        raise OSError("lost")
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=clock_stepped
+        )
+        is None
+    )
+    assert os.listdir(folder) == []
+    assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def test_a_restamp_that_cannot_renew_a_copy_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy the renewal could not renew raises, so its caller deletes
+    nothing, and every other copy is renewed all the same (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copies = [folder / f"{store}-{STAMP}" for store in ("catalogue", *CACHES)]
+    for copy in copies:
+        copy.mkdir(mode=0o700)
+    since = _tick(tmp_path)
+    changed = os.fchmod
+    calls = 0
+
+    def refused_once(descriptor: int, mode: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError(errno.EPERM, "refused")
+        changed(descriptor, mode)
+
+    monkeypatch.setattr(store_set_aside.os, "fchmod", refused_once)
+    with pytest.raises(PermissionError):
+        _restamp(data)
+    renewed = [copy for copy in copies if copy.lstat().st_ctime_ns >= since]
+    assert len(renewed) == len(copies) - 1
+
+
+def test_a_start_whose_renewal_fails_deletes_no_old_copy(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start that sees a clock step but cannot renew the copies set aside
+    earlier keeps every one and goes on to the server (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    arrived = copy.lstat().st_ctime
+
+    def refused(descriptor: int, mode: int) -> None:
+        raise PermissionError(errno.EPERM, "refused")
+
+    monkeypatch.setattr(store_set_aside.os, "fchmod", refused)
+
+    assert (
+        set_aside_stores(
+            data, clock=lambda: arrived + 30 * DAY, clock_stepped=lambda: True
+        )
+        is None
+    )
+
+    assert os.listdir(folder) == [copy.name]
+    assert _events(capsys) == []

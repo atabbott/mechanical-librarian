@@ -57,19 +57,23 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectPlan,
 )
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.integration.test_cover_choice_carry import (
-    _attention,
     _choose,
-    _read_again,
     _without,
+)
+from tests.integration.test_cover_rules_activation import (
+    _attention,
+    _read_again,
+    _selections,
+    _service,
 )
 from tests.integration.test_cover_rules_activation import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import _selections, _service
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
@@ -83,6 +87,11 @@ from tests.support.level_offers import owner_client
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, current_proposal
+from tests.support.rereading_library import reader
+from tests.support.waiting_stamp import (
+    assert_stamp_lists_what_evaluation_reads,
+    evaluated,
+)
 
 # How each change starts and ends: the link the work was read under, and the
 # link, or none, the owner leaves it with.
@@ -823,3 +832,253 @@ def test_try_again_waits_for_the_book_link_without_a_send(
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
+
+
+@contextmanager
+def _unpermitted(
+    root: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> Iterator[_Work]:
+    """One work whose decision waits while no write permission is given."""
+    with _work(
+        root, monkeypatch, "owner_authors" if kind == "owner_keep" else kind
+    ) as work:
+        if kind == "owner_keep":
+            # A keep writes only after the write it goes back from (#1523).
+            work.run()
+            assert work.effects() == [("verified", None)]
+            case = _case(work.repository, work.review_case_id)
+            proposal = next(
+                row for row in case.proposals if row["destination"] == "authors"
+            )
+            work.repository.record_human_decision(
+                HumanDecision.create(
+                    case,
+                    proposal_id=str(proposal["proposal_id"]),
+                    target_fingerprint=case.target_fingerprint,
+                    destination="authors",
+                    actor="owner",
+                    outcome="keep_current",
+                    selected_value=None,
+                    idempotency_key="owner-authors-keep-0001",
+                    occurred_at=work.clock(),
+                )
+            )
+        yield _withdrawn_permission(work)
+
+
+def _withdrawn_permission(work: _Work) -> _Work:
+    target = work.report.target
+    work.repository.revoke_library_field_effect_consents(
+        target.connection, target.library, work.clock()
+    )
+    return work
+
+
+def _committed_elsewhere(work: _Work, statement: str) -> None:
+    """Commit one statement as another connection, announced to nobody."""
+    path = work.repository._connection.execute("PRAGMA database_list").fetchone()[2]
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            connection.execute(statement)
+    finally:
+        connection.close()
+
+
+def _library_check(work: _Work) -> None:
+    """Move the database as a library check that finds nothing new does."""
+    _committed_elsewhere(
+        work,
+        "INSERT INTO review_preparation_control(singleton,claim_sequence,"
+        "circuit_failures,circuit_open_until,updated_at) VALUES(1,0,0,0,1) "
+        "ON CONFLICT(singleton) DO UPDATE SET updated_at=updated_at+1",
+    )
+
+
+def _ten_minutes_on(work: _Work) -> None:
+    work.clock.value += 600
+    work.application._run_until_idle()
+
+
+@pytest.mark.parametrize("kind", (*KINDS, "owner_description", "owner_keep"))
+def test_the_waiting_stamp_lists_what_evaluation_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """While no write permission is given, a walk is skipped when nothing an
+    evaluation reads in the database has moved, so the stamp must list all of
+    it, for every kind of decision (#2653). The kind that reads a cover
+    judge's verdict is in `test_cover_taste_automatic.py`."""
+    with _unpermitted(tmp_path, monkeypatch, kind) as work:
+        assert_stamp_lists_what_evaluation_reads(
+            work.repository, work.application, monkeypatch
+        )
+
+
+def test_an_unchanged_library_check_evaluates_no_waiting_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real preparation checks a library that did not change, which
+    commits, while its automatic change waits for a write permission. The
+    writer evaluates nothing again, whatever the number of checks, and a
+    change nobody announced is still found at the next ten minutes (#2653).
+
+    Negative control (main at 0652677e): each check brought one walk."""
+    os.chmod(tmp_path, 0o700)
+    report = isbn_title_report(titles=("Another Title", "Another Title"))
+    value = reader(tmp_path, report, title_layout="automatic")
+    try:
+        work = _withdrawn_permission(
+            _Work(value.store.repository, value.report, value.case_id(), tmp_path)
+        )
+        waiting = work.repository.pending_field_effect_decision_documents(100)
+        assert waiting
+        taken = evaluated(work.application, monkeypatch)
+        work.application._run_until_idle()
+        assert len(taken) == len(waiting)
+        for _ in range(3):
+            revision = work.repository.field_effect_revision()
+            value.now += 900
+            value.drain()
+            assert work.repository.field_effect_revision() != revision
+            _ten_minutes_on(work)
+        assert len(taken) == len(waiting)
+        _committed_elsewhere(work, "DELETE FROM current_review_case_lineages")
+        assert work.application._schedule_next(set()) is False
+        generation = work.application._schedule_generation
+        _ten_minutes_on(work)
+        assert work.application._schedule_generation == generation + 1
+    finally:
+        value.store.close()
+
+
+def test_a_decision_that_failed_is_checked_again_after_each_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unannounced change that stops a waiting decision is named at the
+    next ten minutes; the named decision is evaluated after every check, and
+    the failure clears once what stopped it is put back (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_authors") as work:
+        application = work.application
+        application._run_until_idle()
+        taken = evaluated(work.application, monkeypatch)
+        for step, failure, count in (
+            (None, None, 0),
+            ("checkpoint+1", "authority_binding", 1),
+            (None, "authority_binding", 2),
+            ("checkpoint-1", None, 3),
+            (None, None, 3),
+        ):
+            if step is None:
+                _library_check(work)
+            else:
+                _committed_elsewhere(
+                    work, f"UPDATE current_review_packages SET checkpoint={step}"
+                )
+            _ten_minutes_on(work)
+            assert (application._last_failure, len(taken)) == (failure, count)
+
+
+@pytest.mark.parametrize(
+    ("read", "found_at"),
+    [("field_effect_revision", 1), ("field_effect_waiting_stamp", 2)],
+)
+def test_a_change_during_a_check_is_found_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str, found_at: int
+) -> None:
+    """The ten-minute check keeps the revision it read before the stamp. An
+    unannounced change that lands between the two is in the stamp, so this
+    check finds it; one that lands right after the stamp moved the revision
+    kept, so the next check does, though nothing else moves the database
+    (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_authors") as work:
+        application, repository = work.application, work.repository
+        application._run_until_idle()
+        taken = evaluated(application, monkeypatch)
+        _library_check(work)
+        real = getattr(repository, read)
+
+        def overtaken() -> object:
+            value = real()
+            monkeypatch.setattr(repository, read, real)
+            _committed_elsewhere(
+                work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+            )
+            return value
+
+        monkeypatch.setattr(repository, read, overtaken)
+        for check in (1, 2):
+            _ten_minutes_on(work)
+            assert getattr(repository, read) == real
+            found = check >= found_at
+            assert application._last_failure == ("authority_binding" if found else None)
+            assert bool(taken) is found
+
+
+def test_a_change_put_back_after_a_walk_evaluated_it_is_walked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change that lands during a walk, after its stamp, and is put back
+    before the next check leaves a stamp equal to the walk's first. The walk
+    reads the stamp again as it ends, so the next check walks again and finds
+    the decision it evaluated under the change (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_authors") as work:
+        application, repository = work.application, work.repository
+        application._run_until_idle()
+        assert application._last_failure is None
+        _committed_elsewhere(
+            work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+        )
+        real = repository.pending_field_effect_decision_documents
+
+        def page(*arguments: Any) -> Any:
+            value = real(*arguments)
+            monkeypatch.setattr(
+                repository, "pending_field_effect_decision_documents", real
+            )
+            # After the walk's stamp and before its evaluation, so it binds.
+            _committed_elsewhere(
+                work, "UPDATE current_review_packages SET checkpoint=checkpoint-1"
+            )
+            return value
+
+        monkeypatch.setattr(repository, "pending_field_effect_decision_documents", page)
+        taken = evaluated(application, monkeypatch)
+        _ten_minutes_on(work)
+        assert len(taken) == 1
+        assert application._last_failure is None
+        # Put back, unannounced; a library check moves the revision.
+        _committed_elsewhere(
+            work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+        )
+        _library_check(work)
+        _ten_minutes_on(work)
+        assert application._last_failure == "authority_binding"
+
+
+def test_a_chosen_cover_whose_file_is_lost_is_found_after_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No row says that a chosen picture's file is gone, so an owner's cover
+    choice is evaluated after every check that moved the database, though
+    nothing in it that evaluation reads has (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_cover") as work:
+        application = work.application
+        application._run_until_idle()
+        taken = evaluated(work.application, monkeypatch)
+
+        def retired() -> int:
+            return work.repository._connection.execute(
+                "SELECT count(*) FROM cover_consideration_events WHERE kind='stale'"
+            ).fetchone()[0]
+
+        _library_check(work)
+        generation = application._schedule_generation
+        _ten_minutes_on(work)
+        assert (len(taken), retired()) == (1, 0)
+        assert application._schedule_generation == generation
+        for path in (work.root / "artifacts").rglob("*"):
+            if path.is_file():
+                path.unlink()
+        _library_check(work)
+        _ten_minutes_on(work)
+        assert (len(taken), retired()) == (2, 1)

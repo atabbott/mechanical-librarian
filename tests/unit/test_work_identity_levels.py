@@ -381,6 +381,16 @@ def test_level_admission_folds_unless_asked_not_to(level: WorkIdentityLevel) -> 
     target = ref("Lantern Harbour", "R. F. Example")
     record = ref("Lantern Harbour", "R.F. Example")
 
+    assert title_and_creator_exact(target, record)
+    assert level_admission(
+        level,
+        target.title,
+        target.creators,
+        record.title,
+        record.creators,
+        omnibus_against_volume=False,
+        contradicted=False,
+    ) == LevelAdmission(EXACT, "work_identity:title_and_creator_exact")
     assert admitting_level(level, target, record) is EXACT
     assert admitting_level(level, target, record, fold_initials=False) is None
     for fold, expected in (
@@ -556,6 +566,16 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
             (ALDER,),
             omnibus_against_volume=0,  # type: ignore[arg-type]
             contradicted=False,
+        )
+    with pytest.raises(ValueError, match="input is invalid"):
+        level_admission(
+            WIDE,
+            "Lantern Harbour",
+            (ALDER,),
+            "Lantern Harbour",
+            (ALDER,),
+            omnibus_against_volume=False,
+            contradicted=0,  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError, match="input is invalid"):
         level_admission(

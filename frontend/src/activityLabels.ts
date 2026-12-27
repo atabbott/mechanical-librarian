@@ -88,6 +88,7 @@ export const noteLabel: Record<ActivityNote, string> = {
   retry_waiting: 'Waiting to retry',
   waiting_for_check: 'Waiting for check',
   waiting_for_link: 'Waiting for book link',
+  waiting_for_preparation: 'Waiting for preparation',
 }
 // The record's answer the work's current case asks again says why (#2039):
 // each reason has its sentence; `asked_again` is any other reason.
@@ -122,6 +123,8 @@ export const noteSentence: Record<ActivityNote, string> = {
     'Book matching changed, so this change waits until this work is checked again.',
   waiting_for_link:
     'The book link changed, so this change waits until this work is prepared again.',
+  waiting_for_preparation:
+    'This work was read again, so this change waits until this work is prepared again.',
 }
 // Details' sentence for a row's note. The row is the decision's own event, so
 // its state is the decision's outcome; whether the choice was written and

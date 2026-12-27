@@ -59,6 +59,7 @@ from tests.support.audiobook_reports import (
 )
 
 _IDENTITY = "itunes-collection-1001"
+_OTHER_IDENTITY = "synthetic-edition-1001"
 # Every value differs from what the item and the admitted recording state, so
 # any reader that took one would show it.
 _STATED = (
@@ -71,11 +72,13 @@ _STATED = (
 )
 
 
-def _candidate(local_claims: tuple[LocalClaim, ...]) -> ProviderCandidate:
+def _candidate(
+    local_claims: tuple[LocalClaim, ...], identity: str = _IDENTITY
+) -> ProviderCandidate:
     claims = tuple(
         ProviderClaim.create(
             provider="store",
-            candidate=_IDENTITY,
+            candidate=identity,
             kind=kind,
             value=value,
             state=FieldState.VALID,
@@ -88,7 +91,7 @@ def _candidate(local_claims: tuple[LocalClaim, ...]) -> ProviderCandidate:
     )
     return finalize_candidate_comparisons(
         ProviderCandidate(
-            _IDENTITY,
+            identity,
             "unresolved",
             claims,
             (
@@ -126,12 +129,17 @@ def _source(provider: str, kind: CoverSourceKind, candidate: str) -> CoverSource
 def _report(authority: str | None = "itunes_search") -> MetadataReport:
     """The admitted recording, with the store's observation when one is named."""
     local = audio_local_claims()
+    identity = _IDENTITY if authority == "itunes_search" else _OTHER_IDENTITY
     report = admitted_audiobook_report(
         local,
         additional_providers=(
             ()
             if authority is None
-            else (manual_audiobook_observation("store", authority, _candidate(local)),)
+            else (
+                manual_audiobook_observation(
+                    "store", authority, _candidate(local, identity)
+                ),
+            )
         ),
     )
     sources = [
@@ -140,7 +148,7 @@ def _report(authority: str | None = "itunes_search") -> MetadataReport:
         )
     ]
     if authority is not None:
-        sources.append(_source("store", CoverSourceKind.ITUNES_SEARCH, _IDENTITY))
+        sources.append(_source("store", CoverSourceKind.ITUNES_SEARCH, identity))
     return MetadataReport.create(
         target=report.target,
         file=report.file,
@@ -301,4 +309,4 @@ def test_the_report_detail_projects_no_store_claim() -> None:
 
     assert _IDENTITY not in stated("itunes_search")
     # The control: the same statements from an evidence authority are listed.
-    assert _IDENTITY in stated("hardcover")
+    assert _OTHER_IDENTITY in stated("hardcover")

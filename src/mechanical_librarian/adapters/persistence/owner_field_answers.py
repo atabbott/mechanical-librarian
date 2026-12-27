@@ -548,6 +548,19 @@ def close_resume_over_answer(
     return True
 
 
+# Whether row `written_chain` of an answer's carry chain is itself written.
+_CHAIN_ROW_WRITTEN_SQL = (
+    "(EXISTS (SELECT 1 FROM field_effects written_plan "
+    "WHERE written_plan.decision_id=written_chain.decision_id "
+    "AND written_plan.state='verified') OR EXISTS (SELECT 1 FROM field_effects "
+    "WHERE state='verified' AND CAST(json_extract(document,"
+    "'$.plan.subtitle_companion.authority.decision_id') AS TEXT)"
+    "=written_chain.decision_id) OR EXISTS (SELECT 1 FROM "
+    "field_effect_no_changes written_nothing "
+    "WHERE written_nothing.decision_id=written_chain.decision_id))"
+)
+
+
 def answer_written_sql(answer: str, owners: str = ANSWER_OWNERS_SQL) -> str:
     """Whether owner answer `answer` (an SQL expression naming a decision id)
     is written: a verified plan or a no-change row of it or of its carry
@@ -565,14 +578,29 @@ def answer_written_sql(answer: str, owners: str = ANSWER_OWNERS_SQL) -> str:
         "written_answer.carried_from,written_answer.decision_id) "
         "OR written_chain.carried_from=COALESCE(written_answer.carried_from,"
         f"written_answer.decision_id) WHERE written_answer.decision_id={answer} "
-        "AND (EXISTS (SELECT 1 FROM field_effects written_plan "
-        "WHERE written_plan.decision_id=written_chain.decision_id "
-        "AND written_plan.state='verified') OR EXISTS (SELECT 1 FROM field_effects "
-        "WHERE state='verified' AND CAST(json_extract(document,"
-        "'$.plan.subtitle_companion.authority.decision_id') AS TEXT)"
-        "=written_chain.decision_id) OR EXISTS (SELECT 1 FROM "
-        "field_effect_no_changes written_nothing "
-        "WHERE written_nothing.decision_id=written_chain.decision_id)))"
+        f"AND {_CHAIN_ROW_WRITTEN_SQL})"
+    )
+
+
+def every_answer_written_sql(answer: str, owners: str = ANSWER_OWNERS_SQL) -> str:
+    """`answer_written_sql` for a statement that asks it of every answer. No
+    index finds the rows carried from a root, so asking one answer at a time
+    reads every owner decision again for each.
+
+    The same condition in two arms: the answer's root is found by its key,
+    and the roots of the written carried rows are listed once for the whole
+    statement."""
+    root = "COALESCE(written_answer.carried_from,written_answer.decision_id)"
+    return (
+        f"(EXISTS (SELECT 1 FROM {owners} written_answer JOIN {owners} "
+        f"written_chain ON written_chain.decision_id={root} "
+        f"WHERE written_answer.decision_id={answer} "
+        f"AND {_CHAIN_ROW_WRITTEN_SQL}) "
+        f"OR EXISTS (SELECT 1 FROM {owners} written_answer "
+        f"WHERE written_answer.decision_id={answer} AND {root} IN "
+        f"(SELECT written_chain.carried_from FROM {owners} written_chain "
+        "WHERE written_chain.carried_from IS NOT NULL "
+        f"AND {_CHAIN_ROW_WRITTEN_SQL})))"
     )
 
 
@@ -964,6 +992,7 @@ __all__ = [
     "case_episode",
     "close_resume_over_answer",
     "complete_resume",
+    "every_answer_written_sql",
     "fail_open_resumes_for_scan",
     "has_open_resume_for_scan",
     "ledger_answers",

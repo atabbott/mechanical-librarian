@@ -170,8 +170,8 @@ h2 { margin-bottom:.35rem; }
 /* A running command looks disabled; retained busy rows keep their contrast.
    It keeps focus, so it mixes its own colours toward the surface rather than
    fading, and its focus outline stays unmixed (#1698). */
-:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password) button[aria-disabled='true'] { cursor:not-allowed; color:color-mix(in srgb,var(--ink) 55%,var(--surface)); border-color:color-mix(in srgb,var(--line) 55%,var(--surface)); }
-:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password) .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); }
+:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, :where(.dup-batch:not([aria-busy]))) button[aria-disabled='true'] { cursor:not-allowed; color:color-mix(in srgb,var(--ink) 55%,var(--surface)); border-color:color-mix(in srgb,var(--line) 55%,var(--surface)); }
+:is(.provider-throttle-notice, .preparation-popover, .preparation-detail, .cm-policy-route, .settings-reviewer, .description-advice-preparation, .settings-password, :where(.dup-batch:not([aria-busy]))) .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); }
 .provider-throttle-notice button[aria-busy='true'], .preparation-popover button[aria-busy='true'] { cursor:progress; }
 @media (max-width:760px) { .provider-throttle-command button { min-height:44px; width:100%; } }
 main { width:min(100%,98rem); margin:auto; padding:clamp(1rem,3vw,2.6rem); outline:none; }
@@ -439,8 +439,9 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-policy-settings > [role='alert'] { grid-column:1 / -1; }
 .cm-policy-settings [role='alert'] p { color:var(--danger); font-weight:650; }
 /* Switching by taste is changed in Taste profile: its value is a link there, drawn like a closed dropdown
-   as tall as a segmented track, so its row reads like the others. */
-.cm-policy-settings a.cm-policy-settings-value { display:inline-grid; align-self:start; grid-template-columns:minmax(0,1fr) 1.125rem; align-items:center; gap:.55rem; min-height:calc(46px + .4rem); padding:.4rem .7rem .4rem .8rem; border:1px solid var(--field-line); border-radius:.65rem; color:var(--ink); background:var(--page); font-size:.78rem; font-weight:650; text-decoration:none; }
+   as tall as a segmented track, so its row reads like the others. As a grid, its cell stayed about 200px tall in Safari. */
+.cm-policy-settings .settings-field-control:has(> .cm-policy-settings-value) { display:block; }
+.cm-policy-settings a.cm-policy-settings-value { display:grid; grid-template-columns:minmax(0,1fr) 1.125rem; align-items:center; gap:.55rem; min-height:calc(46px + .4rem); padding:.4rem .7rem .4rem .8rem; border:1px solid var(--field-line); border-radius:.65rem; color:var(--ink); background:var(--page); font-size:.78rem; font-weight:650; text-decoration:none; }
 .cm-policy-settings a.cm-policy-settings-value:hover { border-color:var(--accent); background:var(--surface-strong); }
 .cm-policy-settings-value svg { width:1.125rem; fill:none; stroke:var(--soft); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .cm-policy-mode-control { display:grid; min-width:0; align-self:stretch; align-content:center; gap:.25rem; overflow:hidden; }
@@ -763,6 +764,9 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-file-banner { margin-top:1rem; padding:.85rem 1rem; border:1px solid var(--notice); background:var(--notice-soft); }
 .settings-file-banner strong { font:700 1rem/1.3 Georgia,'Times New Roman',serif; }
 .settings-file-banner p { max-width:75ch; margin:.25rem 0 0; overflow-wrap:anywhere; }
+.settings-restore-offer { margin-top:1rem; padding:.85rem 1rem; border:1px solid var(--notice); background:var(--notice-soft); }
+.settings-restore-offer p { max-width:75ch; margin:0; overflow-wrap:anywhere; }
+.settings-restore-offer div { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.6rem; }
 .settings-editor { display:grid; grid-template-columns:minmax(13rem,17rem) minmax(0,1fr); align-items:start; gap:1rem; margin-top:1rem; }
 .settings-compact-sections { display:none; }
 /* The section picker names its section whole: the value wraps rather than truncates, and with enlarged text on
@@ -1175,7 +1179,8 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .library-cover-layout { display: grid; align-items:start; min-width: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .library-cover-pinned { display: grid; min-width: 0; grid-template-columns: minmax(190px, .78fr) minmax(0, 2.25fr); gap: 12px; }.library-cover-pinned > aside { display: grid; align-content: start; gap: 7px; padding:10px; }.library-cover-pinned > aside > strong, .library-cover-gallery header { color: var(--soft); font-size: .75rem; }.library-cover-gallery { display: grid; gap: 7px; }.library-cover-gallery header { display: flex; justify-content: space-between; gap: 12px; }.library-cover-gallery header small { font-size: .75rem; text-align: right; }.library-cover-gallery > div { display: grid; align-items:start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .library-cover-card { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: var(--surface-strong); text-align: left; }
-.cover-choice { display: grid; min-width: 0; gap: 6px; }
+/* Not a grid: Safari kept the height its row first had when the window was widened or a phone turned, and drew the cover over what follows. */
+.cover-choice { display: flex; flex-direction: column; min-width: 0; }
 .cover-observation { display:grid; gap:6px; min-width:0; }
 .cover-observation.is-unavailable, .cover-defect-summary { display:grid; gap:3px; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--surface); font-size:.75rem; }
 .cover-observation.is-unavailable strong { color:var(--notice); }.cover-observation.is-unavailable small { color:var(--soft); font-size:inherit; }
@@ -1184,7 +1189,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .cover-defect-summary.is-clean { border-color:var(--line-strong); color:var(--ink); }
 .cover-defect-summary ul { display:flex; flex-wrap:wrap; gap:4px; margin:2px 0 0; padding:0; list-style:none; }
 .cover-observation-details { min-width:0; color:var(--soft); font-size:.75rem; }.cover-observation-details summary { display:flex; align-items:center; width:max-content; max-width:100%; color:var(--accent-strong); font-weight:700; cursor:pointer; }.cover-observation-details > div { display:grid; gap:8px; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--surface); }.cover-observation-details section { display:grid; gap:5px; }.cover-observation-details dl { display:grid; gap:3px; margin:0; }.cover-observation-details dl > div { display:flex; justify-content:space-between; gap:8px; }.cover-observation-details dt { color:var(--soft); }.cover-observation-details dd { margin:0; color:var(--ink); text-align:right; overflow-wrap:anywhere; }.cover-preference-notes { padding-top:7px; border-top:1px solid var(--line); }.cover-preference-notes > strong { color:var(--soft); }
-.cover-choice .choice-evidence-toggle { min-height: 44px; justify-self: start; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent-strong); font-size: .75rem; font-weight:700; }
+.cover-choice .choice-evidence-toggle { min-height: 44px; align-self: start; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent-strong); font-size: .75rem; font-weight:700; }
 .cover-choice .choice-evidence { min-width: 0; }
 .cover-choice .choice-evidence li { display:grid; grid-template-columns:1fr; }
 .cover-choice .choice-evidence li strong, .cover-choice .choice-evidence li > span { overflow-wrap:normal; }
@@ -1976,7 +1981,7 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
    card's own. The frame carries the card's states; the choice inside it keeps
    its focus ring. The current cover's column is as tall as its card. */
 .library-cover-pinned { align-items:start; }
-.cover-choice { gap:0; align-content:start; border:1px solid var(--line); border-radius:11px; background:var(--surface-strong); }
+.cover-choice { border:1px solid var(--line); border-radius:11px; background:var(--surface-strong); }
 .cover-choice > .library-cover-card, .cover-choice > .library-cover-card:hover:not(:disabled), .cover-choice > .library-cover-card.is-selected, .cover-choice > .library-cover-card.is-selected:hover:not(:disabled) { border:0; border-radius:11px; background:transparent; box-shadow:none; }
 .cover-choice:has(> .library-cover-card.is-current) { border-style:dashed; }
 .cover-choice:has(> .library-cover-card.is-recommended), .cover-choice:has(> .library-cover-card:hover:not(:disabled)) { border-color:var(--accent); }
@@ -2548,11 +2553,11 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-select-page input { flex:none; width:1.1rem; height:1.1rem; accent-color:var(--accent-strong); }
 .dup-select-all, .dup-clear { flex:none; min-height:44px; padding:.3rem .5rem; font-size:.78rem; white-space:nowrap; }
 .dup-batch { display:grid; gap:.5rem; margin:0 0 .6rem; padding:.65rem .75rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); font-size:.78rem; }
-.dup-batch-count { margin:0; }
+.dup-batch-count, .dup-batch-left { margin:0; }
 .dup-batch-line { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
 .dup-batch-line button { max-width:100%; white-space:normal; }
 .dup-batch-note { margin:0 0 .6rem; color:var(--soft); font-size:.8rem; }
-.dup-batch-note:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
+.dup-batch-note:empty, .dup-batch-left:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
 .dup-paths { width:100%; min-width:0; margin-bottom:.6rem; padding:.4rem .5rem; font-family:ui-monospace,monospace; font-size:.76rem; color:var(--ink); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:.4rem; resize:vertical; }
 .dup-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
 .dup-list li { display:grid; grid-template-columns:2.5rem minmax(0,1fr); align-items:stretch; }
@@ -2620,6 +2625,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .names-list li + li, .names-forms li + li, .names-work-list > li + li { border-top:1px solid var(--line); }
 .names-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
 .names-list button, .names-forms button { display:grid; gap:.15rem; width:100%; min-height:2.9rem; padding:.5rem .7rem; font-size:.85rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
+/* The list's rounded box clips a ring drawn outside a row. */
+.names-list button:focus-visible, .names-forms button:focus-visible { outline-offset:-3px; }
 .names-row-forms { display:grid; gap:.1rem; }
 .names-row-form { font-weight:650; white-space:pre-wrap; }
 .names-row-more, .names-row-works, .names-form-works { color:var(--soft); font-size:.78rem; }
@@ -2642,6 +2649,23 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .variant-m-workspace .library-workspace.names-compare-empty .library-works { min-height:auto; border-right:0; }
 /* The detail reaches the frame's bottom while no group is chosen (#1522). */
 .variant-m-workspace .library-workspace.names-compare .workspace-detail { align-self:stretch; }
+/* Library → File health (#1343): the kinds of finding, in the Names list,
+   beside the works of the chosen one. */
+.file-health-kinds { margin-top:.75rem; }
+.file-health-kind { font-weight:650; }
+.file-health-works > h2 { margin:0 0 .85rem; scroll-margin-top:calc(var(--sticky-top) + .5rem); overflow-wrap:anywhere; font:700 1.15rem/1.25 Georgia,"Times New Roman",serif; }
+.file-health-works > h2:focus { outline:none; }
+.file-health-works > ol { display:grid; gap:1.4rem; margin:0; padding:0; list-style:none; }
+.file-health-works > ol > li { min-width:0; }
+.file-health-works h3 { margin:0 0 .15rem; overflow-wrap:anywhere; font-size:.95rem; line-height:1.35; }
+.file-health-works h3 a { color:var(--accent-strong); }
+.file-health-works .library-work-media-health { margin-top:.5rem; }
+@media (max-width:760px) {
+  /* A phone shows the works under the kinds. */
+  .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; }
+  .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; }
+  .names-list.file-health-kinds li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+}
 @media (min-width:761px) and (max-width:1024px) {
   .variant-m-workspace .library-workspace.names-compare:not(.names-compare-empty) { grid-template-columns:minmax(250px,.78fr) minmax(0,1.55fr); }
   .variant-m-workspace .library-workspace.names-compare.has-selection .library-works { display:block; }

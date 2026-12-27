@@ -11,8 +11,8 @@ import {
 } from '../api/http'
 import type { ReviewHttp, RestorePointView } from '../api/http'
 import { descriptionId } from '../fieldControls'
-import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
-import { useKeptUntil } from '../restorePointDay'
+import { invalidateForegroundQueries } from '../queryWork'
+import { restorePointKey, useKeptUntil, useRestorePoint } from '../restorePointDay'
 import { Button } from './Button'
 import { FieldRow } from './FieldRow'
 import { StaleBuildRead } from './StaleBuildRead'
@@ -45,18 +45,17 @@ const restorePointCopy = {
  * deleted under it. `refused` is a refusal the server
  * gave before anything was deleted; `unconfirmed` is an answer that never
  * came back while the read after it still finds one kept; `stale` met a newer
- * server build.
+ * server build. `offered` marks a question opened from the offer after a
+ * replaced key or password, which focuses it when the row is shown (#2770).
  */
 export type RestorePointState =
   | { kind: 'idle' }
-  | { kind: 'confirming'; revision: string }
+  | { kind: 'confirming'; revision: string; offered?: true }
   | { kind: 'sending' }
   | { kind: 'done' }
   | { kind: 'refused'; text: string }
   | { kind: 'unconfirmed' }
   | { kind: 'stale' }
-
-const restorePointKey = ['restore-point']
 
 // A path in a line is set as code, and the folder's breaks after `/data/`, so
 // a narrow column wraps it at the slash rather than inside a word.
@@ -110,12 +109,7 @@ export const RestorePointSettings = ({
   state: [RestorePointState, Dispatch<SetStateAction<RestorePointState>>]
 }) => {
   const client = useQueryClient()
-  const query = useRequiredQuery({
-    queryKey: restorePointKey,
-    queryFn: (queryContext) =>
-      http.getRestorePoint(queryContext.signal, queryWorkClass(queryContext)),
-    retry: false,
-  })
+  const query = useRestorePoint(http)
   // One request at a time, whatever the render in hand says.
   const sending = useRef(false)
   // Counts presses, so that a repeated refusal is a new alert and is read out again.
@@ -144,6 +138,11 @@ export const RestorePointSettings = ({
             : state.kind === 'idle'
               ? undefined
               : 'trigger'
+    // A question the offer opened is focused once it is on the page.
+    if (state.kind === 'confirming' && state.offered && question.current) {
+      focusNext.current = 'question'
+      setState({ kind: 'confirming', revision: state.revision })
+    }
     const target = focusNext.current
     if (target === undefined) return
     focusNext.current = undefined

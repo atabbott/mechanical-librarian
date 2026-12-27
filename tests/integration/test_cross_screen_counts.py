@@ -37,6 +37,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.operations import support_preparation_incidents
+from mechanical_librarian.application.review_pipeline import ReviewPreparationSupervisor
 from mechanical_librarian.domain.field_effect import FIELD_EFFECT_RETRY_ROUNDS
 from tests.support.field_effects import (
     _current_case,
@@ -106,15 +107,60 @@ def _support(repository: SQLiteMetadataReportRepository) -> SupportBundle:
     )
 
 
+class _Preparation:
+    """The preparation supervisor's read side over the real store, for one
+    configured library: what `/api/v1/review-preparation` reads. It runs no
+    worker, so the test drives the store itself."""
+
+    recovery_required = False
+    recovery_incidents = ()
+
+    def __init__(
+        self, repository: SQLiteMetadataReportRepository, configured: tuple[str, str]
+    ) -> None:
+        self._repository = repository
+        self.libraries = ((*configured, configured[1]),)
+
+    def status(self):  # noqa: ANN201 - the supervisor's own return type
+        return self._repository.review_pipeline_status(
+            tuple((connection, library) for connection, library, _ in self.libraries)
+        )
+
+    def paused(self) -> bool:
+        return self._repository.review_pipeline_paused()
+
+    def connection_conditions(self):  # noqa: ANN201
+        return self._repository.target_connection_conditions()
+
+    def next_scan_at(self, *_: object) -> None:
+        return None
+
+    def next_connection_check_at(self, *_: object) -> None:
+        return None
+
+    def attach_updates(self, *_: object) -> None: ...
+    def start(self) -> None: ...
+    def start_dormant(self) -> None: ...
+    def admit(self) -> None: ...
+    def suspend_admission(self) -> None: ...
+    def resume_admission(self) -> None: ...
+    def begin_drain(self) -> None: ...
+    def stop(self, *_: object) -> None: ...
+    def wait_for_drain(self, *_: object) -> None: ...
+
+
 @contextmanager
 def _served(
     repository: SQLiteMetadataReportRepository,
     root: Path,
     configured: tuple[str, str] | None = None,
+    *,
+    reading: bool = False,
 ) -> Iterator[TestClient]:
     """A signed-in client over the real store and the composed application.
     With `configured`, that (connection, library) is the one library Settings
-    names, and Activity reads through its activity projection."""
+    names, and Activity reads through its activity projection. With
+    `reading`, preparation reads that library from the store."""
     os.chmod(root, 0o700)
     password = root / "owner.hash"
     password.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
@@ -133,6 +179,8 @@ def _served(
         operational_support=_support(repository),
         review_preparation=None
         if configured is None
+        else cast("ReviewPreparationSupervisor", _Preparation(repository, configured))
+        if reading
         else idle_preparation(*configured),
         activity_projection=None
         if configured is None
@@ -352,3 +400,46 @@ def test_a_stopped_write_counts_in_activity_status_and_the_word(
     assert len(stopped) == 1
     assert word.status_code == 503
     assert word.text == "needs_owner\n"
+
+
+def test_the_masthead_and_owner_word_agree_on_a_book_that_retries_itself(
+    preview_library: Library, tmp_path: Path
+) -> None:
+    """One book failed for a temporary reason and is tried again by itself
+    after its backoff (#2198). Status calls it automatic recovery and
+    `/health/owner` answers ok, so `/api/v1/review-preparation` is not
+    `actionable` either, and the masthead does not say preparation needs you
+    (ADR-0114)."""
+    repository = preview_library.root
+    _fail(repository, "fiction", "fiction-book", "transient", 1_000)
+    assert repository._connection.execute(
+        "SELECT failed_retry_at IS NOT NULL FROM review_preparation_work "
+        "WHERE library_name='fiction'"
+    ).fetchone() == (1,)
+    # The worker's next claim finds nothing due and closes the scan.
+    assert repository.claim_review_pipeline_action(1_005) is None
+    with _served(repository, tmp_path, ("primary", "fiction"), reading=True) as client:
+        preparation = _get(client, "/api/v1/review-preparation")
+        status = _get(client, "/api/v1/operations/status")
+        word = client.get("/health/owner")
+    summary = cast("dict[str, object]", status["summary"])
+    assert summary["needs_owner"] is False
+    assert summary["automatic_recovery"] == 1
+    assert (word.status_code, word.text) == (200, "ok\n")
+    assert preparation["actionable"] is False, preparation
+
+
+def test_the_masthead_says_preparation_needs_you_for_a_book_waiting_on_you(
+    preview_library: Library, tmp_path: Path
+) -> None:
+    """The control: a book that waits for the owner's Scan now keeps the
+    review-preparation `actionable`, as status and the word say (#2198)."""
+    repository = preview_library.root
+    _fail(repository, "fiction", "fiction-book", "configuration", 1_000)
+    assert repository.claim_review_pipeline_action(1_005) is None
+    with _served(repository, tmp_path, ("primary", "fiction"), reading=True) as client:
+        preparation = _get(client, "/api/v1/review-preparation")
+        status = _get(client, "/api/v1/operations/status")
+    summary = cast("dict[str, object]", status["summary"])
+    assert summary["needs_owner"] is True
+    assert preparation["actionable"] is True, preparation

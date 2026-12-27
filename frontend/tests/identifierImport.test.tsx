@@ -8,6 +8,13 @@ import {
   type IdentifierPreviewView,
   type ReviewHttp,
 } from '../src/api/http'
+import {
+  countPhrase,
+  linkedWorks,
+  linkLabel,
+  withdrawQuestion,
+  withdrewLine,
+} from '../src/identifierImport'
 import { routeFailureCopy } from '../src/routeFailure'
 import { activity, createHttp, renderRoute, loadRouteModules } from './fixtures'
 import { view } from './settingsFixtures'
@@ -543,5 +550,25 @@ describe('Withdraw this import in Activity', () => {
     await user.click(await screen.findByRole('button', { name: /^Details for ISBN/u }))
     expect(screen.queryByRole('button', { name: /^Withdraw this import/u })).toBeNull()
     expect(http.getIdentifierImport).not.toHaveBeenCalled()
+  })
+})
+
+describe('the words of an import', () => {
+  it.each([
+    ['already_linked', 1, '1 already linked'],
+    ['already_linked', 2, '2 already linked'],
+    ['conflicting', 1, '1 gives a work a different identifier from another row'],
+    ['conflicting', 2, '2 give a work a different identifier from another row'],
+  ] as const)('counts %s rows, %i of them', (key, value, phrase) => {
+    expect(countPhrase(key, value)).toBe(phrase)
+  })
+
+  it('counts one work or link in the singular', () => {
+    expect([linkLabel(1), linkedWorks(1), withdrawQuestion(1), withdrewLine(1)]).toEqual([
+      'Link 1 work',
+      'Linked 1 work',
+      'Withdraw 1 link from this import? Each work is prepared again without its link.',
+      'Withdrew 1 link.',
+    ])
   })
 })

@@ -267,10 +267,12 @@ def _stored_choose(library: _Library, item: str, now: int = NOW + 5) -> str:
     version = library.repository._connection.execute(
         "SELECT max(version) FROM cover_taste_profile_versions"
     ).fetchone()[0]
-    judgement = store.claim(
+    claimed = store.claim(
         consideration["consideration_id"], version, now, "example/vision", 50
     )
-    if judgement is None:
+    if claimed is not None:
+        judgement = claimed[0]
+    else:
         # Already judged under this version: a retry attempt, running.
         judgement = "taste_judgement_" + uuid.uuid4().hex
         library.repository._connection.execute(

@@ -228,13 +228,8 @@ class Volume:
 
         _write_out(self._names, target, lambda node: node.written())
 
-    def write_power_cut(
-        self, target: Path, how: PowerCut, rng: random.Random
-    ) -> list[tuple[int, Change]]:
-        """Write out one directory a power cut can leave.
-
-        Returns the numbered changes to names that it lost.
-        """
+    def write_power_cut(self, target: Path, how: PowerCut, rng: random.Random) -> None:
+        """Write out one directory a power cut can leave."""
 
         kept = self.synced_at
         if how is not PowerCut.ALL_LOST:
@@ -262,9 +257,6 @@ class Volume:
             return result
 
         _write_out(names, target, content)
-        return [
-            (number, change) for number, change, _ in self._unsynced if number > kept
-        ]
 
 
 def _place_some(content: bytearray, change: Change, rng: random.Random) -> None:

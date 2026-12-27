@@ -1,4 +1,4 @@
-"""The fold a stored value and a typed search share (#2556)."""
+"""The fold a stored value and a typed search share (#2556, #2794)."""
 
 from __future__ import annotations
 
@@ -39,13 +39,42 @@ def test_either_unicode_form_folds_alike(
 @pytest.mark.parametrize(
     ("stored", "typed"),
     [
-        pytest.param("Räuber", "Rauber", id="umlaut"),
-        pytest.param("ガラス", "カラス", id="voicing_mark"),
-        pytest.param("Мой", "Мои", id="breve"),
+        pytest.param("Die Räuber", "die rauber", id="german"),
+        pytest.param("Das Schloß", "schloss", id="german_sharp_s"),
+        pytest.param("L'Été", "l'ete", id="french"),
+        pytest.param("Œuvres", "oeuvres", id="ligature"),
+        pytest.param("Łódź", "lodz", id="polish"),
+        pytest.param("Smørrebrød", "smorrebrod", id="danish"),
+        pytest.param("Kızıl Şehir", "kizil sehir", id="turkish"),
+        pytest.param("Tháp đá", "thap da", id="vietnamese"),
+        pytest.param("Полёт", "полет", id="russian"),
+        pytest.param("Σίσυφος", "σισυφος", id="greek"),
+        pytest.param("كَلِيلَة", "كليلة", id="arabic_vowel_marks"),
+        pytest.param("שִׁיר", "שיר", id="hebrew_points"),
     ],
 )
-def test_a_missing_mark_still_tells_two_words_apart(stored: str, typed: str) -> None:
+def test_an_accent_left_out_is_still_found(stored: str, typed: str) -> None:
+    assert search_fold(typed) in search_fold(stored)
+
+
+@pytest.mark.parametrize(
+    ("stored", "typed"),
+    [
+        pytest.param("ガラス", "カラス", id="japanese_voicing"),
+        pytest.param("की", "क", id="devanagari_vowel"),
+        pytest.param("돌", "도", id="korean_syllable"),
+        pytest.param("أمل", "امل", id="arabic_hamza"),
+        pytest.param("Räuber", "Raeuber", id="spelled_out_umlaut"),
+    ],
+)
+def test_a_mark_that_makes_another_letter_still_counts(stored: str, typed: str) -> None:
     assert search_fold(stored) != search_fold(typed)
+
+
+def test_titles_sort_with_their_base_letter() -> None:
+    ordered = ["Adler", "Ährenfeld", "apfel", "Çınar", "Dach", "Étoile", "Łuk"]
+    ordered += ["Mond", "Ofen", "Öl", "Świt", "Tal", "Über den Turm", "Zebra"]
+    assert sorted(reversed(ordered), key=search_fold) == ordered
 
 
 def test_folding_twice_changes_nothing_for_any_character() -> None:

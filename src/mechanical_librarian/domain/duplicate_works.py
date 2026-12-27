@@ -28,7 +28,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from itertools import combinations
+from itertools import combinations, permutations, product
 
 from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
@@ -36,10 +36,12 @@ from mechanical_librarian.domain.field_outcomes import (
     language_is_unknown,
 )
 from mechanical_librarian.domain.metadata_report import (
+    canonical_asin,
     creator_comparison_key,
     creator_list_relation,
     isbn_family,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import bounded_integer, optional, text
 from mechanical_librarian.domain.work_identity import (
     _balanced_typographic,
@@ -262,15 +264,12 @@ def find_duplicates(
             buckets[bucket].append(index)
     edges: set[tuple[int, int]] = set()
     compared: set[tuple[int, int]] = set()
+    # Exact classes from crowded buckets. Every two members are joined, which
+    # listing each class says without listing its pairs (#2811).
+    classes: list[list[int]] = []
     for members in buckets.values():
         if len(members) > PAIRWISE_BUCKET_LIMIT:
-            classes: dict[object, list[int]] = defaultdict(list)
-            for index in members:
-                if (key := _class_key(ordered[index])) is not None:
-                    classes[key].append(index)
-            edges.update(
-                pair for values in classes.values() for pair in combinations(values, 2)
-            )
+            classes.extend(_exact_classes(ordered, members))
             continue
         for pair in combinations(members, 2):
             if pair not in compared:
@@ -278,7 +277,7 @@ def find_duplicates(
                 if _joined(ordered[pair[0]], ordered[pair[1]], level):
                     edges.add(pair)
     same = {pair for pair in edges if ordered[pair[0]].kind is ordered[pair[1]].kind}
-    groups = _groups(ordered, same)
+    groups = _groups(ordered, same, classes)
     decided = [_decided(ordered, members) for members in groups]
     return DuplicateFinding(
         tuple(
@@ -286,19 +285,29 @@ def find_duplicates(
                 decided,
                 key=lambda group: (
                     _TIER_ORDER[group.tier],
-                    group.members[0].title.casefold(),
+                    search_fold(group.members[0].title),
                     group.key,
                 ),
             )
         ),
-        _pairs(ordered, groups, decided, edges - same),
+        _pairs(ordered, groups, decided, edges - same, classes),
     )
 
 
+def _exact_classes(ordered: list[WorkCopy], members: Iterable[int]) -> list[list[int]]:
+    classes: dict[object, list[int]] = defaultdict(list)
+    for index in members:
+        if (key := _class_key(ordered[index])) is not None:
+            classes[key].append(index)
+    return [values for values in classes.values() if len(values) > 1]
+
+
 def _groups(
-    ordered: list[WorkCopy], edges: set[tuple[int, int]]
+    ordered: list[WorkCopy], edges: set[tuple[int, int]], classes: list[list[int]]
 ) -> list[tuple[int, ...]]:
     parent = list(range(len(ordered)))
+    # The crowded classes each copy is in, or a mark of its own.
+    held = [{~index} for index in parent]
 
     def root(index: int) -> int:
         while parent[index] != index:
@@ -306,14 +315,35 @@ def _groups(
             index = parent[index]
         return index
 
-    for left, right in edges:
+    def join(left: int, right: int) -> None:
         parent[max(root(left), root(right))] = min(root(left), root(right))
+
+    for left, right in edges:
+        join(left, right)
+    for number, values in enumerate(classes):
+        first: dict[CopyKind, int] = {}
+        for index in values:
+            join(first.setdefault(ordered[index].kind, index), index)
+            held[index].discard(~index)
+            held[index].add(number)
     components: dict[int, list[int]] = defaultdict(list)
     for index in range(len(ordered)):
         components[root(index)].append(index)
 
     def clique(members: list[int]) -> bool:
-        return all(pair in edges for pair in combinations(members, 2))
+        """Copies holding a crowded class in common are joined; any other two
+        need their own edge, so this looks at no more pairs than there are."""
+        blocks: dict[frozenset[int], list[int]] = defaultdict(list)
+        for index in members:
+            blocks[frozenset(held[index])].append(index)
+        return all(
+            left & right
+            or all(
+                (min(pair), max(pair)) in edges
+                for pair in product(blocks[left], blocks[right])
+            )
+            for left, right in combinations(blocks, 2)
+        )
 
     groups: list[tuple[int, ...]] = []
     for members in components.values():
@@ -322,14 +352,10 @@ def _groups(
         if clique(members):
             groups.append(tuple(members))
             continue
-        classes: dict[object, list[int]] = defaultdict(list)
-        for index in members:
-            if (key := _class_key(ordered[index])) is not None:
-                classes[key].append(index)
         groups.extend(
             tuple(values)
-            for values in classes.values()
-            if len(values) > 1 and clique(values)
+            for values in _exact_classes(ordered, members)
+            if clique(values)
         )
     return groups
 
@@ -339,6 +365,7 @@ def _pairs(
     groups: list[tuple[int, ...]],
     decided: list[DuplicateGroup],
     cross: set[tuple[int, int]],
+    classes: list[list[int]],
 ) -> tuple[CompanionPair, ...]:
     """A pair only where exactly one unit of each kind connects.
 
@@ -359,6 +386,15 @@ def _pairs(
     for left, right in cross:
         links[unit[left]].add(unit[right])
         links[unit[right]].add(unit[left])
+    for values in classes:
+        kinds: dict[CopyKind, set[int]] = {kind: set() for kind in CopyKind}
+        for index in values:
+            kinds[ordered[index].kind].add(unit[index])
+        # Two links already rule a unit out, so a third is never listed.
+        for kind, other in permutations(CopyKind, 2):
+            linked = sorted(kinds[other])[:2]
+            for index in kinds[kind]:
+                links[index].update(linked)
     pairs = []
     for ebook, connected in links.items():
         if ordered[ebook].kind is not CopyKind.EBOOK or len(connected) != 1:
@@ -369,7 +405,7 @@ def _pairs(
     return tuple(
         sorted(
             pairs,
-            key=lambda pair: (pair.ebook.title.casefold(), pair.ebook.identity),
+            key=lambda pair: (search_fold(pair.ebook.title), pair.ebook.identity),
         )
     )
 
@@ -388,9 +424,15 @@ def _identifier(value: str | None) -> str | None:
 
 
 def _isbn(value: str | None) -> str | None:
-    """One ISBN in either length; a value that is no ISBN compares as text."""
+    """One ISBN in either length, or None when it is not one (#2429)."""
     compact = _identifier(value)
-    return None if compact is None else isbn_family(compact) or compact
+    return None if compact is None else isbn_family(compact)
+
+
+def _asin(value: str | None) -> str | None:
+    """A stated ASIN as compared, or None when it is not one (#2429)."""
+    compact = _identifier(value)
+    return compact if canonical_asin(compact) is not None else None
 
 
 def _canonical_tag(value: str) -> str:
@@ -452,7 +494,7 @@ def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
     if len(_stated_languages(members)) <= 1:
         for values in (
             {_isbn(member.isbn) for member in members},
-            {_identifier(member.asin) for member in members},
+            {_asin(member.asin) for member in members},
         ):
             if None not in values and len(values) == 1:
                 return DuplicateTier.SAME_EDITION

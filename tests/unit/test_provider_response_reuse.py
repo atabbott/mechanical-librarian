@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from mechanical_librarian.adapters.persistence.provider_responses import (
+    MAX_PAYLOAD_BYTES,
     SQLiteProviderResponseStore,
 )
 from mechanical_librarian.adapters.providers import response_reuse
@@ -33,7 +34,10 @@ from mechanical_librarian.adapters.providers.hardcover_metadata import (
 from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
     RetainingProvider,
+    epoch_microseconds,
     provider_response_reuse,
+    retaining_provider,
+    stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
@@ -58,7 +62,10 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCause,
     ProviderIncompleteCauseRecord,
 )
-from mechanical_librarian.domain.metadata_report import ProviderStatus
+from mechanical_librarian.domain.metadata_report import (
+    ProviderStatus,
+    provider_access_time,
+)
 from tests.support.audiobook_providers import asin_plan, payload
 from tests.support.google_books import (
     discovery_plan,
@@ -217,6 +224,17 @@ def test_the_latest_time_the_store_admits_is_served_as_that_time(
     store.close()
 
 
+@pytest.mark.parametrize(
+    "timestamp", (_WALL, 253_402_300_798.9999), ids=("now", "latest_year")
+)
+def test_an_answer_is_dated_to_the_microsecond_a_report_names(
+    timestamp: float,
+) -> None:
+    assert stored_access_time(epoch_microseconds(timestamp)) == provider_access_time(
+        timestamp
+    )
+
+
 def _google(
     handler: Callable[[httpx.Request], httpx.Response],
     store: SQLiteProviderResponseStore,
@@ -267,6 +285,79 @@ def test_a_reused_observation_reads_exactly_as_the_live_one(tmp_path: Path) -> N
     ] == [(value.ordinal, value.category, value.outcome) for value in live_records]
     # A hit writes nothing.
     assert _rows(store) == stored
+    store.close()
+
+
+def test_an_adapter_built_with_the_store_reads_back_what_it_kept(
+    tmp_path: Path,
+) -> None:
+    """The two factories an adapter is composed through join one store."""
+    store = _store(tmp_path)
+
+    def observe(handler: Callable[[httpx.Request], httpx.Response]) -> ProviderResult:
+        reuse = provider_response_reuse(store, "google_books", False)
+        provider = GoogleBooksMetadataProvider(
+            "google_books",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            65_536,
+            clock=lambda: 0.0,
+            wall_clock=lambda: _WALL,
+            sleep=lambda _: None,
+            jitter=lambda: 0.0,
+            responses=reuse,
+        )
+        return retaining_provider(provider, reuse).observe(discovery_plan())
+
+    live = observe(_volumes)
+    assert live.observation.status is ProviderStatus.CANDIDATES
+    assert observe(_never).observation == live.observation
+    store.close()
+
+
+def test_an_observation_kept_for_reuse_still_ends_at_its_deadline(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    result = _google(_never, store).observe(identifier_first_plan(), deadline=0.0)
+    assert result.observation.status is ProviderStatus.INCOMPLETE
+    assert result.observation.request_accounting.initial_dispatches == 0
+    store.close()
+
+
+def test_the_largest_body_an_adapter_may_accept_is_kept(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    body = b'{"value":"' + b"x" * (MAX_PAYLOAD_BYTES - 12) + b'"}'
+    assert len(body) == MAX_PAYLOAD_BYTES
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, content=body
+        )
+
+    reuse = ProviderResponseReuse(store, "open_library", False)
+    live = _ask(_session(answer, reuse), maximum_bytes=MAX_PAYLOAD_BYTES)
+    reuse.settle(True)
+
+    # A held body exactly at the request's bound is served, as a live one is.
+    again = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(again, maximum_bytes=MAX_PAYLOAD_BYTES) == live
+    store.close()
+
+
+def test_a_held_answer_to_a_query_retry_is_counted_as_one(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+
+    def observe(handler: Callable[[httpx.Request], httpx.Response]) -> int:
+        reuse = ProviderResponseReuse(store, "open_library", False)
+        session = _session(handler, reuse)
+        _ask(session, "first")
+        _ask(session, "second", query_retry=True)
+        _ask(session, "third", query_retry=True)
+        reuse.settle(True)
+        return session.retry_count
+
+    assert observe(_json({"value": 1})) == 2
+    assert observe(_never) == 2
     store.close()
 
 
@@ -889,6 +980,16 @@ def _digest(
     )
     assert reuse is not None
     return reuse.digest(method, url, params, content)
+
+
+def test_a_held_answer_is_found_under_the_same_name_by_a_later_version() -> None:
+    """ADR-0101, decision 10: the store outlives a rebuild. A request's name
+    changes only with its adapter's revision, else every held answer is asked
+    for again. Change this value only when `_REVISIONS` is raised."""
+    assert (
+        _digest("open_library", _URL, {"q": "value"})
+        == "b7793c7e1d348eeefea1b38d4248d83ca2c356cf55d5a6cb05441029a7efbfca"
+    )
 
 
 @pytest.mark.parametrize(

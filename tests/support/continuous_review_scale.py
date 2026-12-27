@@ -138,7 +138,7 @@ _FOREGROUND_RESPONSE_BUDGET_MS = 2_000
 # `ReviewSessions.login` writes twice before it can answer -- `begin_login`
 # records the throttle attempt and `create_review_session` stores the session
 # -- against the store in `adapters/persistence/metadata_reports.py`, which
-# connects with `journal_mode=DELETE`, `synchronous=FULL`, and
+# connects with `journal_mode=DELETE`, `synchronous=EXTRA`, and
 # `busy_timeout=5000`. httpx's default read timeout is also five seconds, so
 # the client's patience and the server's lock wait were exactly equal. A login
 # contending with this qualification's own concurrent writes could not be

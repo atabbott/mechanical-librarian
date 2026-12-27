@@ -24,6 +24,7 @@ from mechanical_librarian.application.operations import (
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.kindle_inspection import KindleInspectionOutcome
 from mechanical_librarian.domain.metadata_report import ProviderStatus
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 
@@ -47,6 +48,7 @@ __all__ = [
     "audio_inspection_failure_code",
     "preparation_failure_reference",
     "inspection_failure_code",
+    "kindle_inspection_failure_code",
 ]
 
 
@@ -548,6 +550,30 @@ def inspection_failure_code(outcome: EpubInspectionOutcome) -> str:
     raise ReviewPipelineError("state")
 
 
+def kindle_inspection_failure_code(outcome: KindleInspectionOutcome) -> str:
+    """Name a Kindle header outcome in the EPUB's owner-facing vocabulary (#751)."""
+    if outcome is KindleInspectionOutcome.SUCCESS:
+        return "success"
+    if outcome in {
+        KindleInspectionOutcome.UNSTABLE_SOURCE,
+        KindleInspectionOutcome.UNAVAILABLE_SOURCE,
+    }:
+        return "unreadable_media"
+    if outcome in {
+        KindleInspectionOutcome.MALFORMED,
+        KindleInspectionOutcome.RESOURCE_LIMIT,
+        KindleInspectionOutcome.TIMEOUT,
+        KindleInspectionOutcome.CANCELLATION,
+    }:
+        return "parser_refused"
+    if outcome in {
+        KindleInspectionOutcome.CHILD_FAILURE,
+        KindleInspectionOutcome.INTERNAL_FAILURE,
+    }:
+        return "internal_failure"
+    raise ReviewPipelineError("state")
+
+
 def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
     """Name an audiobook inspection outcome in the owner-facing vocabulary.
 
@@ -567,6 +593,8 @@ def audio_inspection_failure_code(outcome: AudioInspectionOutcome) -> str:
         return "unreadable_media"
     if outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED:
         return "multi_file_budget_exceeded"
+    if outcome is AudioInspectionOutcome.MULTI_FILE_TIME_EXCEEDED:
+        return "multi_file_time_exceeded"
     if outcome in {
         AudioInspectionOutcome.MALFORMED,
         AudioInspectionOutcome.PROBE_FAILURE,
@@ -629,6 +657,11 @@ class PipelineProgress:
     discovery_failure: str | None = None
     """Why this library's last discovery stopped, while its scan stands
     failed; one of `DISCOVERY_FAILURE_CODES` (#2013)."""
+    waiting: int = 0
+    """Of `blocked`, the failed works that wait for the owner's Scan now or
+    Retry: a refused key or setting, with no automatic retry scheduled
+    (#2198). The rest are tried again by themselves (ADR-0114). Only the
+    status read sets it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -850,11 +883,14 @@ class ReviewPipelineRepository(Protocol):
         *,
         cover_policy_reference: str | None = None,
         cover_replay_reference: str | None = None,
-        cover_ready_revision: int | None = None,
+        cover_ready_reviewer: tuple[int, str] | None = None,
     ) -> None: ...
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None, requested_at: int
+        self,
+        replay_reference: str,
+        ready_reviewer: tuple[int, str] | None,
+        requested_at: int,
     ) -> int: ...
 
     def advance_review_pipeline_action(
@@ -935,7 +971,7 @@ class ReviewPreparationPipeline:
         admission: OperationAdmission | None = None,
         cover_policy_reference: str | None = None,
         cover_comparison: Callable[
-            [ReviewPipelineRepository], tuple[str, int | None] | None
+            [ReviewPipelineRepository], tuple[str, tuple[int, str] | None] | None
         ] = lambda _repository: None,
     ) -> None:
         if not libraries or len(libraries) != len(set(libraries)):
@@ -1148,7 +1184,7 @@ class ReviewPreparationPipeline:
         return progress
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None
+        self, replay_reference: str, ready_reviewer: tuple[int, str] | None
     ) -> int:
         """Queue each current cover due to be compared again after a reviewer
         save (#2289); returns how many."""
@@ -1156,7 +1192,7 @@ class ReviewPreparationPipeline:
             raise ReviewPipelineError("preparation_restart_required")
         queued = self._with_foreground_repository(
             lambda repository: repository.request_cover_comparison(
-                replay_reference, ready_revision, self._clock()
+                replay_reference, ready_reviewer, self._clock()
             )
         )
         self._announce("preparation", None)
@@ -1865,7 +1901,7 @@ class ReviewPreparationPipeline:
                 self._clock(),
                 cover_policy_reference=self._cover_policy_reference,
                 cover_replay_reference=replay,
-                cover_ready_revision=ready,
+                cover_ready_reviewer=ready,
             )
             self._own(None)
         except ReviewPipelineError:
@@ -2293,10 +2329,10 @@ class ReviewPreparationSupervisor:
         return progress
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None
+        self, replay_reference: str, ready_reviewer: tuple[int, str] | None
     ) -> int:
         queued = self._pipeline.request_cover_comparison(
-            replay_reference, ready_revision
+            replay_reference, ready_reviewer
         )
         self._wake.set()
         return queued

@@ -112,6 +112,11 @@ def test_holding_the_decorated_form_tidies_it_to_the_plain_form(
     assert 1 == len(result.alternatives)
     assert result.selected_alternative_id == result.alternatives[0].alternative_id
     assert _PLAIN == result.alternatives[0].value.value
+    # A tidied title still moves with the fields it is linked to.
+    assert (
+        TargetDestination.SUBTITLE,
+        TargetDestination.SERIES,
+    ) == result.dependencies
 
 
 def test_parenthesized_series_tidy_requires_preserved_series_evidence() -> None:
@@ -407,3 +412,19 @@ def test_failed_election_never_creates_component_associations(third_title):
         assert "decoration_equivalence_decorated_consensus" in result.reasons
     else:
         assert result == original
+
+
+@pytest.mark.parametrize("current", ("Cafe\u0301 Tide", "Café  Tide", "Café\u00a0Tide"))
+def test_a_plain_title_is_kept_however_it_is_stored(current: str) -> None:
+    """Before, the longer title was offered to replace it (#2670)."""
+    result = _title_result(
+        current=current,
+        local="Café Tide",
+        providers=(
+            _provider_title("open_library", "Café Tide"),
+            _provider_title("hardcover", "Café Tide: A Second Look"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.KEEP
+    assert result.reasons == ("decoration_equivalent_subtitle_segment",)

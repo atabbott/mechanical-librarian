@@ -109,7 +109,8 @@ export const AutomaticHandlingPanel = ({
         </>
       ) : (
         <>
-          {selected.humanDecision === null ? (
+          {/* Once chosen, the button says so, and the line would ask again (#2610). */}
+          {selected.humanDecision === null && !automaticCompletedForSelected ? (
             <p>Automatic stays off for this field until you choose Resume automatic handling.</p>
           ) : null}
           {automaticReturnFailed ? (

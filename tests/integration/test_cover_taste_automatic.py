@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +22,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -33,6 +34,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
+)
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -46,6 +50,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
 from mechanical_librarian.application.cover_taste_switching import (
     CoverTasteSwitching,
 )
+from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.review_covers import cover_page
@@ -92,6 +97,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
 from tests.unit.test_cover_taste_judge import WORKS, _report
 from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
@@ -106,8 +112,14 @@ class _Client:
         self.plan = plan
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         real = {reference for _opaque, reference in request.references}
         item = next(
             item
@@ -152,6 +164,9 @@ class _Access:
 
     def open_taste_judge(self) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
+
+    def counting(self, _task: str) -> Callable[[], None]:
+        return lambda: None
 
 
 def _automatic_policy(repository: Any, library: str) -> tuple[str, dict[str, str]]:
@@ -1412,3 +1427,28 @@ def test_switching_content_never_reaches_operational_output(
             assert reference not in text, name
         for verdict in verdicts:
             assert verdict not in text, name
+
+
+def test_the_waiting_stamp_lists_what_a_taste_switch_is_evaluated_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: None
+) -> None:
+    """No write permission is given here, so the switch waits, and evaluating
+    it reads the judge's verdict too: the stamp lists it (#2653)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        target = _current_report(library, "keep").target
+        key = (target.connection, target.library)
+        application = ContinuousGuardedApplication(
+            library.repository,
+            # Never asked: an evaluation ends at the missing permission.
+            {key: cast(GuardedFieldApplication, None)},
+            {key: FakeCapabilityObserver("c" * 64)},
+            PersistedFieldEffectAuthority(library.repository),
+            (key,),
+            lambda: NOW + 2,
+            lambda *_: None,
+        )
+        assert_stamp_lists_what_evaluation_reads(
+            library.repository, application, monkeypatch
+        )

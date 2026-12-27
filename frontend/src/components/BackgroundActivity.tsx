@@ -413,8 +413,10 @@ export const BackgroundActivity = ({
            * schedule they do not control is documented in
            * `docs/operations/provider-recovery.md`. Said once, below the list,
            * because Retry shows only on a library whose run had failures.
+           * While paused no scan is scheduled and Scan now is refused, so
+           * nothing is tried again until Resume (#2602).
            */}
-          {!data.recovery_required ? (
+          {!data.recovery_required && !data.paused ? (
             <small className="activity-backup-note">
               Works that could not finish are tried again after an hour, then less often. Scan now
               tries them at once.

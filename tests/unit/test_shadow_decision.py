@@ -22,6 +22,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     DECORATION_TIDY_TITLE_REASONS,
+    PROVIDER_CONSENSUS_TITLE_REASONS,
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -46,96 +47,8 @@ from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
 from tests.support.proposal_evidence import _claim, _fields, _provider, _report
-from tests.unit.shadow_packet_fixtures import synthetic_packet
+from tests.support.shadow_packets import _packet, _rebuild
 from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
-
-
-def _packet(
-    destination: str = "title",
-    *,
-    sufficiency: str = "candidate",
-    provider_support: int = 2,
-    local_support: int = 1,
-    target_only: int = 0,
-    candidate_count: int = 1,
-) -> ShadowReviewPacket:
-    data = json.loads(synthetic_packet().to_json())
-    proposal = data["proposals"][0]
-    proposal["destination"] = destination
-    proposal["decision_summary"] = {
-        "evidence_sufficiency": sufficiency,
-        "target_only_preservation": target_only,
-    }
-    candidate = proposal["candidates"][0]
-    if destination == "language":
-        candidate["value"] = {"kind": "text", "value": "en"}
-    work_field = destination in {"title", "authors"}
-    candidate["scope"] = "work" if work_field else "edition"
-    candidate["decision_summary"]["evidence_scope"] = candidate["scope"]
-    candidate["decision_summary"]["selected_manifestation_binding"] = (
-        "associated_work_only" if work_field else "established"
-    )
-    candidate["decision_summary"]["support"] = {
-        "independent_provider_correlations": provider_support,
-        "local_evidence": local_support,
-        "target_only_preservation": 0,
-    }
-    if destination == "publishedDate":
-        precision = "day"
-        candidate["date_event"] = "manifestation_publication"
-        candidate["date_precision"] = precision
-        candidate["value"] = {
-            "kind": "text",
-            "value": "2024-08-04" if precision == "day" else "2024",
-        }
-        data["citations"][0]["fact"].update(
-            {
-                "date_event": "manifestation_publication",
-                "date_precision": precision,
-            }
-        )
-        candidate["decision_summary"]["publication"] = {
-            "destination": destination,
-            "event": "manifestation_publication",
-            "logical_field": "publication",
-            "paired_destination_consistency": "consistent",
-            "precision": precision,
-            "report_only": True,
-            "write_eligibility": "unsupported",
-        }
-    else:
-        candidate["date_event"] = None
-        candidate["date_precision"] = None
-        candidate["decision_summary"]["publication"] = None
-    if candidate_count == 0:
-        proposal["candidates"] = []
-        data["correlations"] = []
-    elif candidate_count == 2:
-        second = json.loads(json.dumps(candidate))
-        second["candidate_id"] = "alternative_5" + "5" * 63
-        proposal["candidates"].append(second)
-        data["correlations"][0]["candidate_ids"].append(second["candidate_id"])
-    return ShadowReviewPacket(
-        data["review_case_id"],
-        tuple(data["proposals"]),
-        tuple(data["citations"]),
-        tuple(data["correlations"]),
-        data["schema_version"],
-        data["bibliographic_relationship_schema_version"],
-        tuple(data["bibliographic_combinations"]),
-    )
-
-
-def _rebuild(data: dict[str, object]) -> ShadowReviewPacket:
-    return ShadowReviewPacket(
-        data["review_case_id"],
-        tuple(data["proposals"]),
-        tuple(data["citations"]),
-        tuple(data["correlations"]),
-        data["schema_version"],
-        data["bibliographic_relationship_schema_version"],
-        tuple(data["bibliographic_combinations"]),
-    )
 
 
 def _local_title(value: str) -> LocalClaim:
@@ -432,6 +345,32 @@ def test_published_date_precision_keeps_the_strongest_qualified_shared_value() -
         "recommend_candidate"
         == decide_shadow_packet(_rebuild(timestamp)).decisions[0].recommendation
     )
+
+
+def test_a_date_whose_selected_edition_is_unresolved_is_left_to_the_owner() -> None:
+    data = json.loads(_packet("publishedDate").to_json())
+    summary = data["proposals"][0]["candidates"][0]["decision_summary"]
+    summary["selected_manifestation_binding"] = "unresolved"
+    decision = decide_shadow_packet(_rebuild(data)).decisions[0]
+    assert "manual" == decision.recommendation
+    assert decision.candidate_id is None
+
+
+@pytest.mark.parametrize(
+    "provider_support,recommendation",
+    ((1, "manual"), (2, "recommend_candidate")),
+)
+def test_a_title_no_local_evidence_states_needs_two_agreeing_providers(
+    provider_support, recommendation
+) -> None:
+    data = json.loads(
+        _packet(
+            provider_support=provider_support, local_support=0, target_only=1
+        ).to_json()
+    )
+    data["proposals"][0]["reasons"] = [min(PROVIDER_CONSENSUS_TITLE_REASONS)]
+    decision = decide_shadow_packet(_rebuild(data)).decisions[0]
+    assert recommendation == decision.recommendation
 
 
 def test_supported_title_projects_through_exact_unsupported_witnesses() -> None:
@@ -925,26 +864,45 @@ def test_authors_without_local_need_two_independent_provider_correlations(
     assert decision.reason_code == "insufficient_support"
 
 
+def test_supported_authors_the_link_gate_withheld_are_not_called_unsupported() -> None:
+    # Two candidates the ungated engine cannot choose between give no note, and
+    # both have all the support a decision needs.
+    data = json.loads(_packet("authors", candidate_count=2).to_json())
+    for candidate in data["proposals"][0]["candidates"]:
+        candidate["decision_summary"]["owner_link_only"] = True
+    decision = decide_shadow_packet(_rebuild(data)).decisions[0]
+    assert "manual" == decision.recommendation
+    assert "no_eligible_action" == decision.reason_code
+    assert decision.would_admit is None
+
+
 @pytest.mark.parametrize(
-    "variant",
+    ("variant", "expected"),
     (
-        "changed",
-        "missing_keep",
-        "citations",
-        "candidate_combination",
-        "keep_combination",
-        "nonunique",
+        ("exact", ["recommend_keep_current"]),
+        ("other_letter_case", ["recommend_keep_current"]),
+        ("missing_keep", []),
+        ("citations", []),
+        ("keep_combination", []),
+        ("candidate_combination", []),
+        ("nonunique", ["recommend_candidate", "recommend_candidate"]),
     ),
 )
-def test_scalar_incumbent_selection_requires_exact_compiled_keep(variant):
+def test_a_lone_title_equal_to_the_current_one_is_kept_or_left_to_the_owner(
+    variant: str, expected: list[str]
+) -> None:
+    """It is never a candidate, whose empty bundle suspends titles (#2635)."""
     data = json.loads(
         _packet(candidate_count=2 if variant == "nonunique" else 1).to_json()
     )
     proposal = data["proposals"][0]
-    proposal["current"] = {"state": "value", "value": "Synthetic title"}
+    proposal["current"] = {
+        "state": "value",
+        "value": "SYNTHETIC TITLE"
+        if variant == "other_letter_case"
+        else "Synthetic title",
+    }
     proposal["candidates"][0]["assessment"] = "preserves_target"
-    if variant == "changed":
-        proposal["current"]["value"] = "Other title"
     packet = _rebuild(data)
     catalogue = compile_shadow_review_actions(packet)
     assert any(
@@ -970,10 +928,7 @@ def test_scalar_incumbent_selection_requires_exact_compiled_keep(variant):
     eligible = shadow_decision_module._eligible_actions(
         packet, catalogue, packet.proposals[0]
     )
-    assert len(eligible) == (
-        2 if variant == "nonunique" else 0 if variant == "candidate_combination" else 1
-    )
-    assert all(action.recommendation == "recommend_candidate" for action in eligible)
+    assert [action.recommendation for action in eligible] == expected
 
 
 @pytest.mark.parametrize(

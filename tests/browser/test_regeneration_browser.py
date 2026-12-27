@@ -893,11 +893,32 @@ _COVER_KEPT = (
 )
 _COVER_QUESTION = "Which cover should this work use?"
 _COVER_PICTURE = f"The cover you chose on {_COVER_DAY}"
-# The first cover card's top, below the question's header.
+# The first cover card's top, below the question's reason line. The line
+# itself is measured from its bottom, because its words wrap by their length
+# alone: a held cover's short reason takes one line where the asked sentence
+# takes two at a phone's width (#2326).
 _FIRST_CARD_OFFSET = """() => {
-  const header = document.querySelector('header:has(h3.decision-question)')
+  const reason = document.querySelector('header:has(h3.decision-question) p')
   const card = document.querySelector('.library-cover-card')
-  return card.getBoundingClientRect().top - header.getBoundingClientRect().top
+  return card.getBoundingClientRect().top - reason.getBoundingClientRect().bottom
+}"""
+# Whether the earlier choice's picture sits within the reason line's first
+# line, beside the sentence's first word and no taller than the line, rather
+# than as a block of its own.
+_PICTURE_ON_ITS_LINE = """(picture) => {
+  const reason = picture.closest('p')
+  const line = parseFloat(getComputedStyle(reason).lineHeight)
+  const walker = document.createTreeWalker(reason, NodeFilter.SHOW_TEXT)
+  let text = walker.nextNode()
+  while (text && !text.data.trim()) text = walker.nextNode()
+  const range = document.createRange()
+  const start = text.data.search(/\\S/)
+  range.setStart(text, start)
+  range.setEnd(text, start + 1)
+  const word = range.getBoundingClientRect()
+  const box = picture.getBoundingClientRect()
+  const middle = (word.top + word.bottom) / 2
+  return box.height <= line + 1 && box.top <= middle && middle <= box.bottom
 }"""
 
 
@@ -923,7 +944,7 @@ def _cover_offset(
     case_id: str,
     width: int,
 ) -> float:
-    """The first cover card's offset below the question on the case page."""
+    """The first cover card's offset below the question's reason line on the case page."""
     with (
         _served(
             root,
@@ -1006,10 +1027,12 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
             )
             offset = _asked_cover(page, f"asked-{width}")
             expect(reason).to_have_text(_COVER_ASKED)
-            # The asked sentence and its picture push the cards no lower than
-            # a waiting cover's own reason line does, at either width.
+            # The asked sentence and its picture add nothing between the
+            # reason line and the cards that a waiting cover's own reason line
+            # does not, at either width, and the picture keeps to its line.
             print(f"cover offsets at {width}: asked {offset}, waiting {baseline}")
             assert offset <= baseline + 1, (offset, baseline)
+            assert page.evaluate(_PICTURE_ON_ITS_LINE, picture.element_handle())
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             # No internal name reaches the owner.
             assert "cover_" not in reason.inner_text()

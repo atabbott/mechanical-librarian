@@ -362,7 +362,7 @@ class ServerSettings(_Closed):
         Field(ge=OWNER_SESSION_LIFETIME_MINIMUM, le=OWNER_SESSION_LIFETIME_MAXIMUM),
     ] = OWNER_SESSION_LIFETIME_DEFAULT
     library_polling_interval_seconds: Annotated[StrictInt, Field(ge=60, le=86_400)] = (
-        900
+        300
     )
     graceful_shutdown_seconds: Annotated[StrictInt, Field(ge=1, le=300)] = 30
     diagnostic_timings_enabled: StrictBool = False

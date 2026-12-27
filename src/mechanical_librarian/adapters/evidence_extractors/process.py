@@ -26,6 +26,12 @@ from mechanical_librarian.domain.epub_inspection import (
 from mechanical_librarian.domain.epub_opening import EpubOpeningLimits
 from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.identifiers import Fingerprint
+from mechanical_librarian.domain.kindle_inspection import (
+    MAX_KINDLE_REPORT_BYTES,
+    KindleHeaderLimits,
+    KindleInspection,
+    KindleInspectionOutcome,
+)
 
 _STDOUT_LIMIT = 1_048_576
 # The audio child's report is bounded by the audio protocol rather than by the
@@ -596,9 +602,121 @@ def run_audio_inspector_child(
                     stream.close()
 
 
+def run_kindle_inspector_child(
+    descriptor: int,
+    expected_source: Fingerprint,
+    limits: KindleHeaderLimits,
+    *,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> KindleInspection:
+    """Read one Kindle header in the EPUB child's entry point and limits (#751).
+
+    The child is handed the descriptor the parent opened and digested, never a
+    path, and makes three positional reads through it. The parent bounds its
+    streams and wall clock exactly as it bounds the EPUB child's.
+    """
+
+    def failure(outcome: KindleInspectionOutcome) -> KindleInspection:
+        return KindleInspection(outcome)
+
+    if type(limits) is not KindleHeaderLimits:
+        return failure(KindleInspectionOutcome.INTERNAL_FAILURE)
+    wall = min(float(limits.wall_seconds), _WALL_SECONDS)
+    context = json.dumps(
+        {
+            "capability": "kindle_header",
+            "child_seconds": max(0.001, wall - _CHILD_MARGIN_SECONDS),
+            "expected_source": {
+                "algorithm": expected_source.algorithm,
+                "digest": expected_source.digest,
+                "schema": expected_source.schema.value,
+            },
+            "limits": limits.to_data(),
+            "logical_identity": expected_source.digest,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    control_read, control_write = os.pipe()
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        protect_spawning_process()
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-m",
+                "mechanical_librarian.bootstrap.epub_child",
+                str(descriptor),
+                str(control_read),
+                str(os.getpid()),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+            pass_fds=(descriptor, control_read),
+            env=_minimal_environment(),
+            cwd="/",
+            start_new_session=True,
+            shell=False,
+        )
+        os.close(control_read)
+        control_read = -1
+        assert process.stdin is not None
+        process.stdin.write(context)
+        process.stdin.close()
+        run = _drain(
+            process,
+            stdout_limit=MAX_KINDLE_REPORT_BYTES + 1,
+            stderr_limit=_STDERR_LIMIT,
+            wall_seconds=wall,
+            cancelled=cancelled,
+        )
+        if run.failure is not None:
+            # `_drain` names its three stops in the audio vocabulary; the
+            # Kindle vocabulary has the same three values.
+            return failure(KindleInspectionOutcome(run.failure.value))
+        if run.return_code == 71:
+            return failure(KindleInspectionOutcome.RESOURCE_LIMIT)
+        payload = run.stdout
+        if (
+            run.return_code != 0
+            or run.stderr
+            or not payload.endswith(b"\n")
+            or payload.count(b"\n") != 1
+        ):
+            return failure(KindleInspectionOutcome.CHILD_FAILURE)
+        try:
+            report = KindleInspection.from_json(payload[:-1].decode("utf-8", "strict"))
+        except (UnicodeError, ValueError):
+            return failure(KindleInspectionOutcome.CHILD_FAILURE)
+        if report.source is not None and report.source != expected_source:
+            return failure(KindleInspectionOutcome.CHILD_FAILURE)
+        return report
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if process is not None:
+            _stop(process)
+        return failure(KindleInspectionOutcome.CHILD_FAILURE)
+    finally:
+        if control_read >= 0:
+            os.close(control_read)
+        try:
+            os.close(control_write)
+        except OSError:
+            pass
+        if process is not None:
+            _stop(process)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+
+
 __all__ = [
     "resolve_probe_path",
     "run_audio_inspector_child",
     "run_epub_inspector_child",
+    "run_kindle_inspector_child",
     "run_probe_child",
 ]

@@ -4,14 +4,16 @@ Each mirrors the OpenRouter adapter's boundary: one fixed origin through the
 bounded transport, one attempt, strict structured output with the lab's
 schema rendering, the lowest effort the model accepts, the same output
 ceilings, images inline as base64 after the text, and a model lookup as the
-key check. A subclass names its origin, headers, request body, reply reading
-and model lookup path; the four tasks are the same for both labs.
+key check. A subclass names its origin, headers, request body, reply
+reading, model lookup path and the refusals its error bodies document; the
+four tasks are the same for both labs.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from typing import ClassVar
 
 import httpx
@@ -38,6 +40,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     LAB_OUTPUT_TOKENS,
+    OpenRouterFailure,
     OpenRouterReviewerError,
     lab_profile,
 )
@@ -58,6 +61,8 @@ from mechanical_librarian.domain.reviewer_access import LabEngine, ReviewerTask
 _MAX_REPLY = 1_048_576
 _MAX_REPLY_TEXT = 65_536
 _MAX_MODEL_RESPONSE = 65_536
+# The most of a refusal's body a lab's recogniser reads (#2279).
+_MAX_REFUSAL = 8_192
 # One taste build sends up to 100 images; its completion gets OpenRouter's
 # longer bound.
 _TASTE_SECONDS = 300.0
@@ -93,6 +98,7 @@ class LabReviewer:
             self.headers(api_key),
             transport=transport,
             timeout_seconds=timeout_seconds,
+            refusal=(_MAX_REFUSAL, self.refusal),
         )
 
     # --- What each lab defines ------------------------------------------------
@@ -102,6 +108,12 @@ class LabReviewer:
         raise NotImplementedError
 
     def model_path(self) -> str:
+        raise NotImplementedError
+
+    @staticmethod
+    def refusal(status: int, body: bytes) -> OpenRouterFailure | None:
+        """The lab's documented refusal this status and body name, if any;
+        the lab's words never leave it (#2279)."""
         raise NotImplementedError
 
     def body(
@@ -152,14 +164,18 @@ class LabReviewer:
             render_schema(json.loads(schema), self.schema_subset),
         )
 
-    def _completion(self, body: dict[str, object]) -> str:
-        """One completion whose unusable reply is a malformed response."""
+    def _completion(
+        self, body: dict[str, object], sent: Callable[[], object] | None
+    ) -> str:
+        """One completion whose unusable reply is a malformed response;
+        `sent` runs once the question has gone to the lab."""
         response = self._http.json_request(
             "POST",
             self.completion_path,
             _MAX_REPLY,
             self._http.deadline(),
             json_body=body,
+            on_sent=sent,
         )
         text = self._usable(response)
         if text is None:
@@ -186,6 +202,8 @@ class LabReviewer:
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         self._profile(profile, "cover_observation")
         try:
@@ -205,7 +223,8 @@ class LabReviewer:
                 "cover_observation",
                 "cover_observation",
                 schema_text,
-            )
+            ),
+            sent,
         )
         try:
             result = json.loads(text, object_pairs_hook=unique_json_object)
@@ -217,7 +236,13 @@ class LabReviewer:
             raise OpenRouterReviewerError("malformed_response") from error
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         self._profile(profile, "description_rewrite")
         try:
@@ -243,7 +268,8 @@ class LabReviewer:
                 "description_rewrite",
                 "description_rewrite",
                 request.output_schema,
-            )
+            ),
+            sent,
         )
         try:
             result = DescriptionAdviceOutput.model_validate(
@@ -282,7 +308,11 @@ class LabReviewer:
         return TasteBuildReply(result if type(result) is dict else None, usage_reported)
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         """One admitted taste judgement and its reply text, admitted by the
         caller (#1372 PR 4, J4)."""
@@ -297,6 +327,7 @@ class LabReviewer:
                 "cover_taste_judge",
                 "cover_taste_verdict",
                 request.output_schema,
+                sent=sent,
             )
         )
 
@@ -308,6 +339,8 @@ class LabReviewer:
         task: ReviewerTask,
         schema_name: str,
         output_schema: str,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """One taste completion: its text or None, and whether the lab
         reported usage. A completion that may have been charged without a
@@ -325,6 +358,7 @@ class LabReviewer:
                 output_schema,
             ),
             _TASTE_SECONDS,
+            on_sent=sent,
         )
         # The lab answered: a reply that is not usable is an unusable reply,
         # never a provider failure.

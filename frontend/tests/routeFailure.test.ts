@@ -75,6 +75,16 @@ describe('routeFailureCopy', () => {
       copy: { message: refused, detail: '404 · not_found', action: 'none' },
     },
     {
+      id: 'refused for its address',
+      error: new ApiError(400, 'invalid_origin'),
+      copy: { message: refused, detail: '400 · invalid_origin', action: 'none' },
+    },
+    {
+      id: 'server fault',
+      error: new ApiError(500, 'unavailable'),
+      copy: { message: server, detail: '500 · unavailable', action: 'retry' },
+    },
+    {
       id: 'render defect',
       error: new TypeError("Cannot read properties of undefined (reading 'fields')"),
       copy: { message: unexpected, detail: 'TypeError', action: 'retry' },

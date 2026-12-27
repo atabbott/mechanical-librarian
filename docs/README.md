@@ -37,6 +37,7 @@ How the pipeline prepares each work, stage by stage:
 - [Review experience](product/review-experience.md) and its pages:
   - [Duplicates](product/duplicates.md)
   - [Names](product/names.md)
+  - [File health](product/file-health.md)
   - [Find this book](product/find-this-book.md)
   - [First review](product/first-review.md) guide
   - [Library progress](product/library-progress.md)
@@ -94,6 +95,7 @@ How the pipeline prepares each work, stage by stage:
   - [Rebuild checks](operations/rebuild-checks.md)
   - [Recoverability qualification](development/recoverability-qualification.md)
   - [Reviewer cost measurement](development/reviewer-cost-measurement.md)
+  - [Settled-library report](operations/settled-library-report.md)
   - [Work-route measurement](operations/work-route-measurement.md)
 
 ## Research

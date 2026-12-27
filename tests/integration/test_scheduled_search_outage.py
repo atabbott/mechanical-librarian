@@ -1,12 +1,13 @@
-"""A source that could not answer at a scheduled search is not evidence (#2357).
+"""A source that could not answer at a reading is not evidence (#2357, #2713).
 
 docs/product/automation-policy.md, "Evidence": source outages are operational
 facts, never evidence that a value is absent. ADR-0102 decision 5 ("Failed
-search", as amended by #2357) compares a scheduled search with the report it
-would replace source by source: when a source that answered there could not
-answer now, the search keeps the case, its decisions and its report, and is
-asked again within the week. A source that had already failed there changes
-nothing either way, so the other sources' answers decide.
+search", as amended by #2357 and #2713) compares a reading of a book, a
+scheduled search or any other, with the report it would replace source by
+source: when a source that answered there could not answer now, the reading
+keeps the case, its decisions and its report, and the book is read again
+within the week. A source that had already failed there changes nothing
+either way, so the other sources' answers decide.
 
 Each work is driven through the real ReviewPreparationPipeline, publication
 receipt, proposal, admission, projection and guarded writer; only the library
@@ -95,6 +96,7 @@ def _mark(work: Reader) -> int:
     return mark
 
 
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
 @pytest.mark.parametrize(
     "status",
     [ProviderStatus.UNAVAILABLE, ProviderStatus.MALFORMED, ProviderStatus.OVERSIZED],
@@ -103,17 +105,19 @@ def _mark(work: Reader) -> int:
 @pytest.mark.parametrize(
     "third_source_down", [False, True], ids=["complete", "earlier_failure"]
 )
-def test_a_scheduled_search_with_a_disagreeing_source_down_decides_nothing(
-    tmp_path: Path, third_source_down: bool, status: ProviderStatus
+def test_a_read_with_a_disagreeing_source_down_decides_nothing(
+    tmp_path: Path, third_source_down: bool, status: ProviderStatus, scheduled: bool
 ) -> None:
-    """Over a complete report an outage was held before #2357. A third source
-    that was already unreachable when the work was first read, and stays so,
-    no longer switches the protection off, and an answer that cannot be read
-    (a maintenance page served with status 200, say) is no answer either."""
+    """Over a complete report an outage was held at a scheduled search before
+    #2357. A third source that was already unreachable when the work was first
+    read, and stays so, no longer switches the protection off, an answer that
+    cannot be read (a maintenance page served with status 200, say) is no
+    answer either, and any other reading of the same file, such as an upgrade
+    or a library edit that asks the sources live, holds the same way (#2713)."""
     report = _two_sources_disagree(third_source_down=third_source_down)
     work = _automatic_title_reader(tmp_path, report)
     case_before = work.case_id()
-    work.read(_unavailable(report, "open_library", status), scheduled=True)
+    work.read(_unavailable(report, "open_library", status), scheduled=scheduled)
     _assert_nothing_decided_for_the_owner(work)
     assert work.case_id() == case_before
     assert work.automatic("title") == []
@@ -121,19 +125,25 @@ def test_a_scheduled_search_with_a_disagreeing_source_down_decides_nothing(
     assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
 
 
-def test_a_source_down_holds_back_what_the_others_changed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_source_down_holds_back_what_the_others_changed(
+    tmp_path: Path, scheduled: bool
+) -> None:
     """Hardcover now agrees with Open Library, but Open Library could not be
     asked: its title still counts, so nothing changes until it answers."""
     report = _two_sources_disagree(third_source_down=True)
     work = _automatic_title_reader(tmp_path, report)
     case_before = work.case_id()
     agreeing = isbn_title_report(titles=(SECOND, SECOND), failed=True)
-    work.read(_unavailable(agreeing, "open_library"), scheduled=True)
+    work.read(_unavailable(agreeing, "open_library"), scheduled=scheduled)
     _assert_nothing_decided_for_the_owner(work)
     assert work.case_id() == case_before
 
 
-def test_a_source_that_had_already_failed_holds_nothing_back(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_source_that_had_already_failed_holds_nothing_back(
+    tmp_path: Path, scheduled: bool
+) -> None:
     """A source that could not answer at the earlier read either supported no
     value there, so its failure now changes nothing: the two sources that
     answered now agree, and the search takes the ordinary path."""
@@ -141,7 +151,7 @@ def test_a_source_that_had_already_failed_holds_nothing_back(tmp_path: Path) -> 
     work = _automatic_title_reader(tmp_path, report)
     case_before = work.case_id()
     agreeing = isbn_title_report(titles=(SECOND, SECOND), failed=True)
-    work.read(agreeing, scheduled=True)
+    work.read(agreeing, scheduled=scheduled)
     assert work.case_id() != case_before
     assert work.offered("title") == [SECOND, LIBRARY_TITLE]
     queued = work.queued("title")
@@ -150,8 +160,9 @@ def test_a_source_that_had_already_failed_holds_nothing_back(tmp_path: Path) -> 
     assert work.store.write(queued).plan.desired_value == SECOND
 
 
-def test_a_scheduled_search_with_a_source_down_keeps_the_owners_waiting_choice(
-    tmp_path: Path,
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_read_with_a_source_down_keeps_the_owners_waiting_choice(
+    tmp_path: Path, scheduled: bool
 ) -> None:
     """The owner's answer stays queued and is not asked again, though one
     source that disagreed could not answer and a third had already failed."""
@@ -172,7 +183,7 @@ def test_a_scheduled_search_with_a_source_down_keeps_the_owners_waiting_choice(
         ]
 
     assert waiting() == [chosen.selected_value]
-    work.read(_unavailable(report, "open_library"), scheduled=True)
+    work.read(_unavailable(report, "open_library"), scheduled=scheduled)
     assert work.carry_outcomes() == [], work.carry_outcomes()
     assert waiting() == [chosen.selected_value]
 
@@ -293,3 +304,45 @@ def test_a_candidate_limit_is_an_answer() -> None:
         lane_statuses={("open_library", 1): ProviderStatus.CANDIDATE_LIMIT_EXCEEDED},
     )
     assert not _newly_failed(limited, _lanes())
+
+
+def test_an_answered_question_is_not_asked_again_because_a_source_was_down(
+    tmp_path: Path,
+) -> None:
+    """The owner kept what the library has. An ordinary reading with one of
+    the two sources down keeps the case, so the question is not asked again
+    on no new information, and nothing is written (#2713)."""
+    report = _two_sources_disagree()
+    work = _automatic_title_reader(tmp_path, report)
+    work.store.decide("keep_current")
+    case_before = work.case_id()
+    work.read(_unavailable(report, "open_library"), scheduled=False)
+    assert work.case_id() == case_before
+    assert work.carry_outcomes() == []
+    assert work.queued("title") is None
+
+
+def test_a_kept_reading_is_compared_with_the_report_before_the_outage(
+    tmp_path: Path,
+) -> None:
+    """An ordinary reading with Open Library down keeps the case and marks the
+    work a week on. The weekly search, still without Open Library, keeps it
+    again; once both sources answer and agree, the search is compared with
+    the report from before the outage and takes the ordinary path."""
+    report = _two_sources_disagree()
+    work = _automatic_title_reader(tmp_path, report)
+    case_before = work.case_id()
+    work.read(_unavailable(report, "open_library"), scheduled=False)
+    assert work.case_id() == case_before
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+    # The kept reading does not start another before its mark.
+    readings = len(work.researched)
+    for _ in range(3):
+        work.drain()
+    assert len(work.researched) == readings
+    work.read(_unavailable(report, "open_library"), scheduled=True)
+    assert work.case_id() == case_before
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+    work.read(isbn_title_report(titles=(SECOND, SECOND)), scheduled=True)
+    assert work.case_id() != case_before
+    assert work.offered("title") == [SECOND, LIBRARY_TITLE]

@@ -46,7 +46,7 @@ import type {
   PreviewPostureView,
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
-import { coverFaultCodes } from './labels'
+import { coverFaultCodes, isFileHealthKind } from './labels'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -80,6 +80,7 @@ const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
 const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
 const NamesView = recoverableLazy(() => import('./routes/NamesView'))
+const FileHealthView = recoverableLazy(() => import('./routes/FileHealthView'))
 const DetailPage = recoverableLazy(() => import('./routes/DetailPage'))
 const PolicyPage = recoverableLazy(() => import('./routes/PolicyPage'))
 const ActivityPage = recoverableLazy(() => import('./routes/ActivityPage'))
@@ -156,6 +157,16 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(group && form ? { form } : {}),
       ...(cursor ? { cursor } : {}),
       ...(cursor && Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
+    }
+  }
+  // File health keeps the chosen kind of finding and its page after the first.
+  if (search.view === 'file_health') {
+    const page = Number(search.page)
+    return {
+      lens,
+      view: 'file_health',
+      ...(isFileHealthKind(search.kind) ? { kind: search.kind } : {}),
+      ...(Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
   if (search.view === 'covers') {
@@ -1070,8 +1081,8 @@ const indexRoute = createRoute({
   path: '/',
   component: () => <Navigate to="/library" search={{ lens: 'all' }} replace />,
 })
-// Library shows Works, Covers, Duplicates or Names; each view owns its own
-// reads (#1633, #1342, #1522). The visit spans them all, so time spent on
+// Library shows Works, Covers, Duplicates, Names or File health; each view owns
+// its own reads (#1633, #1342, #1522, #1343). The visit spans them all, so time spent on
 // covers keeps it going (#1351).
 const LibraryRouteComponent = () => {
   const { http } = rootRoute.useRouteContext()
@@ -1083,8 +1094,10 @@ const LibraryRouteComponent = () => {
         <CoversView />
       ) : view === 'duplicates' ? (
         <DuplicatesView />
-      ) : (
+      ) : view === 'names' ? (
         <NamesView />
+      ) : (
+        <FileHealthView />
       )}
     </Suspense>
   ) : (
@@ -1179,7 +1192,8 @@ export const libraryRoute = createRoute({
       LibraryPage.preload?.(),
       CoversView.preload?.(),
       DuplicatesView.preload?.(),
-      NamesView.preload?.()
+      NamesView.preload?.(),
+      FileHealthView.preload?.()
     ),
   }),
 })

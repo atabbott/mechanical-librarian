@@ -226,6 +226,7 @@ class SQLiteProviderRecoveryStore:
         )
         try:
             connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA synchronous=EXTRA")
             if not read_only and not _recovery_objects(connection):
                 connection.execute("BEGIN IMMEDIATE")
                 try:

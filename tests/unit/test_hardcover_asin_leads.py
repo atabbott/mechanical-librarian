@@ -9,6 +9,8 @@ what it proposes: an edition never fills a value by itself (ADR-0090).
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 
 from mechanical_librarian.application.metadata_report import (
@@ -17,6 +19,7 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
+    CorroborationValueError,
     HardcoverEditionWitness,
     hardcover_edition_leads,
     hardcover_edition_witness,
@@ -150,6 +153,25 @@ def test_a_challenged_match_gives_its_edition_asins_as_leads() -> None:
 
     assert HardcoverEditionWitness.CHALLENGED is witness
     assert (_LEAD, _ISBN_SHAPED) == _leads(catalogue, hardcover)
+
+
+@pytest.mark.parametrize(
+    ("local_claims", "audio", "observations"),
+    (
+        ([], None, ()),
+        ((), "audio", ()),
+        ((), None, []),
+        ((), None, ("hardcover",)),
+    ),
+    ids=("claims_list", "foreign_audio", "observations_list", "foreign_observation"),
+)
+def test_leads_refuse_input_outside_its_types(
+    local_claims: object, audio: object, observations: object
+) -> None:
+    with pytest.raises(CorroborationValueError):
+        hardcover_edition_leads(
+            cast("Any", local_claims), cast("Any", audio), cast("Any", observations)
+        )
 
 
 def test_an_unmatched_edition_gives_a_lead() -> None:

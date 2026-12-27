@@ -125,10 +125,12 @@ that every relative link resolves, that the ADR index and the ADR files match
 one to one with no shared numbers, that no heading outside an ADR names an
 issue (such as `(#1070)`), that no living document other than the
 changelog exceeds 6,000 words, or its own higher cap where the owner allowed
-one (`WORD_BUDGETS`), and that every entry in an open changelog
-section is one block without blank lines that ends with a full stop, with no
-sentence starting in lower case straight after a closing bracket, the marks a
-union merge leaves when it splices two entries. Run it locally with:
+one (`WORD_BUDGETS`), that every version identifier on the
+[compatibility page](../reference/compatibility.md) is the code's current one,
+and that every entry in an open changelog section is one block without blank
+lines that ends with a full stop, with no sentence starting in lower case
+straight after a closing bracket, the marks a union merge leaves when it
+splices two entries. Run it locally with:
 
 ```text
 uv run python scripts/verify_documentation_integrity.py
@@ -136,7 +138,8 @@ uv run python scripts/verify_documentation_integrity.py
 
 The fast tier also checks that the generated OpenAPI and configuration schemas
 match the code, that `docs/examples/synthetic-config.json` loads, that every
-direct dependency has a grant in [dependencies](dependencies.md), and that the
-check table in [CONTRIBUTING.md](../../CONTRIBUTING.md#what-merging-proves)
-matches the gate workflow. Everything else, including whether prose is still
-true, is checked in review.
+direct dependency in `pyproject.toml` has a grant in
+[dependencies](dependencies.md), and that the check table in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#what-merging-proves) matches the gate
+workflow. Everything else, including whether prose is still true, is checked
+in review.

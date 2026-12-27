@@ -47,6 +47,7 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from tests.support.field_effects import Clock
 from tests.support.prepared_library import Library as _Library
+from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import library as library
 from tests.support.waiting_writes import FieldLane as _FieldLane
 from tests.support.waiting_writes import decision_plans as _decision_plans
@@ -65,33 +66,6 @@ _WRITE_RECOVERING = {
     ("automatic_recovery", "in_progress"),
     ("automatic_recovery", "reconciliation"),
 }
-
-
-def _changed_policy(library: _Library, at: int) -> None:
-    """Activate the fixture's policy with one owner-reviewed option changed."""
-    root = library.root
-    options = dict(DEFAULT_OPTIONS)
-    destinations = {
-        name: "unsupported" if name == "explicit" else "ask"
-        for name in OPTION_CATALOGUE
-    }
-    options["contributor_names"] = "canonical"
-    destinations["contributor_names"] = "automatic"
-    options["date_precision"] = "full_date"
-    profile = MetadataPolicyProfile.create("Changed policy", options, destinations)
-    resolved = resolve_policy(profile, "ebooks")
-    active, generation = root._connection.execute(
-        "SELECT active_policy_id,generation FROM metadata_policy_state"
-    ).fetchone()
-    assert active != profile.policy_id
-    root.create_metadata_policy_draft(profile.canonical_json)
-    root.activate_metadata_policy(
-        profile.policy_id,
-        active,
-        (("ebooks", resolved.resolved_id, resolved.canonical_json),),
-        at,
-        expected_active_generation=generation,
-    )
 
 
 def _reopen_fields(library: _Library, tmp_path: Path) -> None:

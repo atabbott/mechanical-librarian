@@ -427,10 +427,17 @@ def test_the_build_partition_is_the_fresh_schema_split_by_ownership() -> None:
     assert {table for _, _, table, _ in build.ledger_objects} == (
         schema.LEDGER_TABLES | schema.LEDGER_VIEWS
     )
-    # Only the attention triggers on ledger tables, which write derived
-    # state, are derived objects of a ledger table.
+    # Only the attention triggers and the change-number triggers (#2108) on
+    # ledger tables, which write derived state, are derived objects of a
+    # ledger table.
     attention = {
         name for kind, name, _ in schema._ATTENTION_FACT_OBJECTS if kind == "trigger"
+    }
+    change_numbered = {
+        name
+        for table, triggers in schema.CHANGE_NUMBER_TRIGGERS.items()
+        if table in schema.LEDGER_TABLES
+        for name in triggers
     }
     on_ledger = [
         (kind, name)
@@ -438,8 +445,13 @@ def test_the_build_partition_is_the_fresh_schema_split_by_ownership() -> None:
         if table in schema.LEDGER_TABLES
     ]
     assert on_ledger
-    assert all(kind == "trigger" and name in attention for kind, name in on_ledger)
-    assert not attention & ledger
+    assert change_numbered
+    assert all(
+        kind == "trigger" and name in attention | change_numbered
+        for kind, name in on_ledger
+    )
+    assert change_numbered <= {name for _, name in on_ledger}
+    assert not (attention | change_numbered) & ledger
     assert {"ledger_meta", "derived_regenerations"} <= ledger
     assert {
         table: list(rows) for table, rows in build.derived_seed_rows

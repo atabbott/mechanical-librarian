@@ -14,8 +14,10 @@ breaking a safety or recovery contract.
 **Focused changes** are everything else: fixes, audit corrections, security
 work, documentation, tooling, CI, dependency updates, maintenance and
 standalone tickets. Each uses one branch (`fix/<issue>-<slug>`,
-`docs/<issue>-<slug>`, `chore/<issue>-<slug>` or `feature/<issue>-<slug>`) and
-one ticket-level pull request. Do not create a slice tracker for one of these.
+`docs/<issue>-<slug>`, `chore/<issue>-<slug>`, `feature/<issue>-<slug>` or
+`task/<issue>-<slug>`; a Claude Code cloud session uses the `claude/` branch it
+is given) and one ticket-level pull request. Do not create a slice tracker for
+one of these.
 
 A slice may add a framework, library or tool its outcome needs, inside the
 slice. A standalone dependency or tooling change is a focused change.
@@ -110,12 +112,14 @@ passing required checks; nobody has a bypass.
 Pull requests authored by `renovate[bot]` whose update class requests
 auto-merge may use GitHub-native squash auto-merge instead of the controller.
 The default-branch ruleset still requires a pull request, a head current with
-`main`, and a passing check run for each of the eight required checks
-(`fast-source`, `fast-source-2`, `fast-source-3`, `fast-source-4`,
-`exact-installed`, `protected-browser`, `container-image` and
-`dependency-audit`). Renovate has no bypass and cannot write to `main`. A
-failing update stays open for a manual fix; no gate is weakened to admit one.
-Updates that need Dependency Dashboard approval merge through the controller.
+`main`, and a passing check run for each required check (`fast-source`,
+`fast-source-2`, `fast-source-3`, `fast-source-4`, `exact-installed`,
+`protected-browser`, `container-image`, `container-lifecycle`,
+`dependency-audit`, `dependency-review` and CodeQL's `Analyze (actions)`,
+`Analyze (javascript-typescript)` and `Analyze (python)`). Renovate has no
+bypass and cannot write to `main`. A failing update stays open for a manual
+fix; no gate is weakened to admit one. Updates that need Dependency Dashboard
+approval merge through the controller.
 
 The exception is bound to the author and does not transfer through a title,
 label, branch name or human account.

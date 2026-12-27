@@ -12,7 +12,13 @@
   link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted);
   [a failed search is compared source by
   source](#amendment-a-failed-search-is-compared-source-by-source-2357) (#2357,
-  accepted by the owner on 2026-12-25)
+  accepted by the owner on 2026-12-25); [any reading in which a source cannot
+  answer keeps
+  everything](#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
+  (#2713, accepted by the owner on 2026-12-25);
+  [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)
+  (accepted 2026-12-08: decision 5 gains a record kept through a lookup, and
+  decision 6 no longer leaves #1353 out of scope)
 
 ## Context
 
@@ -249,3 +255,33 @@ had failed as a whole or was not in the report, and over a candidate limit.
 book no longer admitted beside an ISBN lane that is down at both searches, or
 beside a search answered with a maintenance page, fails anew, though its
 edition is still listed in the first.
+
+## Amendment: any reading in which a source cannot answer keeps everything (#2713)
+
+The #2357 rule covered only scheduled searches. Any other reading of a
+finished book, such as an upgrade's or one after a library edit, asks a source
+live when its request changed or nothing is held
+([ADR-0101](0101-reuse-stored-provider-answers.md)). When a source that had
+answered could not answer then, Automatic could write a field two sources
+disagreed on, and an answered question was asked again. The owner chose to
+keep the old report.
+
+The #2357 failed-search rule now applies to every reading of the same file
+under the same book link. When a source fails anew, the current report, its
+case and its decisions stay, the new report is history only, and the mark is a
+week on. The other rules of decision 5 stay the scheduled search's alone. A
+changed file or book link still prepares the book afresh.
+
+This replaces the #2357 amendment's "an ordinary re-read is unchanged" and "or
+until a requested refresh or another fresh start prepares the book again". The
+hold ends at the first reading in which the source answers. Until then the new
+report, the owner's library edits and the reading after a verified write wait,
+a week at a time. No package is published, so provider recovery queues
+nothing, and a policy transition item waiting on the book fails as stale
+([ADR-0034](0034-atomic-policy-generation-cutover.md)). The owner's waiting
+choice stays queued. No schema, version or rebuild changes.
+
+Validation. `tests/integration/test_scheduled_search_outage.py`: each case of
+a source that cannot answer, or answers unreadably, also as an ordinary
+reading; an answered question that is not asked again; and a kept reading
+compared with the report from before the outage at the next weekly search.

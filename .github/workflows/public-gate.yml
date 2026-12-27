@@ -416,6 +416,69 @@ jobs:
           SHARDS: ${{ needs.protected-browser.result }}
         run: test "$SHARDS" = success
 
+  # The main journeys in the engines behind Firefox and Safari. The ruleset does
+  # not require this check, so a failure is reported and blocks nothing.
+  other-engines:
+    name: other-engines
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+
+      - name: Install the exact frontend toolchain
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.0"
+          cache: ${{ github.event_name == 'push' && 'npm' || '' }}
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the manifest-pinned npm
+        run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          save-cache: ${{ github.event_name == 'push' }}
+          version: "0.12.23"
+
+      - name: Verify the lockfile is current
+        run: uv lock --check
+
+      - name: Install locked development dependencies
+        run: uv sync --locked --all-groups
+
+      # Unlike the browser shards (#772), this job needs `--with-deps`: WebKit
+      # uses system libraries the image does not ship. A stalled mirror fails
+      # this bounded step alone, and no required check waits for the job.
+      # Neither payload is cached, so the shared cache budget stays the gate's.
+      - name: Install Firefox, WebKit and their system libraries
+        timeout-minutes: 6
+        run: uv run playwright install --with-deps firefox webkit
+
+      - name: Build the exact React browser artifact
+        working-directory: frontend
+        run: |
+          test "$(node --version)" = "v$(node -p 'require("./package.json").engines.node')"
+          test "$(npm --version)" = "$(node -p 'require("./package.json").engines.npm')"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run generate
+          ML_FRONTEND_OUT_DIR="$RUNNER_TEMP/react-assets" npm run build
+
+      - name: Run the main journeys in Firefox and WebKit
+        env:
+          ML_REACT_ASSET_DIR: ${{ runner.temp }}/react-assets
+        run: uv run python scripts/run_test_tier.py other-engines --test-timeout-seconds 180
+
   container-image:
     runs-on: ubuntu-26.04
     timeout-minutes: 15

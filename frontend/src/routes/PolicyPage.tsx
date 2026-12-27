@@ -68,6 +68,12 @@ type PolicyMutation =
 // What a field with no qualified Automatic operation says on a medium. The
 // activation review reads it as written; a field card says "Not offered." instead.
 const noAutomaticEffect = 'No automatic effect. Needs you.'
+// Refused because an earlier activation is still being applied: nothing changed.
+const UPDATE_RUNNING = 'The previous policy update is still running. Try again once it finishes.'
+const policyUpdateRunning = (error: unknown) =>
+  error instanceof ApiError &&
+  error.status === 409 &&
+  error.code === 'policy_transition_is_processing'
 /** Up to this many changes, every group of the preview starts open. */
 const POLICY_PREVIEW_OPEN_ALL = 25
 
@@ -195,15 +201,18 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
       if (action.endsWith('/retry')) setRetried(true)
     } catch (error) {
       setStatus(
-        uncertainWriteOutcome(error)
-          ? {
-              tone: 'warning',
-              message: 'No answer came back. Check whether the policy changed before trying again.',
-            }
-          : {
-              tone: 'error',
-              message: refusalCopy(error, 'Nothing was changed. Try again.'),
-            },
+        policyUpdateRunning(error)
+          ? { tone: 'warning', message: UPDATE_RUNNING }
+          : uncertainWriteOutcome(error)
+            ? {
+                tone: 'warning',
+                message:
+                  'No answer came back. Check whether the policy changed before trying again.',
+              }
+            : {
+                tone: 'error',
+                message: refusalCopy(error, 'Nothing was changed. Try again.'),
+              },
       )
     }
   }
@@ -319,16 +328,9 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           message:
             'The active policy changed before activation. Check your changes against it, then validate again.',
         })
-      } else if (
-        error instanceof ApiError &&
-        error.status === 409 &&
-        error.code === 'policy_transition_is_processing'
-      ) {
+      } else if (policyUpdateRunning(error)) {
         setStage('preview')
-        setStatus({
-          tone: 'warning',
-          message: 'The previous policy update is still running. Try again once it finishes.',
-        })
+        setStatus({ tone: 'warning', message: UPDATE_RUNNING })
       } else {
         setStatus({
           tone: 'error',

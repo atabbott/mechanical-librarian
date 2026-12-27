@@ -133,6 +133,31 @@ def test_an_automatic_plan_the_record_holds_is_refused_at_authority_time(
     assert_record_recomputes(root._connection)
 
 
+def test_a_store_restarts_after_resume_gives_automatic_its_authority_back(
+    library: Library, tmp_path: Path
+) -> None:
+    """The owner's answer revoked the authority Automatic's plan had recorded,
+    and Resume gives it back. The next start, which refuses a store whose
+    authority documents disagree with their rows, opens it, and Automatic's
+    decision is still the one to write."""
+    root = library.root
+    automatic = library.automatic()
+    root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), 11)
+    library.now[0] = 12
+    applier(library, tmp_path)[0].schedule()
+    root.record_human_decision(
+        accept(library.case(), "authors", "owner-answers-authors", 13)
+    )
+    assert root.field_effect_authority_held(automatic.decision_id) is False
+
+    _resume(library, "authors", 20)
+    library.close()
+    library.reopen()
+
+    assert library.root.field_effect_authority_held(automatic.decision_id) is True
+    assert automatic.decision_id in library.pending()
+
+
 def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -661,12 +686,19 @@ def test_cover_resume_is_asked_before_it_releases_anything(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_automatic_description_waits_for_resume_under_either_owner_source(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, planning: the owner's description answer, an authored
     description or a decision, is the record's. A later reading's automatic
     advice is recorded on the successor but neither pending nor
     authoritative until Resume completes; then it is pending."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -1879,13 +1911,20 @@ def test_a_pin_in_force_follows_the_cases_field_with_no_stored_flag(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
-    tmp_path: Path, source: str
+    tmp_path: Path,
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """P11, the asked parts: the owner's description answer, authored or a
     decision, given on the work's earlier case; Automatic's advice is
     recorded on the later case. The later case asks the description with
     Resume offered (S16, C2b-15), and a Resume that fails leaves the record
     holding the answer and the field asked."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )

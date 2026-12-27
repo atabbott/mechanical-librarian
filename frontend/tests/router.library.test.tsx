@@ -30,6 +30,7 @@ import type {
   DecisionCommand,
   FieldCause,
   LibrarySearch,
+  LibraryProgressView,
   LibraryView,
   LibraryWorkView,
   PreparationView,
@@ -2927,9 +2928,9 @@ describe('Library route', () => {
             bound:
               'A complete recording runs within 1 min 30 s of the edition’s stated running time.',
             cited: ['local_abc123', 'audible-product-B0SYNE7P1K'],
-            expected: '20 h stated by the matched edition',
+            expected: '20 h stated by this edition',
             kind: 'runtime_short_of_provider' as const,
-            observed: '12 h of local audio, 8 h shorter than the matched edition',
+            observed: '12 h of local audio, 8 h shorter than this edition',
             tracks: [],
           },
         ],
@@ -3042,7 +3043,7 @@ describe('Library route', () => {
       expect(within(health).getByText('Shorter than the edition')).toBeVisible()
       expect(
         within(health).getByText(
-          /12 h of local audio, 8 h shorter than the matched edition · expected 20 h/u,
+          /12 h of local audio, 8 h shorter than this edition · expected 20 h/u,
         ),
       ).toBeVisible()
       expect(
@@ -3553,6 +3554,12 @@ describe('Library route', () => {
       'Audiobook too large to read',
       'This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.',
       'Use fewer or smaller files, or shorten their tags, then scan this library again.',
+    ],
+    [
+      'multi_file_time_exceeded',
+      'Audiobook took too long to read',
+      'Mechanical Librarian could not read this audiobook’s files within ten minutes.',
+      'Check the storage they are on and how busy the machine running Mechanical Librarian is, then scan this library again.',
     ],
     [
       'unreadable_media',
@@ -6385,6 +6392,40 @@ describe('Library route', () => {
       screen.getByLabelText('Choose a cover').querySelectorAll('.library-cover-card:disabled'),
     ).toHaveLength(6)
 
+    // Once its write is checked, nothing is in flight: the cover stays closed
+    // here, and the line says so (#2611).
+    cleanup()
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...coverField,
+            coverChoiceWritten: true,
+            humanDecision: {
+              actor: 'owner' as const,
+              application: 'apply' as const,
+              application_reason: null,
+              decision_id: 'recorded-cover',
+              destination: 'cover' as const,
+              occurred_at: 1,
+              outcome: 'accept' as const,
+              proposal_id: coverField.proposalId,
+              review_case_id: 'case-1',
+              target_fingerprint: coverField.targetFingerprint,
+              selected_value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+            },
+            coverConsideration: { ...consideration, providerFetching: false, ready: true },
+          },
+        ],
+      })),
+    })
+    expect(
+      await screen.findByText('Your choice was written and checked. It cannot be changed here.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Your choice is being written and cannot be changed yet.')).toBeNull()
+
     cleanup()
     const recommended = {
       ...consideration,
@@ -7240,6 +7281,12 @@ describe('Library route', () => {
     ['data policy refusal', null, 'failed', 'data_policy_refused'],
     ['image limit refusal', null, 'failed', 'image_limit_exceeded'],
     ['reviewer timeout', null, 'failed', 'timed_out'],
+    ['reviewer refusal', null, 'failed', 'request_refused'],
+    // Not sent while its service was out of credit (#2279).
+    ['reviewer out of credit', null, 'unavailable', 'quota_exhausted'],
+    ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
+    // Not sent at the cover daily limit (#2773).
+    ['cover daily limit', null, 'unavailable', 'daily_limit'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7322,7 +7369,10 @@ describe('Library route', () => {
         providerFetching: false,
         ready: true,
         reviewerAccessRevision: null,
-        reviewerEngine: null,
+        // A question held back by a paused service still names the service
+        // that was to be asked (#2279).
+        reviewerEngine:
+          reviewerStatus === 'unavailable' && reviewerFailureCode ? 'openrouter' : null,
         reviewerModel: null,
         reviewerStatus,
         reviewerUnavailableReason,
@@ -7361,16 +7411,33 @@ describe('Library route', () => {
             /Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer\./u,
           image_limit_exceeded: /Choose another vision model in Settings → Reviewer\./u,
           timed_out: /Retry, or choose a faster model in Settings → Reviewer\./u,
+          request_refused:
+            /^The reviewer’s service refused the request\. Retry later, or choose another model in Settings → Reviewer\.$/u,
+          quota_exhausted:
+            /^The reviewer’s service is out of credit\. This comparison is asked for again once the service has credit\.$/u,
+          spend_limit_reached:
+            /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
+          daily_limit:
+            /^Mechanical Librarian reached its daily limit of cover comparisons\. This comparison is asked for again when the limit resets\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.
           const detail = screen.getByText('Cover review is unavailable.').nextElementSibling
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
-          // Its Settings → Reviewer path links to that section (#1765).
-          expect(
-            within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
-          ).toHaveAttribute('href', '/settings?group=reviewer')
+          // Its Settings → Reviewer path links to that section (#1765);
+          // a pause for credit or a daily limit names none, as it retries by
+          // itself.
+          if (
+            reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached' ||
+            reviewerFailureCode === 'daily_limit'
+          )
+            expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
+          else
+            expect(
+              within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
+            ).toHaveAttribute('href', '/settings?group=reviewer')
         } else expect(screen.queryByText(/The reviewer|No provider for this model/u)).toBeNull()
       } else {
         expect(
@@ -7471,6 +7538,8 @@ describe('Library route', () => {
             judge_mapping: null,
             judge_metadata: null,
             judge_daily_requests: 5_000,
+            cover_daily_requests: 5_000,
+            description_daily_requests: 5_000,
             judge_recommendations: ['openai/gpt-6-luna'],
             cover_metadata: null,
             cost_evidence: {
@@ -8076,6 +8145,8 @@ describe('Library route', () => {
       judge_mapping: null,
       judge_metadata: null,
       judge_daily_requests: 5_000,
+      cover_daily_requests: 5_000,
+      description_daily_requests: 5_000,
       judge_recommendations: ['openai/gpt-6-luna'],
       cover_metadata: null,
       cost_evidence: { models: [] },
@@ -8185,6 +8256,8 @@ describe('Library route', () => {
     judge_mapping: null,
     judge_metadata: null,
     judge_daily_requests: 5_000,
+    cover_daily_requests: 5_000,
+    description_daily_requests: 5_000,
     judge_recommendations: ['openai/gpt-6-luna'],
     cover_metadata: null,
     cost_evidence: { models: [] },
@@ -8356,6 +8429,54 @@ describe('Library route', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(copy)
       expect(http.retryCoverConsideration).toHaveBeenCalledOnce()
       expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  // A comparison refused for credit, or at the daily limit, is asked again by
+  // itself, as its reason says, so it offers no retry; keyboard order runs on
+  // past where the control stood. Every other failure keeps it (#2279, #2773).
+  it.each([
+    ['unavailable', 'quota_exhausted', false],
+    ['unavailable', 'daily_limit', false],
+    ['failed', 'spend_limit_reached', false],
+    ['failed', 'timed_out', true],
+    ['failed', 'request_refused', true],
+  ] as const)(
+    'offers a visual review retry for a %s comparison (%s): %s',
+    async (reviewerStatus, reviewerFailureCode, offered) => {
+      const user = userEvent.setup()
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [
+            coverField({
+              ...retryableCover('failed'),
+              reviewerEngine: 'openrouter',
+              reviewerStatus,
+              reviewerFailureCode,
+            }),
+          ],
+        })),
+        getReviewerAccess: vi.fn(async () => retryAccess),
+      }
+      renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+      expect(await screen.findByText('Cover review is unavailable.')).toBeVisible()
+      await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalled())
+      const covers = screen.getByRole('link', { name: 'Covers' })
+      covers.focus()
+      await user.tab()
+      if (offered) {
+        const retry = await screen.findByRole('button', { name: 'Retry cover review' })
+        expect(retry).toHaveFocus()
+      } else {
+        expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
+        // Focus moves on into the comparison, not to the page.
+        expect(document.activeElement).not.toBe(document.body)
+        expect(screen.getByLabelText('Choose a cover')).toContainElement(
+          document.activeElement as HTMLElement,
+        )
+      }
     },
   )
 
@@ -12327,6 +12448,53 @@ describe('Library route', () => {
     await waitFor(() => expect(libraryReads()).toBe(2))
   })
 
+  // The names of other finished works fill the bounded memory first (#2758).
+  const crowd = (updates: ReturnType<typeof createLiveStream>, count: number) => {
+    for (let index = 0; index < count; index += 1)
+      updates.announce({
+        sequence: 100 + index,
+        subject: `case-other-${String(index)}`,
+        topic: 'library',
+      })
+  }
+  it.each([50, 200])(
+    'follows the open work to its successor after %d other works finished',
+    async (others) => {
+      const { http, router, updates } = renderLaterPageProviderRetry()
+      http.getCaseSuccessor = vi.fn(async () => 'case-2')
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+      await act(async () => {
+        crowd(updates, others)
+        updates.announce({ sequence: 900, subject: 'case-2', topic: 'library' })
+      })
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+      expect(router.state.location.search.preview).toBe('case-2')
+      // The server names the successor, so none of the others is read.
+      expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+      expect(
+        vi.mocked(http.getCaseDetail).mock.calls.filter(([id]) => id.startsWith('case-other-')),
+      ).toEqual([])
+    },
+  )
+
+  it('tries the names it kept when the server cannot name the successor', async () => {
+    const { http, router, updates } = renderLaterPageProviderRetry()
+    http.getCaseSuccessor = vi.fn(async () => {
+      throw new ApiError(503, 'unavailable')
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+    await act(async () => {
+      updates.announce({ sequence: 99, subject: 'case-2', topic: 'library' })
+      crowd(updates, 60)
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+    expect(router.state.location.search.preview).toBe('case-2')
+  })
+
   it('keeps a later-page provider-retry selection when no coalesced candidate has its target', async () => {
     const { http, libraryReads, router, updates } = renderLaterPageProviderRetry()
 
@@ -14392,7 +14560,7 @@ describe('Library route', () => {
       configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
         connection: 'primary',
         library: name,
-        prepared: { automatic: 1, human: 0, total: 1 },
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
       })),
       // Research shelf is held for an unexpected write: it cannot be given
       // permission, so it is never said to need it (#1286 X12).
@@ -14464,7 +14632,7 @@ describe('Library route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 4, human: 6, total: 10 },
+          prepared: { automatic: 4, human: 6, total: 10, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -18160,6 +18328,124 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
   })
 
+  it.each([
+    [
+      true,
+      '5 works are in Library. Writes are paused.',
+      '2 prepared changes wait until you resume writes.',
+      'Writes paused',
+    ],
+    [
+      false,
+      '5 works are in Library. Writes are on.',
+      '2 prepared changes are ready to write.',
+      'Writes on',
+    ],
+  ])(
+    'says prepared changes wait for Resume writes only while paused (paused: %s, #2260)',
+    async (paused, title, line, button) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: true, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      const heading = await screen.findByRole('heading', { name: title })
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(notice).toHaveTextContent(line)
+      // The disabled button says what the heading says (#2260).
+      expect(within(notice).getByRole('button', { name: button })).toBeDisabled()
+      expect(
+        within(notice).queryByRole('button', { name: paused ? 'Writes on' : 'Writes paused' }),
+      ).toBeNull()
+    },
+  )
+
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    'reads changes scheduled before a lapse as off while no library holds permission (paused: %s, held: %s, #1370)',
+    async (paused, held) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: held
+          ? [{ connection: 'primary', library: 'fiction', prepared: null }]
+          : [],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: held, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        lapsed_consents: [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' }],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      if (held) {
+        // A library that still holds permission writes them (control).
+        const heading = await screen.findByRole('heading', {
+          name: '5 works are in Library. Writes are on for fiction.',
+        })
+        const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+        if (!notice) throw new Error('the heading renders inside the notice')
+        expect(within(notice).getByRole('button', { name: 'Writes on' })).toBeDisabled()
+        return
+      }
+      const heading = await screen.findByRole('heading', {
+        name: '5 works are in Library. Writes are off.',
+      })
+      const notice = heading.closest<HTMLElement>('.cm-library-handoff')
+      if (!notice) throw new Error('the heading renders inside the notice')
+      expect(within(notice).getByRole('link', { name: 'Review write permissions' })).toBeVisible()
+      expect(notice).not.toHaveTextContent('Writes are on')
+      expect(notice).not.toHaveTextContent('ready to write')
+      expect(within(notice).queryByRole('button')).toBeNull()
+    },
+  )
+
   it('reads a lapse beside a consented but suspended library as off, naming it held (#1286 L2)', async () => {
     const view = activity({
       configured_libraries: ['fiction', 'history'].map((library) => ({
@@ -18819,24 +19105,62 @@ describe('a focused field decision (#1519)', () => {
     expect(screen.queryByRole('complementary', { name: 'Notice' })).toBeNull()
   })
 
-  it('keeps a subtitle condition beside its own reason', async () => {
-    // Negative control: the subtitle reason and notice are different
-    // conditions in different words, and the server names neither as stated.
+  it('keeps a subtitle condition beside a reason that does not state it', async () => {
+    // Negative control: a reason the server names no condition for leaves the
+    // subtitle notice in its box (#1818).
+    const reason = 'No value was chosen for you, and no more specific reason is known.'
     open(
       focused({
         destination: 'subtitle',
         notices: ['subtitle_segment_provider_dissent'],
-        automaticWithheldReason: 'The sources disagree with splitting the title this way.',
+        automaticWithheldReason: reason,
         automaticWithheldCondition: null,
       }),
     )
-    expect(
-      await screen.findByText('The sources disagree with splitting the title this way.'),
-    ).toBeVisible()
+    expect(await screen.findByText(reason)).toBeVisible()
     expect(screen.getByRole('complementary', { name: 'Notice' })).toHaveTextContent(
       'Another source gives a different subtitle. Choose the subtitle yourself',
     )
   })
+
+  // A subtitle field Automatic held back for a reason that is also its
+  // comparison condition states that fact once, under its question, paused
+  // or not (#1818).
+  it.each(
+    [
+      {
+        code: 'subtitle_segment_provider_dissent' as const,
+        reason: 'The sources disagree with splitting the title this way.',
+        notice: 'Another source gives a different subtitle',
+      },
+      {
+        code: 'subtitle_segment_decorated_consensus' as const,
+        reason: 'The sources do not support splitting this text into a subtitle.',
+        notice: 'The part after the colon reads as part of the title',
+      },
+    ].flatMap((value) => [
+      { ...value, paused: false },
+      { ...value, paused: true },
+    ]),
+  )(
+    'states a held-back subtitle fact once for $code, paused $paused',
+    async ({ code, reason, notice, paused }) => {
+      const shown = paused ? `Changes made for you are paused for this field. ${reason}` : reason
+      open(
+        focused({
+          destination: 'subtitle',
+          notices: [code],
+          automaticWithheldReason: shown,
+          automaticWithheldCondition: code,
+        }),
+      )
+      const lines = await headerLines('Which subtitle should this work use?')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toHaveTextContent(shown)
+      expect(screen.queryByRole('complementary', { name: 'Notice' })).toBeNull()
+      expect(screen.queryByText(new RegExp(notice, 'u'))).toBeNull()
+    },
+  )
 
   it('does not repeat a paused reason as a comparison condition', async () => {
     const reason =
@@ -19486,6 +19810,43 @@ describe('Library progress in the finished run box', () => {
     await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
     expect(http.getLibraryProgress).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(line).toHaveFocus())
+  })
+
+  it('keeps Try again and its focus while the page reads the counts again (#2330)', async () => {
+    const http = createHttp()
+    http.getPreparation = vi.fn(async () => finished('completed_with_failures'))
+    let answer: ((view: LibraryProgressView) => void) | undefined
+    http.getLibraryProgress = vi
+      .fn<ReviewHttp['getLibraryProgress']>()
+      .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve
+          }),
+      )
+    const { queryClient } = renderRoute('/library?lens=all', http)
+    await waitFor(() =>
+      expect(progressLine()).toHaveTextContent('Library counts could not be loaded. Try again'),
+    )
+    const line = progressLine()
+    if (!line) throw new Error('no progress line')
+    const retry = within(line).getByRole('button', { name: 'Try again' })
+    retry.focus()
+    void queryClient.invalidateQueries({ queryKey: ['library', 'progress'] })
+    await waitFor(() => expect(answer).toBeDefined())
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+    expect(line).toHaveTextContent('Library counts could not be loaded. Try again')
+    act(() => {
+      answer?.({
+        totals: { all: 3, attention: 1, clear: 2, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+        libraries: [],
+        fields: [],
+      })
+    })
+    await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
+    expect(line).toHaveFocus()
   })
 
   it('leaves the line out on an earlier build, where the page offers Reload', async () => {

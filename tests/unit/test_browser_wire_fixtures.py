@@ -28,14 +28,11 @@ import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
-from argon2 import PasswordHasher
-from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
@@ -48,7 +45,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     canonical_json,
@@ -85,6 +81,7 @@ from mechanical_librarian.domain.owner_settings import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.integration.test_regeneration_notice import _confirmed_start
+from tests.support.audiobook_reports import numbered_audiobook_report
 from tests.support.close_recordings import (
     _own_cover_beside,
     cover_library,
@@ -95,23 +92,25 @@ from tests.support.description_advice import _prepared, _preserved_description_r
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
+from tests.support.file_health_library import (
+    FileHealthLibrary,
+    audio_files,
+    catalogued,
+    ebook_file,
+    over_512,
+)
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
 from tests.support.set_aside import set_aside_of_each_kind
-from tests.unit.review_app_fixture import (
-    TEST_REACT_BUILD_IDENTITY,
-    create_transport_test_app,
-)
+from tests.support.signed_in_app import NOW, _Live, _signed_in
 from tests.unit.test_identifier_import_web import identifier_web
 from tests.unit.test_name_variants import named_report
 from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
-ORIGIN = "https://review.test"
-NOW = 1_000
 WRITE = os.environ.get("ML_WRITE_WIRE_FIXTURES") == "1"
 PRETTIER = "frontend/node_modules/.bin/prettier"
 
@@ -138,102 +137,6 @@ def _runner(
     )
 
 
-@dataclass
-class _Live:
-    """One signed-in client over a real repository, and its random ids."""
-
-    client: TestClient
-    headers: dict[str, str]
-    repository: SQLiteMetadataReportRepository
-    access: ReviewerAccessOperations | None
-
-    def call(
-        self, method: str, path: str, body: object = None, **headers: str
-    ) -> tuple[str, str, int, object]:
-        response = self.client.request(
-            method,
-            path,
-            headers={**self.headers, **headers},
-            json=body,
-        )
-        assert 200 <= response.status_code < 300, response.text
-        return method, path, response.status_code, response.json()
-
-    def placeholders(self) -> dict[str, str]:
-        """Each random identity, oldest first, mapped from its placeholder."""
-        rows = (
-            (
-                "description_attempt_",
-                32,
-                "SELECT attempt_id FROM description_advice_attempts ORDER BY rowid",
-            ),
-            (
-                "description_candidate_",
-                64,
-                "SELECT candidate_id FROM description_advice_candidates ORDER BY rowid",
-            ),
-        )
-        found: dict[str, str] = {}
-        for prefix, width, statement in rows:
-            for index, (value,) in enumerate(
-                self.repository._connection.execute(statement).fetchall(), start=1
-            ):
-                found[prefix + format(index, f"0{width}x")] = value
-        # An authored decision's identity binds the random candidate it chose.
-        for index, (value,) in enumerate(
-            self.repository._connection.execute(
-                "SELECT decision_id FROM owner_authored_descriptions UNION ALL "
-                "SELECT decision_id FROM automatic_description_decisions"
-            ).fetchall(),
-            start=1,
-        ):
-            origin = value[: value.index("_decision_")]
-            found[f"{origin}_decision_{index:064x}"] = value
-        return found
-
-
-@contextmanager
-def _signed_in(
-    root: Path,
-    repository: SQLiteMetadataReportRepository,
-    access: ReviewerAccessOperations | None = None,
-    **composition: Any,
-) -> Iterator[_Live]:
-    password = root / "owner.hash"
-    password.write_text(PasswordHasher().hash("correct horse"), encoding="utf-8")
-    os.chmod(password, 0o600)
-    app = create_transport_test_app(
-        repository,
-        ReviewWebConfiguration(
-            tls_certificate_file="/synthetic/review.crt",
-            tls_private_key_file="/synthetic/review.key",
-            canonical_origin=ORIGIN,
-            owner_password_hash_file=str(password),
-            session_lifetime_seconds=600,
-        ),
-        clock=lambda: NOW,
-        reviewer_access=access,
-        **composition,
-    )
-    with TestClient(app, base_url=ORIGIN) as client:
-        login = client.post(
-            "/api/v1/session/login",
-            json={"password": "correct horse"},
-            headers={"Origin": ORIGIN},
-        )
-        assert login.status_code == 200, login.text
-        yield _Live(
-            client,
-            {
-                "Origin": ORIGIN,
-                "X-CSRF-Token": login.json()["csrf_token"],
-                "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
-            },
-            repository,
-            access,
-        )
-
-
 def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperations:
     """Reviewer access as `_prepared` binds it, with a fake OpenRouter."""
     return ReviewerAccessOperations(
@@ -247,8 +150,16 @@ class _WireOpenRouter(_OpenRouter):
     """The fake OpenRouter, whose description requests `_runner` answers."""
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
+        if sent is not None:
+            sent()
         return _runner(profile, instruction, packet, schema, ())
 
 
@@ -525,7 +436,7 @@ def test_description_advice_retry_survives_a_refused_preparation_wake(
                 "SELECT retry FROM description_preparation_pending "
                 "WHERE review_case_id=?",
                 (case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             assert (
                 connection.execute(
                     "SELECT count(*) FROM description_advice_attempts"
@@ -567,7 +478,7 @@ def test_description_advice_retry_wake_defect_stays_a_failure(tmp_path) -> None:
                 "SELECT retry FROM description_preparation_pending "
                 "WHERE review_case_id=?",
                 (case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             assert ("case", case_id) in {
                 (update.topic, update.subject) for update in subscription.take()
             }
@@ -906,9 +817,36 @@ def test_library_duplicates(tmp_path: Path) -> None:
     _expect_wire("get-library-duplicates", capture, {})
 
 
-def test_library_names(tmp_path: Path) -> None:
-    """#1522: each library's counts, an author group and one form's works."""
-    settings = OwnerSettingsOperations(
+def test_library_file_health(tmp_path: Path) -> None:
+    """#1343: a work of each source, with and without a row Library opens."""
+    library = FileHealthLibrary(tmp_path)
+    try:
+        cased = numbered_audiobook_report(library="audiobooks", item="numbered")
+        library.publish(cased)
+        proposal = evaluate_report(cased)
+        library.repository.publish_proposal(proposal)
+        library.repository.admit_review_case(proposal)
+        library.scan(
+            over_512("audiobooks", "wide", "Synthetic wide work"),
+            catalogued(
+                "audiobooks", "flac", "Synthetic flac work", audio_files(2, "flac")
+            ),
+            catalogued("ebooks", "pdf", "Synthetic pdf work", ebook_file("pdf")),
+            catalogued("ebooks", "locked", "Synthetic locked work", ebook_file("epub")),
+        )
+        library.fail("ebooks", "locked", "unsupported_media", "encrypted")
+        with _signed_in(
+            tmp_path, library.repository, settings=_shelf_settings()
+        ) as live:
+            capture = live.call("GET", "/api/v1/library/file-health")
+    finally:
+        library.close()
+    _expect_wire("get-library-file-health", capture, {})
+
+
+def _shelf_settings() -> OwnerSettingsOperations:
+    """An audiobook library, and an ebook one shown under its own name."""
+    return OwnerSettingsOperations(
         FileOwnerSettingsRepository(
             OwnerSettingsDocument.model_validate(
                 {
@@ -939,6 +877,10 @@ def test_library_names(tmp_path: Path) -> None:
             )
         )
     )
+
+
+def test_library_names(tmp_path: Path) -> None:
+    """#1522: each library's counts, an author group and one form's works."""
     repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
     try:
         authors = ("Given O'Family", "Given O\u2019Family", "O'Family, Given")
@@ -956,7 +898,7 @@ def test_library_names(tmp_path: Path) -> None:
                 ),
                 lambda: True,
             )
-        with _signed_in(tmp_path, repository, settings=settings) as live:
+        with _signed_in(tmp_path, repository, settings=_shelf_settings()) as live:
             summary = live.call("GET", "/api/v1/library/names")
             groups = live.call(
                 "GET",
@@ -1085,21 +1027,29 @@ def test_upgrade_notice_after_a_start_that_reset(
 
 def test_restore_point(tmp_path: Path) -> None:
     """#2164: the read while `regenerate-derived` keeps a restore point, and
-    the day the server deletes it (#2187), from a fixed file time."""
+    the day the server deletes it (#2187). The copy's file time is long past,
+    so the day counts from when it arrived (#2769); the fixture's day stands
+    for that one."""
     path = tmp_path / "reports.sqlite"
     repository = open_repository(path, cross_thread=True)
     try:
         folder = tmp_path / "regeneration-backup"
         folder.mkdir(mode=0o700)
-        (folder / "epoch-0.sqlite3").write_bytes(b"a verified copy")
-        os.utime(folder / "epoch-0.sqlite3", (1_700_000_000, 1_700_000_000))
+        copy = folder / "epoch-0.sqlite3"
+        copy.write_bytes(b"a verified copy")
+        os.utime(copy, (1_700_000_000, 1_700_000_000))
+        arrived = -(-copy.lstat().st_ctime_ns // 1_000_000_000)
         revision = repository.restore_point_revision()
         assert revision is not None
         with _signed_in(tmp_path, repository) as live:
             capture = live.call("GET", "/api/v1/restore-point")
     finally:
         repository.close()
-    _expect_wire("get-restore-point", capture, {"f" * 64: revision})
+    _expect_wire(
+        "get-restore-point",
+        capture,
+        {"f" * 64: revision, "1702592000": str(arrived + 30 * 86_400)},
+    )
 
 
 @pytest.mark.parametrize(

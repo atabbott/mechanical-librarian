@@ -16,6 +16,7 @@ would state a running time no recording has.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 
 from mechanical_librarian.domain.audio_inspection import (
     ADMITTED_AUDIO_CODECS,
@@ -68,6 +69,8 @@ class InspectedTrack:
     name_repaired: bool = False
     # Associated folder-level sidecar facts, carried by the first track only.
     folder_facts: tuple[AudioInspectionFact, ...] = ()
+    # The disc the declared `sequence` counts within, where one was read.
+    disc: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +116,7 @@ def compose_audio_inspections(tracks: tuple[InspectedTrack, ...]) -> ComposedAud
             track.name,
             track.sequence,
             duration,
+            disc=track.disc,
         )
         for track, duration in zip(tracks, durations, strict=True)
     )
@@ -174,6 +178,7 @@ def attach_claim_references(
             track.sequence,
             track.duration_milliseconds,
             tuple(carried[track.ordinal]),
+            track.disc,
         )
         for track in composed.tracks
     )
@@ -547,49 +552,57 @@ def _container_observations(
 def _sequence_observations(
     tracks: tuple[InspectedTrack, ...],
 ) -> tuple[AudioObservation, ...]:
-    """Say whether the target's own declared track order is whole and ordered.
+    """Say whether the target's declared part numbers are whole and ordered.
 
     These are what a later slice reads to decide whether a file set is missing
     a part; nothing here refuses an item for them.  A set that declares no
-    position at all has said nothing to disagree with.
+    track number at all has said nothing to disagree with.
+
+    Track numbers count within a disc, so they are judged per disc, and a set
+    with no disc is one group (#1343).  A gap is every unnumbered track, plus,
+    on each disc, the first track in file order that states the number after a
+    hole in that disc's numbers; a disc's first number is its base and is not
+    judged.  Disorder is a track whose number is not above the previous
+    numbered track of its disc in file order, or whose disc is below the
+    previous track's that states one.  A repeated number breaks the rising
+    order, not the run, so it is disorder and never also a gap.
     """
-    declared = tuple(
-        (track.ordinal, track.sequence)
-        for track in tracks
-        if track.sequence is not None
-    )
-    if not declared:
+    if all(track.sequence is None for track in tracks):
         return ()
-    values: list[AudioObservation] = []
-    missing = tuple(track.ordinal for track in tracks if track.sequence is None)
-    ordered = sorted(sequence for _ordinal, sequence in declared)
-    ranked: dict[int, int] = {}
-    for position, sequence in enumerate(ordered):
-        ranked.setdefault(sequence, position)
-    holes = tuple(
-        ordinal
-        for ordinal, sequence in declared
-        if sequence != ordered[0] + ranked[sequence]
+    discs: dict[int | None, list[tuple[int, int]]] = {}
+    for track in tracks:
+        if track.sequence is not None:
+            discs.setdefault(track.disc, []).append((track.ordinal, track.sequence))
+    gaps = {track.ordinal for track in tracks if track.sequence is None}
+    disorder: set[int] = set()
+    for numbered in discs.values():
+        numbers = sorted({number for _ordinal, number in numbered})
+        for previous, number in pairwise(numbers):
+            if number - previous > 1:
+                gaps.add(
+                    next(ordinal for ordinal, value in numbered if value == number)
+                )
+        disorder.update(
+            ordinal
+            for (_previous_ordinal, previous), (ordinal, number) in pairwise(numbered)
+            if number <= previous
+        )
+    stated_discs = tuple(
+        (track.ordinal, track.disc) for track in tracks if track.disc is not None
     )
-    if missing or holes:
-        values.append(
-            AudioObservation(
-                AudioObservationKind.TRACK_SEQUENCE_GAP,
-                tuple(sorted(set(missing) | set(holes))),
-            )
-        )
-    disorder = tuple(
+    disorder.update(
         ordinal
-        for (ordinal, sequence), (_previous_ordinal, previous) in zip(
-            declared[1:], declared[:-1], strict=True
-        )
-        if sequence <= previous
+        for (_previous_ordinal, previous), (ordinal, disc) in pairwise(stated_discs)
+        if disc < previous
     )
-    if disorder:
-        values.append(
-            AudioObservation(AudioObservationKind.TRACK_SEQUENCE_DISORDER, disorder)
+    return tuple(
+        AudioObservation(kind, tuple(sorted(ordinals)))
+        for kind, ordinals in (
+            (AudioObservationKind.TRACK_SEQUENCE_GAP, gaps),
+            (AudioObservationKind.TRACK_SEQUENCE_DISORDER, disorder),
         )
-    return tuple(values)
+        if ordinals
+    )
 
 
 def _disagreement_observations(

@@ -50,10 +50,15 @@ const failureCopy = (
   failure: TasteBuildFailure,
   view: TasteProfile,
   retryAfter: number | null,
+  waiting: boolean,
 ): string => {
   // The decoder holds a reset time to exactly the two failures that wait.
   const at = formatClock(retryAfter ?? 0)
-  switch (failure) {
+  // A limit's line holds only until its reset time: after it, the build is
+  // one that was not written, with Try again (#2615).
+  const effective =
+    !waiting && (failure === 'ceiling' || failure === 'unknown_charge') ? 'unavailable' : failure
+  switch (effective) {
     // A build that failed while no model was chosen is shown, once a model is
     // chosen again, as one that was not written, with Try again.
     case 'unconfigured':
@@ -210,7 +215,7 @@ function BuildState({
     >
       {heading}
       <div className="taste-failure" role="alert">
-        <p>{failureCopy(build.failure, view, build.retry_after)}</p>
+        <p>{failureCopy(build.failure, view, build.retry_after, waiting)}</p>
         {waiting ? null : (
           <button
             type="button"

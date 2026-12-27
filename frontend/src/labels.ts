@@ -3,10 +3,13 @@ import type {
   ClaimBasis,
   ClaimKind,
   CoverHistoryOutcome,
+  CoverReviewerFailureCode,
   CoverSourceKind,
   DescriptionState,
   EvidenceRole,
   FieldState,
+  FileHealthKind,
+  FileHealthWork,
   MediaHealthKind,
   MediaKind,
   ModelFamily,
@@ -14,7 +17,6 @@ import type {
   PreparationFailureStatus,
   ProviderQueryKind,
   ProviderStatus,
-  ReviewerFailureCode,
   ReviewerState,
   ReviewerTask,
   ScanState,
@@ -194,6 +196,8 @@ export const choiceRequestReasons: ReadonlySet<string> = new Set<MaterialCompari
 // A report's file format, as the owner calls the item.
 export const mediaKindLabels = {
   epub: 'Ebook (EPUB)',
+  azw3: 'Ebook (AZW3)',
+  mobi: 'Ebook (MOBI)',
   m4b: 'Audiobook (M4B)',
   m4a: 'Audiobook (M4A)',
   mp3: 'Audiobook (MP3)',
@@ -203,6 +207,8 @@ export const mediaKindLabels = {
 
 export const mediaHealthLabels = {
   runtime_short_of_provider: 'Shorter than the edition',
+  runtime_short_of_every_edition: 'Shorter than every edition',
+  runtime_longer_than_every_edition: 'Longer than every edition',
   chapter_structure_mismatch: 'Chapters differ from the edition',
   track_sequence_gap: 'A track is missing from the sequence',
   track_sequence_disorder: 'Tracks are out of order',
@@ -371,6 +377,7 @@ export const claimBasisLabels = {
   sidecar: 'Sidecar file',
   path: 'Folder and file name',
   prior_admission: 'Earlier matched edition',
+  kindle_header: 'Kindle file metadata',
 } satisfies Record<ClaimBasis, string>
 
 export const fieldStateLabels = {
@@ -414,6 +421,7 @@ export const preparationStatusLabels = {
   unreadable_media: 'Unreadable media',
   parser_refused: 'Media too complex to read',
   multi_file_budget_exceeded: 'Audiobook too large to read',
+  multi_file_time_exceeded: 'Audiobook took too long to read',
   missing_required_input: 'Required input missing',
   malformed_retained_data: 'Saved preparation data unreadable',
   internal_failure: 'Preparation stopped',
@@ -422,6 +430,66 @@ export const preparationStatusLabels = {
   item_oversized: 'Details too large',
   unknown: 'Preparation failed',
 } satisfies Record<PreparationFailureStatus, string>
+// Why the catalogue leaves a work unprepared, and every kind File health lists
+// (#1343). The other two groups keep the words they have elsewhere.
+type Excluded = NonNullable<FileHealthWork['excluded']>
+export const excludedLabels = {
+  format_not_prepared: 'Format not read',
+  files_not_located: 'File paths disagree',
+  ebook_shape_not_prepared: 'No single ebook file',
+  title_unreadable: 'Title unreadable',
+} satisfies Record<Excluded['reason'], string>
+export const fileHealthLabels = {
+  ...mediaHealthLabels,
+  unsupported_media: preparationStatusLabels.unsupported_media,
+  unreadable_media: preparationStatusLabels.unreadable_media,
+  parser_refused: preparationStatusLabels.parser_refused,
+  multi_file_budget_exceeded: preparationStatusLabels.multi_file_budget_exceeded,
+  item_no_media: preparationStatusLabels.item_no_media,
+  ...excludedLabels,
+} satisfies Record<FileHealthKind, string>
+export const isFileHealthKind = (value: unknown): value is FileHealthKind =>
+  typeof value === 'string' && Object.hasOwn(fileHealthLabels, value)
+/** Why an unprepared work is left out, and what the owner can do about it. */
+export const excludedGuidance = ({
+  reason,
+  format,
+  audiobook,
+}: Excluded): { reason: string; recovery: string } => {
+  switch (reason) {
+    case 'format_not_prepared':
+      return audiobook
+        ? {
+            reason:
+              'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
+            recovery: 'Use only M4B, M4A or MP3 files for it, then scan this library again.',
+          }
+        : {
+            reason: format
+              ? `This ebook is in ${format.toUpperCase()} format, which Mechanical Librarian does not read.`
+              : 'This ebook is in a format Mechanical Librarian does not read.',
+            recovery: 'Replace it with an EPUB, AZW3 or MOBI file, then scan this library again.',
+          }
+    case 'files_not_located':
+      return {
+        reason:
+          'Mechanical Librarian could not tell where this work’s files are from the paths Audiobookshelf reports.',
+        recovery:
+          'Check the library’s media mount in Settings → Libraries and this work’s files in Audiobookshelf, then scan this library again.',
+      }
+    case 'ebook_shape_not_prepared':
+      return {
+        reason: 'Audiobookshelf does not name one ebook file for this work.',
+        recovery: 'Check this work in Audiobookshelf, then scan this library again.',
+      }
+    case 'title_unreadable':
+      return {
+        reason:
+          'This work’s title in Audiobookshelf is empty, too long, starts or ends with a space, or holds control characters.',
+        recovery: 'Correct the title in Audiobookshelf, then scan this library again.',
+      }
+  }
+}
 // Nothing was read for these, so no stage phrase follows their label (#2013).
 export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
   'item_no_media',
@@ -429,10 +497,11 @@ export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set
   'item_oversized',
 ])
 // These labels say what stopped on their own, so no stage phrase follows them.
-// An oversized audiobook is stopped by its whole size, not by one stage.
+// An audiobook too large or too slow to read is stopped as a whole, not by one stage.
 export const standaloneLabelStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
   ...unreadItemStatuses,
   'multi_file_budget_exceeded',
+  'multi_file_time_exceeded',
 ])
 export const preparationStageLabels = {
   extraction: 'while reading the file',
@@ -779,7 +848,7 @@ export const reviewerStateLabels = {
   usable: 'ready to use',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
-  quota_exhausted: 'quota used up',
+  quota_exhausted: 'out of credit',
   rate_limited: 'limiting requests',
   model_unavailable: 'model unavailable',
   model_text_only: 'model reads text only',
@@ -789,12 +858,15 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
+  spend_limit_reached: 'spending limit reached',
+  request_refused: 'request refused',
 } satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
-  quota_exhausted: 'The reviewer has no quota left. Add quota, then retry.',
+  quota_exhausted:
+    'The reviewer’s service is out of credit. This comparison is asked for again once the service has credit.',
   rate_limited: 'The reviewer’s service is limiting requests. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
@@ -810,4 +882,11 @@ export const reviewerFailureCopy = {
     'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer.',
   image_limit_exceeded:
     'The reviewer model accepts fewer images than this review sends. Choose another vision model in Settings → Reviewer.',
-} satisfies Record<ReviewerFailureCode, string>
+  spend_limit_reached:
+    'The reviewer’s service reached the spending limit set on your account. This comparison is asked for again once the limit is raised or resets.',
+  request_refused:
+    'The reviewer’s service refused the request. Retry later, or choose another model in Settings → Reviewer.',
+  // A cover comparison only (#2773).
+  daily_limit:
+    'Mechanical Librarian reached its daily limit of cover comparisons. This comparison is asked for again when the limit resets.',
+} satisfies Record<CoverReviewerFailureCode, string>

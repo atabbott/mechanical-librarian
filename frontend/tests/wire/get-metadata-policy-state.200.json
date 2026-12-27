@@ -380,6 +380,15 @@
         "record_sha256": null
       },
       {
+        "automatic_available": false,
+        "destination": "isbn",
+        "field": "isbn_form",
+        "identity": "isbn_form:preserve_exact:audiobook_isbn_replace_invalid",
+        "operation": "replace_invalid",
+        "option": "preserve_exact",
+        "record_sha256": null
+      },
+      {
         "automatic_available": true,
         "destination": "isbn",
         "field": "isbn_form",
@@ -414,6 +423,15 @@
         "operation": "replace",
         "option": "prefer_isbn13",
         "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+      },
+      {
+        "automatic_available": false,
+        "destination": "isbn",
+        "field": "isbn_form",
+        "identity": "isbn_form:prefer_isbn13:audiobook_isbn_replace_invalid",
+        "operation": "replace_invalid",
+        "option": "prefer_isbn13",
+        "record_sha256": null
       },
       {
         "automatic_available": true,

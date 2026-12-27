@@ -121,6 +121,9 @@ SETUP_CSS += (
     ".summary-row dd:last-child{flex:0 0 auto;justify-self:start}"
     ".summary-change{min-height:36px;padding:.35rem .6rem;font-size:.75rem}"
     "#setup-main h2:focus-visible{outline:3px solid var(--focus);outline-offset:3px}"
+    ".variable{padding:0;border:0;background:none;font:600 .92em ui-monospace,SFMono-Regular,Menlo,monospace;"
+    "letter-spacing:0;-webkit-user-select:auto;user-select:auto}"
+    ".mount-remedy{margin:0}"
     ".mount-line{display:grid;gap:.15rem;margin:0;padding-left:.6rem;border-left:3px solid var(--teal)}"
     ".mount-line-attention{border-left-color:var(--red)}"
     ".mount-line-attention .mount-state{color:var(--red)}"
@@ -152,7 +155,12 @@ const ledger=document.querySelector('#setup-ledger');
 const status=document.querySelector('#setup-status');
 const steps=[['claim','Create your password'],['connect','Connect Audiobookshelf'],['libraries','Choose libraries'],['mounts','Find library folders'],['providers','Choose metadata sources'],['reviewer','AI advice (optional)'],['kick_off','Start']];
 const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unavailable:'Not found'};
-const mountRemedy={missing:'Mechanical Librarian can’t see this library’s folder. Add it to the container as a read-only volume, then check again.',ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
+// The folders that are not mounted share one remedy, said once under the
+// folder fields with the libraries it is for. The variable's name sits
+// between its two halves.
+const mountMissing=names=>[`Mechanical Librarian cannot see the ${names.length>1?'folders':'folder'} for ${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)}`:names[0]}. In compose.yaml, add ${names.length>1?'each':'it'} as a read-only volume with an `,' variable, then run this command and check again.'];
+const mountCommand='docker compose up -d';
+const mountRemedy={ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
 const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';
 const insecureTransport=()=>location.protocol!=='https:';
 let csrf=null;
@@ -337,7 +345,7 @@ const recovery=(code,address)=>{
 // and the preset models that key would use.
 let reviewerService='OpenRouter';
 const reviewerModels={Anthropic:'Claude Sonnet',OpenAI:'GPT Luna',OpenRouter:'GPT-6 Luna and Claude Sonnet 5.5'};
-const recoveryCopy=code=>({reviewer_unconfigured:'AI advice is not set up any more. Check a key again, or skip for now.',reviewer_unchosen:'Check a key, or skip for now.',key_unrecognised:'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',invalid_key:`${reviewerService} rejected this key. Paste another key, then check it again.`,quota_exhausted:`${reviewerService} credits are used up. Add credits, then try again.`,rate_limited:`${reviewerService} is rate limited. Wait, then try again.`,model_unavailable:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,model_text_only:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,image_limit_exceeded:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,data_policy_refused:'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, then check the key again.',malformed_response:`${reviewerService}’s answer could not be read. Retry later.`,timed_out:`${reviewerService} did not answer in time. Check network access, then retry.`,response_too_large:`${reviewerService} returned an answer too large to read. Retry later.`,unreachable:`${reviewerService} could not be reached. Check network access, then retry.`,access_changed:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_stale:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_unavailable:'Reviewer settings could not be loaded. Try again.',unauthorized:'Audiobookshelf did not accept that API key. Create a key that can read your libraries, then paste it.',invalid_endpoint:'Enter only the address and port, such as http://192.168.1.10:13378, with no path, user name or password.',tls:'The certificate for that address could not be verified. Use an address with a trusted certificate, or its http:// address on your own network.',timeout:'Audiobookshelf did not answer in time. Check that Mechanical Librarian can reach it, then try again.',redirect:'That address redirects somewhere else. Enter Audiobookshelf’s own address.',oversize:'Audiobookshelf sent more data than setup can read. Check that the address points at Audiobookshelf itself.',malformed:'That address did not answer like Audiobookshelf. Check that it points at Audiobookshelf itself.',unavailable:'That step was not saved. Wait a moment, then try again.',invalid_origin:settingsVocabulary.errors.invalid_origin,session_expired:'Your sign-in expired, so that step was not saved. Reload the page and sign in again.',activation_failed:'Mechanical Librarian could not start. Press Start again. If it fails again, the container log says why.',invalid_mounts:'Those folders could not be checked. Reload the page, then check again.',invalid_providers:'A source could not be saved. Check the email and API key on each ticked source.',invalid_credentials:'That owner password was not accepted. Check it and try again.',throttled:'Too many sign-in attempts from this device. Wait five minutes, then try again.',invalid_password:settingsVocabulary.errors.owner_password,invalid_password_long:settingsVocabulary.errors.owner_password_long,invalid_password_empty:settingsVocabulary.errors.owner_password_empty,invalid_password_mismatch:settingsVocabulary.errors.owner_password_mismatch,claimed:'This workspace was claimed in another tab. Sign in with its owner password.',claim_token:'That setup claim token was not accepted. Copy the newest one from the container log.',csrf:'This setup form expired. Reload it and try again.',invalid_secret:settingsVocabulary.errors.secret,invalid_provider_email:settingsVocabulary.errors.open_library_email,missing_provider_key:settingsVocabulary.errors.provider_key,stale:'Setup changed in another tab. The latest recorded step has been restored.',csrf_renewed:'Your session was refreshed. Press again.',no_answer:'No answer came back. Check whether the reviewer change was saved before trying again.',invalid_libraries:settingsVocabulary.errors.libraries,invalid_library_name:settingsVocabulary.errors.library_name,invalid_library_display_name_duplicate:'Two of these libraries have the same name. Rename one in Audiobookshelf, or untick one.',mounts_unready:'A library’s folder was not found. Find it before you start.'}[code]||'That was not saved. Check the fields, then try again.');
+const recoveryCopy=code=>({reviewer_unconfigured:'AI advice is not set up any more. Check a key again, or skip for now.',reviewer_unchosen:'Check a key, or skip for now.',key_unrecognised:'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',invalid_key:`${reviewerService} rejected this key. Paste another key, then check it again.`,quota_exhausted:`${reviewerService} is out of credit. Add credit, then try again.`,spend_limit_reached:`${reviewerService} reached the spending limit set on your account. Raise it, then try again.`,request_refused:`${reviewerService} refused the request. Try again later.`,rate_limited:`${reviewerService} is rate limited. Wait, then try again.`,model_unavailable:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,model_text_only:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,image_limit_exceeded:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,data_policy_refused:'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, then check the key again.',malformed_response:`${reviewerService}’s answer could not be read. Retry later.`,timed_out:`${reviewerService} did not answer in time. Check network access, then retry.`,response_too_large:`${reviewerService} returned an answer too large to read. Retry later.`,unreachable:`${reviewerService} could not be reached. Check network access, then retry.`,access_changed:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_stale:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_unavailable:'Reviewer settings could not be loaded. Try again.',unauthorized:'Audiobookshelf did not accept that API key. Create a key that can read your libraries, then paste it.',invalid_endpoint:'Enter only the address and port, such as http://192.168.1.10:13378, with no path, user name or password.',tls:'The certificate for that address could not be verified. Use an address with a trusted certificate, or its http:// address on your own network.',timeout:'Audiobookshelf did not answer in time. Check that Mechanical Librarian can reach it, then try again.',redirect:'That address redirects somewhere else. Enter Audiobookshelf’s own address.',oversize:'Audiobookshelf sent more data than setup can read. Check that the address points at Audiobookshelf itself.',malformed:'That address did not answer like Audiobookshelf. Check that it points at Audiobookshelf itself.',unavailable:'That step was not saved. Wait a moment, then try again.',invalid_origin:settingsVocabulary.errors.invalid_origin,session_expired:'Your sign-in expired, so that step was not saved. Reload the page and sign in again.',activation_failed:'Mechanical Librarian could not start. Press Start again. If it fails again, the container log says why.',invalid_mounts:'Those folders could not be checked. Reload the page, then check again.',invalid_providers:'A source could not be saved. Check the email and API key on each ticked source.',invalid_credentials:'That owner password was not accepted. Check it and try again.',throttled:'Too many sign-in attempts from this device. Wait five minutes, then try again.',throttled_all:'Too many sign-in attempts in the last five minutes. Wait five minutes, then try again.',invalid_password:settingsVocabulary.errors.owner_password,invalid_password_long:settingsVocabulary.errors.owner_password_long,invalid_password_empty:settingsVocabulary.errors.owner_password_empty,invalid_password_mismatch:settingsVocabulary.errors.owner_password_mismatch,claimed:'This workspace was claimed in another tab. Sign in with its owner password.',claim_token:'That setup claim token was not accepted. Copy the newest one from the container log.',csrf:'This setup form expired. Reload it and try again.',invalid_secret:settingsVocabulary.errors.secret,invalid_provider_email:settingsVocabulary.errors.open_library_email,missing_provider_key:settingsVocabulary.errors.provider_key,stale:'Setup changed in another tab. The latest recorded step has been restored.',csrf_renewed:'Your session was refreshed. Press again.',no_answer:'No answer came back. Check whether the reviewer change was saved before trying again.',invalid_libraries:settingsVocabulary.errors.libraries,invalid_library_name:settingsVocabulary.errors.library_name,invalid_library_display_name_duplicate:'Two of these libraries have the same name. Rename one in Audiobookshelf, or untick one.',mounts_unready:'A library’s folder was not found. Find it before you start.'}[code]||'That was not saved. Check the fields, then try again.');
 // `control` names the field a refusal is about and `submitted` the button
 // pressed; `address` is the Audiobookshelf address a reach failure names;
 // `confirm` says what the recorded step found. A field refusal sits after its
@@ -767,6 +775,7 @@ const renderMounts=async()=>{
   const asked=state.libraries.filter(library=>results.get(library.name)!=='matched');
   const again=rechecked;
   rechecked=false;
+  const missing=[];
   for(const library of asked){
     const result=results.get(library.name);
     if(result){
@@ -778,17 +787,12 @@ const renderMounts=async()=>{
       label.textContent=again?'Still not found':mountState[result]||'Not found';
       lead.append(document.createTextNode(`${shown(library)}: `),label);
       line.append(lead);
-      const detail=document.createElement('span');
-      detail.className='mount-remedy';
-      detail.textContent=mountRemedy[result]||mountRemedy.missing;
-      line.append(detail);
-      if(result==='missing'){
-        const guide=document.createElement('a');
-        guide.href=mountGuide;
-        guide.rel='noreferrer';
-        guide.textContent='Media mounts in the deployment guide';
-        line.append(guide)
-      }
+      if(mountRemedy[result]){
+        const detail=document.createElement('span');
+        detail.className='mount-remedy';
+        detail.textContent=mountRemedy[result];
+        line.append(detail)
+      }else missing.push(shown(library));
       form.append(line)
     }
     const path=input(`path-${library.name}`);
@@ -796,6 +800,24 @@ const renderMounts=async()=>{
     path.value=mountDraft&&library.name in mountDraft?mountDraft[library.name]:evidence?.service_path||'';
     path.placeholder='/audiobooks';
     form.append(field(`${shown(library)} folder in Audiobookshelf`,path))
+  }
+  if(missing.length){
+    const remedy=document.createElement('p');
+    remedy.className='mount-remedy';
+    const [before,after]=mountMissing(missing);
+    // The name may wrap after an underscore and nowhere else.
+    const variable=document.createElement('code');
+    variable.className='variable';
+    for(const part of ['ML_','MOUNT_'])variable.append(part,document.createElement('wbr'));
+    const command=document.createElement('code');
+    command.className='command';
+    command.textContent=mountCommand;
+    const guide=document.createElement('a');
+    guide.href=mountGuide;
+    guide.rel='noreferrer';
+    guide.textContent='Media mounts in the deployment guide';
+    remedy.append(before,variable,after,command,guide);
+    form.append(remedy)
   }
   const check=button('Check again',true);
   form.append(check);

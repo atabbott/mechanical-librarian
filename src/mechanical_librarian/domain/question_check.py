@@ -24,7 +24,10 @@ from mechanical_librarian.domain.decision_question import (
     DecisionQuestion,
     value_target_part,
 )
-from mechanical_librarian.domain.human_decision import manual_cover_eligible
+from mechanical_librarian.domain.human_decision import (
+    VALUE_OUTCOMES,
+    manual_cover_eligible,
+)
 
 # `resume_pending` and `deferred` are provisional, replaced by the retry's
 # outcome; every other outcome is final.
@@ -106,11 +109,16 @@ class QuestionStep:
 
 
 def check_question(
-    answer: CheckedAnswer, question: DecisionQuestion | None, actionable: bool
+    answer: CheckedAnswer,
+    question: DecisionQuestion | None,
+    actionable: bool,
+    *,
+    ignored: bool = False,
 ) -> QuestionStep:
     """Steps 0 to 5 for ``answer`` against the new case's ``question`` of the
-    field (None where the case offers no such field) and whether the case
-    offers the owner a decision there."""
+    field (None where the case offers no such field), whether the case
+    offers the owner a decision there, and whether the field is withheld
+    only because its setting is Ignore."""
     if answer.destination == "cover" or answer.pinned or answer.outcome == "pin":
         return QuestionStep(None)
     # 0. An open Resume holds the field; a failed one hands it back.
@@ -128,6 +136,22 @@ def check_question(
     # no question to compare (ledger format 3, #2153).
     if answer.source == "authored_description" and answer.offer_digest is None:
         return QuestionStep("asked_again")
+    # 3. A choice not yet written on a field now on Ignore is written all
+    # the same (#2721). Ignore offers nothing to compare, so only the value
+    # in the library must still be the one the owner saw.
+    if (
+        ignored
+        and question is not None
+        and answer.source == "human"
+        and answer.outcome in VALUE_OUTCOMES
+        and answer.written is None
+        and answer.offer_digest is not None
+    ):
+        if answer.plan == "stopped":
+            return QuestionStep("asked_again")
+        if question.target_part != answer.seen_target_digest:
+            return QuestionStep("target_changed")
+        return QuestionStep("carried")
     # 3. Same question: the offer part, then the expected target.
     if (
         question is None

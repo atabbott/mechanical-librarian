@@ -465,6 +465,37 @@ def test_representation_cannot_borrow_name_outside_candidate_references(
     assert select_language_representation(report, forged, option) is None
 
 
+@pytest.mark.parametrize(
+    ("stated", "written"),
+    (("en-Shui", "en-Shui"), ("EN-SHUI", None)),
+    ids=("canonical", "capitals"),
+)
+def test_a_language_without_a_name_is_written_only_in_canonical_case(stated, written):
+    """#2251: a language no table names writes its own tag, in canonical case."""
+    from mechanical_librarian.domain.proposal_set import (
+        ProposalAlternative,
+        ProposalValue,
+        ProposalValueKind,
+        select_language_representation,
+    )
+
+    report = language_report(("en-Shui",))
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "language"
+    )
+    (offered,) = result.alternatives
+    candidate = ProposalAlternative.create(
+        ProposalValue(ProposalValueKind.TEXT, stated),
+        offered.assessment,
+        offered.evidence_references,
+        offered.correlations,
+        offered.scope,
+    )
+    assert select_language_representation(report, candidate, "display_name") == written
+
+
 def test_audio_creator_roles_and_target_only_binding_close_exact_citations():
     from mechanical_librarian.domain.metadata_report import ClaimKind, MetadataReport
     from mechanical_librarian.domain.reviewer_decision_summary import (

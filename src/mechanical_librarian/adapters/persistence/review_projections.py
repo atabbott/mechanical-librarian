@@ -389,6 +389,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 override_blocked_destinations=self._override_blocked_destinations(
                     review_case_id
                 ),
+                cover_choice_written=self._cover_choice_written(review_case_id),
                 suspended_destinations=self._field_effect_capability_suspended_destinations(
                     review_case_id
                 ),
@@ -1318,6 +1319,29 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
         return tuple(row[0] for row in rows)
+
+    def _cover_choice_written(self, review_case_id: str) -> bool:
+        """Whether the owner's latest cover choice was written and checked,
+        with no write of it still in flight (#2611)."""
+        states = {
+            row[0]
+            for row in self._connection.execute(
+                "SELECT effect.state FROM (SELECT decision_id FROM human_decisions "
+                "WHERE review_case_id=? AND destination='cover' "
+                "ORDER BY ordinal DESC LIMIT 1) recorded JOIN field_effects effect ON "
+                "(effect.decision_id=recorded.decision_id OR "
+                + _FIELD_EFFECT_COMPANION_DECISION_SQL
+                + "=recorded.decision_id)",
+                (review_case_id,),
+            ).fetchall()
+        }
+        if any(type(state) is not str for state in states):
+            raise MetadataReportError("review attention is unavailable")
+        return "verified" in states and not states & {
+            "claimed",
+            "applying",
+            "reconciling",
+        }
 
     def _field_effect_capability_suspended_destinations(
         self,

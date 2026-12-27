@@ -81,6 +81,51 @@ describe('activity ledger state', () => {
     expect(activityOutcome({ capabilities: [{}] }, consent)).toBe('unknown')
   })
 
+  it.each([
+    ['nothing keeps permission', [], 'applied'],
+    ['another library on the same connection does', [['home', 'Comics']], 'applied'],
+    [
+      'a library of the same name on another connection does',
+      [['away', 'Fiction & more']],
+      'applied',
+    ],
+    [
+      'the library still does, among others',
+      [
+        ['home', 'Comics'],
+        ['home', 'Fiction & more'],
+      ],
+      'unknown',
+    ],
+  ])('reads a removed permission as made when %s', (_name, enabled, outcome) => {
+    expect(
+      activityOutcome(
+        { enabled_libraries: enabled.map(([connection, library]) => ({ connection, library })) },
+        { path: `activity/home/${encodeURIComponent('Fiction & more')}/revoke` },
+      ),
+    ).toBe(outcome)
+  })
+
+  it('reads permission from the granted library and fields alone', () => {
+    const destination = (name: string, consented: boolean) => ({ destination: name, consented })
+    const capabilities = [
+      { library: 'comics', destinations: [destination('title', false)] },
+      {
+        library: 'fiction',
+        destinations: [destination('authors', false), destination('title', true)],
+      },
+    ]
+    const grant = (library: string, destinations: string[]) => ({
+      path: 'activity/consent',
+      body: { grants: [{ library, destinations }] },
+    })
+    expect(activityOutcome({ capabilities }, grant('fiction', ['title']))).toBe('applied')
+    expect(activityOutcome({ capabilities }, grant('fiction', ['title', 'authors']))).toBe(
+      'unknown',
+    )
+    expect(activityOutcome({ capabilities }, grant('comics', ['title']))).toBe('unknown')
+  })
+
   it('keeps numeric ledger identities stable across newest-first capped polling', () => {
     const existing = Array.from({ length: 50 }, (_, index) => ({
       work_id: `work-${String(index)}`,

@@ -226,15 +226,16 @@ def _plan(
     desired: object = "new",
     suffix: str = "a",
     connection: str = "primary",
+    work_id: str = "book-1",
 ) -> FieldEffectOperation:
     selected = envelope(destination, desired)
     source = decision(destination, selected, suffix)
-    _authorize(effects, source, connection=connection)
+    _authorize(effects, source, connection=connection, work_id=work_id)
     result = effects.service.plan(
         source,
         connection=connection,
         library="books",
-        work_id="book-1",
+        work_id=work_id,
         destination=destination,
         pre_value=pre,
         desired_value=selected,
@@ -304,6 +305,14 @@ def _current_case(effects: _EffectEnvironment, operation: FieldEffectOperation) 
     """
     plan = operation.plan
     connection = effects.repository._connection
+    # A case that stands on another reading than the work's own waits for
+    # preparation (#2325), so a work that was read keeps its report here.
+    read = connection.execute(
+        "SELECT report_id FROM current_metadata_report_lineages "
+        "WHERE connection_name=? AND library_name=? AND item_id=?",
+        (plan.connection, plan.library, plan.work_id),
+    ).fetchone()
+    report_id = "report_" + "2" * 64 if read is None else read[0]
     connection.execute("PRAGMA foreign_keys=OFF")
     try:
         connection.execute(
@@ -314,7 +323,7 @@ def _current_case(effects: _EffectEnvironment, operation: FieldEffectOperation) 
                 plan.library,
                 plan.work_id,
                 "proposal_set_" + "1" * 64,
-                "report_" + "2" * 64,
+                report_id,
                 plan.authority.review_case_id,
                 "review_transition_" + "3" * 64,
             ),

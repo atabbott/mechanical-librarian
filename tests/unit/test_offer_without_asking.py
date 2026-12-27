@@ -498,12 +498,12 @@ def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
 def test_either_subtitle_control_on_ask_me_keeps_it_asking(
     tmp_path: Path, rule: str, ask: tuple[str, ...]
 ) -> None:
-    """Subtitle and Title and subtitle both decide the subtitle, so with
-    either one on Ask me no rule applies and the field reads as it does
-    without #2252 (review finding 2). With Title and subtitle on Ask me it
-    asks; with Subtitle alone, the policy's Ask needs both controls off
-    Automatic (`_POLICY_ASK_ATTENTION_SQL`), so a proposed change asks only
-    where it did before."""
+    """With either Subtitle or Title and subtitle on Ask me no rule applies
+    and the field reads as it does without #2252 (review finding 2). The
+    policy's Ask (`_POLICY_ASK_ATTENTION_SQL`) follows Subtitle alone since
+    #2729, while the offer rule still reads either control as asking, so
+    with Title and subtitle alone on Ask me a subtitle that only repeats the
+    title still asks; #2766 tracks narrowing that to a split subtitle."""
     build, destination, _ = _RULES[rule]
     database = tmp_path / "application.sqlite3"
     with closing(open_repository(database)) as repository:
@@ -703,6 +703,9 @@ _TABLE: tuple[tuple[str, tuple[str, list[str]], list, str, bool, str | None], ..
     # A no-safe subtitle that does not repeat the title is a non-goal.
     ("subtitle", _NO_SAFE, [_subtitle("A Tale of Courage")], "ebook", False, None),
     ("subtitle", _NO_SAFE, [_subtitle("Mistborn, Book 3")], "ebook", False, None),
+    # Nor is one unresolved for another reason, though it repeats the title.
+    ("subtitle", _CE, [_subtitle("Secret History")], "ebook", False, None),
+    ("subtitle", _IIC, [_subtitle("Secret History")], "ebook", False, "single_source"),
     ("subtitle", _UTC, [_subtitle("A Tale of Courage", 2)], "ebook", False, None),
     ("subtitle", _UTC, [_subtitle("Mistborn, Book 3", 1, ("local_a", "provider_a"))], "ebook", False, None),
     ("subtitle", _UTC, [_subtitle("A Tale of Courage"), _subtitle("Another")], "ebook", False, None),

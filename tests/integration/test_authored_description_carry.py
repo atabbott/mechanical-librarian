@@ -17,13 +17,15 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from unittest.mock import patch
 
 import pytest
 
 from mechanical_librarian.adapters.persistence import (
     description_advice as description_advice_store,
 )
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.description_advice import (
     validate_description_history,
 )
@@ -66,6 +68,7 @@ from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes, resume
 from tests.support.prepared_library import (
     Library,
+    accept,
     applier,
     current_proposal,
     planned,
@@ -589,10 +592,15 @@ def test_a_written_description_carries_settled(tmp_path: Path) -> None:
         assert_record_recomputes(library.root._connection)
 
 
-def test_resume_over_a_carried_description_hands_it_back(tmp_path: Path) -> None:
+def test_resume_over_a_carried_description_hands_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Resume takes the carried description back as it takes any answer:
     the record leaves the field to Automatic and the carried row never
     plans."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -633,6 +641,51 @@ def test_choosing_again_replaces_the_carried_description(tmp_path: Path) -> None
         )
         assert _written(library, tmp_path, 922) == [(again, "A second choice.")]
         assert_record_recomputes(library.root._connection)
+
+
+def test_an_answer_carried_over_a_waiting_chosen_description_closes_its_write(
+    tmp_path: Path,
+) -> None:
+    """The owner chooses a description, whose write is planned, then keeps
+    the library's own on a later case of the work. When the work returns to
+    the first case, the keep is carried there and replaces the choice: its
+    waiting write closes and the chosen text is never sent."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        root = library.root
+        _store(library)
+        first, chosen = _choose(library, _book())
+        root.grant_field_effect_consents("primary", ("ebooks",), ("description",), 790)
+        library.now[0] = 800
+        applier(library, tmp_path / "planned")[0].schedule()
+        plan_id = _description_plans(library)[chosen].plan.plan_id
+        assert root.get_field_effect(plan_id).state == "planned"
+
+        later = _read(library, _book(publisher="Publisher read again"), 900)
+        assert _outcome(library, chosen, later) == ("deferred", None)
+        case = ReviewCase.create_from_data(
+            json.loads(root.get_review_case(later))["case"]
+        )
+        proposal = next(
+            row for row in case.proposals if row["destination"] == "description"
+        )
+        kept = HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="description",
+            actor="owner",
+            outcome="keep_current",
+            selected_value=None,
+            idempotency_key="owner-keeps-the-description",
+            occurred_at=905,
+        )
+        root.record_human_decision(kept)
+
+        assert _read(library, _book(), 910) == first
+        assert _outcome(library, kept.decision_id, first)[0] == "carried"
+        assert root.get_field_effect(plan_id).state == "superseded"
+        assert _written(library, tmp_path, 922) == []
+        assert_record_recomputes(root._connection)
 
 
 @pytest.mark.parametrize(
@@ -860,4 +913,84 @@ def test_a_description_the_library_already_held_expects_its_own_text(
         assert outcome == expected
         assert (carried is not None) == (expected == "carried")
         assert _written(library, tmp_path, 922) == []
+        assert_record_recomputes(library.root._connection)
+
+
+def _pending_descriptions(library: Library) -> list[str]:
+    """The description decisions the write planner would still pick up."""
+    return [
+        str(json.loads(document)["decision_id"])
+        for document in library.root.pending_field_effect_decision_documents(100)
+        if json.loads(document).get("destination") == "description"
+    ]
+
+
+@pytest.mark.parametrize("entry", ["command", "start", None])
+def test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade(
+    tmp_path: Path, entry: Literal["command", "start"] | None
+) -> None:
+    """#2354, the owner's review: before the upgrade the adviser's text was
+    decided automatically though the policy sets Description to Ask me (this
+    library's policy asks for every field but contributor names). The
+    upgrade's regeneration retires that unwritten decision: nothing waits to
+    be written, the field asks the owner again in Attention, Automatic still
+    refuses it, and the owner can choose the text. The upgrade regenerates
+    through the command or the container's start. Without the regeneration
+    (entry None, the store only reopened) the old decision stays pending and
+    hides the question, which is the defect the review found."""
+    # The helper below forces the regeneration whatever the version is; a
+    # real upgrade runs it only because this build's derived version moved
+    # past 56, the last one that could save such a decision.
+    assert schema.DERIVED_VERSION > 56
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        # An owner answer on the prepared work's Authors, kept across both.
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        library.root.record_human_decision(owner)
+        select_openrouter_description(library.root, _advising(_CHOSEN))
+        case_id = _read(library, _book(), 700)
+        candidate, binding = _advise(library, case_id, _book(), _advising(_CHOSEN), 700)
+        store = _store(library)
+        # The earlier build: it read Description as Automatic.
+        with patch.object(type(store), "_description_field_automatic", lambda *_: True):
+            automatic = store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "a" * 64, 701
+            )
+        assert _pending_descriptions(library) == [automatic.decision_id]
+        assert (case_id, "description") not in library.attention()
+        if entry is not None:
+            regenerate(library, 900, entry=entry)
+        else:
+            library.close()
+            library.reopen()
+            library.pipeline.recover()
+        _store(library)
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM human_decisions WHERE decision_id=?",
+            (owner.decision_id,),
+        ).fetchone() == (1,)
+        if entry is None:
+            assert _pending_descriptions(library) == [automatic.decision_id]
+            assert (case_id, "description") not in library.attention()
+            return
+        case_id = _read(library, _book(), 902)
+        assert _pending_descriptions(library) == []
+        assert (case_id, "description") in library.attention()
+        candidate, binding = _advise(library, case_id, _book(), _advising(_CHOSEN), 910)
+        store = _store(library)
+        with pytest.raises(ValueError, match="automatic admission unavailable"):
+            store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "b" * 64, 911
+            )
+        chosen = json.loads(
+            library.root.record_authored_description_decision(
+                candidate.candidate_id, binding, "c" * 64, 912
+            )
+        )
+        assert _pending_descriptions(library) == [chosen["decision_id"]]
+        assert (case_id, "description") not in library.attention()
+        # The unwritten automatic decision left with the derived state; its
+        # Activity row went with it, and the owner's choice is recorded.
+        assert [row[:3] for row in _activity(library) if row[0] != "adviser"] == [
+            ("human", "review", "recorded")
+        ]
         assert_record_recomputes(library.root._connection)

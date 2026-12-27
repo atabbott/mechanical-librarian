@@ -114,3 +114,40 @@ construction in bootstrap keeps the dependency graph directional.
 - Repository-structure and architecture documents use the ownership test above.
 - Future persistence and task-execution implementations are reviewed against
   shared adapter contract suites.
+
+## Amendment: helpers that adapter families share (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Adapter families do not import one another" in decision 3. Four
+modules may be imported from another family, by the nine files that do so
+today:
+
+- `providers/visible_text.py`, the description reader: by
+  `library_services/audiobookshelf_item.py`,
+  `library_services/audiobookshelf_field_effect.py`,
+  `evidence_extractors/audio_local.py`, `evidence_extractors/epub_local.py`,
+  `persistence/description_advice.py` and
+  `persistence/field_effect_validation.py`;
+- `providers/remote_cover.py`, for its size and image-type limits: by
+  `persistence/cover_downloads.py`;
+- `persistence/cover_artifacts.py`, for a type annotation only: by
+  `evidence_extractors/isolated_epub.py`;
+- `persistence/provider_responses.py`, the store of provider answers: by
+  `providers/response_reuse.py`.
+
+Any other import between families stays forbidden. Modules directly under
+`adapters`, such as `cover_evidence_observer.py`, belong to no family and are
+not covered.
+
+"Static tests reject cross-family adapter imports" and "Static tests reject
+unclassified top-level production packages" have not been true since #291
+(2026-07-23) removed those tests. #2387 tracks adding them back, with these
+nine files as the allowed list.
+
+Resolved for cross-family imports by #2387 (2026-12-25), which added the test
+with these nine files as its allowed list.
+
+The record changes because these files share code on purpose, and copying or
+moving them would change nothing an owner sees. No owner decision was found on
+record before 2026-12-24.

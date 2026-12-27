@@ -230,11 +230,18 @@ function GroupDetail(props: {
   onForm: (token: string) => void
   onBack: () => void
   detailId: string
+  busy: boolean
 }) {
-  const { group } = props
+  const { group, busy } = props
   const chosen = group.forms.find((form) => form.token === props.form)
   return (
-    <section className="names-detail" aria-label={copy.group} id={props.detailId} tabIndex={-1}>
+    <section
+      className="names-detail"
+      aria-label={copy.group}
+      aria-busy={busy || undefined}
+      id={props.detailId}
+      tabIndex={-1}
+    >
       <button type="button" className="names-back" onClick={props.onBack}>
         {copy.back}
       </button>
@@ -245,7 +252,8 @@ function GroupDetail(props: {
             <button
               type="button"
               aria-current={form.token === chosen?.token ? 'true' : undefined}
-              onClick={() => props.onForm(form.token)}
+              aria-disabled={busy || undefined}
+              onClick={busy ? undefined : () => props.onForm(form.token)}
             >
               <span className="names-form-text">
                 <bdi>{form.form}</bdi>
@@ -375,7 +383,10 @@ export default function NamesView() {
   }
   const shownLibrary = at?.library ?? ''
   const shownCursor = search.cursor ?? ''
-  const pageShown = listed !== undefined && !groups.isPlaceholderData
+  // The last page's groups, on screen while another reads: they keep focus, and
+  // nothing acts on them (#2808).
+  const retained = groups.isPlaceholderData
+  const pageShown = listed !== undefined && !retained
   useEffect(() => {
     const wanted = turning.current
     if (!wanted) return
@@ -473,7 +484,11 @@ export default function NamesView() {
                 )
               ) : listed.groups.length ? (
                 <>
-                  <ol className="names-list" aria-label={copy.list(role)}>
+                  <ol
+                    className="names-list"
+                    aria-label={copy.list(role)}
+                    aria-busy={retained || undefined}
+                  >
                     {listed.groups.map((group) => (
                       <li
                         key={group.token}
@@ -486,7 +501,10 @@ export default function NamesView() {
                             else rows.current.delete(group.token)
                           }}
                           aria-current={group.token === open?.token ? 'true' : undefined}
-                          onClick={() => void go(paging(group.token), !isPhone())}
+                          aria-disabled={retained || undefined}
+                          onClick={
+                            retained ? undefined : () => void go(paging(group.token), !isPhone())
+                          }
                         >
                           <GroupRow group={group} />
                         </button>
@@ -500,7 +518,7 @@ export default function NamesView() {
                         previousCursor ? { go: () => turn(previousCursor, page - 1) } : undefined
                       }
                       next={nextCursor ? { go: () => turn(nextCursor, page + 1) } : undefined}
-                      busy={groups.isPlaceholderData}
+                      busy={retained}
                     />
                   ) : null}
                 </>
@@ -521,6 +539,7 @@ export default function NamesView() {
                 onForm={(form) => void go({ ...paging(open.token), form }, true)}
                 onBack={() => void go(paging())}
                 detailId={`${id}-detail`}
+                busy={retained}
               />
             ) : listed?.groups.length && !phone ? (
               <p className="names-choose">{copy.chooseGroup}</p>

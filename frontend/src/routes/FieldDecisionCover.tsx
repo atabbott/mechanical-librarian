@@ -23,6 +23,7 @@ import { StatusPill } from '../components/StatusPill'
 import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
+import { creditRefusal } from '../reviewerPauses'
 
 import {
   coverNames,
@@ -160,7 +161,7 @@ function CoverObservationEvidence({
     ) : null
   const expectedBranding = audioFileFormat(mediaKind)
     ? 'audiobook'
-    : mediaKind === 'epub' || mediaKind === 'ebook'
+    : ['epub', 'azw3', 'mobi', 'ebook'].includes(mediaKind)
       ? 'text_edition'
       : null
   const wrongFormatBranding =
@@ -932,7 +933,9 @@ function CoverReviewStatus({
         <p className="reviewer-unavailable-detail">
           {field.editable
             ? 'You can change your choice until it is written.'
-            : 'Your choice is being written and cannot be changed yet.'}
+            : field.coverChoiceWritten
+              ? 'Your choice was written and checked. It cannot be changed here.'
+              : 'Your choice is being written and cannot be changed yet.'}
         </p>
       ) : field.automaticDecision ? (
         <p className="reviewer-unavailable-detail">
@@ -1077,10 +1080,15 @@ function LibraryCoverChoicesContent({
     />
   )
   // An audiobook's covers are never reviewed visually, so a retry could
-  // never run a review (#2320).
-  const reviewerUnavailable =
+  // never run a review (#2320). A comparison refused for credit is asked
+  // again once the service has it, and one refused at the daily limit once
+  // the limit resets, as their reasons say, so neither offers a retry of its
+  // own (#2279, #2773).
+  const reviewerRetryable =
     (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
-    !(audioFileFormat(mediaKind) || mediaKind === 'audio')
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
+    !creditRefusal(consideration.reviewerFailureCode) &&
+    consideration.reviewerFailureCode !== 'daily_limit'
   return (
     <section
       ref={trackSection}
@@ -1102,7 +1110,7 @@ function LibraryCoverChoicesContent({
           Covers
         </Link>
       ) : null}
-      {reviewerUnavailable && canRetryReviewer && !calibration ? (
+      {reviewerRetryable && canRetryReviewer && !calibration ? (
         <Button
           className="secondary-action"
           type="button"

@@ -10,17 +10,24 @@ import { actionable } from './reviewDecisionController'
 export type LinkPending = NonNullable<CaseDetailView['linkPending']>
 export type LinkPendingState = 'finding' | 'paused' | 'failed'
 
-/** A preparation that ended without reading the link says so, even while paused. */
+/** A preparation that ended without reading the link says so, even while paused.
+    A connection check holds only its own connection's work, so a run that
+    reads paused for another connection's hold still finds this work's options
+    (#2601). */
 export const linkPendingState = (
   pending: LinkPending,
   preparation: PreparationView | undefined,
+  connection?: string,
 ): LinkPendingState =>
   pending.recovery !== null
     ? 'failed'
     : // The masthead's own words for these are paused and stopped.
       preparation?.paused ||
         preparation?.recovery_required ||
-        preparation?.presentation?.state === 'blocked'
+        (connection !== undefined &&
+          preparation?.connections.some(
+            (condition) => condition.connection === connection && condition.state !== 'recovered',
+          ))
       ? 'paused'
       : 'finding'
 

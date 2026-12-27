@@ -20,8 +20,9 @@ from mechanical_librarian.domain.metadata_report import TargetDestination
         (TargetDestination.ISBN, "0-306-40615-2", "0306406152"),
         (TargetDestination.AUTHORS, ("Mick Herron",), ("mick herron",)),
         (TargetDestination.SUBTITLE, None, None),
+        (TargetDestination.EXPLICIT, True, True),
     ),
-    ids=("scalar", "identifier", "creator", "nullable"),
+    ids=("scalar", "identifier", "creator", "nullable", "boolean"),
 )
 def test_values_match_uses_the_field_canonical_comparison(
     destination: TargetDestination,

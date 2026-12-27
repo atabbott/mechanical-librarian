@@ -214,6 +214,22 @@ def test_editions_that_disagree_on_narrator_witness_nothing() -> None:
     )
 
 
+def test_two_disjoint_casts_disagree_wherever_they_stand_among_the_editions() -> None:
+    """Every pair is compared: an edition crediting both does not reconcile them."""
+    both = ("Imra Vossel", "Other Reader")
+    report = _report(
+        (
+            _edition(3, _LOCAL, "Imra Vossel"),
+            _edition(4, _LOCAL, *both),
+            _edition(5, _LOCAL, "Other Reader"),
+            _edition(6, _LOCAL, *both),
+        )
+    )
+    assert HardcoverEditionWitness.EDITIONS_DISAGREE is hardcover_edition_witness(
+        report
+    )
+
+
 def test_no_accepted_recording_leaves_the_edition_unmatched() -> None:
     report = _report((_edition(3, _LOCAL, "Imra Vossel"),))
     assert HardcoverEditionWitness.UNMATCHED is hardcover_edition_witness(report)

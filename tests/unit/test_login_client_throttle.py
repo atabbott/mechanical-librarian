@@ -61,6 +61,15 @@ class _Throttle:
         password: str,
         forwarded: str | list[str] | None = None,
     ) -> int:
+        return self.answer(peer, password, forwarded)[0]
+
+    def answer(
+        self,
+        peer: str,
+        password: str,
+        forwarded: str | list[str] | None = None,
+    ) -> tuple[int, str | None]:
+        """The status and, when refused, the error code it names."""
         client = self.clients.get(peer)
         if client is None:
             client = TestClient(self.app, base_url=_ORIGIN, client=(peer, 50_000))
@@ -71,9 +80,11 @@ class _Throttle:
                 [forwarded] if isinstance(forwarded, str) else forwarded or []
             )
         ]
-        return client.post(
+        answer = client.post(
             "/api/v1/session/login", headers=headers, json={"password": password}
-        ).status_code
+        )
+        code = None if answer.is_success else str(answer.json()["error"]["code"])
+        return answer.status_code, code
 
     def fail(self, peer: str, times: int, forwarded: str | None = None) -> None:
         for _ in range(times):
@@ -156,6 +167,19 @@ def test_the_global_ceiling_needs_twenty_clients_and_then_holds(
 
     assert throttle.login("192.0.2.120", _PASSWORD) == 429
     assert throttle.login("2001:db8:120::1", _PASSWORD) == 429
+
+
+def test_the_global_ceiling_is_not_said_to_be_this_devices_attempts(
+    throttle: _Throttle,
+) -> None:
+    """A device under its own limit refused by the ceiling over every device
+    is told so, not that its own attempts were too many (#2616)."""
+    for host in range(100, 120):
+        throttle.fail(f"192.0.2.{host}", 5)
+
+    assert throttle.answer("192.0.2.120", _PASSWORD) == (429, "throttled_all")
+    # A device that spent its own five is told it did, beside the ceiling.
+    assert throttle.answer("192.0.2.100", _PASSWORD) == (429, "throttled")
 
 
 def test_an_untrusted_peers_forwarded_for_is_ignored(throttle: _Throttle) -> None:
@@ -267,6 +291,14 @@ def test_throttled_sign_in_copy_states_the_shipped_window() -> None:
     )
     assert f"429: '{copy}'" in LOGIN_JS
     assert f"throttled:'{copy}'" in SETUP_JS
+    # Refused by the limit over every device, a device under its own (#2616).
+    overall = (
+        f"Too many sign-in attempts in the last {minutes} minutes. Wait {minutes} "
+        "minutes, then try again."
+    )
+    assert f"'{overall}'" in LOGIN_JS
+    assert "code === 'throttled_all' ? overallRefusal" in LOGIN_JS
+    assert f"throttled_all:'{overall}'" in SETUP_JS
 
 
 _FONTS = {

@@ -10,6 +10,7 @@ work that changes scan must leave the presentation valid.
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
+    retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -1471,3 +1473,58 @@ def test_a_cover_settings_scan_in_the_second_a_scan_closed_leaves_a_store_that_o
         (SCAN_B,),
     ).fetchone() == ("queued", at + 1)
     library.repository.close()
+
+
+def test_retrying_many_descriptions_asks_each_librarys_scan_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a day at its limit or a paused service every description left out
+    is asked again; the time grows with their number, not its square (#2773)."""
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        """
+        CREATE TABLE current_review_case_lineages(
+            review_case_id, connection_name, library_name);
+        CREATE TABLE review_preparation_scans(
+            scan_id, connection_name, library_name, library_id,
+            producer_fingerprint, requested_at);
+        CREATE TABLE review_preparation_work(
+            review_case_id, connection_name, library_name, report_id,
+            proposal_set_id, stage, state);
+        CREATE TABLE current_description_advice(review_case_id, binding_document);
+        CREATE TABLE description_preparation_pending(
+            review_case_id PRIMARY KEY, retry, requested_at);
+        CREATE TABLE review_preparation_owner_control(singleton, paused);
+        INSERT INTO review_preparation_owner_control VALUES (1, 0);
+        INSERT INTO review_preparation_scans VALUES
+            ('scan-1', 'primary', 'audio', 'library-1', 'producer', 1),
+            ('scan-2', 'primary', 'ebooks', 'library-2', 'producer', 1);
+        """
+    )
+    cases = [f"case-{index}" for index in range(6)]
+    connection.executemany(
+        "INSERT INTO current_review_case_lineages VALUES (?, 'primary', ?)",
+        [
+            (case, "audio" if index % 2 else "ebooks")
+            for index, case in enumerate(cases)
+        ],
+    )
+    asked: list[tuple[str, int]] = []
+
+    def request(
+        _self: object, _target: str, library: str, *_: object, **__: object
+    ) -> None:
+        (waiting,) = connection.execute(
+            "SELECT count(*) FROM description_preparation_pending WHERE retry=1"
+        ).fetchone()
+        asked.append((library, waiting))
+
+    monkeypatch.setattr(SQLiteReviewScanRepository, "request_review_scan", request)
+    retry_description_preparations(connection, 9, cases)
+    # Every case is recorded before the first scan is asked for.
+    assert asked == [("audio", 6), ("ebooks", 6)]
+    asked.clear()
+    connection.execute("UPDATE review_preparation_owner_control SET paused=1")
+    retry_description_preparations(connection, 10, cases[:1])
+    assert asked == []
+    connection.close()

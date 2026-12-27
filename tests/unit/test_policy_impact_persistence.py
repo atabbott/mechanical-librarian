@@ -562,7 +562,7 @@ def test_capture_rejects_malformed_or_incompatible_inputs(tmp_path, corruption) 
             )
 
         class CapturedRepository:
-            def capture_policy_preview(self, libraries, limit):
+            def capture_policy_preview(self, libraries, limit, drafts=()):
                 return captured
 
         with pytest.raises(MetadataPolicyApplicationError, match="unavailable"):

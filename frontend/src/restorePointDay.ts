@@ -1,7 +1,20 @@
 import { useEffect, useState } from 'react'
 
+import type { ReviewHttp } from './api/http'
 import { formatDate } from './dates'
 import { timerDelay } from './providerThrottling'
+import { queryWorkClass, useRequiredQuery } from './queryWork'
+
+export const restorePointKey = ['restore-point']
+
+/** Whether a restore point is kept, one read for Settings' row and its offer (#2770). */
+export const useRestorePoint = (http: ReviewHttp) =>
+  useRequiredQuery({
+    queryKey: restorePointKey,
+    queryFn: (queryContext) =>
+      http.getRestorePoint(queryContext.signal, queryWorkClass(queryContext)),
+    retry: false,
+  })
 
 // The day the server deletes the restore point, kept on one line; none once
 // it has passed, since the next check deletes it (#2187). Settings' row and

@@ -491,7 +491,7 @@ def test_every_parser_spawn_protects_the_spawning_process() -> None:
             if calls & {"subprocess.Popen", "subprocess.run", "os.fork"}:
                 spawning.append(f"{path.name}:{function.name}")
                 assert "protect_spawning_process" in calls, spawning[-1]
-    assert len(spawning) == 5, spawning
+    assert len(spawning) == 6, spawning
 
 
 # socket(AF_INET, SOCK_STREAM, 0) as i386 system call 359 via int 0x80.

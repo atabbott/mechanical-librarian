@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -506,6 +506,58 @@ describe('Library → Names route (#1522)', () => {
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'names' }),
     )
     await waitFor(() => expect(screen.getByRole('button', { name: /^Ada O'Hara/u })).toHaveFocus())
+  })
+
+  it('keeps the last page’s rows on screen and inert while another page reads (#2808)', async () => {
+    const user = userEvent.setup()
+    const http = connected(namesHttp())
+    let settle: () => void = () => undefined
+    http.getNameGroups.mockImplementation(async (at) => {
+      if (at.cursor !== 'second') return page(at, [ada], { next: 'second' })
+      await new Promise<void>((resolve) => (settle = resolve))
+      return page(at, [crowded], { previous: 'first' })
+    })
+    const { router } = renderRoute(entry, http)
+    const list = await groupsList()
+    await user.click(screen.getByRole('button', { name: /Next/u }))
+    const second = { lens: 'all', view: 'names', cursor: 'second', page: 2 }
+    await waitFor(() => expect(router.state.location.search).toEqual(second))
+    const row = within(list).getByRole('button', { name: /^Ada O'Hara/u })
+    expect(list).toHaveAttribute('aria-busy', 'true')
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    await user.click(row)
+    await user.keyboard('{Enter}')
+    expect(row).toHaveFocus()
+    expect(router.state.location.search).toEqual(second)
+    act(() => settle())
+    const ben = await screen.findByRole('button', { name: /^Ben\s+Rowe/u })
+    await waitFor(() => expect(ben).toHaveFocus())
+    expect(ben).not.toHaveAttribute('aria-disabled')
+    await user.click(ben)
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ ...second, group: crowded.token }),
+    )
+  })
+
+  it('keeps an open group’s spellings on screen and inert while another page reads (#2808)', async () => {
+    const user = userEvent.setup()
+    const http = connected(namesHttp())
+    http.getNameGroups.mockImplementation(async (at) =>
+      at.cursor === 'second'
+        ? new Promise<never>(() => undefined)
+        : page(at, [ada], { next: 'second' }),
+    )
+    const { router } = renderRoute(entry, http)
+    await user.click(firstOf(within(await groupsList()).getAllByRole('button')))
+    await screen.findByRole('region', { name: 'Forms in this group' })
+    const next = { lens: 'all', view: 'names', cursor: 'second', page: 2, group: ada.token }
+    await act(() => router.navigate({ to: '/library', search: next as never }))
+    const detail = await screen.findByRole('region', { name: 'Forms in this group' })
+    const spelling = within(detail).getByRole('button', { name: /^O'Hara, Ada/u })
+    await waitFor(() => expect(spelling).toHaveAttribute('aria-disabled', 'true'))
+    await user.click(spelling)
+    expect(http.getNameWorks).not.toHaveBeenCalled()
+    expect(within(detail).getByText('Choose a form to see its works.')).toBeVisible()
   })
 
   it('reads its summary, groups and works again when the library topic invalidates them', async () => {

@@ -17,6 +17,7 @@ import {
   classifyDecisionFailure,
   offerChangedCopy,
   ownerRefusalCopy,
+  requestKey,
   retryableDecisionFailure,
   useReviewDecisionController,
 } from '../src/reviewDecisionController'
@@ -96,6 +97,54 @@ describe('review decision failure contract', () => {
     expect(choiceAvailable({ ...field, needsAttention: false })).toBe(true)
     expect(choiceAvailable({ ...field, editable: false, needsAttention: false })).toBe(false)
   })
+})
+
+// A comparison that is no longer current asks for a new one; a current one with
+// nothing to choose asks for nothing.
+it.each([
+  [false, true],
+  [true, false],
+])('asks about a cover with no actions by whether its comparison is current: %s', (...row) => {
+  const [current, asks] = row
+  const field = detail.fields[0]
+  if (!field) throw new Error('decision fixture requires one field')
+  expect(
+    actionable({
+      ...field,
+      destination: 'cover',
+      decisionActions: [],
+      coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
+    }),
+  ).toBe(asks)
+})
+
+// A browser gives `randomUUID` only to a secure page, and the server takes a
+// key of 16 to 128 bytes.
+it('makes a key of its own for each command on a page served without HTTPS', () => {
+  vi.stubGlobal('crypto', {})
+  try {
+    const [first, second] = [requestKey(), requestKey()]
+    expect(first).toMatch(/^[\x21-\x7e]{16,128}$/u)
+    expect(second).not.toBe(first)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each([
+  ['title', { kind: 'text', value: 'Old title' }, 'That is already the current value.'],
+  ['authors', { kind: 'names', value: ['Ada'] }, 'Those are already the current names.'],
+  ['genres', { kind: 'genres', value: ['Drama'] }, 'Those are already the current genres.'],
+  ['genres', { kind: 'empty', value: null }, 'This field is already empty.'],
+] as const)('says what an entry for %s that changes nothing already is (%#)', (...row) => {
+  const [destination, selectedValue, words] = row
+  const field = detail.fields[0]
+  if (!field) throw new Error('decision fixture requires one field')
+  expect(
+    ownerRefusalCopy(new ApiError(409, 'owner_value_unchanged'), { ...field, destination }, {
+      selectedValue,
+    } as unknown as DecisionCommand),
+  ).toBe(words)
 })
 
 it('keeps a current authored choice available without treating it as a provider action', () => {
@@ -685,6 +734,156 @@ describe('a pin after a value command', () => {
     await waitFor(() => expect(hook.result.current.statusFor('title')).toBe(words))
     expect(hook.result.current.alertFor('title')).toBe(true)
   })
+
+  // A server error may follow the commit. Once the choice's write has begun the
+  // field takes no choice, so nothing can be sent again (#2755).
+  const decided = (value: DecisionCommand, field: Field): Field => ({
+    ...field,
+    needsAttention: false,
+    editable: false,
+    humanDecision:
+      value.outcome === 'withdraw'
+        ? null
+        : {
+            actor: 'owner',
+            application: 'apply',
+            application_reason: null,
+            decision_id: `decision-${value.idempotencyKey}`,
+            destination: 'title',
+            occurred_at: 2,
+            outcome: value.outcome as 'accept',
+            proposal_id: value.proposalId,
+            review_case_id: 'case-1',
+            selected_value: value.selectedValue ?? null,
+            target_fingerprint: value.targetFingerprint,
+          },
+  })
+  it.each([
+    ['accept', 'Your choice is recorded.'],
+    ['keep_current', 'Your choice is recorded.'],
+    ['owner_entered', 'Your value is recorded.'],
+    ['withdraw', 'Withdrawn.'],
+  ] as const)(
+    'says %s is recorded when a server error follows it and its write began',
+    async (outcome, words) => {
+      const { http, state } = store(ordinary, (value) => {
+        state.field = decided(value, state.field)
+        return new ApiError(503, 'persistence')
+      })
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit({
+          ...command(outcome, 'value-key'),
+          ...(outcome === 'owner_entered'
+            ? { selectedValue: { kind: 'text', value: 'Typed title' } as const }
+            : {}),
+        })
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('title')).toBe(words))
+      expect(hook.result.current.alertFor('title')).toBe(false)
+      expect(hook.result.current.canRetry).toBe(false)
+      // The page shows a failed command's line as a refusal.
+      expect(hook.result.current.failed).toBe(false)
+    },
+  )
+
+  it('names the pin that was not sent when a server error follows the choice', async () => {
+    const { http, record, state } = store(ordinary, (value) => {
+      state.field = decided(value, state.field)
+      return new ApiError(503, 'persistence')
+    })
+    const { hook } = await mount(http)
+    press(hook, 'accept')
+    await waitFor(() =>
+      expect(hook.result.current.statusFor('title')).toBe(
+        'Your choice is recorded, but the pin was not. Press the pin again.',
+      ),
+    )
+    expect(record).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, string, (field: Field) => Field]>([
+    [
+      'no choice',
+      'Your choice could not be confirmed.',
+      (field: Field) => ({ ...field, editable: false }),
+    ],
+    [
+      'another choice',
+      'This field was already decided. The page shows that choice.',
+      (field: Field) => decided(command('keep_current', 'other'), field),
+    ],
+  ])(
+    'offers no retry it cannot send when the field shows %s after a server error',
+    async (_, words, after) => {
+      const { http, state } = store(ordinary, () => {
+        state.field = after(state.field)
+        return new ApiError(503, 'persistence')
+      })
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit(command('accept', 'value-key'))
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('title')).toBe(words))
+      expect(hook.result.current.alertFor('title')).toBe(true)
+      expect(hook.result.current.canRetry).toBe(false)
+    },
+  )
+
+  it.each([
+    ['the description', 'candidate-b', 'Your choice is recorded.', false],
+    [
+      'an earlier description',
+      'candidate-a',
+      'This field was already decided. The page shows that choice.',
+      true,
+    ],
+  ] as const)(
+    'says what stands when a server error follows a description and the field shows %s',
+    async (_, standing, words, alert) => {
+      const described = readCaseDetail(descriptionAdviceFixture).fields.find(
+        (item) => item.destination === 'description',
+      )
+      const advice = described?.descriptionAdvice
+      if (!described || !advice?.candidate) throw new Error('description fixture requires advice')
+      const { http, state } = store(ordinary, () => {
+        state.field = {
+          ...described,
+          editable: false,
+          descriptionAdvice: {
+            ...advice,
+            application_outcome: 'verified',
+            selection: {
+              application: 'guarded',
+              binding: advice.binding,
+              candidate_id: standing,
+              decision_id: 'decision-description',
+              destination: 'description',
+              idempotency_digest: '0'.repeat(64),
+              occurred_at: 2,
+              origin: 'human',
+              outcome: 'accept',
+              qualification_manifest_sha256: '0'.repeat(64),
+              resolved_policy_id: 'policy',
+            },
+          },
+        }
+        return new ApiError(503, 'persistence')
+      })
+      state.field = described
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit({
+          ...command('accept', 'value-key'),
+          destination: 'description',
+          authoredDescription: { candidateId: 'candidate-b', binding: advice.binding },
+        })
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('description')).toBe(words))
+      expect(hook.result.current.alertFor('description')).toBe(alert)
+      expect(hook.result.current.canRetry).toBe(false)
+    },
+  )
 
   it('says a withdrawal refused over a pin in the owner’s words', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'pinned'), offered)).toBe(

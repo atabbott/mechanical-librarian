@@ -310,9 +310,16 @@ export const mastheadState = (data: PreparationView | undefined, now: number) =>
   const entries = data?.provider_throttling?.entries ?? []
   const needing = entries.filter((entry) => needsYou(entry, now)).length
   const label = workLabel(data)
+  // The server lists a source that limits lookups even with nothing deferred
+  // behind it; the line says lookups wait only while one does (#2600).
+  const deferred = entries.some((entry) => !needsYou(entry, now) && entry.deferred > 0)
   const sentences = [
     needing > 0 ? 'A source needs you.' : '',
-    entries.length > needing ? 'Source lookups are waiting to retry.' : '',
+    entries.length > needing
+      ? deferred
+        ? 'Source lookups are waiting to retry.'
+        : 'A source is limiting lookups.'
+      : '',
   ].filter(Boolean)
   const active = Boolean(data?.active)
   const centre: StatusCentre = data?.recovery_required

@@ -65,7 +65,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: 'Decide the title and subtitle together.',
     options: ['preserve', 'title_and_subtitle'],
     optionLabels: {
-      preserve: 'Keep the current layout',
+      preserve: 'Ask me before splitting a title',
       title_and_subtitle: 'Separate title and subtitle',
     },
     chapter: 'identity',
@@ -75,7 +75,7 @@ export const fields: readonly FieldDefinition[] = [
     label: 'Authors and narrators',
     meaning: 'Keep the order of names and choose how they are written.',
     options: ['preserve', 'canonical'],
-    optionLabels: { preserve: 'Keep names as written', canonical: 'Use the sources’ spelling' },
+    optionLabels: { preserve: 'Ask me about narrators', canonical: 'Use the sources’ spelling' },
     chapter: 'identity',
   },
   {
@@ -106,7 +106,10 @@ export const fields: readonly FieldDefinition[] = [
     label: 'Publication date and year',
     meaning: "Audiobooks use the date the work was first published, and ebooks the edition's date.",
     options: ['year', 'full_date'],
-    optionLabels: { year: 'Year only', full_date: 'Full date when the source gives one' },
+    optionLabels: {
+      year: 'Ask me about audiobook dates',
+      full_date: 'Full date when the source gives one',
+    },
     chapter: 'publication',
   },
   {

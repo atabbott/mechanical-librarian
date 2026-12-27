@@ -224,13 +224,10 @@ def test_a_narrators_row_is_compiled_only_for_an_audiobook() -> None:
     assert {"authors"} == set(rows)
 
 
-def test_the_preview_stops_at_the_outcome_set_for_a_title_and_subtitle_pair() -> None:
-    """The stated limit of ADR-0048: admission's joint pair is not previewed.
-
-    Under ``title_and_subtitle`` admission writes this recording's title and
-    subtitle as one pair; under ``preserve`` no pair binds. The outcome set
-    gives the title the same destination, disposition and value under both, so
-    the preview lists no row for a draft that changes only that option.
+def test_the_preview_shows_a_title_and_subtitle_pair_that_no_longer_binds() -> None:
+    """Under ``title_and_subtitle`` Automatic writes this recording's title and
+    subtitle as one pair; under ``preserve`` no pair binds, so it writes neither
+    and Preview leaves both to the owner (ADR-0048, #2846).
     """
     report = synthetic_audiobook_bibliographic_report()
     active = _draft({"subtitle": "corroborated_split"}, {"subtitle": "automatic"})
@@ -262,17 +259,35 @@ def test_the_preview_stops_at_the_outcome_set_for_a_title_and_subtitle_pair() ->
     assert pair(draft) is None
     rows = _rows(draft, report, active=active)
     assert {"title"} == set(rows)
-    assert not rows["title"].changed
-    assert _result(rows["title"].active) == _result(rows["title"].draft)
-    assert "projected" == rows["title"].draft.outcome
+    assert rows["title"].changed
+    assert ("projected", "suggested") == (
+        rows["title"].active.outcome,
+        rows["title"].draft.outcome,
+    )
 
 
-def test_outcomes_compile_at_most_twice_a_work_and_never_for_an_equal_policy(
+def test_a_draft_that_changes_only_subtitle_lists_the_title_it_holds_back() -> None:
+    """The title and subtitle are decided together, so a draft that stops the
+    subtitle stops the title too, and Preview says so (#2846)."""
+    report = synthetic_audiobook_bibliographic_report()
+    active = _draft({"subtitle": "corroborated_split"}, {"subtitle": "automatic"})
+    rows = _rows(_draft({}, {"subtitle": "ask"}, active=active), report, active=active)
+    assert {"title"} == set(rows)
+    assert rows["title"].changed
+    assert ("projected", "suggested") == (
+        rows["title"].active.outcome,
+        rows["title"].draft.outcome,
+    )
+
+
+def test_outcomes_compile_at_most_twice_a_work(
     monkeypatch,
 ) -> None:
+    # Only the last one's split is read by the subtitle's row as well as the title's.
     reports = (
         corroborated_audiobook_report(),
         synthetic_audiobook_original_date_report(),
+        synthetic_audiobook_bibliographic_report(),
     )
     library = reports[0].target.library
     assert {library} == {report.target.library for report in reports}
@@ -296,6 +311,13 @@ def test_outcomes_compile_at_most_twice_a_work_and_never_for_an_equal_policy(
         _draft(
             {"contributor_names": "preserve", "date_precision": "full_date"},
             {"title_layout": "ask", "cover_order": "ask"},
+        )
+    )
+    # A split read by both the subtitle's row and the title's compiles once each.
+    assert twice == preview(
+        _draft(
+            {"subtitle": "corroborated_split"},
+            {"subtitle": "automatic", "title_layout": "ask"},
         )
     )
     # The resolved draft equals the resolved active policy: nothing compiles.
@@ -870,9 +892,24 @@ def _described_recording(recording_runtime: str | None) -> MetadataReport:
             )
             for option, name, current, left in (
                 ("preserve_exact", "fill", None, False),
-                ("preserve_exact", "reformat", "1250077005", True),
+                # The ISBN-10 of the product's own ISBN-13.
+                ("preserve_exact", "reformat", "1250077001", True),
                 ("preserve_exact", "replace", "9780593135204", True),
                 ("prefer_isbn13", "replace", "9780593135204", False),
+                # A current ISBN that is not valid waits for its own record
+                # under either option (#2429).
+                (
+                    "preserve_exact",
+                    "invalid",
+                    "1250077005",
+                    "malformed_isbn_unqualified",
+                ),
+                (
+                    "prefer_isbn13",
+                    "invalid",
+                    "1250077005",
+                    "malformed_isbn_unqualified",
+                ),
             )
         ),
         *(
@@ -913,17 +950,23 @@ def test_the_preview_leaves_a_field_to_the_owner_where_its_stored_outcome_does(
     option: str,
     destination: str,
     report: Callable[[], MetadataReport],
-    left_to_owner: bool,
+    left_to_owner: bool | str,
 ) -> None:
-    """Automatic is offered for some changes to a recording's field, not all (#2231)."""
+    """Automatic is offered for some changes to a recording's field, not all (#2231).
+
+    A reason in place of `True` is the one the field is left to the owner with.
+    """
     draft = _draft({category: option}, {category: "automatic"})
     row, stored = _preview_and_stored(report(), draft, destination)
 
     assert row.desired_value
     assert row.desired_value != row.current_value
     if left_to_owner:
-        assert ("suggested", "automatic_unqualified") == (row.outcome, row.reason)
-        assert ("manual", "automatic_unqualified") == (
+        reason = (
+            left_to_owner if type(left_to_owner) is str else "automatic_unqualified"
+        )
+        assert ("suggested", reason) == (row.outcome, row.reason)
+        assert ("manual", reason) == (
             stored.disposition,
             stored.reason_code,
         )
@@ -973,6 +1016,40 @@ def test_the_preview_leaves_a_file_stated_isbn_to_the_owner_with_its_value(
     )
     assert sentence == row.to_data()["draft"]["refusal"]
     assert ("abstention", held, None) == (
+        stored.disposition,
+        stored.reason_code,
+        stored.candidate_id,
+    )
+
+
+def test_the_preview_leaves_replacing_an_invalid_isbn_to_the_owner_with_its_value() -> (
+    None
+):
+    """A replacement for an invalid ISBN reads as the owner's, with its reason (#2429)."""
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    report = file_stated_isbn_report("source", current="12345")
+    draft = _draft({"isbn_form": "preserve_exact"}, {"isbn_form": "automatic"})
+    library = report.target.library
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (comparison,) = preview.libraries[0].comparisons
+    row = next(field for field in comparison.fields if field.destination == "isbn")
+    _, stored = _preview_and_stored(report, draft, "isbn")
+
+    assert ("12345", "suggested", FILE_STATED_ISBN, "malformed_isbn_unqualified") == (
+        row.draft.current_value,
+        row.draft.outcome,
+        row.draft.desired_value,
+        row.draft.reason,
+    )
+    assert (
+        "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you."
+        == row.to_data()["draft"]["refusal"]
+    )
+    assert ("abstention", "malformed_isbn_unqualified", None) == (
         stored.disposition,
         stored.reason_code,
         stored.candidate_id,

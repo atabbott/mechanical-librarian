@@ -10,6 +10,7 @@ import {
   ApiError,
   AmbiguousMutationError,
   CsrfRenewedError,
+  NetworkUnavailableError,
   mapReportDetail,
 } from '../src/api/http'
 import {
@@ -17,7 +18,9 @@ import {
   asinValid,
   isbnInput,
   isbnValid,
+  mediumOf,
   menuShift,
+  ownerText,
   ownerTextValid,
   refusalFor,
   contradictionLines,
@@ -81,6 +84,13 @@ const openDialog = async (http: ReviewHttp) => {
   return { user, dialog, actions }
 }
 const withView = withLinkView
+
+describe('the medium a work is searched as', () => {
+  it('searches an AZW3 or MOBI work as an ebook, as an EPUB is (#751)', () => {
+    for (const kind of ['epub', 'azw3', 'mobi']) expect(mediumOf(kind)).toBe('ebook')
+    for (const kind of ['m4b', 'm4a', 'mp3', 'audio']) expect(mediumOf(kind)).toBe('audiobook')
+  })
+})
 
 describe('the work header', () => {
   it('reads Evidence, Find this book and More in the one order, with History in More', async () => {
@@ -382,7 +392,9 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'ISBN' }))
     await user.type(within(dialog).getByRole('textbox', { name: 'ISBN' }), '9780441172718')
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter an ISBN of 10 or 13 digits.')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
+    )
     expect(http.searchOwnerLink).not.toHaveBeenCalled()
   })
 
@@ -487,7 +499,9 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1))
     expect(search.mock.calls[0]?.[0]).toMatchObject({ lane: 'isbn', isbn: sent })
-    expect(within(dialog).queryByText('Enter an ISBN of 10 or 13 digits.')).toBeNull()
+    expect(
+      within(dialog).queryByText('Enter an ISBN of 10 digits, or 13 starting 978 or 979.'),
+    ).toBeNull()
   })
 
   it('puts a busy source beside Search and keeps the query', async () => {
@@ -609,7 +623,9 @@ describe('the dialog', () => {
     expect(within(dialog).queryByText(/^This edition also uses/u)).toBeNull()
     expect(within(dialog).queryByRole('button', { name: 'This edition' })).toBeNull()
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
-    expect(await within(dialog).findByRole('alert')).toBeVisible()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Your session was refreshed. Press again.',
+    )
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(choose).toHaveBeenCalledTimes(2)
@@ -796,7 +812,12 @@ describe('refusal words', () => {
       'author',
       'Enter the author’s name, up to 512 characters, with no web address or file path.',
     ],
-    [new ApiError(422, 'isbn_invalid'), 'search', 'isbn', 'Enter an ISBN of 10 or 13 digits.'],
+    [
+      new ApiError(422, 'isbn_invalid'),
+      'search',
+      'isbn',
+      'Enter an ISBN of 10 digits, or 13 starting 978 or 979.',
+    ],
     [
       new ApiError(422, 'asin_invalid'),
       'search',
@@ -839,6 +860,19 @@ describe('refusal words', () => {
       'search',
       'Hardcover sent an answer Mechanical Librarian could not read. Search again later.',
     ],
+    [
+      new ApiError(502, 'search_failed', null, null, 'key'),
+      'search',
+      'search',
+      'Hardcover refused the API key. Check it in Settings.',
+    ],
+    [
+      new ApiError(503, 'unavailable'),
+      'search',
+      'search',
+      'Hardcover did not answer. Search again.',
+    ],
+    [new NetworkUnavailableError(), 'search', 'search', 'Hardcover did not answer. Search again.'],
     [
       new ApiError(404, 'search_not_found'),
       'choose',
@@ -917,6 +951,9 @@ describe('refusal words', () => {
       'withdraw',
       'No answer came back. Check whether the work is linked before choosing again.',
     ],
+    [new CsrfRenewedError(), 'search', 'search', 'Your session was refreshed. Press again.'],
+    [new CsrfRenewedError(), 'choose', 'choose', 'Your session was refreshed. Press again.'],
+    [new CsrfRenewedError(), 'withdraw', 'withdraw', 'Your session was refreshed. Press again.'],
   ] as const)('%s on %s reads at %s', (error, action, place, text) => {
     expect(refusalFor(error, 'hardcover', action, now)).toEqual({ at: place, text })
   })
@@ -974,6 +1011,48 @@ describe('withheld scope words', () => {
     ).toEqual([
       'This recording is not offered because it is a different version of this audiobook.',
     ])
+  })
+
+  it('says a recording with no stated running time is not offered for that reason', () => {
+    expect(
+      withheldLines(
+        card({ scopes: ['work'], withheld: [{ scope: 'recording', reason: 'no_runtime' }] }),
+        'audible_catalog',
+      ),
+    ).toEqual(['This recording is not offered because the record states no running time.'])
+  })
+
+  it('leaves a recording in another language to the line that names the language', () => {
+    const other = card({
+      scopes: ['work'],
+      withheld: [{ scope: 'recording', reason: 'variant' }],
+      contradictions: [
+        { code: 'language', identifier: null, language: 'de', record: null, work: null },
+      ],
+    })
+    expect(contradictionLines(other)).toEqual([
+      'The record is in German (de), which is not one of this library’s languages.',
+    ])
+    expect(withheldLines(other, 'audible_catalog')).toEqual([])
+  })
+})
+
+describe('contradiction words', () => {
+  it.each([
+    [
+      'another ASIN',
+      { code: 'identifier', identifier: 'asin', record: 'B00B7NPRY8', work: 'B002V1A0WE' },
+      'The record lists ASIN B00B7NPRY8. This work has ASIN B002V1A0WE.',
+    ],
+    [
+      'a collection',
+      { code: 'compilation', identifier: null, record: null, work: null },
+      'The record is a collection of several books.',
+    ],
+  ] as const)('names %s', (_, contradiction, line) => {
+    expect(
+      contradictionLines(card({ contradictions: [{ ...contradiction, language: null }] })),
+    ).toEqual([line])
   })
 })
 
@@ -1036,6 +1115,18 @@ describe('what each scope uses', () => {
     ])
     expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([])
   })
+
+  it('says nothing of a source this medium does not link from', () => {
+    expect(scopeLines(card({ scopes: ['work'] }), 'google_books', 'audiobook')).toEqual([])
+  })
+
+  it.each([
+    ['epub', 'ebook'],
+    ['m4b', 'audiobook'],
+    ['audio', 'audiobook'],
+  ] as const)('reads a work of kind %s as an %s', (kind, medium) => {
+    expect(mediumOf(kind)).toBe(medium)
+  })
 })
 
 describe('request checks', () => {
@@ -1053,12 +1144,33 @@ describe('request checks', () => {
     expect(isbnValid('0441172717')).toBe(true)
     expect(isbnValid('080442957X')).toBe(true)
     expect(isbnValid('978-0441172719')).toBe(false)
+    // An EAN-13 outside 978 and 979 is no ISBN (#2452).
+    expect(isbnValid('1234567890128')).toBe(false)
+    expect(isbnValid('9791234567896')).toBe(true)
     expect(isbnInput('978-0-441-17271-9')).toBe('9780441172719')
     expect(isbnInput('0 8044 2957 x')).toBe('080442957X')
     expect(isbnInput('x044117271')).toBe('x044117271')
     expect(asinValid('B00B7NPRY8')).toBe(true)
     expect(asinValid('b00b7npry8')).toBe(false)
     expect(asinValid('B00B7NPRY')).toBe(false)
+  })
+
+  it.each([
+    ['a Windows file path', ownerTextValid, 'C:\\Books\\Dune'],
+    ['no ISBN at all', isbnValid, ''],
+    ['an ISBN one digit short', isbnValid, '978044117274'],
+    ['an ASIN one character too long', asinValid, 'B00B7NPRY80'],
+  ] as const)('refuses %s', (_, valid, value) => {
+    expect(valid(value)).toBe(false)
+  })
+
+  it('weighs the digits of an ISBN-13 by their place', () => {
+    expect(isbnValid('9780306406157')).toBe(true)
+    expect(isbnValid('9780306406517')).toBe(false)
+  })
+
+  it('sends a title in the one spelling the server accepts', () => {
+    expect(ownerText('  Dune \t  Messiah ')).toBe('Dune Messiah')
   })
 })
 

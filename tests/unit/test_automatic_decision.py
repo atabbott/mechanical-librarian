@@ -337,7 +337,8 @@ def test_only_current_manifest_can_admit_isbn_title_option() -> None:
 def test_decision_carrying_any_noncurrent_digest_is_rejected(
     category: str, option: str, destination: str, current: str
 ) -> None:
-    """Only the current digest decodes; ADR-0087 keeps no decoding history."""
+    """Only the current digest decodes as authority; ADR-0087 keeps no decoding
+    history. Activity still reads each as a past decision (#1261)."""
     digests = {
         "F19A": F19A_QUALIFICATION_MANIFEST_SHA256,
         "F20": F20_QUALIFICATION_CANDIDATE_SHA256,
@@ -388,6 +389,35 @@ def test_decision_carrying_any_noncurrent_digest_is_rejected(
         else:
             with pytest.raises(AutomaticDecisionError):
                 AutomaticDecision.from_json(document)
+        # Shown as history either way: it was decided (#1261).
+        assert AutomaticDecision.from_history_json(document).to_json() == document
+
+
+def test_history_reads_skip_only_the_manifest_check() -> None:
+    """A past decision read only to show it keeps every check but currency."""
+    stale = _f19a_title_decision_document("9" * 64, "replace_target:decoration_tidy")
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision.from_json(stale)
+    decision = AutomaticDecision.from_history_json(stale)
+    assert decision.qualification_manifest_sha256 == "9" * 64
+    # Its identity is still checked, and so is the exact document.
+    for broken in (
+        stale.replace('"occurred_at":1', '"occurred_at":2'),
+        stale + "\n",
+        stale.replace('"origin":"automatic_policy"', '"origin":"human_owner"'),
+    ):
+        with pytest.raises(AutomaticDecisionError):
+            AutomaticDecision.from_history_json(broken)
+    # Only a real bool opens the history read.
+    values = {
+        key: value
+        for key, value in json.loads(stale).items()
+        if key not in {"origin", "schema_version"}
+    }
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision(**values, history_only=1)
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision(**values)
 
 
 @pytest.mark.parametrize(

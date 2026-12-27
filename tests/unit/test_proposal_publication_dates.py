@@ -199,6 +199,35 @@ def test_strongest_shared_year_month_and_day_are_one_canonical_date_fact() -> No
         assert ("redundant_publication_context",) == year.reasons
 
 
+def test_an_agreeing_month_only_source_leaves_the_day_two_sources_state() -> None:
+    report = _report(
+        fields=_fields(
+            published_date=TargetField(
+                TargetDestination.PUBLISHED_DATE, TargetFieldState.MISSING
+            )
+        ),
+        local_claims=(
+            _publication_local_isbn(),
+            _local_date("2001-02-03", DatePrecision.DAY),
+        ),
+        providers=tuple(
+            _publication_provider(name, f"{name}-edition", (value,), authority=source)
+            for name, value, source in (
+                ("alpha", "2001-02-03", "hardcover"),
+                ("beta", "2001-02-03", "open_library"),
+                ("gamma", "2001-02", "google_books"),
+            )
+        ),
+    )
+    date = _result(evaluate_report(report), TargetDestination.PUBLISHED_DATE)
+    assert ProposalOutcome.PROPOSE_CHANGE is date.outcome
+    (alternative,) = date.alternatives
+    assert ("2001-02-03", DatePrecision.DAY) == (
+        alternative.value.value,
+        alternative.date_precision,
+    )
+
+
 def _hardcover_edition(release_date: str):
     """One ISBN answer read by the Hardcover adapter, as production states it."""
     payload = hardcover_envelope(
@@ -368,6 +397,44 @@ def test_current_year_is_canonical_published_date_context() -> None:
     date = _result(proposal, TargetDestination.PUBLISHED_DATE)
     assert ProposalOutcome.KEEP is date.outcome
     assert "2001" == date.alternatives[0].value.value
+
+
+def test_a_full_date_in_the_current_year_refines_it() -> None:
+    proposal = _publication(("2001-02-03", "2001-02-03"), current_year="2001")
+    date = _result(proposal, TargetDestination.PUBLISHED_DATE)
+    assert ProposalOutcome.PROPOSE_CHANGE is date.outcome
+    assert ("unique_typed_candidate",) == date.reasons
+    assert "2001-02-03" == date.alternatives[0].value.value
+
+
+def test_a_day_the_other_sources_month_contradicts_still_leaves_the_year() -> None:
+    proposal = evaluate_report(
+        _report(
+            fields=_fields(
+                published_date=TargetField(
+                    TargetDestination.PUBLISHED_DATE, TargetFieldState.MISSING
+                )
+            ),
+            local_claims=(
+                _publication_local_isbn(),
+                _local_date("2001-02-03", DatePrecision.DAY),
+            ),
+            providers=(
+                _publication_provider(
+                    "alpha", "alpha-edition", ("2001-03",), authority="hardcover"
+                ),
+                _publication_provider(
+                    "beta", "beta-edition", ("2001-03",), authority="open_library"
+                ),
+            ),
+        )
+    )
+    date = _result(proposal, TargetDestination.PUBLISHED_DATE)
+    assert ProposalOutcome.PROPOSE_CHANGE is date.outcome
+    assert ("2001", DatePrecision.YEAR) == (
+        date.alternatives[0].value.value,
+        date.alternatives[0].date_precision,
+    )
 
 
 def test_work_and_incompatible_manifestation_dates_never_vote() -> None:

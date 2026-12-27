@@ -9,7 +9,9 @@ them; what each parses, and the bounds on it, is in
 
 Before reading any untrusted byte, each helper confines itself with
 `adapters/child_confinement.py`, on top of its resource limits, minimal
-environment and own session.
+environment and own session. The EPUB child's address space is capped at
+384 MiB: room for one snapshot of the largest archive the settings allow
+(256 MiB) and for the interpreter and the parse beside it.
 
 ## Files (Landlock)
 

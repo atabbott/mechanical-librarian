@@ -26,7 +26,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
-from mechanical_librarian.adapters.persistence import activity_facts
+from mechanical_librarian.adapters.persistence import activity_facts, schema
 from mechanical_librarian.adapters.persistence.activity_facts import (
     _TABLES,
     ActivityFactStore,
@@ -177,6 +177,7 @@ class _Ledger:
             current, full = self.snapshot(), _full_witness(self.path)
             assert current.witnesses == full.witnesses
             assert current.marks == full.marks
+            assert current.change_marks == full.change_marks
             assert set(current.witnesses) == set(_TABLES)
             facts = _facts_path(self.path)
             fresh = ActivityFactStore(facts)
@@ -200,13 +201,20 @@ class _Ledger:
         return ActivityFactStore(_facts_path(self.path))
 
     def admitted_rows(self) -> int:
-        return sum(count for _, count in self.snapshot().marks.values())
+        """The rows one lap of the sweep re-verifies."""
+        snapshot = self.snapshot()
+        return sum(
+            count
+            for marks in (snapshot.marks, snapshot.change_marks)
+            for _, count in marks.values()
+        )
 
     def advance_into(self, table: str) -> int:
         """Refresh until the cursor has just re-verified a row of ``table``."""
         for _ in range(4 * self.admitted_rows()):
             index, after, _ = self.store._cursor
             if _TABLES[index] == table and after is not None:
+                assert type(after) is int
                 return after
             self.commit()
             self.read()
@@ -218,7 +226,7 @@ class _Ledger:
         ``idle`` reads without any write, so every read sees an unchanged
         revision and only the sweep inside the read can find the change.
         """
-        for refreshes in range(1, bound + 1):
+        for refreshes in range(1, bound + 1):  # noqa: B007 - read after the loop.
             if not idle:
                 self.commit()
             self.read()
@@ -1491,3 +1499,471 @@ def test_an_imports_rows_project_its_own_entry_and_never_their_links() -> None:
     )
     assert searched == {("owner_link", "owner_link_1")}
     assert {"identifier_imports", "identifier_import_events"} <= set(_TABLES)
+
+
+# --- Change numbers (#2108) ---------------------------------------------------
+# Each table that changes in place is read from its change numbers: the rows
+# stamped since its last read, with a count check. Every oracle below compares
+# that read with a store that reads every such table whole, as before #2108,
+# and with a full witness of the same bytes.
+
+_CASES = (
+    "review_case_423cd9c1e7c0668ca37337a6f5a5ec84784577dfadd6d821bac5b33599a7de6d",
+    "review_case_dd7328232ad4964cc9473cfecc9b0464b889b395eb44d758ead41d28e4bb27b3",
+)
+
+
+def _hex(prefix: str, index: int) -> str:
+    return f"{prefix}{index:064x}"
+
+
+def _seed_row(table: str, index: int, case: str, report: str) -> tuple[object, ...]:
+    """A row for a table the seeded ledger leaves empty."""
+    if table == "field_effect_no_changes":
+        return (
+            f"automatic_decision_oracle_{index}",
+            case,
+            report,
+            "primary",
+            "books",
+            f"oracle-work-{index}",
+            "genres",
+            "f" * 64,
+            "1",
+            "automatic_policy",
+            SEED_NOW + index,
+            f"field_effect_no_change_oracle_{index}",
+            None,
+            None,
+            '["kept"]',
+        )
+    if table == "description_advice_attempts":
+        return (
+            f"description_attempt_oracle_{index}",
+            "a" * 64,
+            json.dumps({"review_case_id": case}),
+            "anthropic",
+            "oracle-model",
+            "requested",
+            None,
+            SEED_NOW,
+            SEED_NOW,
+        )
+    assert table == "current_cover_considerations"
+    return (_hex("review_case_", index + 100), f"cover_consideration_oracle_{index}")
+
+
+def _stamped_ledger(ledger: _Ledger, table: str) -> sqlite3.Connection:
+    """Give ``table`` at least two rows; return a raw writer, which the
+    triggers stamp like any other."""
+    raw = _raw(ledger.path)
+    if not raw.execute(f"SELECT count(*) FROM {table}").fetchone()[0]:
+        case, report = raw.execute(
+            "SELECT review_case_id,report_id FROM review_cases ORDER BY rowid"
+        ).fetchone()
+        for index in range(3):
+            row = _seed_row(table, index, case, report)
+            raw.execute(f"INSERT INTO {table} VALUES({','.join('?' * len(row))})", row)
+    return raw
+
+
+# table -> (key column, a column a change may set and its new value, a row
+# that INSERT OR REPLACE deletes besides its own key or None).
+_CHANGES: dict[str, tuple[str, str, str]] = {
+    "field_effects": ("plan_id", "updated_at", "updated_at+1"),
+    "description_advice_attempts": ("attempt_id", "updated_at", "updated_at+1"),
+    "metadata_policy_transitions": ("transition_id", "updated_at", "updated_at+1"),
+    "metadata_policy_resolutions": (
+        "library_name",
+        "document",
+        "json_set(document,'$.oracle',1)",
+    ),
+    "current_cover_considerations": (
+        "review_case_id",
+        "consideration_id",
+        "consideration_id||'-changed'",
+    ),
+}
+_NEW_KEYS = {
+    "field_effects": _hex("effect_plan_", 9001),
+    "description_advice_attempts": "description_attempt_oracle_new",
+    "metadata_policy_transitions": _hex("policy_transition_", 9001),
+    "metadata_policy_resolutions": "oracle-library",
+    "current_cover_considerations": _hex("review_case_", 9001),
+}
+# A second UNIQUE constraint, so INSERT OR REPLACE deletes another row.
+_REPLACES_ANOTHER = {
+    "metadata_policy_transitions": "generation",
+    "current_cover_considerations": "consideration_id",
+}
+
+
+def _change(raw: sqlite3.Connection, table: str, kind: str) -> None:
+    """Make one kind of change to the newest row of ``table``."""
+    key, column, value = _CHANGES[table]
+    newest = f"rowid=(SELECT max(rowid) FROM {table})"
+    names = [row[1] for row in raw.execute(f"PRAGMA table_info({table})")]
+    row = list(raw.execute(f"SELECT * FROM {table} WHERE {newest}").fetchone())
+    changed = raw.execute(f"SELECT {value} FROM {table} WHERE {newest}").fetchone()[0]
+    placeholders = ",".join("?" * len(row))
+    if kind == "insert":
+        row[names.index(key)] = _NEW_KEYS[table]
+        if table == "metadata_policy_transitions":
+            row[names.index("generation")] += 1
+        if table == "current_cover_considerations":
+            row[names.index(column)] = changed
+        raw.execute(f"INSERT INTO {table} VALUES({placeholders})", row)
+    elif kind == "update":
+        raw.execute(f"UPDATE {table} SET {column}={value} WHERE {newest}")
+    elif kind == "no_op_update":
+        raw.execute(f"UPDATE {table} SET {column}={column} WHERE {newest}")
+    elif kind == "upsert":
+        conflict = ",".join(
+            name
+            for _, name in sorted(
+                (column[5], column[1])
+                for column in raw.execute(f"PRAGMA table_info({table})")
+                if column[5]
+            )
+        )
+        row[names.index(column)] = changed
+        raw.execute(
+            f"INSERT INTO {table} VALUES({placeholders}) ON CONFLICT({conflict}) "
+            f"DO UPDATE SET {column}=excluded.{column}",
+            row,
+        )
+    elif kind == "key_change":
+        raw.execute(f"UPDATE {table} SET {key}=? WHERE {newest}", (_NEW_KEYS[table],))
+    elif kind == "delete":
+        raw.execute(f"DELETE FROM {table} WHERE {newest}")
+    else:
+        assert kind == "replace"
+        other = _REPLACES_ANOTHER.get(table)
+        if other is None:
+            # The same key, deleted and written again with a changed value.
+            row[names.index(column)] = changed
+        else:
+            # A new key whose other UNIQUE value deletes the newest row.
+            row[names.index(key)] = _NEW_KEYS[table]
+        raw.execute(f"INSERT OR REPLACE INTO {table} VALUES({placeholders})", row)
+
+
+def _unmarked_witness(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> activity_facts._Contents:
+    """A full witness that reads every table that changes in place whole."""
+    with monkeypatch.context() as patched:
+        patched.setattr(activity_facts, "_marked", lambda *_: frozenset())
+        return _full_witness(path)
+
+
+def _whole_tables(
+    monkeypatch: pytest.MonkeyPatch, store: ActivityFactStore
+) -> list[str]:
+    whole: list[str] = []
+    digests = store._digests
+
+    def read_whole(source: str) -> dict[bytes, bytes]:
+        whole.append(source)
+        return digests(source)
+
+    monkeypatch.setattr(store, "_digests", read_whole)
+    return whole
+
+
+def _assert_witnessed_exactly(
+    current: activity_facts._Contents,
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full = _full_witness(path)
+    unmarked = _unmarked_witness(path, monkeypatch)
+    assert current.witnesses == full.witnesses == unmarked.witnesses
+    assert current.marks == full.marks == unmarked.marks
+    assert current.change_marks == full.change_marks
+    assert set(current.change_marks) == set(MUTABLE)
+    assert unmarked.change_marks == {}
+
+
+_KINDS = (
+    "insert",
+    "update",
+    "no_op_update",
+    "upsert",
+    "key_change",
+    "delete",
+    "replace",
+)
+# A change that removes a key the file witnessed: the count check falls back.
+_FALLS_BACK = (
+    {("key_change", table) for table in _CHANGES}
+    | {("delete", table) for table in _CHANGES}
+    | {("replace", table) for table in _REPLACES_ANOTHER}
+)
+
+
+@pytest.mark.parametrize(
+    "table,kind",
+    [(table, kind) for table in _CHANGES for kind in _KINDS]
+    + [("field_effect_no_changes", "insert")],
+)
+def test_a_marker_read_equals_a_whole_read_after_each_change(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, table: str, kind: str
+) -> None:
+    raw = _stamped_ledger(ledger, table)
+    store = ledger.new_store()
+    try:
+        before = _witness_refresh(store, ledger.path)
+        assert set(before.change_marks) == set(MUTABLE)
+        whole = _whole_tables(monkeypatch, store)
+        if table == "field_effect_no_changes":
+            case, report = raw.execute(
+                "SELECT review_case_id,report_id FROM review_cases"
+            ).fetchone()
+            row = _seed_row(table, 7, case, report)
+            raw.execute(f"INSERT INTO {table} VALUES({','.join('?' * len(row))})", row)
+        else:
+            _change(raw, table, kind)
+        current = _witness_refresh(store, ledger.path)
+        assert current.change_marks[table][0] >= before.change_marks[table][0]
+        if (kind, table) in _FALLS_BACK:
+            assert whole == [table]
+        else:
+            assert whole == []
+        _assert_witnessed_exactly(current, ledger.path, monkeypatch)
+    finally:
+        raw.close()
+        store.close()
+    ledger.read()
+    assert _pages(ledger.reader) == _pages(ledger.canonical)
+
+
+def _lower_high(raw: sqlite3.Connection) -> None:
+    raw.execute(
+        "UPDATE change_numbers SET change_number=0 "
+        "WHERE change_number=(SELECT max(change_number) FROM change_numbers)"
+    )
+
+
+def _empty_numbers(ledger: _Ledger) -> Callable[[sqlite3.Connection], None]:
+    def empty(raw: sqlite3.Connection) -> None:
+        name = "change_numbers_no_delete"
+        sql = _drop_trigger(ledger.path, name)
+        writer = _raw(ledger.path)
+        try:
+            writer.execute("DELETE FROM change_numbers")
+        finally:
+            writer.close()
+        _restore_trigger(ledger.path, name, "change_numbers", sql)
+
+    return empty
+
+
+def _dropped_stamp(ledger: _Ledger) -> Callable[[sqlite3.Connection], None]:
+    def drop(raw: sqlite3.Connection) -> None:
+        _drop_trigger(ledger.path, "field_effects_change_number_update")
+
+    return drop
+
+
+def _count_mismatch(raw: sqlite3.Connection) -> None:
+    # One witnessed key goes and a new one comes: the count is unchanged, and
+    # only the new key among the stamped rows shows the missing one.
+    _change(raw, "field_effects", "delete")
+    _change(raw, "field_effects", "insert")
+
+
+@pytest.mark.parametrize(
+    "untrusted", ("dropped_stamp", "emptied_numbers", "lowered_number", "count")
+)
+def test_every_untrusted_change_number_falls_back_to_the_whole_read(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, untrusted: str
+) -> None:
+    store = ledger.new_store()
+    raw = _raw(ledger.path)
+    try:
+        _witness_refresh(store, ledger.path)
+        whole = _whole_tables(monkeypatch, store)
+        {
+            "dropped_stamp": _dropped_stamp(ledger),
+            "emptied_numbers": _empty_numbers(ledger),
+            "lowered_number": _lower_high,
+            "count": _count_mismatch,
+        }[untrusted](raw)
+        if untrusted != "lowered_number":
+            # A change the dropped trigger cannot stamp, or one stamped from
+            # the bottom again.
+            raw.execute(
+                "UPDATE field_effects SET updated_at=updated_at+1 "
+                "WHERE rowid=(SELECT min(rowid) FROM field_effects)"
+            )
+        current = _witness_refresh(store, ledger.path)
+        full = _full_witness(ledger.path)
+        assert current.witnesses == full.witnesses
+        assert current.marks == full.marks
+        if untrusted == "dropped_stamp":
+            # The table stays whole while its trigger is missing.
+            assert whole == ["field_effects"]
+            assert "field_effects" not in current.change_marks
+            assert current.change_marks == full.change_marks
+        elif untrusted == "count":
+            assert whole == ["field_effects"]
+            _assert_witnessed_exactly(current, ledger.path, monkeypatch)
+        else:
+            # A lower highest number than the marks': every table is read whole.
+            assert set(whole) == set(MUTABLE)
+            _assert_witnessed_exactly(current, ledger.path, monkeypatch)
+    finally:
+        raw.close()
+        store.close()
+
+
+def test_the_sweep_finds_a_change_no_trigger_stamped_within_a_lap(
+    ledger: _Ledger,
+) -> None:
+    """A change made outside the product to a table that changes in place is
+    found by the rolling sweep within one lap (ADR-0117, Negative)."""
+    store = ledger.new_store()
+    try:
+        _witness_refresh(store, ledger.path)
+        name = "field_effects_change_number_update"
+        sql = _drop_trigger(ledger.path, name)
+        raw = _raw(ledger.path)
+        try:
+            document = raw.execute(
+                "SELECT document FROM field_effects ORDER BY rowid LIMIT 1"
+            ).fetchone()[0]
+            raw.execute(
+                "UPDATE field_effects SET document=? "
+                "WHERE rowid=(SELECT min(rowid) FROM field_effects)",
+                (_changed_document(document),),
+            )
+        finally:
+            raw.close()
+        _restore_trigger(ledger.path, name, "field_effects", sql)
+        contents = store.contents()
+        assert contents is not None
+        rows = sum(
+            count
+            for marks in (contents.marks, contents.change_marks)
+            for _, count in marks.values()
+        )
+        bound = math.ceil(rows / SLICE) + 1
+        for refreshes in range(1, bound + 1):  # noqa: B007 - read after the loop.
+            ledger.commit()
+            current = _witness_refresh(store, ledger.path)
+            if current.witnesses == _full_witness(ledger.path).witnesses:
+                break
+        else:
+            raise AssertionError(f"not found within {bound} refreshes")
+        # The cursor starts in the first table, well before field_effects.
+        assert refreshes > 1
+        assert "field_effects" in current.change_marks
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("kind", ("update", "delete"))
+def test_the_start_up_check_keeps_a_change_or_delete_between_shares(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A row changed after its share was read carries a higher number, and a
+    row deleted then fails the final step's count check (ADR-0117, decision
+    4)."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
+    table = "field_effects"
+    store = ledger.new_store()
+    try:
+        _refresh_once(store, ledger.path)
+        while not (
+            (check := store._check) is not None
+            and _TABLES[check.index] == table
+            and check.after is not None
+        ):
+            _refresh_once(store, ledger.path)
+        assert table in check.marked
+        read = f"rowid=(SELECT min(rowid) FROM {table})"
+        if kind == "update":
+            ledger.root._connection.execute(
+                f"UPDATE {table} SET updated_at=updated_at+1 WHERE {read}"
+            )
+        else:
+            raw = _raw(ledger.path)
+            try:
+                raw.execute(f"DELETE FROM {table} WHERE {read}")
+            finally:
+                raw.close()
+        ledger.root._connection.commit()
+        while store._check is not None and store._check.phase == "rows":
+            _refresh_once(store, ledger.path)
+        assert table in check.change_marks
+        whole = _whole_tables(monkeypatch, store)
+        current = _witness_refresh(store, ledger.path)
+        assert whole == ([] if kind == "update" else [table])
+        _assert_witnessed_exactly(current, ledger.path, monkeypatch)
+    finally:
+        store.close()
+
+
+def test_every_table_that_changes_in_place_is_read_from_its_change_numbers(
+    tmp_path: Path,
+) -> None:
+    os.chmod(tmp_path, 0o700)
+    repository = open_repository(tmp_path / "schema.sqlite", create=True)
+    try:
+        connection = repository._connection
+        shapes = {table: _shape(connection, table) for table in _TABLES}
+        assert activity_facts._marked(connection, shapes) == set(MUTABLE)
+        assert set(schema.CHANGE_NUMBER_TRIGGERS) == set(MUTABLE)
+        assert connection.execute("SELECT count(*) FROM change_numbers").fetchone() == (
+            0,
+        )
+    finally:
+        repository.close()
+    build = schema.build_partition()
+    derived = {name for kind, name, _, _ in build.derived_objects}
+    ledger = {name for kind, name, _, _ in build.ledger_objects}
+    for triggers in schema.CHANGE_NUMBER_TRIGGERS.values():
+        assert set(triggers) <= derived
+        assert not set(triggers) & ledger
+    assert {"change_numbers", "change_numbers_no_delete"} <= derived
+
+
+@pytest.mark.parametrize(
+    "ddl,unmarked",
+    (
+        ("", frozenset()),
+        ("DROP TRIGGER change_numbers_no_delete", frozenset(MUTABLE)),
+        (
+            "CREATE TRIGGER change_numbers_oracle AFTER UPDATE ON change_numbers "
+            "BEGIN SELECT 1; END",
+            frozenset(MUTABLE),
+        ),
+        (
+            "DROP TRIGGER field_effects_change_number_insert",
+            frozenset({"field_effects"}),
+        ),
+        (
+            "DROP TRIGGER field_effects_change_number_update;"
+            "CREATE TRIGGER field_effects_change_number_update AFTER UPDATE OF "
+            "state ON field_effects BEGIN INSERT INTO change_numbers"
+            "(change_number,source,row) VALUES(0,'field_effects',NEW.rowid); END",
+            frozenset({"field_effects"}),
+        ),
+        (
+            "DROP TRIGGER field_effect_no_changes_no_update",
+            frozenset({"field_effect_no_changes"}),
+        ),
+    ),
+)
+def test_only_this_builds_exact_change_numbers_mark_a_table(
+    ddl: str, unmarked: frozenset[str]
+) -> None:
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._create_schema(connection)
+        connection.executescript(ddl)
+        shapes = {table: _shape(connection, table) for table in _TABLES}
+        assert activity_facts._marked(connection, shapes) == set(MUTABLE) - unmarked
+    finally:
+        connection.close()

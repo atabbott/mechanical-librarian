@@ -26,16 +26,28 @@ import { PinButton } from './FieldDecisionPin'
 // store still decides, and a refusal is said here, beside the control used.
 export type OwnerOutcome = 'owner_entered' | 'withdraw'
 const ownerText = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+// A listed name keeps its invisible spelling marks. One of them, U+FEFF, is
+// blank space to a browser but not to the store, so it is left where it stands.
+const nameText = (value: string) =>
+  value
+    .normalize('NFC')
+    .replace(/[^\S\uFEFF]+/gu, ' ')
+    .replace(/^ | $/gu, '')
 // One name per line; a blank line is not a name.
-const namesOf = (text: string) => text.split('\n').map(ownerText).filter(Boolean)
-// Names that differ only by case or composition are one name, as the store
-// compares them (#1523). The store case-folds; this folds each character the
-// same way: the round trip through capitals takes ß and ẞ to "ss", and a
-// dotless ı stays itself, because case folding keeps it apart from i and I.
+const namesOf = (text: string) => text.split('\n').map(nameText).filter(Boolean)
+// The marks of `SPELLING_MARKS` on the server, which show nothing.
+const spellingMarks = /[\u00AD\u061C\u200C-\u200F\u2060\uFEFF]/gu
+// Names that differ only by case, composition or an invisible mark are one
+// name, as the store compares them (#1523). The store case-folds; this folds
+// each character the same way: the round trip through capitals takes ß and ẞ
+// to "ss", and a dotless ı stays itself, because case folding keeps it apart
+// from i and I.
 const foldCharacter = (character: string) =>
   character === 'ı' ? character : character.toUpperCase().toLowerCase().toUpperCase().toLowerCase()
 const nameKey = (name: string) =>
-  Array.from(name.normalize('NFC'), foldCharacter).join('').normalize('NFC')
+  Array.from(nameText(name.replace(spellingMarks, '')).normalize('NFC'), foldCharacter)
+    .join('')
+    .normalize('NFC')
 const sameList = (left: readonly string[], right: unknown) =>
   Array.isArray(right) &&
   left.length === right.length &&

@@ -26,6 +26,8 @@ from mechanical_librarian.adapters.providers.retry_safety import ProviderRequest
 from mechanical_librarian.application.metadata_report import (
     MAX_ASIN_DISCOVERY_LANES,
     MAX_PROVIDER_DISCOVERY_QUERIES,
+    ProviderLaneResult,
+    _asin_discovery_lane,
     audiobook_asin_feed_plan,
     audiobook_carried_plan,
     audiobook_discovery_plan,
@@ -143,6 +145,16 @@ def test_a_tight_search_admission_is_carried() -> None:
     report = _report(
         claims, (_catalogue(claims, search=(_candidate("audible", (_CARRIED,)),)),)
     )
+
+    assert _CARRIED == admitted_recording_asin(report)
+
+
+def test_a_recording_stating_its_siblings_carries_the_asin_its_lane_asked() -> None:
+    claims = _asserted_claims(_CARRIED)
+    recording = _candidate(
+        "enrichment", (_SIBLING, _CARRIED), identity="enrichment-recording"
+    )
+    report = _report(claims, (_fed(claims, _CARRIED, recording),), asin=_CARRIED)
 
     assert _CARRIED == admitted_recording_asin(report)
 
@@ -682,6 +694,27 @@ def test_a_carried_edition_every_answering_authority_refuses_is_refuted() -> Non
     assert admitted_recording_asin(report) is None
 
 
+def test_only_a_lookup_of_the_carried_asin_refutes_it() -> None:
+    """A lane that asked for another ASIN says nothing about the carried one."""
+    claims = _claims()
+    references = (_prior_claim().reference,)
+
+    def answered(asin: str) -> MetadataReport:
+        silo = provider_observation(
+            "silo",
+            (
+                ProviderLaneResult(
+                    _asin_discovery_lane(asin, references), ProviderStatus.NO_MATCH
+                ),
+            ),
+            authority="audiosilo",
+        )
+        return _report(claims, (silo,))
+
+    assert _CARRIED == admitted_recording_asin(answered(_SIBLING))
+    assert admitted_recording_asin(answered(_CARRIED)) is None
+
+
 def test_a_disabled_carried_lane_does_not_keep_a_refused_edition() -> None:
     """A disabled provider answers nothing, so it cannot keep a carry alive."""
     claims = _claims()
@@ -908,6 +941,8 @@ def test_a_recording_reached_through_the_carry_and_a_sibling_offers_the_carry() 
     (stated,) = observed.candidates
     assert candidate_edition_asin(observed, stated) is None
     assert _CARRIED == candidate_edition_asin(observed, stated, carried=_CARRIED)
+    # A carry the recording was never looked up by settles nothing for it.
+    assert candidate_edition_asin(observed, stated, carried="B0ELSEWHER") is None
 
 
 def _silo_report(current: str | None) -> MetadataReport:

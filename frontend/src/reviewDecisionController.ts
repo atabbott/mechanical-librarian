@@ -11,7 +11,11 @@ import {
   refusalCopy,
 } from './api/http'
 import type { CaseDetailView, DecisionCommand, DecisionOutcome } from './api/http'
-import { formattedNoWayBackSentence } from './fieldDecision'
+import {
+  authoredOwnerRecorded,
+  formattedNoWayBackSentence,
+  sameSelectedValue,
+} from './fieldDecision'
 import { STILL_PINNED } from './fieldPin'
 import { destinationPhrase } from './labels'
 import {
@@ -43,6 +47,33 @@ const ownerOutcomes: Readonly<Record<string, string>> = {
   pin: 'Pinned.',
   unpin: 'Unpinned.',
 }
+// A withdrawn field that nothing asks about again, one Automatic handles, is
+// not said to need a decision.
+const settledInPlace = (
+  command: DecisionCommand,
+  field: CaseDetailView['fields'][number] | undefined,
+) =>
+  command.outcome === 'withdraw' && field?.needsAttention === false
+    ? 'Withdrawn.'
+    : ownerOutcomes[command.outcome]
+// A clear's recorded line says it once, beside its pin (#1523).
+const recordedCopy = (
+  command: DecisionCommand,
+  field: CaseDetailView['fields'][number] | undefined,
+) =>
+  isClear(command.selectedValue)
+    ? ''
+    : (settledInPlace(command, field) ?? 'Your choice is recorded.')
+// Whether the refreshed field shows the value command that was sent.
+const choiceStands = (command: DecisionCommand, field: CaseDetailView['fields'][number]) =>
+  command.outcome === 'withdraw'
+    ? field.humanDecision === null
+    : command.authoredDescription
+      ? authoredOwnerRecorded(field) &&
+        field.descriptionAdvice?.selection?.candidate_id === command.authoredDescription.candidateId
+      : field.humanDecision?.outcome === command.outcome &&
+        sameSelectedValue(field.humanDecision.selected_value, command.selectedValue)
+const alreadyDecided = 'This field was already decided. The page shows that choice.'
 const outcomeWords = (outcome: DecisionOutcome) =>
   (
     ({
@@ -360,6 +391,8 @@ export const useReviewDecisionController = (page: ControllerPage) => {
   const following = useRef(new Map<string, DecisionCommand>())
   const followed = useRef(new Set<string>())
   const taken = useRef<DecisionCommand | null>(null)
+  // Commands answered with an error that the refreshed field shows recorded.
+  const stood = useRef(new Set<string>())
   const changeEntries = (caseId: string, change: (entries: readonly Entry[]) => readonly Entry[]) =>
     setAcknowledged((current) => ({ ...current, [caseId]: change(current[caseId] ?? []) }))
   const forget = (caseId: string, command: DecisionCommand) => {
@@ -428,22 +461,10 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         refreshAggregatesInBackground()
         return
       }
-      // A withdrawn field that nothing asks about again, one Automatic
-      // handles, is not said to need a decision.
-      const settledInPlace =
-        command.outcome === 'withdraw' &&
-        refreshed.fields.find((item) => item.destination === command.destination)
-          ?.needsAttention === false
-          ? 'Withdrawn.'
-          : ownerOutcomes[command.outcome]
-      // A clear's recorded line says it once, beside its pin (#1523).
-      announce(
-        caseId,
-        command.destination,
-        isClear(command.selectedValue) ? '' : (settledInPlace ?? 'Your choice is recorded.'),
-      )
+      const field = refreshed.fields.find((item) => item.destination === command.destination)
+      announce(caseId, command.destination, recordedCopy(command, field))
       followed.current.delete(command.idempotencyKey)
-      if (settledInPlace) {
+      if (settledInPlace(command, field)) {
         refreshAggregatesInBackground()
         return
       }
@@ -517,9 +538,10 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (command.outcome === 'pin' || command.outcome === 'unpin') {
         // Never retried: the refreshed case says whether the pin stands.
         forget(caseId, command)
-        if (pinStands(command.outcome, refreshedField))
+        if (pinStands(command.outcome, refreshedField)) {
+          stood.current.add(command.idempotencyKey)
           announce(caseId, command.destination, ownerOutcomes[command.outcome] ?? '')
-        else
+        } else
           announce(
             caseId,
             command.destination,
@@ -532,12 +554,29 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       if (error instanceof ApiError && error.code === 'already_decided') {
         forget(caseId, command)
         await returnTo(caseId, command.destination)
-        announce(
-          caseId,
-          command.destination,
-          'This field was already decided. The page shows that choice.',
-          true,
-        )
+        announce(caseId, command.destination, alreadyDecided, true)
+        return
+      }
+      if (
+        refreshedField &&
+        !choiceAvailable(refreshedField) &&
+        retryableDecisionFailure(error) &&
+        !(error instanceof CsrfRenewedError)
+      ) {
+        // Nothing can be sent again, so the refreshed field is the answer: the
+        // error may have followed the commit, and the write then began (#2755).
+        const stands = choiceStands(command, refreshedField)
+        const words = !stands
+          ? refreshedField.humanDecision || authoredOwnerRecorded(refreshedField)
+            ? alreadyDecided
+            : 'Your choice could not be confirmed.'
+          : pin
+            ? pinNotRecorded(refreshedField)
+            : recordedCopy(command, refreshedField)
+        if (stands) refreshAggregatesInBackground()
+        if (stands && !pin) stood.current.add(command.idempotencyKey)
+        announce(caseId, command.destination, words, !stands || pin !== undefined)
+        await returnUnlessActive(caseId, command.destination)
         return
       }
       if (retryableDecisionFailure(error)) mark(caseId, command, 'failed')
@@ -562,7 +601,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       await returnUnlessActive(caseId, command.destination)
     },
     onSettled: (_result, error, { caseId, command }) => {
-      if (error)
+      if (error && !stood.current.delete(command.idempotencyKey))
         setLast((current) =>
           current[caseId]?.key === command.idempotencyKey
             ? { ...current, [caseId]: { key: command.idempotencyKey, failed: true } }

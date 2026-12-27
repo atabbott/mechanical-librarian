@@ -1,9 +1,11 @@
 import type {
   RecordingAdmissionBasisView,
   RecordingIdentityBasisView,
+  RecordingMatchBasisView,
   TargetDestination,
 } from '../api/http'
 import { candidateReference, destinationPhrase, listPhrase } from '../labels'
+import { runtimeSentences, titleMatchSentences } from '../recordingMatch'
 
 // The fields book-level evidence can decide, in the order the note names them.
 // Narrators come from an audio edition, not the book, so they have a sentence
@@ -18,13 +20,15 @@ const workScopeFields = [
   'narrators',
 ] as const
 
-const runningTime = 'Its running time closely matches this audiobook’s.'
+const runningTimeMatch = 'Its running time closely matches this audiobook’s.'
 
 // How the matched recording was found when its title differs (#1723). Each
 // quoted value is what was searched, isolated so a right-to-left title never
-// reorders the sentence around it.
-function admissionSentence(value: RecordingAdmissionBasisView) {
+// reorders the sentence around it. Beside the running times (#1300) the
+// generic running-time sentence is left off, so it is said once.
+function admissionSentence(value: RecordingAdmissionBasisView, timed: boolean) {
   const title = <bdi>{value.searched.title ?? ''}</bdi>
+  const runningTime = timed ? null : runningTimeMatch
   switch (value.basis) {
     case 'path_leaf':
       return (
@@ -63,22 +67,47 @@ function admissionSentence(value: RecordingAdmissionBasisView) {
       return (
         <>
           Hardcover lists the matched recording as an audio edition of the book with ISBN{' '}
-          <bdi>{value.searched.isbn ?? ''}</bdi>, which is stated in the EPUB in this folder. The
-          matched recording’s running time closely matches this audiobook’s.
+          <bdi>{value.searched.isbn ?? ''}</bdi>, which is stated in the EPUB in this folder.
+          {timed ? null : ' The matched recording’s running time closely matches this audiobook’s.'}
         </>
       )
   }
 }
 
+// Which title rule matched, then the two running times (#1300). The series
+// name is the owner's own title text, isolated like a searched title.
+function matchSentences(value: RecordingMatchBasisView) {
+  const title =
+    value.titleMatch && titleMatchSentences[value.titleMatch](value.source, value.seriesNumbered)
+  const [before, after] = title ?? []
+  return (
+    <>
+      {before === undefined ? null : after === undefined ? (
+        `${before} `
+      ) : (
+        <>
+          {before}
+          <bdi>{value.seriesName ?? ''}</bdi>
+          {after}{' '}
+        </>
+      )}
+      {runtimeSentences(value, before !== undefined)}
+    </>
+  )
+}
+
 export function RecordingIdentityBasis({
   value,
   admission = null,
+  runtime = null,
   scope,
   offered,
 }: {
   value: RecordingIdentityBasisView | null
   /** How the matched recording was found when its title differs (#1723). */
   admission?: RecordingAdmissionBasisView | null
+  /** Why the sources admitted the recording, on the case's Evidence (#1300). */
+  runtime?: RecordingMatchBasisView | null
   scope: 'work' | 'recording' | null
   /** The fields this case offers; a report with no case offers none. */
   offered: readonly TargetDestination[]
@@ -113,7 +142,7 @@ export function RecordingIdentityBasis({
       </section>
     )
   }
-  const source = value ?? admission
+  const source = value ?? admission ?? runtime
   if (source === null) return null
   return (
     <section className="diagnostic-entry" aria-label="How this recording was matched">
@@ -123,7 +152,14 @@ export function RecordingIdentityBasis({
           available.
         </p>
       ) : null}
-      {admission !== null ? <p>{admissionSentence(admission)}</p> : null}
+      {admission !== null ? (
+        <p>
+          {admissionSentence(admission, runtime !== null)}
+          {runtime !== null ? <> {runtimeSentences(runtime, true)}</> : null}
+        </p>
+      ) : runtime !== null ? (
+        <p>{matchSentences(runtime)}</p>
+      ) : null}
       <details>
         <summary className="recording-identity-source">Recording source</summary>
         <p>

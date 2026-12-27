@@ -55,7 +55,7 @@ describe('Library → Duplicates route (#1342)', () => {
     })
   })
 
-  it('offers Works, Covers, Duplicates and Names, and focuses the heading of the view it opens', async () => {
+  it('offers every view, and focuses the heading of the view it opens', async () => {
     const user = userEvent.setup()
     const http = { ...createHttp(), getLibrary: vi.fn(async () => library) }
     const { router } = renderRoute('/library?lens=all', http)
@@ -64,7 +64,7 @@ describe('Library → Duplicates route (#1342)', () => {
       within(switcher)
         .getAllByRole('button')
         .map((button) => button.textContent),
-    ).toEqual(['Works', 'Covers', 'Duplicates', 'Names'])
+    ).toEqual(['Works', 'Covers', 'Duplicates', 'Names', 'File health'])
     await user.click(within(switcher).getByRole('button', { name: 'Duplicates' }))
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),

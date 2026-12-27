@@ -43,7 +43,13 @@ export const PolicySafety = ({
           {posture.posture === 'preview'
             ? 'Preview mode is on'
             : posture.posture === 'automatic'
-              ? 'Automatic is on'
+              ? // Paused or held, Automatic records nothing; the paused
+                // pair shows first when both apply (#2614).
+                safety.paused
+                ? 'Automatic is paused'
+                : safety.global_suspension
+                  ? 'Automatic is held'
+                  : 'Automatic is on'
               : 'Automatic is off'}
         </strong>
       </summary>
@@ -52,7 +58,11 @@ export const PolicySafety = ({
           {posture.posture === 'preview'
             ? 'Preview records what Automatic would do. Nothing is decided or written.'
             : posture.posture === 'automatic'
-              ? 'Automatic records choices. Writing them needs your write permission.'
+              ? safety.paused
+                ? 'Automatic records no choices while it is paused. The fields it would decide need your choice.'
+                : safety.global_suspension
+                  ? 'Automatic records no choices while it is held. The fields it would decide need your choice.'
+                  : 'Automatic records choices. Writing them needs your write permission.'
               : 'Enter Preview mode before turning on Automatic.'}
         </p>
         <div className="cm-policy-safety-actions">
@@ -105,7 +115,10 @@ export const PolicySafety = ({
             : sample.isError
               ? 'Recent Preview results could not be loaded. Reload the page to try again.'
               : sample.data.items.length
-                ? `${String(sample.data.items.length)} recent Preview ${sample.data.items.length === 1 ? 'result' : 'results'}. None was decided or written.`
+                ? // Automatic decides from these same results, so only Preview
+                  // can say none was decided, and only when Automatic decided
+                  // none of the listed results before Preview began (#2612).
+                  `${String(sample.data.items.length)} recent Preview ${sample.data.items.length === 1 ? 'result' : 'results'}.${posture.posture === 'preview' && sample.data.none_decided ? ' None was decided or written.' : ''}`
                 : 'No recent Preview results.'}
         </small>
       </div>

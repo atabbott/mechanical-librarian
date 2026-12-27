@@ -18,14 +18,15 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 | --- | --- | --- | --- |
 | `fast` | `tests/unit`, `tests/integration`, `tests/architecture` | Behaviour, focused integration and static architecture rules | Gate: `fast-source` and three shard jobs |
 | `browser` | `tests/browser` | The built React workspace in Chromium | Gate: three browser shard jobs, required as `protected-browser` |
+| `other-engines` | `tests/engines` | Setup, the main journeys and the faults fixed so far, in Firefox and in WebKit, the engine Safari uses | Gate: `other-engines`, not required |
 | `slow` | `tests/slow` | Scale, endurance, resource ceilings and exhaustive corpora, through the installed wheel | Maintainer-manual |
 | `required-installed` | A fixed fast subset plus `tests/installed` | The code runs from the installed wheel, not the checkout | Gate: `exact-installed` |
 | `probe` | `tests/slow/test_audio_probe.py` | Real audio probing with the image's own pinned `ffprobe` | Gate: `container-image` |
 | `shipped-sqlite` | The `fast` and `slow` files that assert a query plan or a VM-step read budget | Those reads plan the same way on the SQLite the image ships | Gate: `container-image` |
 | `complete` | `fast`, `browser`, `required-installed` and `slow` | One clean exact head passes them all | Maintainer-manual |
 
-`fast`, `browser` and `slow` are disjoint by directory. The other cohorts
-re-run files those three own, because what they add is an execution
+`fast`, `browser`, `other-engines` and `slow` are disjoint by directory. The
+other cohorts re-run files those four own, because what they add is an execution
 environment, not tests: the installed wheel, the shipped `ffprobe`, or the
 shipped SQLite, which plans some reads differently from a newer one. Wall-clock
 budgets measure the host, not the engine, so a file joins `shipped-sqlite` for
@@ -59,6 +60,9 @@ export ML_REACT_ASSET_DIR="$(mktemp -d)"
   && ML_FRONTEND_OUT_DIR="$ML_REACT_ASSET_DIR" npm run build)
 uv run python scripts/run_test_tier.py browser
 
+uv run playwright install --with-deps firefox webkit   # the same assets in
+uv run python scripts/run_test_tier.py other-engines  # Firefox and WebKit
+
 python3 scripts/qualify_exact_artifact.py \    # slow tier through the
   --source-sha "$(git rev-parse HEAD)" \       # installed wheel
   --test-tier slow
@@ -67,13 +71,20 @@ uv run python scripts/run_test_tier.py complete \   # every test tier at one
   --source-sha "$(git rev-parse HEAD)"              # clean exact head
 ```
 
-The browser tier reads `ML_REACT_ASSET_DIR` with no fallback. Build the assets
+The two browser tiers read `ML_REACT_ASSET_DIR` with no fallback. Build the assets
 outside the checkout, because a clean tree is itself a check.
+
+The build and test tools use these `ML_` names, which the application's
+startup does not read: `ML_BROWSER_SCREENSHOT_DIR`, `ML_FRONTEND_OUT_DIR`,
+`ML_FRONTEND_PREBUILT_DIR`, `ML_GENERATED_DTO_PATH`, `ML_OPENAPI_PATH`,
+`ML_PROBE_TOKEN`, `ML_RACE_ORDERS`, `ML_RACE_SEEDS`, `ML_REACT_ASSET_DIR`,
+`ML_SCREENSHOT_DIR`, `ML_VISUAL_CAPTURE_DIR` and `ML_WRITE_WIRE_FIXTURES`.
 
 `complete` verifies the source is that exact, clean SHA, runs `fast`, verifies
 the browser payload, runs `browser`, then has the exact-artifact qualifier run
 `required-installed` and `slow` against one built wheel. It does not run
-`probe` or `shipped-sqlite`, which only `container-image` runs, nor ruff, mypy,
+`other-engines`, nor `probe` or `shipped-sqlite`, which only `container-image`
+runs, nor ruff, mypy,
 the frontend checks, the licence inventory, `npm audit` or the
 reproducible-build comparison. Passing it does not qualify a head;
 [what merging proves](../../CONTRIBUTING.md#what-merging-proves) lists every
@@ -138,18 +149,20 @@ the run invalidates it. It checks a snapshot of trusted source; it is not a
 sandbox for untrusted code. Nor is it exact hosted parity: architecture, SQLite
 build and resources differ.
 
-`run_test_tier.py` has no per-test deadline unless the `fast` or `browser` tier
-is given `--test-timeout-seconds`. On expiry it writes one
+`run_test_tier.py` has no per-test deadline unless the `fast`, `browser` or
+`other-engines` tier is given `--test-timeout-seconds`. On expiry it writes one
 `test-tier-timeout-v1` record naming the tier to standard error and exits
 nonzero, even if the test catches `BaseException`. It is a deadlock backstop,
 not a performance measurement.
 
-Directory `fcntl.flock` behaves differently on macOS and Linux. The persistence
-adapters use `fcntl` only on Linux, and Linux-only lock and permission tests
-skip elsewhere, so a macOS run gives no Linux coverage of them.
-`open_repository` takes a non-blocking exclusive lock and refuses a second
-repository in the same parent directory. In tests, use separate directories or
-close the first repository before opening another.
+Directory `fcntl.flock` behaves differently on macOS and Linux. The database
+binding locks a database's parent directory only on Linux, and Linux-only lock
+and permission tests skip elsewhere, so a macOS run gives no Linux coverage of
+them. `store_set_aside.py`, which the container runs at start, locks the data
+volume with no platform check. On Linux, `open_repository` takes a non-blocking
+exclusive lock and refuses a second repository in the same parent directory. In
+tests, use separate directories or close the first repository before opening
+another.
 
 ### Slow tier
 
@@ -184,22 +197,24 @@ directory of each failing one. `--replay` with the recording and `--case` with
 a line's moment, kind and seed runs that case again.
 
 The largest slow fixtures are synthetic, run through the installed wheel, and
-need Chromium installed and verified first. Their receipts hold timings (every
-sample and p50/p95/max), counts, budgets and RSS, never routes, identifiers,
-paths, SQL, credentials or request values.
+need Chromium installed and verified first. Their receipts hold timings by route (p50, p95
+and maximum, and every sample in the owner-responsiveness tests) and counts.
+Some also hold budgets, peak RSS, or the synthetic fixture's case and work
+identifiers. None holds SQL, credentials or request bodies.
 
 ## The gate
 
 Every pull-request head runs `fast-source`, `fast-source-2` to `fast-source-4`,
-`exact-installed`, `protected-browser`, `container-image`,
-`container-lifecycle` and `dependency-audit`. All but `container-lifecycle`
-are required checks; `protected-browser` stands for the three browser shard
-jobs. Pull requests also run `dependency-review`, which checks the licences of
-the dependencies they add or change
-([automated scanning](dependencies.md#automated-scanning)); it is not a
-required check until the owner adds it to the ruleset. The workflow also runs
-on every push to `main`, so two green pull requests cannot break `main`
-together unnoticed. Each job that checks out the tree checks out
+`exact-installed`, `protected-browser`, `other-engines`, `container-image`,
+`container-lifecycle` and `dependency-audit`. All but `other-engines` are
+required checks; `protected-browser` stands for the three browser shard jobs.
+Pull requests also run `dependency-review`, which checks the licences of the
+dependencies they add or change
+([automated scanning](dependencies.md#automated-scanning)); it is a required
+check too, as are the `Analyze` checks of CodeQL's default setup, which are not
+part of this workflow. The workflow also runs on every push to `main`, so two
+green pull requests cannot break `main` together unnoticed. Each job that
+checks out the tree checks out
 `github.event.pull_request.head.sha || github.sha`; a newer head cancels only
 pull-request runs.
 
@@ -215,6 +230,11 @@ pull-request runs.
   and saved, by shard 1 only, after `scripts/verify_playwright_browser.py`
   accepts its layout and tree digest. It does not detect corruption of a
   payload within one Playwright version.
+- **Firefox and WebKit.** `other-engines` runs the real service over the
+  README demo library in each engine, serially: setup from the first page, the
+  main journeys at desktop and phone size, and the faults fixed there so far.
+  A fix for one of these engines gets its test here. Neither
+  payload is cached. The job has 15 minutes including setup.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
   `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers, runs the
@@ -258,9 +278,10 @@ reports every failed identifier and each traceback, within byte bounds that
 exact-artifact qualifier keeps only a bounded tail of a child tier's streams,
 so the full list is on the runner's standard output. No path or value reaches
 an evidence record: a failing command's output appears only in a redacted
-narrative on standard output, and the `test-tier-result-v1`,
-`test-tier-stall-v1` and `test-tier-timeout-v1` lines have standard error to
-themselves.
+narrative on standard output, and a failing tier's `test-tier-result-v1` line
+and the `test-tier-stall-v1` and `test-tier-timeout-v1` lines have standard
+error to themselves. A passing tier prints its `test-tier-result-v1` line to
+standard output.
 
 ## Coverage and test value
 
@@ -305,6 +326,21 @@ source as text cannot kill mutants, and code reached only through a subprocess,
 the console script or a container shows as "reached by no test". Survivors in
 `help=`, `metavar=` or `description=` strings, and in error messages no seam
 exposes, need no test.
+
+## Overlapping requests
+
+`tests/integration/test_request_races.py` runs the real service in the test
+process and switches between owner requests and the background lanes at chosen
+points: before a product lock, a database turn or a call to Audiobookshelf. On
+one prepared library the same order always gives the same run. A change to a runtime handover, a claim or
+a write runs it wider than the gate does:
+
+```bash
+export ML_RACE_ORDERS=all ML_RACE_SEEDS=50      # every single overlap, 50 seeds
+uv run python -m pytest tests/integration/test_request_races.py
+```
+
+A failure names the order or seed. A new overlap is one scenario there. `tests/support/interleaving.py` explains the scheduler.
 
 ## Test economy
 
@@ -437,11 +473,12 @@ import ends its link.
 operator batch: a directory outside the repository holding 6 to 8 `*.epub`
 files, or the run fails `operator_corpus_invalid`. The aggregate
 `audiobookshelf-field-effect-v6` receipt holds the source SHA, image digests,
-field outcomes, the installed lifecycle summary, the outcome for each of seven
-synthetic descriptions, the owner-value steps, the going-back summary, the
-link phase's observations, the import's among them (`installed_owner_link`) and, with a batch,
-`operator_corpus: true` and each image's `operator_cases`. It never holds
-credentials, tokens, source metadata
+field outcomes, the installed lifecycle summary, the outcome for each synthetic
+description in the script's `DESCRIPTION_LANDINGS` and
+`FORMATTED_DESCRIPTION_LANDINGS`, the owner-value steps, the going-back
+summary, the link phase's observations, the import's among them
+(`installed_owner_link`) and, with a batch, `operator_corpus: true` and each
+image's `operator_cases`. It never holds credentials, tokens, source metadata
 or image bytes.
 
 The container lifecycle (`scripts/qualify_container_lifecycle.py`) runs in

@@ -582,3 +582,20 @@ regenerates derived state; each book's changes are noticed at its next
 reading. No clean rebuild is needed.
 
 Proof: `tests/integration/test_library_edits.py`.
+
+## Amendment 8: the pinned value is a sixth suggestion (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Suggestions (`title_case`, `strip_part`, `split_author`,
+`combined`, and `previous` under Reselection) are pure, at most five". There
+is a sixth, `pinned`, and at most six are offered. When a pinned title,
+subtitle or publisher no longer shows the pinned value, Enter a value offers a
+button that reads "Use pinned value" followed by that value. It is offered
+only when the value passes the owner-text checks and is neither the current
+value nor already suggested. Like the others, it only fills the input.
+
+It came with pins in #1911 (2026-11-16), and Amendment 2 did not mention it.
+The record changes because the suggestion gives the owner the value they
+pinned without typing it again. No owner decision was found on record before
+2026-12-24.

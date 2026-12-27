@@ -4500,6 +4500,13 @@ def test_failed_rejects_a_retry_after_outside_the_permitted_range(value) -> None
         )
 
 
+def test_a_failed_check_waits_the_one_second_a_source_asked_for() -> None:
+    checked = ProviderRecovery("primary", "hardcover", "books", 1, "waiting", 1, 10)
+    assert replace(checked, attempt=2, next_eligible_at=11) == checked.after_failure(
+        failure="rate_limited", now=10, retry_after=1
+    )
+
+
 _EXHAUSTED_AT_LAST_STEP = ProviderRecovery(
     "primary", "hardcover", "books", 1, "exhausted", 5, None
 )

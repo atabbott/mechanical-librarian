@@ -32,6 +32,11 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
+from mechanical_librarian.domain.cover_rules import (
+    COLOUR_BINS,
+    LAYOUT_VALUES,
+    CoverMeasures,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -3158,16 +3163,18 @@ def _language_source(
     )
 
 
-def _language_stage(library_languages: tuple[str, ...]) -> tuple[dict[str, Any], str]:
+def _language_stage(
+    library_languages: tuple[str, ...], current_label: str | None = "fr"
+) -> tuple[dict[str, Any], str]:
     """Adjudicate a real audiobook report whose current cover and one candidate are French.
 
     Only audiobook reports carry library languages. The current cover shares
-    its original with a French provider source; one other candidate is French
-    and one has no language label.
+    its original with a provider source labelled ``current_label``; one other
+    candidate is French and one has no language label.
     """
     built = (
         _language_source(1, b"original-current", None, incumbent=True),
-        _language_source(2, b"original-current", "fr", preview=1),
+        _language_source(2, b"original-current", current_label, preview=1),
         _language_source(3, b"original-french", "fr"),
         _language_source(4, b"original-plain", None),
     )
@@ -3264,6 +3271,81 @@ def test_the_edition_language_rule_reads_the_library_languages(
     assert (french in excluded) is flagged
     assert ("edition_language" in stage["issues"]) is flagged
     assert stage["language"] == ("French" if flagged else None)
+
+
+@pytest.mark.parametrize(
+    ("current_label", "language"),
+    (("Elvish", "Elvish"), (None, None)),
+    ids=("label_with_no_known_name", "unlabelled"),
+)
+def test_the_current_covers_language_is_its_own_sources_label(
+    current_label: str | None, language: str | None
+) -> None:
+    # A label no language name is known for is given as the source states it
+    # (#1363 Q4). A current cover whose own source labels none has no language
+    # issue, although another candidate is French.
+    stage, french = _language_stage(("en",), current_label)
+    assert {"exclusion": "edition_language", "reference": french} in stage["exclusions"]
+    assert ("edition_language" in stage["issues"]) is (language is not None)
+    assert stage["language"] == language
+
+
+def _picture_source(
+    index: int,
+    size: tuple[int, int],
+    *,
+    picture: int | None = None,
+    incumbent: bool = False,
+    measures: CoverMeasures | None = None,
+) -> tuple[CoverSource, bytes]:
+    """One original at ``size``; sources naming one ``picture`` share its preview."""
+    payload = _preview(index if picture is None else picture)
+    source = _source(index, payload, incumbent=incumbent)
+    return (
+        replace(
+            source,
+            artifact=CoverArtifact.create(
+                f"original-{index}".encode(),
+                payload,
+                "image/png",
+                *size,
+                measures=measures,
+            ),
+        ),
+        payload,
+    )
+
+
+def test_two_originals_of_one_picture_and_size_fill_an_empty_cover() -> None:
+    built = (
+        _picture_source(1, (600, 900)),
+        _picture_source(2, (600, 900), picture=1),
+    )
+    stage = _verified_stage(_report(tuple(source for source, _ in built)), built)
+    assert stage["outcome"] == "fill"
+    assert stage["choice"] is not None
+
+
+def test_the_largest_copy_of_the_current_picture_cures_an_undersized_cover() -> None:
+    # Two other originals show the current cover's picture. The reviewed cover
+    # of another picture is larger still, but it has no measures, so nothing
+    # says it is a copy of the current one.
+    measures = CoverMeasures(
+        "0" * 16, "0" * 16, (1,) * COLOUR_BINS, (0,) * LAYOUT_VALUES
+    )
+    largest = _picture_source(3, (1200, 1800), picture=1, measures=measures)
+    built = (
+        _picture_source(1, (200, 300), incumbent=True, measures=measures),
+        _picture_source(2, (600, 900), picture=1, measures=measures),
+        largest,
+        _picture_source(4, (1400, 2100)),
+    )
+    report = _report(tuple(source for source, _ in built))
+    stage = _verified_stage(report, built)
+    assert (stage["outcome"], stage["reason"]) == ("replace", "below_floor")
+    assert stage["choice"] == cover_source_reference(
+        report.report_id, largest[0].source_id
+    )
 
 
 _TRILOGY = "The Example Trilogy"
@@ -3489,6 +3571,59 @@ def test_a_volume_record_that_names_its_set_still_titles_one_volume(
 
 
 @pytest.mark.parametrize(
+    ("title", "record_titles", "outcome"),
+    (
+        # Two records name two other books, so the title is a material
+        # conflict and the owner settles it before any cover is taken.
+        ("Current Title", ("Another Book", "Third Book"), "hold"),
+        # One uncorroborated record is no material conflict.
+        ("Current Title", ("Another Book",), "fill"),
+        # A book with no library title has none for a record to differ from.
+        (None, ("Another Book", "Third Book"), "fill"),
+    ),
+    ids=("two_other_books", "one_uncorroborated_record", "no_library_title"),
+)
+def test_only_a_material_title_conflict_holds_the_cover(
+    title: str | None, record_titles: tuple[str, ...], outcome: str
+) -> None:
+    """ADR-0093: a library title naming another book holds cover selection."""
+    built = tuple(
+        _omnibus_source(index, 600, 900)
+        for index, _ in enumerate(record_titles, start=1)
+    )
+    fields = tuple(
+        TargetField(field.destination, TargetFieldState.VALUE, "Example Press")
+        if field.destination is TargetDestination.PUBLISHER
+        else field
+        for field in default_target_fields(title)
+    )
+    report = MetadataReport.create(
+        target=TargetFacts("synthetic", "books", "item", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64),
+        local_claims=(),
+        local_reasons=("no_opening_claims",),
+        providers=(
+            ProviderObservation(
+                "hardcover",
+                ProviderStatus.CANDIDATES,
+                candidates=tuple(
+                    _omnibus_record(index, record_title)
+                    for index, record_title in enumerate(record_titles, start=1)
+                ),
+                query_kind=ProviderQueryKind.DISCOVERY,
+                authority="hardcover",
+            ),
+        ),
+        cover_sources=tuple(
+            sorted((source for source, _ in built), key=lambda value: value.source_id)
+        ),
+    )
+    stage = _verified_stage(report, built)
+    assert stage["outcome"] == outcome
+    assert (stage["reason"] == "title_names_other_work") is (outcome == "hold")
+
+
+@pytest.mark.parametrize(
     ("dimension", "value"),
     (
         ("placeholder", "present"),
@@ -3609,6 +3744,46 @@ def test_observation_versions_and_attempt_evidence_fail_closed() -> None:
                     {"dispatched": True},
                 ]
             )
+        )
+
+
+def _aborted_attempt(diagnostic_bytes: int) -> dict[str, object]:
+    return {
+        "diagnostic_bytes": diagnostic_bytes,
+        "diagnostic_sha256": "a" * 64,
+        "dispatched": True,
+        "failure_code": "local_cli_abort",
+    }
+
+
+@pytest.mark.parametrize("diagnostic_bytes", (1, 2_147_483_647))
+def test_an_answer_that_took_a_second_attempt_is_admitted(
+    diagnostic_bytes: int,
+) -> None:
+    def retried(value: dict[str, Any]) -> None:
+        value["attempt_evidence"] = [
+            _aborted_attempt(diagnostic_bytes),
+            {"dispatched": True},
+        ]
+
+    assert _adjudicate(observation_mutation=retried)["status"] == "recommended"
+
+
+@pytest.mark.parametrize(
+    "attempts",
+    (
+        [],
+        [{"dispatched": True}] * 3,
+        [_aborted_attempt(2_147_483_648), {"dispatched": True}],
+    ),
+    ids=("no_attempt", "three_attempts", "diagnostic_past_the_bound"),
+)
+def test_attempt_evidence_outside_the_one_retry_is_refused(
+    attempts: list[dict[str, object]],
+) -> None:
+    with pytest.raises(ValueError, match="cover observation report is invalid"):
+        _adjudicate(
+            observation_mutation=lambda value: value.update(attempt_evidence=attempts)
         )
 
 
@@ -3971,24 +4146,11 @@ def _audiobook_report(sources: tuple[CoverSource, ...]) -> MetadataReport:
     )
 
 
-def _audiobook_identity_reasons(
-    left_hash: str | None,
-    right_hash: str | None,
-    *,
-    right_provider: str = "store",
-    right_kind: CoverSourceKind = CoverSourceKind.ITUNES_SEARCH,
-    build=_audiobook_report,
-) -> dict[str, list[str]]:
-    payloads = (_preview(31), _preview(32))
-    sources = (
-        _audiobook_cover_source(
-            31, payloads[0], CoverSourceKind.AUDIBLE_CATALOG, "audible", left_hash
-        ),
-        _audiobook_cover_source(
-            32, payloads[1], right_kind, right_provider, right_hash
-        ),
-    )
-    report = build(sources)
+def _audiobook_identity_rows(
+    report: MetadataReport,
+    sources: tuple[CoverSource, ...],
+    payloads: tuple[bytes, ...],
+) -> list[dict[str, Any]]:
     by_artifact = {
         source.artifact.artifact_id: payload
         for source, payload in zip(sources, payloads, strict=True)
@@ -4011,8 +4173,29 @@ def _audiobook_identity_reasons(
             work_identity_level=WorkIdentityLevel.IDENTIFIER,
         ).document
     )
+    return cast("list[dict[str, Any]]", document["candidates"])
+
+
+def _audiobook_identity_reasons(
+    left_hash: str | None,
+    right_hash: str | None,
+    *,
+    right_provider: str = "store",
+    right_kind: CoverSourceKind = CoverSourceKind.ITUNES_SEARCH,
+    build=_audiobook_report,
+) -> dict[str, list[str]]:
+    payloads = (_preview(31), _preview(32))
+    sources = (
+        _audiobook_cover_source(
+            31, payloads[0], CoverSourceKind.AUDIBLE_CATALOG, "audible", left_hash
+        ),
+        _audiobook_cover_source(
+            32, payloads[1], right_kind, right_provider, right_hash
+        ),
+    )
     return {
-        row["candidate_reference"]: row["reasons"] for row in document["candidates"]
+        row["candidate_reference"]: row["reasons"]
+        for row in _audiobook_identity_rows(build(sources), sources, payloads)
     }
 
 
@@ -4032,17 +4215,77 @@ def test_two_audiobook_authorities_picturing_different_art_contradict() -> None:
         assert "cover_hash_outside_distance" in value
 
 
-def test_one_authority_alone_states_no_cover_corroboration() -> None:
-    """The rule compares two independent authorities, never one with itself."""
+@pytest.mark.parametrize(
+    ("provider", "kind"),
+    [
+        ("audible", CoverSourceKind.AUDIBLE_CATALOG),
+        ("hardcover", CoverSourceKind.HARDCOVER),
+    ],
+    ids=["same_authority", "book_source"],
+)
+def test_one_audiobook_authority_alone_states_no_cover_corroboration(
+    provider: str, kind: CoverSourceKind
+) -> None:
+    """The rule compares two independent audiobook authorities, never one with
+    itself and never one with a source whose cover is a book's."""
     reasons = _audiobook_identity_reasons(
         "0f1e2d3c4b5a6978",
         "0f1e2d3c4b5a6979",
-        right_provider="audible",
-        right_kind=CoverSourceKind.AUDIBLE_CATALOG,
+        right_provider=provider,
+        right_kind=kind,
     )
 
+    assert 2 == len(reasons)
     for value in reasons.values():
         assert not any(item.startswith("cover_hash_") for item in value)
+
+
+def test_each_verified_cover_names_the_evidence_that_verified_it() -> None:
+    """Two sources each state the recording's ASIN in a claim of their own."""
+    from tests.support.audiobook_reports import (
+        admitted_audiobook_report,
+        audio_local_claims,
+        qualified_audiobook,
+    )
+
+    base = admitted_audiobook_report(
+        additional_providers=(
+            qualified_audiobook(audio_local_claims(), provider="registry"),
+        )
+    )
+    payloads = (_preview(33), _preview(34))
+    sources = tuple(
+        replace(
+            _audiobook_cover_source(
+                index, payload, CoverSourceKind.AUDIBLE_CATALOG, provider.provider, None
+            ),
+            provenance=CoverProvenance(
+                provider.provider,
+                CoverDesignation.RELATED_EDITION,
+                provider.candidates[0].work_identity,
+                provider.candidates[0].identity,
+            ),
+        )
+        for index, payload, provider in zip(
+            (33, 34), payloads, base.providers, strict=True
+        )
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=tuple(sorted(sources, key=lambda value: value.source_id)),
+    )
+
+    first, second = _audiobook_identity_rows(report, sources, payloads)
+
+    for row in (first, second):
+        assert ["retained_recording_admission"] == row["reasons"]
+        assert 1 == len(row["evidence_references"])
+    assert first["evidence_references"] != second["evidence_references"]
 
 
 def test_a_cover_without_a_perceptual_hash_forms_no_pair() -> None:

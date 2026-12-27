@@ -611,6 +611,17 @@ def test_description_sheet_is_offline_and_escapes_text(pack: Path) -> None:
     assert "Ready to write" in page and "Needs you" in page
 
 
+def test_embedded_sheet_data_holds_no_markup_opening() -> None:
+    """Neither "</script" nor "<!--<script" can end or hold open the sheet's
+    script element; the data still reads back as written."""
+    value = {"text": ["</script><script>alert(1)</script>", "<!--<script>"]}
+
+    embedded = qp._script_json(value)
+
+    assert "<" not in embedded
+    assert json.loads(embedded) == value
+
+
 def test_sheet_questions_cover_the_revised_taxonomy() -> None:
     assert tuple(qp.QUESTION_LABELS) == qp.QUESTIONS
     for name, (_legend, options) in qp.QUESTION_LABELS.items():

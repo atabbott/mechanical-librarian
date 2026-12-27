@@ -551,6 +551,33 @@ it('says a change waits for its work to be read with a changed book link (#2246)
   ).toBeVisible()
 })
 
+it('says a change waits for its work to be prepared after it was read again (#2346)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getActivity).mockResolvedValue(
+    activity({
+      events: [
+        {
+          event_id: 'preparation-waiting',
+          state: 'planned',
+          note: 'waiting_for_preparation',
+          work_label: 'Read Again Work',
+        },
+      ],
+    }),
+  )
+  renderRoute('/activity', http)
+  const row = (await screen.findByText('Read Again Work')).closest('article')
+  if (!row) throw new Error('Expected the waiting row')
+  expect(within(row).getByText('Waiting for preparation')).toBeVisible()
+  await user.click(within(row).getByRole('button', { name: /waiting for preparation/u }))
+  expect(
+    within(row).getByText(
+      'This work was read again, so this change waits until this work is prepared again.',
+    ),
+  ).toBeVisible()
+})
+
 it('shows no would-admit, work identity or shadow wording on the review screens (test 22)', async () => {
   const http: ReviewHttp = {
     ...createHttp(),

@@ -299,7 +299,11 @@ def retained_report_as_current(document: str) -> MetadataReport:
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
-    empty here, since a v49 report carried no matched record (#1353).
+    empty here, since a v49 report carried no matched record (#1353). v90
+    added a Kindle file's header section and its field source: null and
+    absent here, since a v49 report is an EPUB's (#751). v95 added each
+    manifest track's `disc`: null here, since a v49 producer read no disc
+    number (#1343).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -312,6 +316,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["owner_link"] = None
     data["carried_records"] = []
     data["local"]["cover_recovery"] = None
+    data["local"]["kindle"] = None
     for cover in data["covers"]:
         cover["final_host"] = (
             CoverFinalHost.COVERS_OPEN_LIBRARY.value
@@ -363,6 +368,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     described(data["providers"])
     if data.get("audio") is not None:
         data["audio"]["discovery_titles"] = []
+        for track in data["audio"]["tracks"]:
+            track["disc"] = None
     for result in data["field_results"]:
         if result["sources"]:
             result["sources"].append(
@@ -371,6 +378,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
                     "state": "absent" if result["kind"] == "asin" else "unsupported",
                 }
             )
+            result["sources"].append({"source": "kindle_header", "state": "absent"})
     data.pop("report_id")
     data["report_id"] = report_content_address(data)
     return MetadataReport.from_json(canonical_json(data))
@@ -449,9 +457,24 @@ assert (
 )
 
 
+# Every producer before #1343 recorded no cause beside a media failure's code.
+WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    " OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count')"
+    " OR (failure_code='unsupported_media' AND failure_root='encrypted')",
+    "",
+)
+assert WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.count("file_count") == 0
+
+# Every producer before #2597 gave an audiobook read too slowly the reason of
+# one too large.
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.replace(
+    "'multi_file_time_exceeded',", ""
+).replace(",'multi_file_time_exceeded'", "")
+assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
+
 # Every producer before #2289 kept no owner's request to ask a failed cover
 # answer again.
-WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.replace(
     "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
 )
 assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
@@ -938,6 +961,25 @@ _OFFER_RULE_GUARD_STEPS = (
 )
 
 
+def undo_2833_pending_retry(connection: sqlite3.Connection) -> None:
+    """A waiting description's `retry` as it read before #2833: 0 or 1, with
+    no mark for whose retry it is."""
+    (sql,) = connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='description_preparation_pending'"
+    ).fetchone()
+    before = sql.replace("CHECK(retry IN (0,1,2))", "CHECK(retry IN (0,1))")
+    assert before != sql
+    rows = connection.execute(
+        "SELECT review_case_id,min(retry,1),requested_at "
+        "FROM description_preparation_pending"
+    ).fetchall()
+    connection.execute("DROP TABLE description_preparation_pending")
+    connection.execute(before)
+    connection.executemany(
+        "INSERT INTO description_preparation_pending VALUES(?,?,?)", rows
+    )
+
+
 def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
     """Field facts without their offer rule again, and every trigger that
     derived or watched it as it read before (#2252)."""
@@ -968,12 +1010,32 @@ def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
     ).fetchall()
 
 
+# Before #2729 a subtitle asked while either of its controls was Ask me and
+# neither was Automatic; it now follows Subtitle alone.
+_SUBTITLE_ASK_STEP = (
+    "(result.destination='subtitle' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')",
+    "(result.destination='subtitle' AND "
+    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
+    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')",
+)
+assert _SUBTITLE_ASK_STEP[0] in review_sql._POLICY_ASK_ATTENTION_SQL
+# Before #751 an AZW3 or MOBI was never prepared, so only an EPUB left
+# narrators and explicit out.
+_EBOOK_FORMAT_STEP = ("facts.format IN ('epub','azw3','mobi')", "facts.format='epub'")
+assert _EBOOK_FORMAT_STEP[0] in review_sql._ATTENTION_FACT_SOURCE_SQL
+
+
 def pre_2038_record_attention_sql(sql: str) -> str:
     """Attention SQL as producers before #2038 wrote it over manual holds."""
     for now, then in (
         *_RECORD_ATTENTION_STEPS,
         _DESCRIPTION_GUARD_STEP,
         *_OFFER_RULE_GUARD_STEPS,
+        _SUBTITLE_ASK_STEP,
+        _EBOOK_FORMAT_STEP,
     ):
         sql = sql.replace(now, then)
     assert "owner_field_" not in sql
@@ -1231,17 +1293,25 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155), a field's hold steps (#2188) or the changes
-    noticed in Audiobookshelf (#2367) either."""
+    request count (#2155), a field's hold steps (#2188), the changes
+    noticed in Audiobookshelf (#2367), the library a write permission was
+    given for (#2418) or Activity's change numbers and the triggers that
+    stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
     ).fetchone()
     connection.executescript(
-        "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
+        "".join(
+            f"DROP {kind.upper()} {name};"
+            for kind, name, _ in reversed(persistence_schema._CHANGE_NUMBER_OBJECTS)
+            if kind != "index"
+        )
+        + "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
+        "DROP TABLE field_effect_consent_libraries;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
@@ -1490,9 +1560,17 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_name_form_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1343's media-health kinds.
+    .replace(
+        "; INSERT INTO metadata_report_media_health(report_id,kind) "
+        "SELECT NEW.report_id,"
+        + persistence_schema._report_media_health_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_media_health" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -1500,8 +1578,10 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer: none of
-    them had #1522's name forms, the last pair."""
-    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    them had #1522's name forms or #1343's media-health kinds, the last pairs."""
+    (derived, stored), *unchanged, _name_forms, _media_health = (
+        _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    )
     return (
         (
             _without_match_state(derived, "mr.document")

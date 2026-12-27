@@ -96,6 +96,8 @@ ALLOWED_CROSS_FAMILY_IMPORTS = {
     # Visible-text normalisation shared by every family that reads text.
     ("evidence_extractors.audio_local", "providers.visible_text"),
     ("evidence_extractors.epub_local", "providers.visible_text"),
+    # The Kindle header reader keeps a description as the EPUB reader does (#751).
+    ("evidence_extractors.isolated_kindle", "providers.visible_text"),
     ("library_services.audiobookshelf_field_effect", "providers.visible_text"),
     ("library_services.audiobookshelf_item", "providers.visible_text"),
     ("persistence.description_advice", "providers.visible_text"),

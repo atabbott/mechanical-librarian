@@ -942,6 +942,108 @@ def _image_unavailable_isbn_report(
     )
 
 
+def bibliographic_report(
+    *,
+    current_title: str | None,
+    providers: tuple,
+    local_claims: tuple = (),
+):
+    """A report whose title the sources may restate, with no subtitle or
+    series in the library."""
+    return _report(
+        fields=_fields(
+            current_title,
+            subtitle=TargetField(
+                TargetDestination.SUBTITLE,
+                TargetFieldState.MISSING,
+            ),
+            series=TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.MISSING,
+            ),
+        ),
+        local_claims=local_claims,
+        providers=providers,
+    )
+
+
+def bibliographic_source(
+    name: str,
+    candidate: str,
+    *,
+    titles: tuple[str, ...],
+    edition_title: str | None = None,
+    subtitle: str | None = None,
+    series: str | None = None,
+    sequence: str | None = None,
+):
+    """One source's work titles, edition title, subtitle and series claims."""
+    claims = [
+        _claim(
+            name,
+            candidate,
+            ClaimKind.TITLE,
+            title,
+            scope=ClaimScope.WORK,
+            order=index,
+        )
+        for index, title in enumerate(titles)
+    ]
+    if edition_title is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.TITLE,
+                edition_title,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+            )
+        )
+    if subtitle is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SUBTITLE,
+                subtitle,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+                applicability="ebook",
+            )
+        )
+    if series is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES,
+                series,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    if sequence is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES_SEQUENCE,
+                sequence,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    return _provider(
+        name,
+        candidate,
+        tuple(claims),
+        authority=(
+            name if name in {"google_books", "hardcover", "open_library"} else None
+        ),
+    )
+
+
 FILE_STATED_ISBN = "9780306406157"
 _OTHER_FAMILY_ISBN = "9780140328721"
 
@@ -1015,6 +1117,7 @@ def file_stated_isbn_report(
     witness: bool | None = None,
     second_family: bool = False,
     populated: bool = False,
+    current: str | None = None,
     authors: tuple[str, ...] | None = ("Mick Herron",),
     record_creators: bool = True,
 ) -> MetadataReport:
@@ -1029,7 +1132,8 @@ def file_stated_isbn_report(
     moves the copyright page to the back of the book; ``print_label`` adds the
     same ISBN labelled ``paperback`` or ``ambiguous``; ``second_family`` adds
     another ISBN the package names as the ebook's; ``populated`` gives the
-    book an ISBN already; ``authors=None`` leaves the author list empty;
+    book an ISBN already; ``current`` gives it that stored text instead, such
+    as one that is not a valid ISBN (#2429); ``authors=None`` leaves the author list empty;
     ``record_creators=False`` drops the same-book record's creators, so it
     cannot be compared with the work.
     """
@@ -1107,9 +1211,11 @@ def file_stated_isbn_report(
             ),
             isbn=(
                 TargetField(
-                    TargetDestination.ISBN, TargetFieldState.VALUE, _OTHER_FAMILY_ISBN
+                    TargetDestination.ISBN,
+                    TargetFieldState.VALUE,
+                    _OTHER_FAMILY_ISBN if current is None else current,
                 )
-                if populated
+                if populated or current is not None
                 else TargetField(TargetDestination.ISBN, TargetFieldState.MISSING)
             ),
         ),

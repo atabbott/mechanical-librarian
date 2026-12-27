@@ -14,6 +14,12 @@ header differs is discarded and made again once; a second failure leaves the
 store disabled for the process, and Activity answers from the canonical path.
 The file is never repaired and never authority: every fact in it is checked
 again before it is served.
+
+A new file is filled by a start-up check that changes most of its pages many
+times over. Until that check ends the file has no rollback journal and is not
+synced, so each page reaches the disk about once (#2856). Such a file cannot be
+rolled back and is worth nothing after a crash, so its header says it is not
+``complete``, and a file found that way is discarded like any other refused one.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 
 # The file's own format; a build that changes the tables below changes it,
 # and the build digest changes with any build anyway.
-FORMAT = 1
+FORMAT = 4
 _REFUSED = "activity fact file is unavailable or incompatible"
 # Ledger binding: the application database's `ledger_meta` row, without its
 # singleton column. A file made from another binding is discarded.
@@ -46,16 +52,16 @@ _TABLES_SQL = (
     "format INTEGER NOT NULL, build BLOB NOT NULL, "
     "ledger_format_version INTEGER NOT NULL, derived_epoch INTEGER NOT NULL, "
     "derived_version INTEGER NOT NULL, derived_schema_digest TEXT NOT NULL, "
-    "version INTEGER NOT NULL) STRICT, WITHOUT ROWID",
+    "version INTEGER NOT NULL, "
+    "complete INTEGER NOT NULL CHECK(complete IN (0,1))) STRICT, WITHOUT ROWID",
     # The canonical order is the key: newest first, then event id descending,
-    # then kind and identity ascending, each compared as UTF-8 bytes.
+    # then kind and identity ascending, each compared as UTF-8 bytes. The
+    # search text lies in that order beside it, so a search is one pass over
+    # neighbouring pages rather than a lookup for each event.
     "CREATE TABLE facts_order ("
     "occurred_at INTEGER NOT NULL, event_id BLOB NOT NULL, kind BLOB NOT NULL, "
-    "identity BLOB NOT NULL, event_type TEXT NOT NULL, "
+    "identity BLOB NOT NULL, event_type TEXT NOT NULL, search BLOB NOT NULL, "
     "PRIMARY KEY(occurred_at,event_id,kind,identity)) STRICT, WITHOUT ROWID",
-    "CREATE TABLE fact_search ("
-    "kind BLOB NOT NULL, identity BLOB NOT NULL, search BLOB NOT NULL, "
-    "PRIMARY KEY(kind,identity)) STRICT, WITHOUT ROWID",
     # A rowid table: SQLite stores rows this large about a third as densely
     # WITHOUT ROWID, as the key is all that is looked up.
     "CREATE TABLE fact_documents ("
@@ -81,6 +87,12 @@ _TABLES_SQL = (
     "CREATE TABLE marks ("
     "source TEXT NOT NULL PRIMARY KEY, max_rowid INTEGER NOT NULL, "
     "row_count INTEGER NOT NULL) STRICT, WITHOUT ROWID",
+    # A table read from the application database's change numbers: the
+    # highest number and the table's row count at its last read (#2108). Kept
+    # apart from `marks`, so neither is ever read as the other.
+    "CREATE TABLE change_marks ("
+    "source TEXT NOT NULL PRIMARY KEY, change_number INTEGER NOT NULL, "
+    "row_count INTEGER NOT NULL) STRICT, WITHOUT ROWID",
     # A pending candidate's fact is absent; `grouping` orders the steps that
     # project them so one review case's candidates are projected together.
     "CREATE TABLE pending ("
@@ -93,6 +105,10 @@ _INDEXES_SQL = (
     # Unique, so a candidate has one order row and a second can never be
     # stored or served twice.
     "CREATE UNIQUE INDEX facts_order_by_candidate ON facts_order(kind,identity)",
+    # The order without its search text, which a page or a count that searches
+    # for nothing reads instead of the table.
+    "CREATE INDEX facts_order_unsearched ON "
+    "facts_order(occurred_at,event_id,kind,identity,event_type)",
     "CREATE INDEX pending_by_grouping ON pending(grouping,kind,identity)",
     "CREATE INDEX witness_candidates_by_candidate ON witness_candidates(kind,identity)",
 )
@@ -176,19 +192,61 @@ def _header_statement(binding: Binding) -> str:
     return (
         "INSERT INTO header VALUES(1,"
         f"{FORMAT},X'{build_digest().hex()}',{int(version)},{int(epoch)},"
-        f"{int(derived)},'{digest}',0)"
+        f"{int(derived)},'{digest}',0,0)"
     )
 
 
-def _header_current(connection: sqlite3.Connection, binding: Binding) -> bool:
+def _header_current(
+    connection: sqlite3.Connection, binding: Binding, complete: int
+) -> bool:
     rows = connection.execute(
         "SELECT format,build,ledger_format_version,derived_epoch,derived_version,"
-        "derived_schema_digest,typeof(version) FROM header"
+        "derived_schema_digest,typeof(version),complete FROM header"
     ).fetchall()
-    return rows == [(FORMAT, build_digest(), *binding, "integer")]
+    return rows == [(FORMAT, build_digest(), *binding, "integer", complete)]
+
+
+def _holds_bytes(path: Path) -> bool:
+    try:
+        return os.lstat(path).st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def begin_filling(connection: sqlite3.Connection) -> None:
+    """Write a file that is not complete without a journal and without syncs.
+
+    From here a transaction that fails cannot be rolled back: the file must
+    be discarded.
+    """
+    connection.execute("PRAGMA synchronous=OFF")
+    if connection.execute("PRAGMA journal_mode=OFF").fetchone() != ("off",):
+        raise sqlite3.DatabaseError("activity fact file keeps a journal")
+
+
+def end_filling(connection: sqlite3.Connection) -> None:
+    """Journal and sync the file again, before it is marked complete.
+
+    The transaction that marks it syncs the whole file before its journal is
+    removed, so a file that says it is complete has reached the disk.
+    """
+    if connection.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+        raise sqlite3.DatabaseError("activity fact file keeps no journal")
+    connection.execute("PRAGMA synchronous=FULL")
+
+
+def sync(path: Path) -> None:
+    """Send what the file holds to the disk, without holding up its readers."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _open_once(path: Path, binding: Binding) -> sqlite3.Connection:
+    # Only the file made here may be filled; one left part-filled is refused.
+    kept = _holds_bytes(path)
     connection = _open_private_cache(
         path,
         (*_TABLES_SQL, *_INDEXES_SQL, _header_statement(binding)),
@@ -196,7 +254,7 @@ def _open_once(path: Path, binding: Binding) -> sqlite3.Connection:
         _REFUSED,
     )
     try:
-        if not _header_current(connection, binding):
+        if not _header_current(connection, binding, int(kept)):
             raise MetadataReportError(_REFUSED)
     except (MetadataReportError, sqlite3.Error):
         connection.close()
@@ -248,8 +306,11 @@ __all__ = [
     "EXPECTED_OBJECTS",
     "FORMAT",
     "Binding",
+    "begin_filling",
     "build_digest",
     "discard",
+    "end_filling",
     "ledger_binding",
     "open_fact_file",
+    "sync",
 ]

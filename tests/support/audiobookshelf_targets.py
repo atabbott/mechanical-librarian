@@ -26,6 +26,36 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.domain.cover_evidence import CoverArtifact
 
 
+def audiobook_snapshot(
+    media: dict[str, object], root: dict[str, object] | None = None
+) -> TargetSnapshot:
+    """Read one audiobook item whose `media` (and root keys) the test states."""
+    payload = {
+        "id": "item-1",
+        "libraryId": "library-id",
+        "isInvalid": False,
+        "isMissing": False,
+        "mediaType": "book",
+        "media": {"metadata": {"title": "Recorded title"}, **media},
+        **(root or {}),
+    }
+    return AudiobookshelfItemReader(
+        client_factory=lambda: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    json=payload,
+                )
+            )
+        ),
+        endpoint="https://example.invalid",
+        library_id="library-id",
+        service_path="/library",
+        maximum_bytes=262_144,
+    ).read("item-1")
+
+
 def target_snapshot(metadata: dict[str, object]) -> TargetSnapshot:
     payload = {
         "id": "item-1",

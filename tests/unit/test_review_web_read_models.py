@@ -25,6 +25,9 @@ from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioSidecar,
     interpret,
 )
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    kindle_claims,
+)
 from mechanical_librarian.application import write_plan
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
@@ -79,8 +82,10 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.audio_health import (
     AUDIO_HEALTH_BOUNDS,
+    AWAITING_OWNER_QUALIFICATION,
     MAX_HEALTH_OBSERVATIONS,
     AudioHealthKind,
+    derive_audio_health,
 )
 from mechanical_librarian.domain.audio_inspection import (
     SIDECAR_FIELDS,
@@ -107,6 +112,14 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
+from mechanical_librarian.domain.kindle_inspection import (
+    KindleEncryption,
+    KindleGeneration,
+    KindleHeaderFacts,
+    KindleHeaderSection,
+    KindleHeaderValue,
+    KindleRecord,
+)
 from mechanical_librarian.domain.metadata_report import (
     AudioFacts,
     ClaimKind,
@@ -152,6 +165,7 @@ from mechanical_librarian.interfaces.web.app import (
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
+    numbered_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.proposal_evidence import (
@@ -1281,6 +1295,7 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
     }
@@ -3484,9 +3499,9 @@ def test_a_recordings_media_health_reaches_the_owner_with_its_bound(
         == (AUDIO_HEALTH_BOUNDS[AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER])
     )
     assert stated["observed"] == (
-        "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 3 h 49 min shorter than this edition"
     )
-    assert stated["expected"] == "20 h stated by the matched edition"
+    assert stated["expected"] == "20 h stated by this edition"
     assert stated["cited"][-1] == "audible-product-B0SYNE7P1K"
     assert stated["tracks"] == []
 
@@ -3533,6 +3548,76 @@ def test_an_audiobook_case_states_its_media_health_beside_its_fields() -> None:
     )
 
 
+def test_the_kinds_awaiting_the_owners_qualification_are_named() -> None:
+    assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
+        "runtime_longer_than_every_edition",
+        "runtime_short_of_every_edition",
+        "track_sequence_disorder",
+        "track_sequence_gap",
+    }
+
+
+def _short_of_the_edition(library: str, item: str) -> MetadataReport:
+    return asserted_asin_report(
+        provider_duration="72000.000",
+        local_asin="B0SYNE7P1K",
+        library=library,
+        item=item,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "held", "shown"),
+    (
+        (
+            numbered_audiobook_report,
+            {"track_sequence_gap", "track_sequence_disorder"},
+            "container_unexpected",
+        ),
+        (
+            _short_of_the_edition,
+            {"runtime_short_of_every_edition"},
+            "runtime_short_of_provider",
+        ),
+    ),
+    ids=("track_sequence", "running_time"),
+)
+def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
+    web: ReviewWebContext[FakeReviewRepository],
+    build: Callable[..., MetadataReport],
+    held: set[str],
+    shown: str,
+) -> None:
+    """Until the owner-run qualification of #1343 passes, a work never states them.
+
+    The derivation still states them, so the file-health listing that reads it
+    keeps them; only the work's own section, on both surfaces that carry it,
+    leaves them out.
+    """
+    recorded = build(library="ebooks", item="item-11")
+    assert {value.kind.value for value in derive_audio_health(recorded)} == {
+        *held,
+        shown,
+    }
+    web.repository.browse_without_cases[:] = [recorded]
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
+    )
+
+    assert response.status_code == 200, response.text
+    assert [value["kind"] for value in response.json()["media_health"]] == [shown]
+    report = build(library="audio", item="item-1")
+    case = ReviewCase.create(evaluate_report(report), report)
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+    assert [
+        value["kind"] for value in cast(list[dict[str, Any]], detail["media_health"])
+    ] == [shown]
+
+
 def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
     tmp_path,
 ) -> None:
@@ -3568,7 +3653,7 @@ def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
 
 
 def test_the_media_health_wire_vocabulary_is_the_closed_domain_vocabulary() -> None:
-    """The wire admits the thirteen kinds the domain states, and nothing else.
+    """The wire admits the kinds the domain states, and nothing else.
 
     A bounded string would let a build widen the vocabulary without the client
     ever being told, so the response model closes it and this pins the two sets
@@ -3794,6 +3879,52 @@ def test_a_claim_rich_report_is_truncated_rather_than_refused(
         "Subject 0002",
         "Subject 0003",
     ]
+
+
+@pytest.mark.parametrize("file_format", ["azw3", "mobi"])
+def test_a_kindle_report_shows_its_header_as_the_files_own_evidence(
+    web: ReviewWebContext[FakeReviewRepository], file_format: str
+) -> None:
+    """An AZW3 or MOBI report crosses the detail route with its media kind and
+    every header claim under the `kindle_header` basis (#751)."""
+    claims, records = kindle_claims(
+        (
+            KindleHeaderValue(KindleRecord.LONG_TITLE, "Header Title"),
+            KindleHeaderValue(KindleRecord.AUTHOR, "Ada Example"),
+            KindleHeaderValue(KindleRecord.PUBLISHER, "Example Press"),
+        )
+    )
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-9", default_target_fields("Kindle work")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64, file_format),
+        local_claims=claims,
+        local_reasons=("kindle_header_title",),
+        providers=(),
+        kindle=KindleHeaderSection(
+            KindleHeaderFacts(KindleEncryption.NONE, KindleGeneration.KF8, False),
+            records,
+        ),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["media_kind"] == file_format
+    assert [
+        (value["basis"], value["kind"], value["value"]) for value in body["evidence"]
+    ] == [
+        ("kindle_header", "title", "Header Title"),
+        ("kindle_header", "creator", "Ada Example"),
+        ("kindle_header", "publisher", "Example Press"),
+    ]
+    assert _ReportDetailResponse.model_validate(body).media_kind == file_format
 
 
 def test_an_item_id_holding_a_slash_is_reachable_at_the_address_it_advertises(
@@ -4238,6 +4369,132 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
     ):
         with pytest.raises(ValidationError):
             _ReportDetailResponse.model_validate({**report_body, **changed})
+
+
+def _band_case_body(web, report) -> dict[str, object]:
+    case = ReviewCase.create(evaluate_report(report), report)
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            _CloseRecordingRepository(case, report),
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+        ),
+        base_url="https://review.test",
+    )
+    web.login()
+    response = web.client.get(f"/api/v1/review-cases/{case.review_case_id}")
+    assert response.status_code == 200
+    return cast("dict[str, object]", response.json())
+
+
+def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
+    """The case states the runtime agreement and the production (#1300)."""
+    from mechanical_librarian.application.review_web import _report_detail
+    from mechanical_librarian.interfaces.web.app import _CaseDetailResponse
+    from tests.support.band_admission import band_report
+
+    report = band_report()
+    body = _band_case_body(web, report)
+    expected = {
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+        "source": "Audible",
+        "file_seconds": 58244,
+        "provider_seconds": 58200,
+        "band_seconds": 90,
+        "whole_minutes": False,
+        "title_match": "band_parenthesized_series_name",
+        "series_name": "Example Saga",
+        "series_numbered": False,
+        "series_kept": False,
+    }
+    assert body["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
+    assert body["recording_match_basis"] == expected
+    assert body["recording_admission_basis"] is None
+    assert body["recording_identity_basis"] is None
+    assert body["audiobook_review_scope"] == "recording"
+    # Recorded evidence keeps its own notes; the basis is the case's (#1300).
+    assert "recording_match_basis" not in _report_detail(report.to_data(), report)
+
+    _CaseDetailResponse.model_validate(body)
+    chapter = {
+        "basis": "chapter_runtime_and_structure",
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+    }
+    for changed in (
+        {"audiobook_review_scope": "work"},
+        {"recording_identity_basis": chapter},
+        {"recording_match_basis": {**expected, "series_name": None}},
+        {"recording_match_basis": {**expected, "title_match": None}},
+        {"recording_match_basis": {**expected, "title_match": "exact"}},
+        {"recording_match_basis": {**expected, "file_seconds": 58400}},
+        {"recording_match_basis": {**expected, "band_seconds": 0}},
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_kept": True,
+            }
+        },
+        # A number goes only with a series name, and an inverted prefix
+        # always carries one (#1300).
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_numbered": True,
+            }
+        },
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+            }
+        },
+        {"recording_match_basis": {**expected, "series_numbered": None}},
+    ):
+        with pytest.raises(ValidationError):
+            _CaseDetailResponse.model_validate({**body, **changed})
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+                "series_numbered": True,
+            },
+        }
+    )
+    # A whole-minute reading may sit past the band from the stated value.
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "file_seconds": 58330,
+                "whole_minutes": True,
+            },
+        }
+    )
+
+
+def test_an_alternative_admission_states_its_running_times_too(web) -> None:
+    from tests.unit.test_recording_admission_basis import _companion_report
+
+    body = _band_case_body(web, _companion_report())
+    basis = cast("dict[str, object]", body["recording_match_basis"])
+    assert basis["candidate"] == "enrichment-B0LINKED01"
+    assert basis["title_match"] is None and basis["series_name"] is None
 
 
 @pytest.mark.parametrize(
@@ -4984,8 +5241,9 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "competing_evidence",
             ),
         ),
-        # Negative controls: the same code with two candidates, a code that is
-        # a notice in other words, and a branch earlier in the chain.
+        # Negative controls: the same code with two candidates, a reason that
+        # does not state the subtitle notice it sits beside (so the box stays,
+        # #1818), and a branch earlier in the chain.
         (
             "description",
             "ambiguous_evidence",
@@ -4996,11 +5254,18 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
         ),
         (
             "subtitle",
-            "subtitle_segment_provider_dissent",
+            "evidence_sufficiency_manual",
             None,
-            {"current": _EMPTY, "proposed_values": _TWO},
+            {
+                "current": _EMPTY,
+                "proposed_values": _TWO,
+                "notices": ["subtitle_segment_provider_dissent"],
+            },
             False,
-            ("The sources disagree with splitting the title this way.", None),
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
         ),
         (
             "language",
@@ -5138,6 +5403,78 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 None,
             ),
         ),
+        # Each remaining reason states itself, or leaves the header out where
+        # the field says it already (#2326).
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "bibliographic_combination_unresolved",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        (
+            "cover",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (None, None),
+        ),
+        (
+            "narrators",
+            "unsupported_destination",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            ("No source confirms narrators for this recording.", None),
+        ),
+        (
+            "authors",
+            "no_eligible_action",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No source value meets the rules for choosing one for you.", None),
+        ),
+        (
+            "authors",
+            "unique_supported_preservation",
+            None,
+            {"current": _EMPTY, "proposed_values": []},
+            False,
+            ("No change is needed, so the current value stays.", None),
+        ),
+        (
+            "title",
+            "ambiguous_eligible_actions",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "More than one source value meets the rules, so the choice is left to you.",
+                None,
+            ),
+        ),
+        (
+            "publisher",
+            "unique_supported_candidate",
+            None,
+            {"current": _EMPTY, "proposed_values": _ONE},
+            False,
+            (
+                "This change is not made for you on this book, so it is left to you.",
+                None,
+            ),
+        ),
         # A paused field still states the condition after its prefix (#1802).
         (
             "title",
@@ -5150,6 +5487,37 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "disagree about the work or title. Choose the title yourself.",
                 "isbn_title_material_conflict",
             ),
+        ),
+        # A subtitle reason states its comparison condition, so the box drops
+        # the repeat, paused or not (#1818).
+        *(
+            (
+                "subtitle",
+                code,
+                None,
+                {"current": _EMPTY, "proposed_values": _TWO},
+                paused,
+                (
+                    (
+                        "Changes made for you are paused for this field. "
+                        if paused
+                        else ""
+                    )
+                    + reason,
+                    code,
+                ),
+            )
+            for code, reason in (
+                (
+                    "subtitle_segment_provider_dissent",
+                    "The sources disagree with splitting the title this way.",
+                ),
+                (
+                    "subtitle_segment_decorated_consensus",
+                    "The sources do not support splitting this text into a subtitle.",
+                ),
+            )
+            for paused in (False, True)
         ),
     ),
 )

@@ -39,38 +39,14 @@ from mechanical_librarian.domain.reviewer_access import (
     ReviewerAccessDocument,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_settings_stores import (
+    owner_settings_document as _document,
+)
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
+from tests.support.owner_settings_stores import (
+    settings_with_libraries as _settings_with_libraries,
+)
 from tests.support.review_cases import record_terminal_work
-
-
-def _document(revision: int = 1) -> OwnerSettingsDocument:
-    return OwnerSettingsDocument.model_validate(
-        {
-            "schema_version": OWNER_SETTINGS_SCHEMA,
-            "revision": revision,
-            "connections": [
-                {"name": "primary", "endpoint": "https://library.example.invalid"}
-            ],
-            "providers": [
-                {"name": "books", "adapter": "google_books", "enabled": True},
-                {
-                    "name": "open",
-                    "adapter": "open_library",
-                    "enabled": True,
-                    "contact_email": "owner@example.invalid",
-                },
-            ],
-            "libraries": [
-                {
-                    "name": "ebooks",
-                    "connection": "primary",
-                    "library_id": "library-1",
-                    "media_kind": "ebook",
-                    "provider_connections": ["books", "open"],
-                    "mount": "books",
-                }
-            ],
-        }
-    )
 
 
 def test_owner_settings_predecessors_are_rejected_and_clean_v4_restarts(
@@ -192,39 +168,6 @@ def _cover_document(revision: int) -> OwnerSettingsDocument:
         "prefer_edition": True,
     }
     return OwnerSettingsDocument.model_validate(value)
-
-
-def _settings_with_libraries(
-    revision: int, names: tuple[str, ...]
-) -> OwnerSettingsDocument:
-    value = _document(revision).model_dump()
-    template = value["libraries"][0]
-    value["libraries"] = [
-        {**template, "name": name, "library_id": f"library-{index}"}
-        for index, name in enumerate(names, 1)
-    ]
-    return OwnerSettingsDocument.model_validate(value)
-
-
-def _seed_full_store(
-    path: Path, names: tuple[str, ...] = ("ebooks",)
-) -> tuple[object, OwnerSettingsStore]:
-    repository = open_repository(path, cross_thread=True)
-    document = _settings_with_libraries(1, names)
-    repository._connection.execute(
-        "INSERT INTO owner_settings VALUES(1,?,?)",
-        (document.revision, _canonical_json(document.model_dump())),
-    )
-    repository._connection.executemany(
-        "INSERT INTO owner_setting_secrets VALUES(?,?)",
-        (
-            ("connection.primary.key", "target-secret-1234"),
-            ("provider.books.key", "provider-secret-1234"),
-            ("owner.password.verifier", "$argon2id$synthetic"),
-        ),
-    )
-    repository._connection.commit()
-    return repository, repository.owner_settings_store()
 
 
 def _reviewer_document() -> ReviewerAccessDocument:

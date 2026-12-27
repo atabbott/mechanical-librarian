@@ -36,6 +36,11 @@ _TARGET_LEVEL_SQL = (
 )
 
 
+# The append-only table the levels above come from, for the write worker's
+# stamp of what a gate read: its highest rowid alone, never an offer (#2653).
+_LEVEL_OFFERS_TABLE = "review_case_level_offers"
+
+
 def _unreconciled_case_sql(case: str) -> str:
     """Whether the case ``case`` names waits for its Book matching check."""
     return "(" + _reconciled_level_sql(case) + "<>" + _TARGET_LEVEL_SQL + ")"

@@ -43,6 +43,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
     StatedMembers,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -86,6 +87,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     MAX_SCALAR_CHARACTERS,
+    RECORDING_CUTS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -1130,6 +1132,14 @@ def _candidate(
             ClaimScope.EDITION,
         ),
     ]
+    # Every other value, "original_recording" among them, says nothing of the cut.
+    cut = product.get("format_type")
+    if type(cut) is str and cut in RECORDING_CUTS:
+        evidence.append(
+            ProviderEvidence(
+                ProviderEvidenceKind.RECORDING_CUT, cut, ClaimScope.EDITION
+            )
+        )
     if description_transformed:
         evidence.append(
             ProviderEvidence(
@@ -1170,7 +1180,7 @@ def _names(
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
             names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-    return tuple(names.values)
+    return names.values
 
 
 def _series(
@@ -1221,7 +1231,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:

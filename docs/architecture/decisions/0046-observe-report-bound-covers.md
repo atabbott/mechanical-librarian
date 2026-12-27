@@ -2,6 +2,9 @@
 
 Status: Accepted
 
+The source-only and runtime-excluded provisions are superseded by
+[ADR-0049](0049-owner-confirmed-cover-considerations.md).
+
 Amended: 2026-08-28 by #865
 
 ## Context

@@ -8,16 +8,25 @@ from typing import Any
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_downloads import (
     SQLiteCoverDownloadStore,
+    open_cover_download_store,
+)
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    SQLiteProviderRecoveryStore,
 )
 from mechanical_librarian.adapters.persistence.provider_responses import (
     SQLiteProviderResponseStore,
+    open_provider_response_store,
 )
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
+    open_reviewer_answer_store,
 )
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
+from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
+from mechanical_librarian.adapters.retained_covers import RetainedCoverStore
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     DerivedIndexUpdateRequired,
@@ -172,12 +181,12 @@ def test_other_setup_claim_names_fail_closed(tmp_path: Path) -> None:
 
 
 def test_other_private_runtime_state_still_fails_closed(tmp_path: Path) -> None:
-    """Only the session database is a setup-time private artifact."""
+    """Setup, and Start preparation at its end, make closed sets of names."""
     (tmp_path / "application.sqlite3").touch()
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
     (private / "review-sessions.sqlite").touch()
-    (private / "provider-recovery.sqlite").touch()
+    (private / "activity-facts.sqlite").touch(mode=0o600)
     with pytest.raises(FirstBootError):
         _select(tmp_path, resume=True)
 
@@ -381,7 +390,7 @@ def test_a_real_kept_cover_store_is_still_readable_after_setup_starts(
         "fifo",
         "journal_alone",
         "journal_0644",
-        "beside_recovery_store",
+        "beside_runtime_store",
         "beside_write_ahead_log",
     ),
 )
@@ -412,8 +421,8 @@ def test_kept_provider_answers_other_than_owner_files_fail_closed(
         journal.chmod(0o600)
     elif unsafe == "journal_0644":
         journal.chmod(0o644)
-    elif unsafe == "beside_recovery_store":
-        (private / "provider-recovery.sqlite").touch(mode=0o600)
+    elif unsafe == "beside_runtime_store":
+        (private / "activity-facts.sqlite").touch(mode=0o600)
     elif unsafe == "beside_write_ahead_log":
         (private / "provider-responses.sqlite-wal").touch(mode=0o600)
     else:
@@ -451,6 +460,103 @@ def test_first_run_refuses_kept_answers_in_an_unsafe_volume(
         (auth / "auth.json").write_bytes(b'{"synthetic":true}')
     with pytest.raises(FirstBootError):
         _select(root)
+
+
+def _preparation_start(root: Path) -> None:
+    """What Start preparation makes before setup is saved as complete, made
+    by the stores that make it, beside setup's own files."""
+    private = root / "private"
+    private.mkdir(mode=0o700, parents=True)
+    (root / "application.sqlite3").touch(mode=0o600)
+    (private / "review-sessions.sqlite").touch(mode=0o600)
+    SQLiteProviderRecoveryStore.open(private / "provider-recovery.sqlite").close()
+    for opener, name in (
+        (open_provider_response_store, "provider-responses.sqlite"),
+        (open_reviewer_answer_store, "reviewer-answers.sqlite"),
+        (open_cover_download_store, "cover-downloads.sqlite"),
+    ):
+        store = opener(private / name)
+        assert store is not None
+        store.close()
+    CoverArtifactStore(root / "artifacts")
+    PrivateCoverRecoveryStore(private / "cover-recovery", lambda _: b"")
+    RetainedCoverStore(private / "retained-covers")
+
+
+def test_a_stopped_preparation_start_resumes_setup(tmp_path: Path) -> None:
+    """#2565: nothing it made is used until setup is saved as complete."""
+    root = tmp_path / "data"
+    _preparation_start(root)
+    before = sorted(path.relative_to(root) for path in root.rglob("*"))
+
+    assert _select(root, resume=True) is FirstBootMode.RESUME_SETUP
+
+    journal = root / "private" / "provider-recovery.sqlite-journal"
+    journal.touch(mode=0o644)
+    assert _select(root, resume=True) is FirstBootMode.RESUME_SETUP
+    journal.unlink()
+    assert before == sorted(path.relative_to(root) for path in root.rglob("*"))
+
+
+def test_a_stopped_preparation_start_without_readable_setup_fails_closed(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    _preparation_start(root)
+
+    with pytest.raises(FirstBootError):
+        select_first_boot_mode(
+            root,
+            complete_store=lambda: False,
+            resumable_setup=lambda: False,
+            uninitialized_setup=lambda: True,
+        )
+
+
+def _filled(root: Path, name: str) -> None:
+    (root / name / "kept").touch(mode=0o600)
+
+
+def _shared(root: Path, name: str) -> None:
+    (root / name).chmod(0o770 if (root / name).is_dir() else 0o664)
+
+
+def _linked(root: Path, name: str) -> None:
+    (root / name).rename(root.parent / "elsewhere")
+    (root / name).symlink_to(root.parent / "elsewhere")
+
+
+def _orphaned(root: Path, name: str) -> None:
+    (root / name).rename(root / f"{name}-journal")
+
+
+@pytest.mark.parametrize(
+    ("change", "name"),
+    [
+        (change, name)
+        for name in ("artifacts", "private/cover-recovery", "private/retained-covers")
+        for change in (_filled, _shared, _linked)
+    ]
+    + [
+        (change, "private/provider-recovery.sqlite")
+        for change in (_shared, _linked, _orphaned)
+    ]
+    + [
+        (change, "private/provider-recovery.sqlite-journal")
+        for change in (_shared, _linked)
+    ],
+)
+def test_a_preparation_start_left_any_other_way_fails_closed(
+    tmp_path: Path, change: Callable[[Path, str], None], name: str
+) -> None:
+    root = tmp_path / "data"
+    _preparation_start(root)
+    if name.endswith("-journal"):
+        (root / name).touch(mode=0o600)
+    change(root, name)
+
+    with pytest.raises(FirstBootError):
+        _select(root, resume=True)
 
 
 @pytest.mark.parametrize(
@@ -923,4 +1029,21 @@ def test_an_unreadable_folder_is_not_an_unrecognised_volume(
     with pytest.raises(FirstBootError) as raised:
         _select(tmp_path)
     assert type(raised.value) is FirstBootError
+    assert isinstance(raised.value.__cause__, PermissionError)
+
+
+def test_an_unreadable_preparation_folder_keeps_its_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _preparation_start(tmp_path)
+    listing = Path.iterdir
+
+    def iterdir(path: Path) -> Any:
+        if path == tmp_path / "artifacts":
+            raise PermissionError(13, "denied", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(FirstBootError) as raised:
+        _select(tmp_path, resume=True)
     assert isinstance(raised.value.__cause__, PermissionError)

@@ -120,7 +120,7 @@ _FAILURE_REASONS = {
     "connection_exhausted": "Audiobookshelf could not be reached for this work, "
     "and this change "
     f"stopped after it was prepared again {CONNECTION_REPLAN_LIMIT} times",
-    "consent": "Write permission was not given",
+    "consent": "Write permission ended before this change was written",
     "consent_revoked": "Write permission was removed",
     "cover_recovery": "Mechanical Librarian could not read the current cover to "
     "keep a copy, so it left the cover unchanged",
@@ -132,7 +132,7 @@ _FAILURE_REASONS = {
     "not_sent": "This change was not sent to Audiobookshelf",
     "owner_abandoned": "You stopped this change",
     "readback": "The change could not be confirmed after writing",
-    "restart_readback": "The change could not be confirmed after a restart",
+    "restart_readback": "The change could not be confirmed, and a later check failed",
     "restore_unavailable": "This description has a link or formatting "
     "Mechanical Librarian cannot write. Restore it in Audiobookshelf",
     "retry_exhausted": "The change stopped after its last retry",
@@ -254,15 +254,15 @@ _POLICY_DESTINATION_LABELS = {
     "unsupported": "Not supported",
 }
 _POLICY_OPTION_LABELS = {
-    ("title_layout", "preserve"): "Keep the current layout",
+    ("title_layout", "preserve"): "Ask me before splitting a title",
     ("title_layout", "title_and_subtitle"): "Separate title and subtitle",
-    ("contributor_names", "preserve"): "Keep names as written",
+    ("contributor_names", "preserve"): "Ask me about narrators",
     ("contributor_names", "canonical"): "Use the sources’ spelling",
     ("language_rendering", "display_name"): "Write the language name",
     ("subtitle", "fill_empty"): "Fill only when empty",
     ("subtitle", "replace_descriptive"): "Replace a promotional subtitle",
     ("subtitle", "corroborated_split"): "Use a confirmed split",
-    ("date_precision", "year"): "Year only",
+    ("date_precision", "year"): "Ask me about audiobook dates",
     ("date_precision", "full_date"): "Full date when the source gives one",
     ("publisher_preference", "publisher"): "Prefer publisher",
     ("publisher_preference", "imprint"): "Prefer imprint",

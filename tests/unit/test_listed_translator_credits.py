@@ -2013,3 +2013,57 @@ def test_a_stored_translator_in_any_spelling_is_never_proposed_for_removal(
     for _assessment, value in alternatives:
         assert type(value) is tuple
         assert stored_translator in value, value
+
+
+def test_a_product_spelled_another_way_never_displaces_a_lifted_one() -> None:
+    """The first walk refuses it, so the lifted walk still finds the other (#2790)."""
+    title = "Plain Wörk"
+    claims = _claims(title=title)
+    lineage = d.WorkDispatchLineage.from_query(
+        d.work_query_ladder(title, (_AUTHOR,), audiobook=True)[0]
+    )
+    first, second, respelled = (
+        _audible_candidate(product, claims)
+        for product in (
+            _product(title=title),
+            _product(asin="B000000002", title=title),
+            _product(asin="B000000004", title="Plain Woerk", authors=(_AUTHOR,)),
+        )
+    )
+
+    def admitted(
+        *candidates: d.ProviderCandidate, lift: bool
+    ) -> tuple[d.ProviderCandidate, ...]:
+        return d.provider_candidate_set_work_identity_admission(
+            candidates,
+            title,
+            (_AUTHOR,),
+            lineage,
+            audiobook=True,
+            band_claims=claims,
+            narrators=(_NARRATOR,),
+            lift=lift,
+        ).candidates
+
+    assert admitted(respelled, lift=False) == (respelled,)
+    assert admitted(first, respelled, lift=False) == ()
+    assert admitted(first, respelled, lift=True) == (first,)
+    assert admitted(first, second, respelled, lift=True) == ()
+
+
+def test_a_product_spelled_another_way_waits_for_every_page() -> None:
+    """A later page's product the rule admits comes before it (#2790)."""
+    title = "Plain Wörk: A Novel"
+    respelled = _listing(
+        "B000000004", (_AUTHOR,), title="Plain Woerk: A Novel", minutes=800
+    )
+    # Only the lift and the rule together admit one of these.
+    page = (
+        _listing("B000000031", (_AUTHOR, _CREDIT), title=title),
+        _listing("B000000032", (_AUTHOR,), title=title, minutes=900),
+        _listing("B000000033", (_AUTHOR,), title=title, minutes=1040),
+    )
+
+    assert _paged_walk(((respelled,),), title) == ("audible-product-B000000004",)
+    assert _paged_walk((page,), title) == ("audible-product-B000000031",)
+    assert _paged_walk(((respelled,), page), title) == ("audible-product-B000000031",)

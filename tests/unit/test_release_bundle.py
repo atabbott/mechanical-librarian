@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
+import stat
 import tarfile
 import zipfile
 from pathlib import Path
@@ -96,7 +98,6 @@ def test_bundle_holds_one_folder_of_root_owned_plain_files(tmp_path: Path) -> No
         f"{top}/LICENSES/THIRD-PARTY-NOTICES.txt",
         f"{top}/LICENSES/third-party-inventory.json",
         f"{top}/compose.yaml",
-        f"{top}/review-bootstrap.json",
     }
     assert built.members == (
         "INSTALL.md",
@@ -105,7 +106,6 @@ def test_bundle_holds_one_folder_of_root_owned_plain_files(tmp_path: Path) -> No
         "LICENSES/THIRD-PARTY-NOTICES.txt",
         "LICENSES/third-party-inventory.json",
         "compose.yaml",
-        "review-bootstrap.json",
     )
     assert _read(built.archive, f"{top}/LICENSES/THIRD-PARTY-NOTICES.txt") == NOTICES
     assert (
@@ -121,9 +121,6 @@ def test_bundle_holds_one_folder_of_root_owned_plain_files(tmp_path: Path) -> No
         assert _read(built.archive, f"{top}/{name}") == (ROOT / name).read_text(
             encoding="utf-8"
         )
-    assert _read(built.archive, f"{top}/review-bootstrap.json") == (
-        ROOT / "docs/examples/review-bootstrap.json"
-    ).read_text(encoding="utf-8")
 
 
 def test_bundle_compose_is_the_repository_compose_running_the_digest(
@@ -171,13 +168,20 @@ def _heading_anchors(document: Path) -> set[str]:
 
 def test_the_check_runs_exactly_the_commands_of_the_install_notes() -> None:
     notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
-    assert set(re.findall(r"```([^\n]*)\n", notes)) <= {"text", "yaml", "json", ""}
+    assert set(re.findall(r"```([^\n]*)\n", notes)) <= {"text", "yaml", ""}
     blocks = re.findall(r"```text\n(.*?)```", notes, flags=re.DOTALL)
     commands = tuple(
         line.strip() for block in blocks for line in block.splitlines() if line.strip()
     )
     assert commands == check.INSTALL_COMMANDS
     assert f"Audiobookshelf server, {check.AUDIOBOOKSHELF_VERSION} or later" in notes
+
+
+def test_the_install_notes_name_no_file_to_edit_but_the_compose_file() -> None:
+    notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    for absent in ("review-bootstrap", "compose.override", "chown", "chmod", "sudo"):
+        assert absent not in notes, absent
+    assert "!override" not in notes
 
 
 @pytest.mark.parametrize(
@@ -237,7 +241,6 @@ def test_a_changed_compose_build_block_stops_assembly(tmp_path: Path) -> None:
         "LICENSE",
         "LICENSES/Inter-OFL-1.1.txt",
         "release/INSTALL.md",
-        "docs/examples/review-bootstrap.json",
     ):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, root / name)
@@ -489,12 +492,10 @@ def test_a_run_removes_only_the_tag_it_made(
     assert removed == [f"{check.RELEASE_IMAGE_REF}:{project}"]
 
 
-def test_install_commands_run_as_root_in_a_project_of_their_own() -> None:
+def test_install_commands_run_in_a_project_of_their_own() -> None:
     commands = [check.install_command(c, "p") for c in check.INSTALL_COMMANDS]
     assert commands == [
         ["sha256sum", "--ignore-missing", "-c", "SHA256SUMS"],
-        ["chown", "65532:65532", "review-bootstrap.json"],
-        ["chmod", "600", "review-bootstrap.json"],
         ["docker", "compose", "--project-name", "p", "up", "-d"],
         [
             "docker",
@@ -508,6 +509,34 @@ def test_install_commands_run_as_root_in_a_project_of_their_own() -> None:
             "/data/private/setup-claim-token",
         ],
     ]
+
+
+def test_the_generated_book_is_readable_by_the_container_whatever_the_umask(
+    tmp_path: Path,
+) -> None:
+    previous = os.umask(0o077)
+    try:
+        check.write_media(tmp_path / "media")
+    finally:
+        os.umask(previous)
+    (book,) = (tmp_path / "media").rglob("*.epub")
+    assert stat.S_IMODE(book.stat().st_mode) == 0o644
+    folder = book.parent
+    while folder != tmp_path:
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+        folder = folder.parent
+
+
+def test_the_notes_address_for_another_machine_matches_its_binding() -> None:
+    notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    (block,) = [
+        block
+        for block in re.findall(r"```yaml\n(.*?)```", notes, flags=re.DOTALL)
+        if "ports:" in block
+    ]
+    (binding,) = re.findall(r'- "([0-9.]+):([0-9]+):8443"', block)
+    (origin,) = re.findall(r"ML_ORIGIN: (\S+)", block)
+    assert origin == f"http://{binding[0]}:{binding[1]}"
 
 
 def test_the_generated_book_is_an_epub_with_its_title_and_author(
@@ -528,24 +557,75 @@ def test_the_generated_book_is_an_epub_with_its_title_and_author(
     assert f"<dc:creator>{check.BOOK_AUTHOR}</dc:creator>" in package
 
 
+def _bundle_compose() -> str:
+    return bundle.release_compose(
+        (ROOT / "compose.yaml").read_text(encoding="utf-8"), "1.0.0", f"{REF}@{DIGEST}"
+    )
+
+
 def test_the_media_is_mounted_read_only_in_both_containers(tmp_path: Path) -> None:
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(_bundle_compose(), encoding="utf-8")
+    check.add_media_folder(compose, tmp_path / "media")
+    assert f"      - {tmp_path}/media:/media/books:ro\n" in compose.read_text(
+        encoding="utf-8"
+    )
     services = check.override(tmp_path / "media")["services"]
     assert isinstance(services, dict)
-    assert services[check.SERVICE]["volumes"] == [f"{tmp_path}/media:/media/books:ro"]
+    # The override is the check's own server only; the install is compose.yaml.
+    assert set(services) == {"audiobookshelf"}
     assert f"{tmp_path}/media:/books:ro" in services["audiobookshelf"]["volumes"]
     assert services["audiobookshelf"]["image"] == check.AUDIOBOOKSHELF_IMAGE
     # The test server is reached only from this host.
     assert services["audiobookshelf"]["ports"] == ["127.0.0.1::80"]
 
 
-def test_the_bootstrap_gains_only_the_media_mount(tmp_path: Path) -> None:
-    bootstrap = tmp_path / "review-bootstrap.json"
-    shutil.copy(ROOT / "docs/examples/review-bootstrap.json", bootstrap)
-    original = json.loads(bootstrap.read_text(encoding="utf-8"))
-    check.add_media_mount(bootstrap)
-    edited = json.loads(bootstrap.read_text(encoding="utf-8"))
-    assert edited == {**original, "mounts": [check.MEDIA_MOUNT]}
-    assert edited["canonical_origin"] == check.ORIGIN
+def test_the_compose_file_gains_only_the_media_folders_two_lines(
+    tmp_path: Path,
+) -> None:
+    compose = tmp_path / "compose.yaml"
+    compose.write_text(_bundle_compose(), encoding="utf-8")
+    before = compose.read_text(encoding="utf-8").splitlines()
+    check.add_media_folder(compose, tmp_path / "media")
+    after = compose.read_text(encoding="utf-8").splitlines()
+    assert len(after) == len(before)
+    changed = [(old, new) for old, new in zip(before, after, strict=True) if old != new]
+    assert changed == [
+        (
+            f"      {check.MOUNT_EXAMPLE}",
+            "      ML_MOUNT_BOOKS: /books:/media/books",
+        ),
+        (
+            f"      {check.VOLUME_EXAMPLE}",
+            f"      - {tmp_path}/media:/media/books:ro",
+        ),
+    ]
+    assert f"      ML_ORIGIN: {check.ORIGIN}" in after
+
+
+@pytest.mark.parametrize(
+    "example", [check.MOUNT_EXAMPLE, check.VOLUME_EXAMPLE], ids=["mount", "volume"]
+)
+@pytest.mark.parametrize("damage", ["removed", "twice"])
+def test_a_compose_file_without_one_of_each_example_line_stops_the_check(
+    tmp_path: Path, example: str, damage: str
+) -> None:
+    line = f"      {example}\n"
+    compose = tmp_path / "compose.yaml"
+    damaged = _bundle_compose().replace(line, "" if damage == "removed" else line * 2)
+    compose.write_text(damaged, encoding="utf-8")
+    with pytest.raises(check.CheckError, match="media_examples_missing"):
+        check.add_media_folder(compose, tmp_path / "media")
+    # A refused edit leaves the file as it was.
+    assert compose.read_text(encoding="utf-8") == damaged
+
+
+def test_the_install_notes_show_the_lines_the_compose_examples_stand_for() -> None:
+    notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    # The notes show each example line filled in, at the same container path.
+    assert f"     {check.MOUNT_EXAMPLE.removeprefix('# ')}\n" in notes
+    assert "     - /srv/media/books:/media/books:ro\n" in notes
+    assert check.VOLUME_EXAMPLE.endswith(":/media/books:ro")
 
 
 @pytest.mark.parametrize(
@@ -687,17 +767,25 @@ def test_hardening_fails_on_each_missing_protection(
     assert len(report.results) == 6
 
 
-def test_the_check_merges_the_notes_own_port_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _install_folder(tmp_path: Path) -> Path:
     install = tmp_path / "install"
     install.mkdir()
     shutil.copy(ROOT / bundle.INSTALL_SOURCE, install / "INSTALL.md")
-    merged: list[str] = []
+    (install / "compose.yaml").write_text(_bundle_compose(), encoding="utf-8")
+    return install
+
+
+def test_the_check_makes_the_notes_own_port_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install_folder(tmp_path)
+    supplied = (install / "compose.yaml").read_text(encoding="utf-8")
+    edited: list[str] = []
 
     def compose_config(*command: str, **options: object) -> str:
-        merged.append((tmp_path / "port-override.yaml").read_text(encoding="utf-8"))
+        assert command[-5:-3] == ("-f", str(tmp_path / "port-edit.yaml"))
         assert command[-3:] == ("config", "--format", "json")
+        edited.append((tmp_path / "port-edit.yaml").read_text(encoding="utf-8"))
         return json.dumps(
             {
                 "services": {
@@ -710,12 +798,52 @@ def test_the_check_merges_the_notes_own_port_override(
 
     monkeypatch.setattr(check, "run", compose_config)
     report = check.Report()
-    check.check_port_override(install, "project", report)
-    assert merged == [
-        "services:\n  mechanical-librarian:\n    ports: !override\n"
-        '      - "192.0.2.10:8080:8443"\n'
+    check.check_port_edit(install, "project", report)
+    # Only the binding changed, and the install's own file is untouched.
+    assert edited == [
+        supplied.replace('- "127.0.0.1:8080:8443"', '- "192.0.2.10:8080:8443"')
     ]
+    assert edited[0] != supplied
+    assert (install / "compose.yaml").read_text(encoding="utf-8") == supplied
     assert report.passed
+
+
+def test_a_port_edit_that_keeps_the_supplied_binding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install_folder(tmp_path)
+    both = {
+        "services": {
+            check.SERVICE: {
+                "ports": [
+                    {"host_ip": "127.0.0.1", "published": "8080"},
+                    {"host_ip": "192.0.2.10", "published": "8080"},
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(check, "run", lambda *command, **options: json.dumps(both))
+    report = check.Report()
+    check.check_port_edit(install, "project", report)
+    assert not report.passed
+
+
+@pytest.mark.parametrize("missing", ["notes", "compose"])
+def test_a_port_instruction_the_check_cannot_follow_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    install = _install_folder(tmp_path)
+    name, old = {
+        "notes": ("INSTALL.md", '- "192.0.2.10:8080:8443"'),
+        "compose": ("compose.yaml", check.SUPPLIED_BINDING),
+    }[missing]
+    target = install / name
+    target.write_text(
+        target.read_text(encoding="utf-8").replace(old, ""), encoding="utf-8"
+    )
+    monkeypatch.setattr(check, "run", lambda *command, **options: pytest.fail("ran"))
+    with pytest.raises(check.CheckError, match="port_edit_missing"):
+        check.check_port_edit(install, "project", check.Report())
 
 
 def test_the_image_notices_are_copied_out_and_the_container_removed(
