@@ -117,10 +117,11 @@ read-back waiting for its lost connection, which the scheduler asks about on
 every pass (`writes_waiting_for_target`); and a pending decision the report
 cannot read or bind to its case (`writes_unresolved`), which includes a chosen
 cover waiting to be written: that also needs the live cover rules and the
-picture's file. A chosen cover whose library has no consent to write covers
-is not among them: it is written in neither case, so it counts under
-`writes_awaiting_permission`. While any is counted, neither flag is true. A storage fault
-reading a decision stops the report, as it stops the scheduler.
+picture's file. While any is counted, neither flag is true. A chosen cover
+whose library has no consent to write covers is not among them: it is written
+in neither case, so it counts under `writes_awaiting_permission`, also when
+the live cover rules would retire it instead. A storage fault reading a
+decision stops the report, as it stops the scheduler.
 
 A case kept for a recent write goes back to admission at the first discovery
 once the write is 30 days old, and admission retires it unless a pin on the

@@ -1545,9 +1545,10 @@ brackets are GitHub issues.
   `settled-library-report.json` (#2340). It also counts as still to run a work
   that a written cover or a new book link marked to be prepared again, and a
   chosen cover the scheduler is about to retire (#2665). An item with no file,
-  or one that could not be read, and a chosen cover in a library you have not
-  let it write covers to now count as waiting for you, so the install can
-  still read as finished while either is listed (#2913).
+  one that could not be read or was too large, an audiobook of too many files
+  and a chosen cover in a library you have not let it write covers to now
+  count as waiting for you, so the install can still read as finished while
+  any of them is listed (#2913).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian

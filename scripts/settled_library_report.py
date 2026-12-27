@@ -824,7 +824,8 @@ def _write_decision_rows(
     owner's cover check, which stands on the live cover rules and the
     picture's file, which the copies do not hold: without its library's
     consent to write covers it is `unpermitted`, since it writes nothing
-    whether the check holds or not (#2913); with it, it stays `unresolved`,
+    whether the check holds or not (#2913), though the live rules may retire
+    it instead; with it, it stays `unresolved`,
     as does any other the report cannot bind. Both are counted for no
     library. One it
     cannot read stops the walk there, as it stops the scheduler's. A storage
