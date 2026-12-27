@@ -404,6 +404,9 @@ brackets are GitHub issues.
   that check does not end the refusal, the next one comes no sooner than 24
   hours later. The source's waiting line says so. The source stops counting as
   waiting on you as soon as it answers, and counts again if it refuses (#2676).
+- iTunes covers download again. Every one was reported unavailable, because
+  Apple's image servers repeat a header of their own. A book gets them the next
+  time its sources are searched (#2923).
 
 ## 0.39.0 — Owner trust (in progress)
 

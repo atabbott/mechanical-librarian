@@ -7,6 +7,7 @@ import pytest
 from mechanical_librarian.adapters.providers import remote_cover
 from mechanical_librarian.adapters.providers.remote_cover import (
     CoverDeadline,
+    RemoteCover,
     RemoteCoverError,
     RemoteCoverTimeout,
     _pinned_address,
@@ -334,6 +335,49 @@ def test_production_path_gates_headers_before_reading_rejected_bodies(
     ):
         fetch_remote_cover("https://example.com/cover.png")
     assert 0 == secured.body_bytes_read
+
+
+def _fetch(secured: _FakeSocket) -> RemoteCover:
+    with (
+        patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]),
+        patch("socket.create_connection", return_value=secured),
+        patch("ssl.create_default_context", return_value=_FakeContext()),
+    ):
+        return fetch_remote_cover("https://example.com/cover.png")
+
+
+def test_a_header_the_product_never_reads_may_repeat() -> None:
+    # Apple's image servers send this pair on every cover (#2923).
+    answer = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 5\r\n"
+        b"x-daiquiri-instance: first\r\nX-Daiquiri-Instance: second\r\n\r\n"
+    )
+    assert _fetch(_FakeSocket(answer, b"cover")).content == b"cover"
+
+
+@pytest.mark.parametrize(
+    "repeated",
+    (
+        b"Content-Type: image/png",
+        b"content-length: 5",
+        b"Content-Encoding: identity",
+        b"Transfer-Encoding: chunked",
+        b"Location: /cover.png",
+    ),
+)
+def test_a_repeated_header_that_decides_the_answer_is_refused(repeated: bytes) -> None:
+    lines = {
+        b"content-type": b"Content-Type: image/png",
+        b"content-length": b"Content-Length: 5",
+    }
+    name = repeated.split(b":")[0].lower()
+    lines[name] = repeated + b"\r\n" + repeated
+    secured = _FakeSocket(
+        b"HTTP/1.1 200 OK\r\n" + b"\r\n".join(lines.values()) + b"\r\n\r\n", b"cover"
+    )
+    with pytest.raises(RemoteCoverError, match="^remote cover response is invalid$"):
+        _fetch(secured)
+    assert secured.body_bytes_read == 0
 
 
 def test_production_path_redirect_does_not_read_body_and_valid_response_does() -> None:
