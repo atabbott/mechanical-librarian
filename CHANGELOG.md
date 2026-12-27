@@ -373,6 +373,9 @@ brackets are GitHub issues.
   preparation. A change closed because you withdrew your choice, or because its
   work was prepared again, no longer says only that a newer choice replaced it
   (#2260).
+- A cover comparison asks the reviewer only about the pictures it has not
+  described before, in one request counted once, and sends nothing when it has
+  described them all. Answers kept before are used picture by picture (#2277).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:

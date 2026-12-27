@@ -1059,32 +1059,48 @@ def test_a_not_matched_work_opens_in_audiobookshelf_beside_find_this_book(
         page.close()
 
 
+def _field_tab_y(browser: Browser, width: int, address: str | None) -> float:
+    """Where the first field tab stands, once the link has or has not arrived."""
+    page = _page(browser, _Served(browser_address=address), width)
+    try:
+        with page.expect_response("**/api/v1/settings"):
+            _open_case(page)
+        page.evaluate("() => document.fonts.ready")
+        expect(
+            page.locator(".work-more-list a", has_text="Open in Audiobookshelf")
+        ).to_have_count(1 if address else 0)
+        return float(page.evaluate(_FIELD_TAB_Y))
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [320, 1440])
-def test_the_audiobookshelf_link_moves_no_field_tab_and_its_list_stays_on_screen(
+def test_the_audiobookshelf_link_moves_no_field_tab(
     browser: Browser, width: int
 ) -> None:
-    measured: list[float] = []
-    for address in (None, _ADDRESS):
-        page = _page(browser, _Served(browser_address=address), width)
-        try:
-            _open_case(page)
-            page.evaluate("() => document.fonts.ready")
-            if address:
-                expect(
-                    page.locator(".work-more-list a", has_text="Open in Audiobookshelf")
-                ).to_have_count(1)
-            measured.append(page.evaluate(_FIELD_TAB_Y))
-            for text in ("100%", "200%") if address else ():
-                set_root_text(page, text)
-                box = _open_more(page)
-                assert box["x"] >= 0 and box["x"] + box["width"] <= width, (text, box)
-                assert page.evaluate(_NO_SIDEWAYS_SCROLL), text
-                _actions(page).get_by_role("button", name="More for this work").click()
-                assert page.evaluate(_WORDS_INSIDE_THEIR_LINKS), text
-                page.keyboard.press("Escape")
-        finally:
-            page.close()
-    assert measured[0] == measured[1], measured
+    assert _field_tab_y(browser, width, _ADDRESS) == _field_tab_y(browser, width, None)
+
+
+@pytest.mark.parametrize("text", ["100%", "200%"])
+@pytest.mark.parametrize("width", [320, 1440])
+def test_the_list_with_the_audiobookshelf_link_stays_on_screen(
+    browser: Browser, width: int, text: str
+) -> None:
+    page = _page(browser, _Served(browser_address=_ADDRESS), width)
+    try:
+        _open_case(page)
+        page.evaluate("() => document.fonts.ready")
+        expect(
+            page.locator(".work-more-list a", has_text="Open in Audiobookshelf")
+        ).to_have_count(1)
+        set_root_text(page, text)
+        box = _open_more(page)
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        assert page.evaluate(_WORDS_INSIDE_THEIR_LINKS)
+    finally:
+        page.close()
 
 
 _UNDER_CHOICES_IN_VIEW = """notice => {

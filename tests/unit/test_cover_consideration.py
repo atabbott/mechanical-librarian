@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any, cast
 from unittest.mock import patch
@@ -24,6 +25,7 @@ from mechanical_librarian.application.cover_consideration import (
     cover_consideration_replay_digest,
     cover_currentness_from_facts,
 )
+from mechanical_librarian.application.cover_observation import KeptCoverObservations
 from mechanical_librarian.application.cover_packet_semantics import (
     canonical_packet_json,
 )
@@ -185,17 +187,20 @@ class _KeptAnswers:
     """An in-memory kept-answer store (ADR-0112)."""
 
     def __init__(self) -> None:
-        self.kept: dict[tuple[str, str], str] = {}
+        self.answers: dict[tuple[str, str], str] = {}
 
     def get(self, task: str, key: str) -> str | None:
-        return self.kept.get((task, key))
+        return self.answers.get((task, key))
 
     def put(self, task: str, key: str, document: str) -> None:
-        self.kept[(task, key)] = document
+        self.answers[(task, key)] = document
 
     def discard(self, task: str, key: str, document: str) -> None:
-        if self.kept.get((task, key)) == document:
-            del self.kept[(task, key)]
+        if self.answers.get((task, key)) == document:
+            del self.answers[(task, key)]
+
+    def kept(self, task: str) -> Iterator[tuple[int, str, str]]:
+        return iter(())
 
 
 @pytest.mark.parametrize(
@@ -254,7 +259,9 @@ def test_a_cover_question_is_counted_once_it_is_sent(
             profile,
         ),
         reviewer_revision_current=lambda value: value == revision[0],
-        answers=_KeptAnswers() if scenario == "kept_answer" else None,
+        answers=(
+            KeptCoverObservations(_KeptAnswers()) if scenario == "kept_answer" else None
+        ),
     )
     report = case.report.to_json()
 

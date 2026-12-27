@@ -614,8 +614,9 @@ case shows the manual comparison. Advice never selects or writes a cover.
 `cover_observation_daily_requests` is how many cover comparisons Mechanical
 Librarian sends in one UTC day, whatever the engine. Every request counts: a
 first question, a retry, Retry cover review, Scan now and a paused service's
-check. An answer the reviewer kept is used without a request and is not
-counted. At the limit nothing more is sent until the next UTC midnight: each
+check. A comparison sends only the pictures the reviewer has not described
+before, and counts once however many it holds. One whose pictures were all
+described before sends nothing and is not counted. At the limit nothing more is sent until the next UTC midnight: each
 case left out shows the manual comparison, and its comparison is asked once
 more after midnight. Settings → Reviewer shows the limit read-only; in store
 mode it is 5,000.
