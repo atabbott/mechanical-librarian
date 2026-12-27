@@ -163,7 +163,9 @@ class _Access:
     def suggestions_cleared(self, due: int) -> bool:
         return True
 
-    def open_taste_judge(self, *, cleared: bool = False) -> tuple[str, str, bytes, _Client]:
+    def open_taste_judge(
+        self, *, cleared: bool = False
+    ) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
 
     def counting(self, _task: str) -> Callable[[], None]:
