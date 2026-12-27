@@ -90,7 +90,7 @@ export function MonthlyLimit({
           <p>{monthFigure(view)}</p>
           {unconfirmed ? <p>{unconfirmed}</p> : null}
           <p>{aboutTheFigure}</p>
-          {view.reached ? <h4>{reachedHeading}</h4> : null}
+          {view.reached && view.reached.at !== null ? <h4>{reachedHeading}</h4> : null}
           <SpendingReachedLines view={view} now={new Date()} />
         </div>
         <form

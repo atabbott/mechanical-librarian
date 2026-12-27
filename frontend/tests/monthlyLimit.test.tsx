@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { MonthlyLimit } from '../src/components/MonthlyLimit'
 import { descriptionAdviceStatus } from '../src/descriptionAdviceStatus'
 import { formatClock, formatWhen } from '../src/dates'
 import { reviewerFailureCopy } from '../src/labels'
+import { useReviewerConditions } from '../src/reviewerConditions'
 import { activityPauseCopy, settingsPauseCopy } from '../src/reviewerPauses'
 import type { ReviewerPause } from '../src/reviewerPauses'
 import {
@@ -253,5 +254,73 @@ describe('MonthlyLimit', () => {
         'Includes $0.33 for 3 questions whose cost the service did not confirm. Each is counted at the most it can cost.',
       ),
     ).toBeVisible()
+  })
+
+  it('says only that one question needs a higher limit when no other was refused', () => {
+    renderLimit(
+      spending({
+        limit: 30,
+        used: 5_000_000_000,
+        left: 25_000_000_000,
+        reached: {
+          at: null,
+          resumes_at: Date.UTC(2027, 0, 1) / 1000,
+          left_out: 0,
+          too_large: 31_000_000_000,
+        },
+      }),
+    )
+    expect(screen.getByRole('heading', { name: 'Monthly limit' })).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: 'Reviewer questions reached the monthly limit' }),
+    ).toBeNull()
+    expect(screen.queryByText(/stopped asking reviewer questions/u)).toBeNull()
+    expect(
+      screen.getByText(
+        'One question can cost up to $31.00, more than your $30 monthly limit. Raise the limit to ask it.',
+      ),
+    ).toBeVisible()
+  })
+})
+
+describe('the Activity condition at the monthly limit', () => {
+  const condition = async (reached: ReviewerSpendingView['reached']) => {
+    const view = spending({ limit: 30, used: 5_000_000_000, left: 25_000_000_000, reached })
+    const http = { ...createHttp(), getReviewerSpending: vi.fn().mockResolvedValue(view) }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useReviewerConditions(http, undefined, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    await waitFor(() => expect(result.current.limit).not.toBeNull())
+    return result.current
+  }
+
+  it('says one question needs a higher limit, with no pill, when only it was refused', async () => {
+    const { limit, limitPill } = await condition({
+      at: null,
+      resumes_at: Date.UTC(2027, 0, 1) / 1000,
+      left_out: 0,
+      too_large: 31_000_000_000,
+    })
+    expect(limit).toEqual({
+      heading: 'One reviewer question needs a higher limit',
+      paragraph:
+        'One question can cost up to $31.00, more than your $30 monthly limit. Raise the limit to ask it.',
+    })
+    expect(limitPill).toBeNull()
+  })
+
+  it('says the limit is reached, with its pill, once a question did not fit', async () => {
+    const { limit, limitPill } = await condition({
+      at: Date.UTC(2026, 11, 27, 14, 32) / 1000,
+      resumes_at: Date.UTC(2027, 0, 1) / 1000,
+      left_out: 2,
+      too_large: null,
+    })
+    expect(limit?.heading).toBe('Reviewer questions reached the monthly limit')
+    expect(limitPill).toBe('Monthly limit reached')
   })
 })

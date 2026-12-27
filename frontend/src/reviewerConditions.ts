@@ -9,6 +9,7 @@ import {
   reachedParagraph,
   reachedPill,
   readLine,
+  tooLargeHeading,
   tooLargeLine,
   useReviewerSpending,
 } from './reviewerSpending'
@@ -34,6 +35,14 @@ export const useReviewerConditions = (
   if (daily !== null) return { pause, limit: daily, limitPill: dailyLimitPill }
   if (spending === undefined || reached === null || reached === undefined)
     return { pause, limit: null, limitPill: dailyLimitPill }
+  if (reached.at === null) {
+    const tooLarge = tooLargeLine(spending, reached)
+    return {
+      pause,
+      limit: tooLarge === null ? null : { heading: tooLargeHeading, paragraph: tooLarge },
+      limitPill: null,
+    }
+  }
   const paragraph = [
     readLine(spending),
     reachedParagraph(spending, reached, now),

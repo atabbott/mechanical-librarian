@@ -101,6 +101,9 @@ export const readLine = (view: ReviewerSpendingView) =>
 
 export const reachedHeading = 'Reviewer questions reached the monthly limit'
 export const reachedPill = 'Monthly limit reached'
+// Only a question larger than the whole limit was refused: the limit is not
+// reached (decision 14).
+export const tooLargeHeading = 'One reviewer question needs a higher limit'
 
 // Activity's status and Settings' section once the limit refused a question:
 // when, what was left and what waits, and when questions resume.

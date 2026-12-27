@@ -875,7 +875,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                           ? 'Action needed'
                           : preparationPill
                             ? preparationPausedPill
-                            : limitPill
+                            : limitPill && reviewer.limitPill
                               ? reviewer.limitPill
                               : consentState === 'enabling'
                                 ? 'Turning writes on'
