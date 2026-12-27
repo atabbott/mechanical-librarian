@@ -530,7 +530,7 @@ class _PublicationReceiptRepository(Protocol):
         claim_next: bool = False,
         provider_failure_root: str | None = None,
         recording_unmatched: bool = False,
-    ) -> None: ...
+    ) -> bool: ...
 
 
 class _ManifestEntry(TypedDict):

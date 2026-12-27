@@ -265,3 +265,27 @@ def test_a_different_access_time_names_a_different_report(
     assert second[:3] == ("complete", "complete", "case")
     assert extracted == [first[3], second[3]]
     assert second[3] != first[3]
+
+
+def test_the_generator_returns_the_report_of_a_search_that_changed_nothing(
+    application_path: Path,
+) -> None:
+    """A search with the same proposals is not stored (#2684): the generator
+    still returns the report it read, and has none to read back."""
+    extracted: list[str] = []
+    _drain(_pipeline(application_path, 1_700_000_000.25, 20, extracted))
+    first = _state(application_path)
+    repository = open_repository(application_path)
+    (due,) = repository._connection.execute(
+        "SELECT research_not_before FROM review_preparation_work"
+    ).fetchone()
+    repository.close()
+
+    _drain(_pipeline(application_path, 1_700_000_001.25, due, extracted))
+    assert extracted[0] == first[3] != extracted[1]
+    assert _state(application_path) == first
+    repository = open_repository(application_path)
+    assert repository._connection.execute(
+        "SELECT report_id FROM metadata_reports"
+    ).fetchall() == [(first[3],)]
+    repository.close()

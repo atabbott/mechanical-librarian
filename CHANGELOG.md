@@ -387,6 +387,10 @@ brackets are GitHub issues.
   file tags" or "EPUB metadata", and Audiobookshelf's own value reads
   "Audiobookshelf record". Both read "Local library record" before. A value
   only the book's own files suggest says so, not "Only one source" (#1797).
+- Every search of a finished book stored a new report, also when it changed
+  nothing, so the database kept growing on a server left alone. A search that
+  changes nothing now stores no report. The book, its answers and the time of
+  its next search are as before. Reports already stored stay (#2684).
 
 ## 0.39.0 — Owner trust (in progress)
 

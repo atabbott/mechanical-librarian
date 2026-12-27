@@ -641,15 +641,14 @@ If one that answered in the kept report fails by
 [provider recovery](provider-recovery.md)'s count or answers unreadably,
 [any reading](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
 keeps that report and case, retrying within the week.
-A search that now identifies nothing does not take a case away. If the
+A search that identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
-A changed file or book link always prepares the book again, resetting its next
+A changed file or book link prepares the book again, resetting its next
 time; a requested refresh, library-settings reset or other fresh start waits
-until that provider answers. Each
-search's report is kept as history.
+until that provider answers. A reading that keeps the current report stores none.
 
 For an evidence-only item, a work match or an unavailable provider does not
 rule out a recording. Check the provider statuses, title, author and ASIN. If

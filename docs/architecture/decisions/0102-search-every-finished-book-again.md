@@ -16,6 +16,9 @@
   answer keeps
   everything](#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
   (#2713, accepted by the owner on 2026-12-25);
+  [a reading that keeps everything stores no
+  report](#amendment-a-reading-that-keeps-everything-stores-no-report-2684)
+  (#2684, waits for the owner's acceptance);
   [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)
   (accepted 2026-12-08: decision 5 gains a record kept through a lookup, and
   decision 6 no longer leaves #1353 out of scope)
@@ -68,7 +71,7 @@ daily limit: as many as needed to search everything every 90 days.
    lineage; an evidence-only package names neither, so a lineage row left
    beside it does not matter.
    Everything stays — the case, its decisions, both report pointers and the
-   work's outcome — and the new report is history only, when any of these
+   work's outcome — and the new report is not stored, when any of these
    holds:
    - **Same proposals.** The new report, evaluated as the proposal stage would
      evaluate it (under the library's bound policy, or with none bound under
@@ -114,11 +117,11 @@ daily limit: as many as needed to search everything every 90 days.
 
 - Each search re-reads its book's files and asks every source live, about
   four times a year per book.
-- Each search keeps its report as history, whether or not it changes
-  anything: about four reports per book a year. At roughly 50 KB a report
-  that is about 0.2 GB a year for each 1,000 books, the same order as
-  ADR-0089's weekly searches. No rule removes superseded reports yet; that is
-  separate work.
+- A search that changes something stores its report and keeps the one it
+  replaces: about 107 KB each, measured on 10,000 made-up books (#2684). No
+  rule removes superseded reports yet; that is separate work.
+- A search that changes nothing leaves only its work's next time, so what its
+  sources answered cannot be read later.
 - If a source answers identical asks with different values that reach
   proposals, that book gets a new case every 90 days.
 - Comparing proposals evaluates the new report inside the publication
@@ -161,8 +164,10 @@ nothing has changed. Letting a match go is #1353's subject.
 
 ## Validation
 
-- `tests/unit/test_unmatched_recording_research.py`: the slot arithmetic and
-  its even spread; a matched work's mark and its slot search asking live; the
+- `tests/unit/test_unmatched_recording_research.py`: every table unchanged
+  after each kind of kept reading and after ten in a row, a stop before the
+  commit, the covers it fetched, and the source failures it still records; the
+  slot arithmetic and its even spread; a matched work's mark and its slot search asking live; the
   legacy mark at the next scan; a search with the same proposals, with
   different ones, that failed over a complete or an incomplete report, and
   that identifies nothing over a case or over no case; an unmatched
@@ -268,20 +273,45 @@ keep the old report.
 
 The #2357 failed-search rule now applies to every reading of the same file
 under the same book link. When a source fails anew, the current report, its
-case and its decisions stay, the new report is history only, and the mark is a
+case and its decisions stay, the new report is not stored, and the mark is a
 week on. The other rules of decision 5 stay the scheduled search's alone. A
 changed file or book link still prepares the book afresh.
 
 This replaces the #2357 amendment's "an ordinary re-read is unchanged" and "or
 until a requested refresh or another fresh start prepares the book again". The
-hold ends at the first reading in which the source answers. Until then the new
-report, the owner's library edits and the reading after a verified write wait,
-a week at a time. No package is published, so provider recovery queues
-nothing, and a policy transition item waiting on the book fails as stale
-([ADR-0034](0034-atomic-policy-generation-cutover.md)). The owner's waiting
-choice stays queued. No schema, version or rebuild changes.
+hold ends at the first reading in which the source answers. Until then the
+other sources' new answers, the owner's library edits and the reading after a
+verified write wait, a week at a time. No package is published, so provider
+recovery queues nothing, and a policy transition item waiting on the book fails
+as stale ([ADR-0034](0034-atomic-policy-generation-cutover.md)). The owner's
+waiting choice stays queued. No schema, version or rebuild changes.
 
 Validation. `tests/integration/test_scheduled_search_outage.py`: each case of
 a source that cannot answer, or answers unreadably, also as an ordinary
 reading; an answered question that is not asked again; and a kept reading
 compared with the report from before the outage at the next weekly search.
+
+## Amendment: a reading that keeps everything stores no report (#2684)
+
+2026-12-27 (#2684, waits for the owner's acceptance).
+
+A reading that keeps the current report no longer stores its own. This covers
+every reading that keeps the current report, including the weekly searches of
+unmatched audiobooks (ADR-0089) and readings held back because a source was
+down (#2713). Reports already stored are not removed.
+
+The match-dropout measurement no longer sees a search that changed nothing, so
+its figures read too high from now on. Activity's Book link row shows the title
+and author in the book's last stored report, not those a later search read and
+did not store.
+
+No decision or write needs these reports, and at four searches a book a year
+they would add up to about 4 GB a year for 10,000 books. The measurement's
+[page](../../operations/match-dropout-measurement.md) states its limit. The
+publication writes the report, compares it, and undoes it in the same
+transaction, so the report, its browse facts, its cover references and the
+pointers it moved leave no trace. An audiobook's failed sources are still
+recorded for provider recovery; an ebook's are not, as before. Covers fetched
+for such a report are removed after the next start.
+
+No schema, version or rebuild changes.
