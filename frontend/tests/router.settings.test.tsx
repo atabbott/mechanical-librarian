@@ -4649,6 +4649,17 @@ describe('the libraries a metadata source is used for (#1495)', () => {
 
     await user.click(segment('Inventaire cover evidence', 'Off'))
     expect(screen.queryByText(paidLine('Inventaire'))).toBeNull()
+
+    // Open Library serves both libraries, and only the ebook one asks about covers.
+    await user.click(screen.getByRole('button', { name: 'Add Open Library' }))
+    expect(await screen.findByText(paidLine('Open Library'))).toBeVisible()
+    await user.click(
+      within(screen.getByRole('group', { name: 'Libraries for Open Library' })).getByRole(
+        'checkbox',
+        { name: 'Ebooks & Audiobooks: Collected Editions' },
+      ),
+    )
+    expect(screen.queryByText(paidLine('Open Library'))).toBeNull()
   })
 
   it('names no cost while no cover reviewer is on', async () => {
