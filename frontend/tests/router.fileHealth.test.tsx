@@ -156,21 +156,6 @@ describe('Library → File health route (#1343)', () => {
       'href',
       expect.stringContaining('work=review_work_'),
     )
-    for (const [title, reason] of [
-      [
-        'Kindle work',
-        'This ebook is protected by DRM. Its title and other details can still be read.',
-      ],
-      ['Synthetic locked work', 'This EPUB is protected by DRM.'],
-    ] as const) {
-      const row = within(all).getByRole('link', { name: title }).closest('li') as HTMLElement
-      expect(within(row).getByText(reason)).toBeInTheDocument()
-      expect(
-        within(row).getByText(
-          'Replace it with an edition sold without DRM, then scan this library again.',
-        ),
-      ).toBeInTheDocument()
-    }
     for (const text of [
       'This audiobook has more than 512 audio files.',
       'Split its files into smaller works, then scan this library again.',
@@ -179,6 +164,29 @@ describe('Library → File health route (#1343)', () => {
     ])
       expect(within(all).getAllByText(text)[0]).toBeInTheDocument()
     expect(within(all).queryByText('The track numbers run without a gap.')).toBeNull()
+  })
+
+  it.each([
+    [
+      'Kindle work',
+      'This ebook is protected by DRM. Its title and other details can still be read.',
+    ],
+    ['Synthetic locked work', 'This EPUB is protected by DRM.'],
+  ])('says why %s is protected and what to do', async (title, reason) => {
+    const { client } = captured()
+    const answer = await client.getFileHealth(undefined, 1)
+    renderRoute(
+      entry,
+      fileHealthHttp(async () => answer),
+    )
+    const link = await screen.findByRole('link', { name: title })
+    const row = link.closest('li') as HTMLElement
+    expect(within(row).getByText(reason)).toBeInTheDocument()
+    expect(
+      within(row).getByText(
+        'Replace it with an edition sold without DRM, then scan this library again.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('has a label for every kind, and the format’s name only when it is known', () => {
