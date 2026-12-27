@@ -531,8 +531,8 @@ marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
 dropped, even the only one. When several remain, the fixed order
 Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined. Unavailable
-sources do not change it.
+outside that order, Automatic abstains. Text is never combined. An
+unavailable source keeps that order.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among

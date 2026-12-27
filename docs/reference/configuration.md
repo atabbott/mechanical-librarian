@@ -769,14 +769,14 @@ contradiction at a wider value. The default changes nothing.
 
 In store mode the value lives in the owner settings' `matching.work_identity`,
 and Policy → Curation saves it on its own, apart from the policy draft. A
-save writes no Activity row. It re-checks every current work under the new
-value: its cover comparison, what each field offers and which empty
-descriptions and genres are filled. Until a work is
-checked, its review says it is being checked, new choices on it are refused,
-a change you chose shows "Waiting for check" in Activity, and its automatic
-description and genre changes wait. A choice whose
-field now offers something else no longer counts: the field asks again, and
-its pending change, like a pending cover change chosen under the old value,
+save writes no Activity row. It re-checks every work with a review case under the
+new value: its cover comparison, what each field offers and which empty
+descriptions and genres are filled. A work with none gets such a fill when it
+is next read or searched again. Until a work is checked, its review says it is
+being checked, new choices on it are refused, a change you chose shows "Waiting
+for check" in Activity, and its automatic description and genre changes wait. A
+choice whose field now offers something else no longer counts: the field asks
+again, and its pending change, like a pending cover change chosen under the old value,
 closes stale. A choice sent after its field's offer changed is not recorded;
 the field asks you to choose again. Policy says how many works could not be
 checked; saving again retries.
