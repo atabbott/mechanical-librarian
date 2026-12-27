@@ -58,6 +58,7 @@ from tests.integration.test_book_matching_recheck import (
     _save,
     _work,
 )
+from tests.support import refused_identities as retained
 from tests.support.automatic_title import OWN
 from tests.support.automatic_title import title_store as _holds_store
 from tests.support.book_matching_changes import (
@@ -95,7 +96,6 @@ from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import applier as _applier
 from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
-from tests.unit import test_identity_refused_retention as retained
 
 _LEVEL_TABLES = (
     "review_cases",

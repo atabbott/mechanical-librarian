@@ -40,9 +40,9 @@ from mechanical_librarian.domain.metadata_report import (
     finalize_candidate_comparisons,
 )
 from mechanical_librarian.domain.work_identity import work_query_ladder
+from tests.support import companion_editions as companion_fixture
 from tests.support.audiobook_reports import recorded_dispatch
 from tests.support.metadata_report_doubles import single_track_audio_facts
-from tests.unit import test_companion_epub_matching as companion_fixture
 
 _TITLE = "Ember Tide Protocol"
 

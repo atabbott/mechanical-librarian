@@ -105,7 +105,7 @@ def _audiosilo_consumer_report(
         audio_target,
         target_asin_claim,
     )
-    from tests.unit.test_audiosilo_provider import _json, _provider
+    from tests.support.audiosilo_answers import _json, _provider
 
     base = asserted_asin_report(provider_duration="58200.000")
     target = audio_target("Synthetic Expedition", ("Synthetic Author",))

@@ -8,6 +8,7 @@ from pathlib import Path
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFacts
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support import refused_identities as retained
 from tests.support.level_offers import (
     LIVE_SYNOPSIS,
     SYNOPSIS,
@@ -15,7 +16,6 @@ from tests.support.level_offers import (
     level_description_report,
 )
 from tests.support.owner_values import OwnerStore
-from tests.unit import test_identity_refused_retention as retained
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER
 

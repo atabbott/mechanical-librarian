@@ -63,6 +63,7 @@ from mechanical_librarian.domain.metadata_report import (
     target_work_identity_context,
 )
 from mechanical_librarian.domain.proposal_set import audiobook_review_scope
+from tests.support import companion_editions as companion_fixture
 from tests.support.audiobook_reports import recorded_dispatch
 from tests.support.companion_recordings import (
     _AUTHOR,
@@ -86,7 +87,6 @@ from tests.support.companion_recordings import (
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
-from tests.unit import test_companion_epub_matching as companion_fixture
 
 _LEAF = "The Leaf Title"
 _TAG = "The Tag Title"

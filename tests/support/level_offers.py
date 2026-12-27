@@ -44,8 +44,8 @@ from mechanical_librarian.domain.review_case import (
     current_offer,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support import refused_identities as retained
 from tests.support.owner_values import OwnerStore
-from tests.unit import test_identity_refused_retention as retained
 from tests.unit.review_app_fixture import create_transport_test_app
 
 LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR

@@ -23,7 +23,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
 )
-from tests.unit import test_identity_refused_retention as retained
+from tests.support import refused_identities as retained
 
 SYNOPSIS = "A synopsis of the example book."
 

@@ -101,6 +101,7 @@ from tests.support import (
     ebook_synopsis,
     evidence_led_titles,
 )
+from tests.support import refused_identities as retained
 from tests.support.level_answers import (
     SYNOPSIS,
     _claim,
@@ -109,7 +110,6 @@ from tests.support.level_answers import (
     _report,
     _synopsis,
 )
-from tests.unit import test_identity_refused_retention as retained
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER
 _WIDER = (
