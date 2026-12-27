@@ -206,9 +206,8 @@ page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
 Works that need you come first, under "Every lookup finished" and then
-"Some lookups gave no usable answer". Then come Could not finish, Not
-matched and the rest. The other
-lenses, except Looks wrong, are alphabetical.
+"Some lookups gave no usable answer". Could not finish, Not matched and the
+rest follow. The other lenses, except Looks wrong, are alphabetical.
 
 A work with no case, nothing to decide and no source evidence accepted for it
 is Not matched, counted beside Works as `7 works · 4 not matched`. Its status
@@ -223,8 +222,8 @@ source matched". An iTunes failure never makes its sources unavailable or puts
 it under "Some lookups gave no usable answer".
 
 A work whose latest preparation could not finish reads Could not finish, counted
-beside Works as `2 could not finish`, even with an earlier report. A decision
-still open on its earlier case keeps it in Needs you. An ebook that a
+beside Works as `2 could not finish`, even with an earlier report. An open
+decision on its earlier case keeps it in Needs you. An ebook that a
 source matched without offering a change worth proposing stays in
 Settled.
 
@@ -237,7 +236,7 @@ library, Audiobookshelf item ID and format, and takes wildcards literally. It
 ignores case, accents and Arabic and Hebrew vowel marks. Titles sort by base
 letter: `Ä` with `A`. A work without a case opens a summary with no decision controls. Could not
 finish rows with no report do not open. A prepared audiobook with no case
-counts as recorded, and its summary shows its evidence
+counts as recorded and shows its evidence
 ([ADR-0069](../architecture/decisions/0069-audiobook-review-cases-and-terminal-outcomes.md)).
 
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
@@ -251,7 +250,7 @@ under More, or in the header of a work with no case.
 ## Attention
 
 Attention is the queue of undecided fields inside Library. Each work appears
-once with its field count, then its fields. The open work shows its Needs you
+once with its field count and fields. The open work shows its Needs you
 and Automatic counts. The queue follows the search, reading
 `Matching: f of a works needing you`, and keeps its own place. An empty
 queue says so, naming any search beside Clear search, which keeps Attention
@@ -514,8 +513,8 @@ unreadable one says whether Audiobookshelf had no image or the old cover could
 not be read. A taste switch names its profile version and rules, and a Show menu under the
 search narrows every page of the list to one version or one fault; a fill has
 neither, so it appears only under All.
-A replacement stays listed only while Mechanical Librarian keeps
-a copy of the old cover. Keep keeps the current cover, releases that copy and
+A replacement stays listed while Mechanical Librarian keeps the old
+cover's copy. Keep keeps the current cover, releases that copy and
 marks it Kept; Others opens the comparison. Both need another cover.
 
 Once a replaced cover's work is prepared again, its row offers Put back,
@@ -531,8 +530,8 @@ fifth tab is [Taste profile](cover-taste-profile.md); its
 
 ## Evidence and History
 
-`/review/{case}` is a read-only page with Evidence and History tabs. Neither
-shows internal identifiers.
+`/review/{case}` is a read-only page with Evidence and History tabs, and no
+internal identifiers.
 
 - Evidence lists what each source said for each field, with each lookup's
   result under Sources. It counts source answers no longer available, and
@@ -557,8 +556,7 @@ choice, offers no action
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
 Could not finish rows. [File health](file-health.md) lists every work that has
-any. The first two name each metadata file not fully used,
-and why.
+any. The first two say why a metadata file was not fully used.
 
 ## Policy
 
