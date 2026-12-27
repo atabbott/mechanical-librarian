@@ -578,14 +578,15 @@ _ORIGINAL_LOOKUPS = {
     + ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
     + _EFFECT_JSON
     + ") WHERE effect.state='verified' ORDER BY recorded.ordinal DESC LIMIT 1",
-    "override": "SELECT recorded.destination,max(effect.state<>'verified') FROM ("
+    "override": "SELECT DISTINCT recorded.destination,recorded.decision_id,"
+    "effect.state<>'verified' FROM ("
     + _RECORDED_CASE
     + ") recorded JOIN field_effects effect ON (effect.decision_id=recorded.decision_id "
     "OR "
     + _EFFECT_JSON
     + "=recorded.decision_id) WHERE effect.state IN ('claimed','applying','reconciling') "
     "OR (effect.state='verified' AND recorded.destination='cover') "
-    "GROUP BY recorded.destination ORDER BY recorded.destination",
+    "ORDER BY recorded.destination,recorded.decision_id",
 }
 _RECORDED_ORDER = "ORDER BY recorded.ordinal DESC LIMIT 1"
 # #1523 later read the write that landed last rather than the latest
@@ -667,7 +668,7 @@ def _lookups(
         ),
         "override": (
             lambda: repository.read_current_review_case(case_id, 20),
-            "SELECT recorded.destination,max(effect.state<>'verified')",
+            "SELECT DISTINCT recorded.destination,recorded.decision_id",
         ),
     }
     traced = {}

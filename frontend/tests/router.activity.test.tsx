@@ -1421,6 +1421,84 @@ describe('Activity route', () => {
     expect(screen.queryByText('No action needed')).toBeNull()
   })
 
+  it('resumes paused preparation from the status, which then takes focus (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const running = { ...(await http.getPreparation()), paused: false }
+    renderRoute('/activity', http)
+
+    const resume = await screen.findByRole('button', { name: 'Resume preparation' })
+    vi.mocked(http.preparationAction).mockRejectedValueOnce(new Error('offline'))
+    await user.click(resume)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(resume).toHaveFocus()
+
+    vi.mocked(http.getPreparation).mockResolvedValue(running)
+    await user.click(resume)
+    expect(vi.mocked(http.preparationAction).mock.calls).toEqual([['resume'], ['resume']])
+    const heading = await screen.findByRole('heading', { name: 'No action needed' })
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+    expect(heading).toHaveFocus()
+  })
+
+  it('drops a press in the masthead while Activity’s resume is under way (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const paused: PreparationView = {
+      ...(await http.getPreparation()),
+      libraries: [
+        {
+          blocked: 0,
+          recorded: 0,
+          not_matched: 0,
+          checked: 0,
+          connection: 'primary',
+          library: 'books',
+          library_id: 'books',
+          ready: 0,
+          rescan_requested: false,
+          discovery_failure: null,
+          next_scan_at: null,
+          scan_id: null,
+          state: 'idle',
+          total: 0,
+          stages: [],
+        },
+      ],
+    }
+    vi.mocked(http.getPreparation).mockResolvedValue(paused)
+    let release: () => void = () => undefined
+    vi.mocked(http.preparationAction)
+      .mockReset()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve(paused)
+        }),
+      )
+    renderRoute('/activity', http)
+
+    await user.click(await screen.findByRole('button', { name: 'Resume preparation' }))
+    await user.click(screen.getByRole('button', { name: 'Preparation paused' }))
+    const popover = await screen.findByRole('region', { name: 'Background activity' })
+    const masthead = within(popover).getByRole('button', { name: 'Resume' })
+    expect(masthead).toHaveAttribute('aria-disabled', 'true')
+    await user.click(masthead)
+    expect(http.preparationAction).toHaveBeenCalledTimes(1)
+
+    release()
+    await waitFor(() => expect(masthead).toHaveAttribute('aria-disabled', 'false'))
+  })
+
+  it('offers no resume for preparation that stopped until a restart (#2260)', async () => {
+    const http = preparationHttp(2)
+    const stopped = { ...(await http.getPreparation()), recovery_required: true }
+    vi.mocked(http.getPreparation).mockResolvedValue(stopped)
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: 'Preparation is paused' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+  })
+
   it.each([
     ['nothing waits for it', 0, {}, true, 'No action needed'],
     ['preparation runs', 2, {}, false, 'No action needed'],

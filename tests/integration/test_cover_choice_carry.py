@@ -1121,6 +1121,45 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
 
 
+def test_only_the_shown_cover_decision_reads_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case that wrote the owner's cover stays closed to another choice,
+    but only that decision was written: not Automatic's after Resume, and not
+    a second choice before its own write (#2611)."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        service = _service(prepared)
+        repository = prepared.repository
+
+        def closed_reason() -> str:
+            detail = InspectCurrentReviewCase(repository, service).run(
+                prepared.review_case_id
+            )
+            (cover,) = (
+                field for field in detail["fields"] if field["destination"] == "cover"
+            )
+            assert cover["editable"] is False
+            return str(cover["classification_reason"])
+
+        written = "Your choice was written and checked. It cannot be changed here."
+        first, _ = _choose(prepared, "larger_copy")
+        _write(prepared, first)
+        assert closed_reason() == written
+        assert resume(repository, prepared.review_case_id, "cover", 45)
+        assert closed_reason() == "Automatic decided this field."
+        second, _ = _choose(prepared, at=60, key="synthetic-owner-carried-cover-0002")
+        assert closed_reason() == "You decided this field."
+        _write(prepared, second)
+        assert closed_reason() == written
+
+
 def test_a_carried_cover_starts_from_the_cover_its_case_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

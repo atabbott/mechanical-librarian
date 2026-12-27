@@ -382,7 +382,9 @@ class CurrentReviewCaseSnapshot:
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
     # The cover is blocked by a checked write, with none in flight (#2611).
-    cover_written: bool = False
+    # The case's cover decisions whose write is checked; none while a cover
+    # write is in flight (#2611).
+    written_cover_decision_ids: frozenset[str] = frozenset()
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -1614,6 +1616,13 @@ def _classify_field(
         result["outcome"] == "propose_change"
         and destination in snapshot.policy_kept_destinations
     )
+    shown_decision_id = (
+        decision.decision_id
+        if decision is not None
+        else None
+        if automatic_decision is None
+        else automatic_decision["decision_id"]
+    )
     other_human = _other_human(
         context,
         destination,
@@ -1674,9 +1683,11 @@ def _classify_field(
         ),
         closed=(
             (
-                "written"
-                if destination == "cover" and snapshot.cover_written
-                else "writing"
+                "writing"
+                if destination != "cover" or not snapshot.written_cover_decision_ids
+                else "written"
+                if shown_decision_id in snapshot.written_cover_decision_ids
+                else "earlier_written"
             )
             if destination in snapshot.override_blocked_destinations
             else "comparison"
