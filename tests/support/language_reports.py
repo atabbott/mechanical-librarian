@@ -240,26 +240,22 @@ def sourced_language_report(
         or (TargetFieldState.MISSING if current is None else TargetFieldState.VALUE),
         current,
     )
-    return _report(
-        fields=_fields(
-            language=field,
-            **(
-                {}
-                if record is None
-                else {
-                    "title": TargetField(
-                        TargetDestination.TITLE, TargetFieldState.VALUE, library[0]
-                    ),
-                    "authors": TargetField(
-                        TargetDestination.AUTHORS,
-                        TargetFieldState.MISSING
-                        if library[1] is None
-                        else TargetFieldState.VALUE,
-                        library[1],
-                    ),
-                }
+    overrides = {"language": field}
+    if record is not None:
+        overrides |= {
+            "title": TargetField(
+                TargetDestination.TITLE, TargetFieldState.VALUE, library[0]
             ),
-        ),
+            "authors": TargetField(
+                TargetDestination.AUTHORS,
+                TargetFieldState.MISSING
+                if library[1] is None
+                else TargetFieldState.VALUE,
+                library[1],
+            ),
+        }
+    return _report(
+        fields=_fields("Current title", **overrides),
         local_claims=claims,
         providers=tuple(providers),
     )
