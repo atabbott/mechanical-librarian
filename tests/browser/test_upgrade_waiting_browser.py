@@ -12,6 +12,7 @@ form sending the page's Origin.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -214,12 +215,14 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
                     heading = page.get_by_role("heading", level=1)
                     expect(heading).to_have_count(1)
                     expect(heading).to_have_text(COPY["heading"])
-                    expect(page.locator("main p")).to_have_text(COPY[reason])
+                    expect(page.locator("main p")).to_have_text(
+                        COPY[reason].replace("{uid}", str(os.geteuid()))
+                    )
                     expect(page.get_by_role("banner")).to_contain_text(COPY["brand"])
                     expect(page.get_by_role("main")).to_have_count(1)
                     assert page.evaluate(_PAGE_COLOUR) == colour
                     guide = page.locator("main p a")
-                    if reason is Waiting.NEWER_BUILD:
+                    if reason in {Waiting.NEWER_BUILD, Waiting.NO_ACCESS}:
                         expect(guide).to_have_text(COPY["guide"])
                         expect(guide).to_have_attribute("href", _GUIDE)
                         expect(guide).to_have_attribute("rel", "noreferrer")
