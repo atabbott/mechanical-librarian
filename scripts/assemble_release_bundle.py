@@ -48,7 +48,8 @@ DIGEST_PATTERN: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
 # Compose names a project after its folder, and a bundle's folder carries its
 # version, so without this line the next release would start beside the old one
-# on an empty data volume. A source checkout keeps the name it has.
+# on an empty data volume. A clone in a folder of this name shares it, so a move
+# from a source build to a release keeps its data.
 COMPOSE_PROJECT_LINE: Final = "name: mechanical-librarian\n"
 # The one block of `compose.yaml` the bundle replaces. Everything else in the
 # file, including every hardening setting, is carried unchanged.

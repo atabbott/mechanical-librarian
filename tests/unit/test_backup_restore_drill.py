@@ -375,6 +375,142 @@ def test_the_owner_state_is_read_once_a_scan_running_at_the_pause_is_complete(
     }
 
 
+LINKS, DECISIONS = "owner_links", drill.DECISION_TABLES[0]
+
+
+def _rolled_back(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    upgraded: dict[str, set[str]],
+    after: dict[str, set[str]],
+    restore_point: bool,
+    derived: tuple[int, int] = (1, 1),
+) -> tuple[dict[str, object], list[str]]:
+    """The rollback case over given ledgers, and the paths the owner posted.
+
+    Docker and the product are stood in for; what the case decides is not.
+    The previous build recorded the link ``a`` and the decision ``x``.
+    """
+
+    def census(rows: dict[str, set[str]], copies: int = 0) -> dict[str, object]:
+        ledger = {
+            table: {
+                "rows": len(digests),
+                "digest": "",
+                "row_digests": sorted(digests),
+            }
+            for table, digests in rows.items()
+        }
+        ledger[DECISIONS]["recorded_digests"] = ledger[DECISIONS]["row_digests"]
+        return {
+            "ledger": ledger,
+            "derived": 0,
+            "restore_point_copies": copies,
+            "hot_journals": [],
+        }
+
+    before = {LINKS: {"a"}, DECISIONS: {"x"}}
+    censuses = iter(
+        [census(before), census(upgraded, int(restore_point)), census(after)]
+    )
+    images = {"previous": derived[0], "candidate": derived[1]}
+    posted: list[str] = []
+
+    class Owner(drill._Owner):
+        def login(self) -> None: ...
+
+        def post(self, path: str, payload: object | None = None) -> tuple[int, object]:
+            posted.append(path.rpartition("/")[2])
+            return (202, {"scan_id": "new"}) if path.endswith("scan") else (200, {})
+
+    def prepared(owner: object, scan_id: str | None = None) -> None:
+        posted.append(f"waited for {scan_id or 'any'}")
+
+    events = [{"event": "derived_regeneration", "outcome": "regenerated"}]
+    field = {"destination": "language"}
+    for name, stand_in in {
+        "_Owner": Owner,
+        "_prepared": prepared,
+        "_image_versions": lambda image: {"derived": images[image], "ledger": 1},
+        "_deployment": lambda *_: drill._Deployment("s", "n", "d", "f", "m"),
+        "_set_up_and_use": lambda *_: (None, drill._Use()),
+        "_inside_volume": lambda *_: next(censuses),
+        "missing_required": lambda _: [],
+        "_write_bootstrap": lambda *_: None,
+        "_start_product": lambda *_: ("name", 1),
+        "_stop_product": lambda *_: None,
+        "_events": lambda _: events if restore_point else [],
+        "_answerable": lambda _: [("case", "item", field)],
+        "_decide": lambda *_: None,
+        "_as_root": lambda *_: posted.append("restore point put back"),
+        "_held_after_restore": lambda *_: {"pin_in_force": True},
+    }.items():
+        monkeypatch.setattr(drill, name, stand_in)
+    return drill._rollback(drill._Resources("0" * 12), "previous", "candidate"), posted
+
+
+def test_a_rollback_without_a_restore_point_keeps_every_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    later = {LINKS: {"a"}, DECISIONS: {"x", "y"}}
+    verdict, posted = _rolled_back(
+        monkeypatch, upgraded=later, after=later, restore_point=False
+    )
+    assert verdict["passed"], verdict
+    assert verdict["restore_point"] is False
+    # The volume still held the previous build's scan: the candidate must do its
+    # own, and the owner's pause is set again since nothing brings it back.
+    assert posted == ["resume", "scan", "waited for new", "pause"]
+
+
+def test_a_rollback_through_a_restore_point_undoes_the_candidates_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = {LINKS: {"a"}, DECISIONS: {"x"}}
+    later = {LINKS: {"a"}, DECISIONS: {"x", "y"}}
+    verdict, posted = _rolled_back(
+        monkeypatch, upgraded=later, after=before, restore_point=True, derived=(1, 2)
+    )
+    assert verdict["passed"], verdict
+    assert verdict["restore_point"] is True
+    assert posted == ["resume", "waited for any", "restore point put back"]
+    verdict, _ = _rolled_back(
+        monkeypatch, upgraded=later, after=later, restore_point=True, derived=(1, 2)
+    )
+    assert verdict["failure"] == "candidate_answer_survived_rollback"
+
+
+@pytest.mark.parametrize(
+    ("upgraded", "after"),
+    [
+        # The candidate itself lost the owner's link.
+        ({LINKS: set(), DECISIONS: {"x", "y"}}, {LINKS: set(), DECISIONS: {"x", "y"}}),
+        # Going back lost the answer given on the candidate.
+        ({LINKS: {"a"}, DECISIONS: {"x", "y"}}, {LINKS: {"a"}, DECISIONS: {"x"}}),
+    ],
+    ids=["by-the-candidate", "by-going-back"],
+)
+def test_a_row_lost_without_a_restore_point_fails_the_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    upgraded: dict[str, set[str]],
+    after: dict[str, set[str]],
+) -> None:
+    verdict, _ = _rolled_back(
+        monkeypatch, upgraded=upgraded, after=after, restore_point=False
+    )
+    assert verdict["failure"] == "ledger_rows_lost_after_rollback"
+
+
+def test_an_upgrade_that_must_regenerate_and_does_not_fails_the_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = {LINKS: {"a"}, DECISIONS: {"x"}}
+    verdict, _ = _rolled_back(
+        monkeypatch, upgraded=rows, after=rows, restore_point=False, derived=(1, 2)
+    )
+    assert verdict["failure"] == "upgrade_did_not_regenerate"
+
+
 def test_failure_codes_are_closed() -> None:
     assert drill.DrillError("backup_copy_failed").code == "backup_copy_failed"
     with pytest.raises(ValueError):

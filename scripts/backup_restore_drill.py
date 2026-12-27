@@ -1562,6 +1562,18 @@ def _case_field(owner: _Owner, case_id: str, destination: str) -> dict[str, obje
     raise DrillError("case_field_missing")
 
 
+def _rescanned(owner: _Owner) -> None:
+    """Ask for a scan and wait for that one, not one the volume already holds."""
+    status, scan = owner.post(
+        f"/api/v1/review-preparation/{CONNECTION_NAME}/{LIBRARY_NAME}/scan"
+    )
+    if status != 202:
+        raise DrillError("rescan_failed")
+    _prepared(
+        owner, _text(_mapping(scan, "rescan_failed").get("scan_id"), "rescan_failed")
+    )
+
+
 def _decide(
     owner: _Owner,
     case_id: str,
@@ -1941,16 +1953,7 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         status, _ = owner.post("/api/v1/review-preparation/resume")
         if status != 200:
             raise DrillError("preparation_resume_failed")
-        status, scan = owner.post(
-            f"/api/v1/review-preparation/{CONNECTION_NAME}/{LIBRARY_NAME}/scan"
-        )
-        if status != 202:
-            raise DrillError("rescan_failed")
-        # The restored volume already holds a finished scan: wait for this one.
-        _prepared(
-            owner,
-            _text(_mapping(scan, "rescan_failed").get("scan_id"), "rescan_failed"),
-        )
+        _rescanned(owner)
         case.passed("prepared_again")
         _stop_product(resources, name)
         after = _inside_volume(image, restored_volume, "census")
@@ -2025,7 +2028,10 @@ def _rollback(
         status, _ = owner.post("/api/v1/review-preparation/resume")
         if status != 200:
             raise DrillError("preparation_resume_failed")
-        _prepared(owner)
+        if restore_point:
+            _prepared(owner)
+        else:
+            _rescanned(owner)
         case.passed("candidate_prepared_again")
         later = next(
             (
@@ -2086,7 +2092,9 @@ def _rollback(
             raise DrillError("owner_state_lost")
         _stop_product(resources, name)
         after = _inside_volume(previous, deployment.data, "census")
-        lost = ledger_kept(before if restore_point else upgraded, after)
+        lost = ledger_kept(before, after)
+        if not restore_point:
+            lost = sorted({*lost, *ledger_kept(upgraded, after)})
         case.facts["ledger_tables_lost_after_rollback"] = lost
         if lost:
             raise DrillError("ledger_rows_lost_after_rollback")
@@ -2101,7 +2109,13 @@ def _rollback(
             case.passed("candidate_answer_gone")
         else:
             case.passed("candidate_answer_kept")
-        candidate_only = ledger_kept(upgraded, after)
+        # What going back undid or, with nothing undone, what the candidate
+        # changed of the rows it was given.
+        candidate_only = (
+            ledger_kept(upgraded, after)
+            if restore_point
+            else ledger_kept(before, upgraded)
+        )
         case.facts.update(
             {
                 "ledger": ledger_summary(before),
