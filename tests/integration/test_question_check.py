@@ -892,6 +892,7 @@ def test_an_answer_whose_kept_write_landed_is_recorded_as_written(
     confirm, though it reached Audiobookshelf: the run goes ahead and keeps
     the write for its read-back (#2200), and the new build's read finds the
     change, so the write is verified and the answer is recorded as written.
+    The new case, read while the write was kept, carries it settled.
     Nothing is sent again, after the read or once consent is given."""
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)
@@ -930,8 +931,15 @@ def test_an_answer_whose_kept_write_landed_is_recorded_as_written(
         assert library.root._connection.execute(
             written, (owner.decision_id,)
         ).fetchone() == (1,)
+        # The new case read the work while the write was under way, so it
+        # holds the value the write replaced: the answer carries as written,
+        # settled, instead of being asked again as a changed value (#2695).
         library.root.retry_question_checks(None, 23)
-        assert _carried_rows(library) == 0
+        ((answer, outcome, carried_id),) = _outcomes(library)
+        assert (answer, outcome) == (owner.decision_id, "carried")
+        assert _carried_rows(library) == 1
+        assert carried_id is not None
+        assert library.pending() == []
 
         writes: list[str] = []
         _schedule_with_consent(library, tmp_path, 30, writes)
