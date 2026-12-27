@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -7596,6 +7597,46 @@ def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair)
     operation = pair.plan()
     assert pair.repo.field_effect_authority_is_current(operation.plan.authority)
     assert pair.service.apply(operation.plan.plan_id).state == "verified"
+
+
+def test_a_title_binds_only_with_a_subtitle_its_case_authorizes(
+    audiobook_pair, tmp_path: Path
+) -> None:
+    """The title's binding checks the subtitle chosen with it in full: one that
+    still names the title's pair and its own outcome, but not the case's
+    target, refuses the title (#2829)."""
+    pair = audiobook_pair
+    title, subtitle = pair.decisions["title"], pair.decisions["subtitle"]
+    bound = pair.repo.field_effect_authority_source(title)
+    assert bound["paired_decision_id"] == subtitle.decision_id
+    damaged = AutomaticDecision.create(
+        **{
+            name: getattr(subtitle, name)
+            for name in inspect.signature(AutomaticDecision.create).parameters
+        }
+        | {"target_fingerprint": "0" * 64}
+    )
+    assert (damaged.bundle_id, damaged.source_outcome_id) == (
+        title.bundle_id,
+        subtitle.source_outcome_id,
+    )
+    pair.repo.close()
+    changed = rewrite(
+        tmp_path / "state.sqlite",
+        "UPDATE automatic_decisions SET decision_id=?,idempotency_digest=?,document=? "
+        "WHERE decision_id=?",
+        (
+            damaged.decision_id,
+            damaged.idempotency_digest,
+            damaged.to_json(),
+            subtitle.decision_id,
+        ),
+    )
+    assert changed == 1
+    pair.reopen()
+    with pytest.raises(FieldEffectError, match="^authority_binding$") as refused:
+        pair.repo.field_effect_authority_source(title)
+    assert refused.value.code == "authority_binding"
 
 
 class _ReboundPair:
