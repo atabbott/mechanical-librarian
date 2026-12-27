@@ -134,6 +134,11 @@ export const coverSpendingCopy =
   'Mechanical Librarian reached your monthly limit. This comparison waits until it fits a new month or a higher limit.'
 export const descriptionSpendingCopy =
   'Mechanical Librarian reached your monthly limit. This suggestion waits until it fits a new month or a higher limit.'
+// One held while no read may ask, until the new questions fit.
+export const coverHeldCopy =
+  'This comparison waits until the new questions fit what is left of your monthly limit.'
+export const descriptionHeldCopy =
+  'This suggestion waits until the new questions fit what is left of your monthly limit.'
 // When a taste profile build that failed as `unavailable` can next be tried:
 // while the limit was reached this month, or a question is larger than it,
 // Try again would only be refused (C12).

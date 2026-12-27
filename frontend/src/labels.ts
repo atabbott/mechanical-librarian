@@ -1,4 +1,4 @@
-import { coverSpendingCopy } from './reviewerSpending'
+import { coverHeldCopy, coverSpendingCopy } from './reviewerSpending'
 import type {
   AudioSurface,
   ClaimBasis,
@@ -901,6 +901,8 @@ export const reviewerFailureCopy = {
   // A cover comparison only (ADR-0120); a model without a price says
   // `noPriceModel` instead (reviewerSpending.ts).
   spending_limit: coverSpendingCopy,
+  // Held while no read may ask (ADR-0120).
+  spending_held: coverHeldCopy,
   // A pause for unconfirmed charges names its service: `unconfirmedBookCopy`
   // (reviewerPauses.ts).
 } satisfies Record<Exclude<CoverReviewerFailureCode, 'unconfirmed_charges'>, string>

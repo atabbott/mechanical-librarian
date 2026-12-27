@@ -35,8 +35,9 @@ export const DescriptionAdvicePreparation = ({
   const pending = useIsMutating({ mutationKey, exact: true }) > 0
   const busy = advice.state === 'requested' || advice.state === 'running'
   // One refused at the daily limit is asked for again once the limit resets,
-  // as its status says, so it offers no retry of its own (#2798).
-  const limited = advice.failure === 'daily_limit'
+  // and one refused while its service is paused once the pause ends, as its
+  // status says, so neither offers a retry of its own (#2798, ADR-0120).
+  const limited = advice.failure === 'daily_limit' || advice.failure === 'unconfirmed_charges'
   // Left out at the monthly limit: the spending view says whether its model
   // lists no price (ADR-0120). Scan now and Retry still ask it.
   const spending = useReviewerSpending(http, advice.failure === 'spending_limit')

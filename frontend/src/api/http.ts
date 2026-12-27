@@ -141,7 +141,7 @@ export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
 // A cover comparison may also be refused unsent at its daily limit (#2773),
 // or at the monthly limit (ADR-0120).
 export type CoverReviewerFailureCode =
-  ReviewerFailureCode | 'daily_limit' | 'spending_limit' | 'unconfirmed_charges'
+  ReviewerFailureCode | 'daily_limit' | 'spending_limit' | 'spending_held' | 'unconfirmed_charges'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
@@ -4519,6 +4519,7 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     reviewerFailureCode !== null &&
     (reviewerFailureCode === 'daily_limit' ||
     reviewerFailureCode === 'spending_limit' ||
+    reviewerFailureCode === 'spending_held' ||
     reviewerFailureCode === 'unconfirmed_charges'
       ? reviewerStatus !== 'unavailable'
       : reviewerStatus !== 'failed' &&

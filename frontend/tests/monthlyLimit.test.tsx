@@ -116,6 +116,17 @@ describe('the monthly limit copy', () => {
       'Mechanical Librarian reached your monthly limit. This suggestion waits until it fits a new month or a higher limit.',
     )
     expect(descriptionAdviceStatus(advice, false, true)).toBe(noPriceModel)
+    expect(reviewerFailureCopy.spending_held).toBe(
+      'This comparison waits until the new questions fit what is left of your monthly limit.',
+    )
+    expect(descriptionAdviceStatus({ ...advice, failure: 'spending_held' })).toBe(
+      'This suggestion waits until the new questions fit what is left of your monthly limit.',
+    )
+    expect(
+      descriptionAdviceStatus({ ...advice, failure: 'unconfirmed_charges', engine: 'anthropic' }),
+    ).toBe(
+      'Mechanical Librarian paused Anthropic, which did not confirm what its answers cost. This suggestion waits until the service is asked again.',
+    )
     const limited = spending({ limit: 30, unpriced_tasks: ['description_rewrite'] })
     expect(unpriced(limited, 'description_rewrite')).toBe(true)
     expect(unpriced(limited, 'cover_observation')).toBe(false)
