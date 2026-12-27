@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -810,3 +811,41 @@ def test_a_dry_run_of_a_version_with_no_release_form_stops(
     )
     with pytest.raises(SystemExit, match="nothing to rehearse"):
         main(_prepare_by_hand(repository, tmp_path))
+
+
+def test_the_version_labels_need_no_development_dependency() -> None:
+    """The workflow installs the runtime closure alone before `prepare`."""
+    script = """
+import sys, tomllib
+from importlib.metadata import packages_distributions
+
+with open("pyproject.toml", "rb") as file:
+    group = tomllib.load(file)["dependency-groups"]["dev"]
+names = {entry.split("==")[0] for entry in group}
+held = {
+    module
+    for module, owners in packages_distributions().items()
+    if {owner.lower() for owner in owners} & names
+}
+assert {"playwright", "pytest"} <= held
+
+
+class Missing:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in held:
+            raise ModuleNotFoundError(name)
+
+
+sys.meta_path.insert(0, Missing())
+from scripts.release_checks import document_versions, stored_versions
+
+assert document_versions() and stored_versions()
+"""
+    found = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert found.returncode == 0, found.stderr
