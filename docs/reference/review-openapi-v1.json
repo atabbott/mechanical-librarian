@@ -9198,6 +9198,11 @@
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "work_id": {
+            "pattern": "^library_work_[0-9a-f]{64}$",
+            "title": "Work Id",
+            "type": "string"
           }
         },
         "required": [
@@ -9205,7 +9210,8 @@
           "connection",
           "item_id",
           "review_case_id",
-          "title"
+          "title",
+          "work_id"
         ],
         "title": "_GenreWork",
         "type": "object"

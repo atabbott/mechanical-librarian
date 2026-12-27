@@ -10,8 +10,8 @@ name's works.
 from __future__ import annotations
 
 import time
-from typing import cast
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -21,6 +21,7 @@ from mechanical_librarian.application.genre_lists import (
     GenreListRefused,
     GenreLists,
 )
+from mechanical_librarian.application.review_web import library_work_id
 from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from tests.support.genre_list_store import LIBRARY, genre_store, name_token
 
@@ -151,6 +152,8 @@ def test_search_and_a_names_works(tmp_path: Path) -> None:
         works = service.works(LABELS, LIBRARY, name_token("Werewolves"))
         assert works["total"] == 6
         listed = cast("list[dict[str, object]]", works["works"])
+        # Each work opens its Library row as Names opens it.
+        assert listed[0]["work_id"] == library_work_id("primary", LIBRARY, "item-0")
         assert [work["item_id"] for work in listed] == [
             "item-0",
             "item-1",

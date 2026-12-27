@@ -2827,6 +2827,8 @@ class _GenreWork(_ClosedModel):
     item_id: str = Field(min_length=1, max_length=512)
     review_case_id: str | None = Field(pattern=r"^review_case_[0-9a-f]{64}$")
     title: str = Field(min_length=1, max_length=512)
+    # The Library row the work opens, as Names gives it.
+    work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
 
 
 class _GenreWorksResponse(_ClosedModel):

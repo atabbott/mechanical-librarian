@@ -23,6 +23,7 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
     _decode_cursor,
     _encode_cursor,
+    library_work_id,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -463,6 +464,7 @@ class GenreLists:
                     "title": work.title or "Untitled",
                     "authors": list(work.authors),
                     "review_case_id": work.review_case_id,
+                    "work_id": library_work_id(work.connection, chosen, work.item_id),
                 }
                 for work in works[:GENRE_WORKS_SHOWN]
             ],
