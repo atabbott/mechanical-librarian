@@ -1,6 +1,6 @@
 """The taste judge's suggestions as the owner reads them (#1372 PR 4b, J8, J9).
 
-Fields are prepared by the real producers (`tests/unit/test_cover_taste_judge.py`)
+Fields are prepared by the real producers (`tests/support/cover_taste_library.py`)
 and judged by the real service with a fake engine whose answer each test
 chooses; Covers, the case detail and Taste profile then read the stored
 verdicts through the real store.

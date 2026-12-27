@@ -1,4 +1,4 @@
-"""Write an owner's six fields, and read them back after a regeneration."""
+"""Write a prepared library's planned fields, read them back, and regenerate."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from mechanical_librarian.domain.metadata_report import TargetDestination
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import PRODUCER, Library, planned
-from tests.support.prepared_library import library as library
 
 
 def _authors(library: Library) -> list[str]:
