@@ -254,6 +254,10 @@ Each entry is one Audiobookshelf server.
 | `adapter` | Exactly `audiobookshelf` |
 | `endpoint` | 1–2,048 characters, with an explicit `http://` or `https://` scheme |
 | `secret_file` | Absolute path to the API token |
+| `browser_address` | Optional. Where your browser opens this server: like `endpoint`, with no user name, password, `?` or `#` |
+
+With `browser_address` set, each work links to its own page there. The service
+never calls that address.
 
 `endpoint` may be a service name or LAN address. HTTPS always verifies the
 certificate and host name. The token is sent only to the configured origin

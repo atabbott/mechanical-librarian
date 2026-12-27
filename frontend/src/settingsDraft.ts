@@ -3,6 +3,7 @@
 // values. The route renders them; nothing here touches the page.
 import {
   settingsAudibleMarketplaceOrder,
+  settingsBrowserAddressValid,
   settingsEndpointNamesHost,
   settingsEndpointValid,
   settingsIntegerValid,
@@ -259,6 +260,12 @@ export const validationErrors = (
         message:
           'Enter an Audiobookshelf endpoint that starts with http:// or https:// and names the server, such as http://192.168.1.10:13378.',
       })
+    if (connection.browser_address && !settingsBrowserAddressValid(connection.browser_address))
+      errors.push({
+        fieldId: `connection.${connection.name}.browser_address`,
+        message:
+          'Enter the address you open Audiobookshelf at, such as https://books.example.net. Leave out any user name, password, ? or #.',
+      })
     const fieldId = `connection.${connection.name}.key`
     const existing = view.secrets.find((item) => item.field_id === fieldId)?.configured === true
     const pending = secrets[fieldId]
@@ -351,13 +358,21 @@ export const describeChanges = (
   }
   const sourceList = (names: readonly string[]) =>
     names.length ? names.map(sourceName).join(', ') : 'No sources'
-  for (const connection of draft.connections)
+  for (const connection of draft.connections) {
+    const prior = saved.connections.find((item) => item.name === connection.name)
     add(
       `connection.${connection.name}.endpoint`,
       'Audiobookshelf endpoint',
-      saved.connections.find((item) => item.name === connection.name)?.endpoint ?? 'Not set',
+      prior?.endpoint ?? 'Not set',
       connection.endpoint,
     )
+    add(
+      `connection.${connection.name}.browser_address`,
+      'Browser address',
+      prior?.browser_address ?? 'Not set',
+      connection.browser_address ?? 'Not set',
+    )
+  }
   for (const provider of draft.providers) {
     const prior = saved.providers.find((item) => item.name === provider.name)
     const name = providerLabel(provider.adapter)
@@ -468,9 +483,12 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
   if (isRecord(base) && isRecord(draft) && isRecord(latest)) {
     let conflicts = 0
     const value = { ...latest }
-    for (const key of Object.keys(draft)) {
+    // An optional value is unset by leaving out its key, so one missing from
+    // the draft is an edit too.
+    for (const key of new Set([...Object.keys(base), ...Object.keys(draft)])) {
       const [merged, count] = rebase(base[key], draft[key], latest[key])
-      value[key] = merged
+      if (merged === undefined) Reflect.deleteProperty(value, key)
+      else value[key] = merged
       conflicts += count
     }
     return [value, conflicts]

@@ -19,6 +19,7 @@ from pydantic import (
     StrictStr,
     ValidationError,
     WithJsonSchema,
+    field_validator,
     model_validator,
 )
 
@@ -35,7 +36,11 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.field_outcomes import MAX_LIBRARY_LANGUAGES
-from mechanical_librarian.domain.owner_settings import WorkIdentityLevelValue
+from mechanical_librarian.domain.owner_settings import (
+    BrowserAddress,
+    WorkIdentityLevelValue,
+    opens_in_a_browser,
+)
 from mechanical_librarian.domain.validation import (
     OWNER_SESSION_LIFETIME_DEFAULT,
     OWNER_SESSION_LIFETIME_MAXIMUM,
@@ -109,6 +114,14 @@ class ConnectionInput(_Closed):
     adapter: Literal["audiobookshelf"]
     endpoint: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
     secret_file: BoundedAbsolutePath
+    browser_address: BrowserAddress | None = None
+
+    @field_validator("browser_address")
+    @classmethod
+    def _opens_in_a_browser(cls, value: str | None) -> str | None:
+        if value is not None and not opens_in_a_browser(value):
+            raise ValueError("a web address with no query or sign-in is required")
+        return value
 
 
 class _ProviderInput(_Closed):

@@ -29,6 +29,8 @@ import {
 } from '../labels'
 import { authorLine, reportEvidenceUrl } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { useAudiobookshelfPage } from '../audiobookshelfPage'
+import { AudiobookshelfLink } from '../components/AudiobookshelfLink'
 import { useReviewContext } from '../router'
 import { FindThisBookEntry } from './FindThisBook'
 
@@ -59,6 +61,7 @@ const evidenceRow = (claim: ReportEvidenceView) => {
     note: `${claimBasisLabels[claim.basis]}${valid ? '' : ` · ${fieldStateLabels[claim.state]}`}${
       claim.state === 'oversized' ? ' · Only the beginning is shown' : ''
     }`,
+    passage: claim.passage,
   }
 }
 // Rows that would read the same show once, the first in the report's order:
@@ -69,7 +72,8 @@ const evidenceRows = (claims: readonly ReportEvidenceView[]) => {
   const rows = new Map<string, ReturnType<typeof evidenceRow>>()
   for (const row of claims.map(evidenceRow)) {
     const key = JSON.stringify([row.term, row.value, row.note])
-    if (!rows.has(key)) rows.set(key, row)
+    // The first passage found stands for a value read more than once.
+    if (!rows.get(key)?.passage) rows.set(key, row)
   }
   return [...rows]
 }
@@ -114,19 +118,24 @@ export function WorkSources({
   )
 }
 
-// The evidence a work with no review case carries. It is recorded, retained,
-// and -- until this read -- reachable from nowhere in the browser: an audiobook
-// acquires no case, so `detail_url` on its row is the only route it has.
-// Read-only by construction: nothing here proposes, decides, or writes.
-function WorkEvidence({ detailUrl }: { detailUrl: string }) {
+// One read of the work's report, shared by its header and its evidence.
+const useReportDetail = (detailUrl: string) => {
   const { http } = useReviewContext()
-  const report = useQuery({
+  return useQuery({
     queryKey: ['library-report', detailUrl],
     queryFn: (queryContext) =>
       http.getReportDetail(detailUrl, queryContext.signal, queryWorkClass(queryContext)),
     staleTime: 15_000,
     retry: false,
   })
+}
+
+// The evidence a work with no review case carries. It is recorded, retained,
+// and -- until this read -- reachable from nowhere in the browser: an audiobook
+// acquires no case, so `detail_url` on its row is the only route it has.
+// Read-only by construction: nothing here proposes, decides, or writes.
+function WorkEvidence({ detailUrl }: { detailUrl: string }) {
+  const report = useReportDetail(detailUrl)
   // Try again, or Reload once the tab is on an earlier build.
   const evidenceRetry = useRef<HTMLButtonElement>(null)
   const evidenceHeading = useRef<HTMLHeadingElement>(null)
@@ -181,7 +190,14 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
               <dt>{row.term}</dt>
               <dd>
                 <bdi>{row.value}</bdi>
-                <small>{row.note}</small>
+                <small>
+                  {row.note}
+                  {row.passage ? (
+                    <>
+                      : “<bdi>{row.passage}</bdi>”
+                    </>
+                  ) : null}
+                </small>
               </dd>
             </div>
           ))}
@@ -224,17 +240,13 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
 // work action is Find this book or its link (#1477, L1). The link belongs to
 // the report's catalogue address, which the work's own report names.
 function WorkActions({ work, detailUrl }: { work: LibraryWorkView; detailUrl: string }) {
-  const { http } = useReviewContext()
-  const report = useQuery({
-    queryKey: ['library-report', detailUrl],
-    queryFn: (queryContext) =>
-      http.getReportDetail(detailUrl, queryContext.signal, queryWorkClass(queryContext)),
-    staleTime: 15_000,
-    retry: false,
-  })
-  const address = report.data
-    ? { connection: report.data.connection, library: report.data.library, item: report.data.item }
-    : undefined
+  const report = useReportDetail(detailUrl)
+  const address = report.data && {
+    connection: report.data.connection,
+    library: report.data.library,
+    item: report.data.item,
+  }
+  const page = useAudiobookshelfPage(address)
   return (
     <FindThisBookEntry
       address={address}
@@ -242,11 +254,14 @@ function WorkActions({ work, detailUrl }: { work: LibraryWorkView; detailUrl: st
       readAddress={() => void report.refetch()}
       row={work}
       work={work}
-      wrap={(entry) => (
-        <nav className="selected-work-diagnostics" aria-label="Work actions">
-          {entry}
-        </nav>
-      )}
+      wrap={(entry) =>
+        entry || page ? (
+          <nav className="selected-work-diagnostics" aria-label="Work actions">
+            {entry}
+            {page ? <AudiobookshelfLink className="work-action" page={page} /> : null}
+          </nav>
+        ) : null
+      }
     />
   )
 }

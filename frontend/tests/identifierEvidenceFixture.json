@@ -104,12 +104,14 @@
               {
                 "language": null,
                 "observation": "Narration credit: Narrator 0",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Narration credit: Narrator 0",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -127,12 +129,14 @@
               {
                 "language": null,
                 "observation": "Narration credit: Narrator 1",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Narration credit: Narrator 1",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -233,6 +237,7 @@
               {
                 "language": null,
                 "observation": "ASIN: B000000002",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -250,6 +255,7 @@
               {
                 "language": null,
                 "observation": "ASIN: B000000001",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -340,12 +346,14 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "Title: Synthetic Journey",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -363,6 +371,7 @@
               {
                 "language": null,
                 "observation": "Title: Synthetic Journey",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -523,12 +532,14 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "Author: Example Author",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -546,6 +557,7 @@
               {
                 "language": null,
                 "observation": "Author: Example Author",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1284,19 +1296,22 @@
         "language": null,
         "role": "external_observation",
         "source": "Audible",
-        "observation": "ASIN: B000000002. Not offered as a choice. It belongs to one edition."
+        "observation": "ASIN: B000000002. Not offered as a choice. It belongs to one edition.",
+        "passage": null
       },
       {
         "destinations": ["isbn"],
         "language": null,
         "role": "external_observation",
         "source": "Audnexus",
-        "observation": "ISBN: 9780593135204. Not offered as a choice. It belongs to one edition."
+        "observation": "ISBN: 9780593135204. Not offered as a choice. It belongs to one edition.",
+        "passage": null
       },
       {
         "destinations": ["title"],
         "language": null,
         "observation": "Title: Synthetic Journey",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1305,12 +1320,14 @@
         "language": null,
         "role": "external_observation",
         "source": "Audible",
-        "observation": "ASIN: B000000001. Not offered as a choice. It belongs to one edition."
+        "observation": "ASIN: B000000001. Not offered as a choice. It belongs to one edition.",
+        "passage": null
       },
       {
         "destinations": ["narrators"],
         "language": null,
         "observation": "Narration credit: Narrator 0",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1318,6 +1335,7 @@
         "destinations": ["asin"],
         "language": null,
         "observation": "ASIN: B000000001",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1325,6 +1343,7 @@
         "destinations": ["narrators"],
         "language": null,
         "observation": "Narration credit: Narrator 1",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audible"
       },
@@ -1333,12 +1352,14 @@
         "language": null,
         "role": "external_observation",
         "source": "Audnexus",
-        "observation": "ISBN: 9781250077004. Not offered as a choice. It belongs to one edition."
+        "observation": "ISBN: 9781250077004. Not offered as a choice. It belongs to one edition.",
+        "passage": null
       },
       {
         "destinations": ["narrators"],
         "language": null,
         "observation": "Narration credit: Narrator 1",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1346,6 +1367,7 @@
         "destinations": ["authors"],
         "language": null,
         "observation": "Author: Example Author",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1353,6 +1375,7 @@
         "destinations": ["authors"],
         "language": null,
         "observation": "Author: Example Author",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1360,6 +1383,7 @@
         "destinations": ["title"],
         "language": null,
         "observation": "Title: Synthetic Journey",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1367,6 +1391,7 @@
         "destinations": ["asin"],
         "language": null,
         "observation": "ASIN: B000000002",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audnexus"
       },
@@ -1374,6 +1399,7 @@
         "destinations": ["narrators"],
         "language": null,
         "observation": "Narration credit: Narrator 0",
+        "passage": null,
         "role": "external_corroboration",
         "source": "Audible"
       }

@@ -689,7 +689,7 @@ builder('Library', 'reportDetail.evidence', REPORT, () =>
     evidence: [
       {
         basis: 'sidecar',
-        excerpt: 'Recorded Narrator',
+        passage: null,
         kind: 'contributor',
         role: 'narrator',
         state: 'valid',
