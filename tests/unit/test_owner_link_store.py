@@ -45,6 +45,7 @@ from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
     DECISION_POLICY_VERSION,
 )
+from mechanical_librarian.domain.shadow_outcome import SHADOW_OUTCOME_SCHEMA
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL,
@@ -793,6 +794,14 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
                 f"'{POLICY_VERSION}'", "'fixed-conservative-v48'"
             ),
         )
+    # Its outcome CHECK named the set that held the link gate's note (#2893).
+    monkeypatch.setattr(
+        schema,
+        "_SHADOW_DECISION_OUTCOMES_SQL",
+        schema._SHADOW_DECISION_OUTCOMES_SQL.replace(
+            f"'{SHADOW_OUTCOME_SCHEMA}'", "'shadow-outcome-set-v12'"
+        ),
+    )
     # Its decision CHECKs named decision policy v29, before titles that could
     # replace each other were left to the owner (#2634).
     for name in ("_SHADOW_DECISION_OUTCOMES_SQL", "_LEVEL_DECISION_NOTES_SQL"):
