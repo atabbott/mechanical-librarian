@@ -19,7 +19,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import pytest
 import scripts.cold_start_report as cold_start
@@ -3179,7 +3179,9 @@ def test_an_item_discovery_cannot_read_waits_for_the_owner(tmp_path: Path) -> No
     repository = open_repository(database)
     try:
 
-        def unread(item: str, **why: str) -> CatalogueEntry:
+        def refused(
+            item: str, unread: str | None = None, excluded: str | None = None
+        ) -> CatalogueEntry:
             return CatalogueEntry(
                 "primary",
                 "ebooks",
@@ -3191,7 +3193,8 @@ def test_an_item_discovery_cannot_read_waits_for_the_owner(tmp_path: Path) -> No
                 False,
                 False,
                 "needs-attention",
-                **why,
+                unread=unread,
+                excluded=excluded,
             )
 
         repository.request_review_scan(
@@ -3204,10 +3207,10 @@ def test_an_item_discovery_cannot_read_waits_for_the_owner(tmp_path: Path) -> No
             1,
             _hex("c"),
             (
-                unread("no-file", unread="no_media"),
-                unread("unreadable", unread="unreadable"),
-                unread("oversized", unread="oversized"),
-                unread("wide", excluded="too_many_audio_files"),
+                refused("no-file", unread="no_media"),
+                refused("unreadable", unread="unreadable"),
+                refused("oversized", unread="oversized"),
+                refused("wide", excluded="too_many_audio_files"),
             ),
             302,
         )
@@ -3222,7 +3225,7 @@ def test_an_item_discovery_cannot_read_waits_for_the_owner(tmp_path: Path) -> No
 
     report = _assemble(database, recovery)
 
-    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    quiescence = cast("dict[str, Any]", report["quiescence"])
     assert quiescence["will_run"]["failed_retrying"] == 0
     assert quiescence["waiting_for_owner"]["failed_works"] == 4
     assert quiescence["quiescent"] is True
