@@ -458,7 +458,7 @@ export const describeChanges = (
     motionWord(saved.reduced_motion),
     motionWord(draft.reduced_motion),
   )
-  if (!changes.length && JSON.stringify(saved) !== JSON.stringify(draft))
+  if (!changes.length && !same(saved, draft))
     changes.push({ fieldId: '', label: 'Other settings', before: 'Saved', after: 'Edited' })
   return changes.sort(
     (left, right) =>
@@ -467,12 +467,19 @@ export const describeChanges = (
   )
 }
 
+// An optional value cleared and entered again moves to the end of its object,
+// so the order of keys is not a difference.
+const inKeyOrder = (_key: string, value: unknown) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1)))
+    : value
+
 // Three-way merge of the owner's edits (base to draft) onto newer saved
 // values. A value edited here and unchanged elsewhere keeps the edit; a value
 // edited in both places differently takes the saved value and is counted, so
 // a revision change never silently drops or overwrites anyone's work.
 export const same = (left: unknown, right: unknown) =>
-  JSON.stringify(left) === JSON.stringify(right)
+  JSON.stringify(left, inKeyOrder) === JSON.stringify(right, inKeyOrder)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const isNamedList = (value: unknown): value is Record<string, unknown>[] =>
