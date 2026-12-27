@@ -2576,14 +2576,19 @@ class ReviewPreparationSupervisor:
                 self._schedule_paused = True
                 self._next_schedule_at = None
                 return
-            if any(
-                progress is not None
-                and progress.source_added
-                and progress.state not in {"queued", "discovering", "processing"}
-                for progress in progresses
+            if (
+                any(
+                    progress is not None
+                    and progress.source_added
+                    and progress.state not in {"queued", "discovering", "processing"}
+                    for progress in progresses
+                )
+                and not self._pipeline.draining
             ):
                 # Resume leaves a scan with work in flight to finish, and its
                 # library's new source is asked for here once it has (#1495).
+                # A generation that a save is replacing leaves the save's
+                # sources, and the libraries it added, to the next one.
                 try:
                     self._pipeline.drain_library_additions()
                 except ReviewPipelineStartContention:

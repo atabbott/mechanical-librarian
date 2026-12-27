@@ -245,6 +245,35 @@ def test_a_library_added_in_the_same_save_keeps_its_own_reason(
     assert model.discoveries == 2
 
 
+def test_the_generation_a_save_replaces_leaves_its_scans_to_the_next(
+    model: PreparationStoreModel,
+) -> None:
+    """The old lanes still tick between the commit and the new start, and do
+    not know a library the save added."""
+    old = model.process
+    libraries = _libraries(("ebooks", "fiction"), {"ebooks"})
+    document = OwnerSettingsDocument.model_validate(
+        {
+            **model.document.model_dump(),
+            "revision": model.document.revision + 1,
+            "libraries": libraries,
+        }
+    )
+    old.supervisor.suspend_admission()
+    model.root.owner_settings_store().write(
+        document, model.document.revision, (), accepted_at=model.now
+    )
+    old.supervisor._next_schedule_at = None
+    old.supervisor._schedule_due()
+    model.document = document
+    model.sources += 1
+
+    model.play(Step(0, "restart"))
+
+    assert _scans(model) == {"ebooks": "queued", "fiction": "queued"}
+    assert _triggers(model) == {"library_added": 1, "source_added": 1}
+
+
 # --- A scan reopened during the pause ----------------------------------------
 
 
