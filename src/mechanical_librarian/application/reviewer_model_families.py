@@ -1,8 +1,8 @@
 """The pinned reviewer model family table (ADR-0109 s2).
 
 Each release ships `reviewer-model-families-v1`: for every family of the two
-labs, its exact current model ID, its standard prices per million tokens and
-its image-token rule, plus the effort and thinking pins its adapter sends. A
+labs, its exact current model ID, its standard prices per million tokens (input
+stored for reuse included) and its image-token rule, plus the effort and thinking pins its adapter sends. A
 family resolves to its model ID at dispatch; nothing else names a lab model.
 The table is read lazily, bounded and closed: exactly the six families, each
 under its own lab.
@@ -83,6 +83,21 @@ class LongPromptPrices(FamilyPrices):
     above_prompt_tokens: Annotated[StrictInt, Field(ge=1, le=10_000_000)] | None
 
 
+class TablePrices(FamilyPrices):
+    """The table's prices: Settings shows `FamilyPrices`, and the cost of a
+    question also needs input a lab stores for reuse (ADR-0120)."""
+
+    stored_input: Price
+
+    _stored = field_validator("stored_input")(_price)
+
+
+class LongTablePrices(LongPromptPrices):
+    stored_input: Price
+
+    _stored = field_validator("stored_input")(_price)
+
+
 class TileImageTokens(_Closed):
     """Tokens per image: one per `tile_px` square, after scaling the long
     edge to at most `max_long_edge_px`, at most `max_tokens`."""
@@ -103,8 +118,8 @@ class ModelFamilyEntry(_Closed):
     family: ModelFamily
     engine: LabEngine
     model: LabModelId
-    prices: FamilyPrices
-    long_prompt: LongPromptPrices | None
+    prices: TablePrices
+    long_prompt: LongTablePrices | None
     image_tokens: TileImageTokens | UnknownImageTokens = Field(discriminator="kind")
     # The lowest effort the model accepts (ADR-0109 s4).
     effort: Literal["none", "low"]

@@ -1056,8 +1056,18 @@ class ReviewerAccessOperations:
                     family=entry.family,
                     engine=entry.engine,
                     model=entry.model,
-                    prices=entry.prices,
-                    long_prompt=entry.long_prompt,
+                    # The view keeps its own shape: Settings shows no
+                    # price for stored input (ADR-0120).
+                    prices=FamilyPrices.model_validate(
+                        entry.prices.model_dump(exclude={"stored_input"})
+                    ),
+                    long_prompt=(
+                        None
+                        if entry.long_prompt is None
+                        else LongPromptPrices.model_validate(
+                            entry.long_prompt.model_dump(exclude={"stored_input"})
+                        )
+                    ),
                     image_tokens=entry.image_tokens,
                 )
                 for entry in model_families().families
