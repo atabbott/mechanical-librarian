@@ -808,11 +808,19 @@ def _spending_view(
     month: SpendingMonth, now: int, document: ReviewerAccessDocument
 ) -> ReviewerSpendingView:
     limit = month.limit.limit
+    # Its last lookup listed no usable price, or the catalogue prices saved
+    # with the selection do not (ADR-0120 decision 8).
     unpriced = [
         task
         for task in _TASKS
         if (selection := _openrouter(getattr(document, task))) is not None
-        and (task, "openrouter", selection.model) in month.unpriced
+        and (
+            (task, "openrouter", selection.model) in month.unpriced
+            or (
+                (saved := getattr(document, _METADATA[task])) is not None
+                and None in (saved.prompt_price, saved.completion_price)
+            )
+        )
     ]
     return ReviewerSpendingView(
         revision=month.limit.revision,

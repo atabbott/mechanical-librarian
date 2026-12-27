@@ -2706,6 +2706,43 @@ def test_saving_the_monthly_limit_changes_no_pause_answer_or_work(
     assert [_rows(operations, sql) for sql in watched] == before
 
 
+@pytest.mark.parametrize("missing", ["prompt_price", "completion_price"])
+def test_settings_says_a_model_lists_no_price_as_it_is_chosen(
+    tmp_path: Any, missing: str
+) -> None:
+    """A cover selection whose saved catalogue prices list no usable price is
+    said to before any question is asked; once priced, it is not (decision
+    8)."""
+    from dataclasses import replace
+
+    operations, calls, _now, _seen = _limited_operations(tmp_path)
+
+    class Unpriced(_OpenRouter):
+        def probe(self):  # type: ignore[no-untyped-def]
+            prices = {"prompt_price": "0.000001", "completion_price": "0.000002"}
+            return replace(super().probe(), **{**prices, missing: None})
+
+    class Priced(_OpenRouter):
+        def probe(self):  # type: ignore[no-untyped-def]
+            return replace(
+                super().probe(),
+                prompt_price="0.000001",
+                completion_price="0.000002",
+            )
+
+    operations._openrouter_factory = lambda key, model: Unpriced(key, model, [])
+    operations.configure_openrouter(
+        expected_revision=operations.read().revision,
+        api_key="openrouter-key",
+        model="example/vision",
+    )
+    assert operations.spending().unpriced_tasks == ["cover_observation"]
+    assert operations.set_monthly_limit(30, 0).unpriced_tasks == ["cover_observation"]
+    operations._openrouter_factory = lambda key, model: Priced(key, model, [])
+    operations.refresh_openrouter()
+    assert operations.spending().unpriced_tasks == []
+
+
 def test_the_spending_view_says_the_month_and_where_the_limit_stands(
     tmp_path: Any,
 ) -> None:
