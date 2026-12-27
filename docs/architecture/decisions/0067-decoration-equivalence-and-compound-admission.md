@@ -585,10 +585,11 @@ private list of every changed value before merge. This exception covers
 these rules only; every other relaxation still meets decision 5.
 
 **Evidence.** `scripts/written_form_replay.py` over the owner's store
-(1,661 reports, current report schema; the rules switched off reproduced
-every stored title, author and cover result): ebook titles asking fell from
-504 to 378, authors from 89 to 42 and covers from 76 to 43; 6 titles now ask
-with one of the refusals above. Audiobook fields barely moved (titles 32 to
+(1,661 reports, current report schema; with the rules switched off the replay
+matched the stored result for every author, all but 57 titles and all but 2
+covers, which #2728 changes): ebook titles asking fell from 501 to 376,
+authors from 89 to 42 and covers from 74 to 41; 6 titles now ask with one of
+the refusals above. Audiobook fields barely moved (titles 32 to
 32, authors 4 to 3). Run on the 865 titles Automatic had already decided,
 the title rules answered 701 and agreed with all 701. One settled title
 differs from an owner answer; it is in the private list the owner read
