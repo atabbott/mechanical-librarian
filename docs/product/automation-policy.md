@@ -531,8 +531,9 @@ description of praise is kept.
 
 ## Genres and tags
 
-The genres offered to you are read through the genre list Mechanical
-Librarian ships. Each name a source sends means one genre on the list, two
+The genres offered to you are read through the library's genre list: the
+list Mechanical Librarian ships, with your changes in [Genres](genres.md) on
+top. Each name a source sends means one genre on the list, two
 when the name states both, such as "Romantasy" for Romance and Fantasy, or
 none. A name the list leaves out or does not know is never offered. Audnexus
 is read for its top shelf and the shelves under it, and Hardcover for its
