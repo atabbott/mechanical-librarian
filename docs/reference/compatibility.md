@@ -177,6 +177,7 @@ refused.
 | `owner-latency-report-v1` | The [page speed probe](../operations/settled-library-report.md#how-fast-the-pages-answer)'s report |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
 | `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
+| `decision-impact-replay-v1` | The read-only [decision-impact replay](../operations/decision-impact-replay.md) |
 | `review-react-assets-v1` | The browser bundle identity manifest |
 
 The session database (`/data/private/review-sessions.sqlite`), the provider
