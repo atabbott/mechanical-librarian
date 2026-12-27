@@ -4,6 +4,7 @@ This folder runs the published image `{{image}}` with Docker Compose.
 
 ## Requirements
 
+- A Linux amd64 Docker host.
 - Docker Engine 25 or newer and Docker Compose v2.24.4 or newer.
 - An Audiobookshelf server, 2.26.0 or later, and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.

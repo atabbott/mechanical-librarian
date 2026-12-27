@@ -14,10 +14,11 @@ The Project's `Work kind` field classifies every issue; do not use type labels.
 - **Epic**: an outcome spanning several independently deliverable issues.
 - **Feature**: a user-visible capability or behaviour change.
 - **Task**: bounded implementation, testing, operations or documentation work.
-- **Defect**: a pre-release failure to meet an accepted contract, closed
-  ticket or qualification gate, including audit findings.
-- **Bug**: behaviour that was delivered and working and now fails in a
-  supported build or workflow.
+- **Defect**: a failure to meet an accepted contract, closed ticket or
+  qualification gate in a build that was not released, including audit
+  findings.
+- **Bug**: a failure of behaviour that worked in, or shipped in, a supported
+  release.
 
 Unassessed items are `Unclassified` and cannot become `Ready`. Changing
 between Defect and Bug needs a short comment saying why.
@@ -25,23 +26,26 @@ between Defect and Bug needs a short comment saying why.
 ## Milestones and checkpoint versioning
 
 Each milestone is one checkpoint titled `X.Y.Z — Outcome`, and its
-`Target release` option is exactly `X.Y.Z`. Before 1.0.0, completing a
-checkpoint does not publish a release; the maintainer separately decides which
-delivered checkpoint becomes 1.0.0, the first public release. A milestone's
-last pull request makes its
+`Target release` option is exactly `X.Y.Z`. A milestone is a delivery
+checkpoint: finishing one tags nothing, and the maintainer decides which
+commit becomes a release (decision 1 of
+[ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md)).
+A milestone's last pull request makes its
 [closing documentation pass](documentation-standards.md#closing-a-milestone),
 and the milestone closes only after that pass merges.
 
-Before 1.0.0, numbers are `0.MINOR.PATCH`. A milestone holding any Feature or
-Epic takes the next minor; one holding only Defect, Bug and Task work takes the
-next patch. A required clean rebuild does not raise the number; the changelog
-states it. After 1.0.0, semantic versioning applies.
+Semantic versioning applies to releases as decision 2 of
+[ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md)
+says. A milestone that adds behaviour or a setting, or migrates the ledger,
+takes the next minor. One with fixes only takes the next patch. One that
+needs a clean rebuild, a confirmed reset or a removed setting takes the next
+major. The `0.x` milestones are numbered checkpoints that published nothing.
 
 Numbers follow planned delivery order. An unstarted milestone is renumbered
 when it is reordered or when a feature joins a patch milestone; a started or
 closed one keeps its number. A theme with no scheduled position is an
 unnumbered milestone named by its outcome. `Release readiness` holds the
-cross-cutting work that gates 1.0.0.
+cross-cutting work that gates a release.
 
 ## Deferred and planned outcomes
 

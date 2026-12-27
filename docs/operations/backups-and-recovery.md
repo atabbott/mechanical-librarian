@@ -90,8 +90,12 @@ of them is a way to export credentials.
    reference, apart from the files a kept restore point lists.
 3. Restore the matching deploy-side files. They must pass the same validation
    as at any start.
-4. Start the container. If you checked out another version to match the
-   backup, build it as you start it: `docker compose up --build -d`.
+4. Start the container. If the backup is from another release, put that
+   release's `image:` line in `compose.yaml` first. For an install built
+   from source, check out that version as
+   [Upgrading](upgrades.md#upgrading) says, which sets your `compose.yaml`
+   edits aside first, and build it as you start it:
+   `docker compose up --build -d`.
 
 Restore only into a build whose schemas match the backup. Otherwise startup
 refuses the stores without changing them, except that it moves a healthy
