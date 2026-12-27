@@ -366,14 +366,15 @@ def test_a_header_the_product_never_reads_may_repeat() -> None:
     ),
 )
 def test_a_repeated_header_that_decides_the_answer_is_refused(repeated: bytes) -> None:
-    lines = {
-        b"content-type": b"Content-Type: image/png",
-        b"content-length": b"Content-Length: 5",
-    }
     name = repeated.split(b":")[0].lower()
+    lines = {b"content-type": b"Content-Type: image/png"}
+    if name != b"transfer-encoding":
+        # Beside a length, a transfer encoding is refused repeated or not.
+        lines[b"content-length"] = b"Content-Length: 5"
     lines[name] = repeated + b"\r\n" + repeated
     secured = _FakeSocket(
-        b"HTTP/1.1 200 OK\r\n" + b"\r\n".join(lines.values()) + b"\r\n\r\n", b"cover"
+        b"HTTP/1.1 200 OK\r\n" + b"\r\n".join(lines.values()) + b"\r\n\r\n",
+        b"5\r\ncover\r\n0\r\n\r\n" if name == b"transfer-encoding" else b"cover",
     )
     with pytest.raises(RemoteCoverError, match="^remote cover response is invalid$"):
         _fetch(secured)
