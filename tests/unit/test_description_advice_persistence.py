@@ -873,6 +873,16 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
     assert next_day.prepare(report, fresh, shown, reuse_only=True) is None
     assert store.read(fresh.review_case_id)["failure"] == "daily_limit"
     assert attempts() == before + 1
+
+    # One that failed for any other reason waits for the owner's Try again,
+    # however many days pass.
+    repository._connection.execute(
+        "UPDATE description_advice_attempts SET failure='unavailable' "
+        "WHERE failure='daily_limit'"
+    )
+    assert next_day.prepare(report, fresh, shown) is None
+    assert store.read(fresh.review_case_id)["failure"] == "unavailable"
+    assert attempts() == before + 1
     repository.close()
 
 
