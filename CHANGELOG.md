@@ -1300,6 +1300,13 @@ brackets are GitHub issues.
   asking. A title naming an edition still asks. Authors written differently,
   such as `Last, First`, no longer ask, nor does a cover over such a title.
   A "Copyright" or "Contents" heading is never read as the title (#2250).
+- **Derived regeneration required.** More titles, authors and narrators that
+  differ only in how they are written are settled without asking. A source
+  that lists one book twice no longer counts as naming two books. Authors are
+  compared person by person, in any order, and the book's own ISBN record can
+  turn a surname-first name round on its own. The book's own longer form of a
+  title two sources agree on no longer keeps it asking, and a narrator tag
+  that joins the names into one line is the same list (#2901).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.

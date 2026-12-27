@@ -239,6 +239,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # decided as the same value (#2250; fixed-conservative-v64 and shadow
     # decision policy v39).
     70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A source listing one book twice is not a second work; authors are
+    # compared person by person; the book's own longer title and a narrator
+    # tag joining the names no longer ask (#2901; fixed-conservative-v65).
+    71: ("eb69a4c9a2ddb63fcba9ef73206eb126dbbd7ac0be8427760bb1a04d42425267", 2901),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -105,6 +105,9 @@ def isbn_title_report(
     isbns: tuple[tuple[str, str], ...] = (("9780306406157", "ebook"),),
     role: str | None = None,
     second_work: bool = False,
+    second_work_title: str | None = None,
+    second_work_authors: tuple[str, ...] | None = None,
+    second_work_source: int | None = None,
     failed: bool = False,
     reverse: bool = False,
     content_title: str | None = None,
@@ -350,7 +353,7 @@ def isbn_title_report(
                     )
                 )
             source = _provider(name, identity, tuple(claims), authority=name)
-            if second_work:
+            if second_work and second_work_source in {None, i}:
                 other = identity + "-other"
                 source = ProviderObservation(
                     name,
@@ -362,19 +365,44 @@ def isbn_title_report(
                             other,
                             "other-work",
                             tuple(
-                                _claim(
-                                    name,
-                                    other,
-                                    c.kind,
-                                    cast(
-                                        str, c.value
-                                    ),  # All claims above carry literal text.
-                                    scope=c.scope,
-                                    role=c.role,
-                                    order=c.raw_order,
-                                    applicability=c.applicability,
+                                sorted(
+                                    (
+                                        *(
+                                            _claim(
+                                                name,
+                                                other,
+                                                c.kind,
+                                                second_work_title
+                                                if c.kind is ClaimKind.TITLE
+                                                and second_work_title is not None
+                                                # All claims above carry literal text.
+                                                else cast(str, c.value),
+                                                scope=c.scope,
+                                                role=c.role,
+                                                order=c.raw_order,
+                                                applicability=c.applicability,
+                                            )
+                                            for c in claims
+                                            if second_work_authors is None
+                                            or c.kind is not ClaimKind.CREATOR
+                                        ),
+                                        *(
+                                            _claim(
+                                                name,
+                                                other,
+                                                ClaimKind.CREATOR,
+                                                author_name,
+                                                scope=ClaimScope.WORK,
+                                                role="author",
+                                                order=1 + author_index,
+                                            )
+                                            for author_index, author_name in enumerate(
+                                                second_work_authors or ()
+                                            )
+                                        ),
+                                    ),
+                                    key=lambda claim: claim.raw_order,
                                 )
-                                for c in claims
                             ),
                             (),
                         ),

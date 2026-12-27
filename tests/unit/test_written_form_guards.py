@@ -118,8 +118,18 @@ def test_a_name_is_turned_round_as_sources_write_it_with_its_accent() -> None:
     assert _selected_value(result) == ("Charlotte Brontë",)
 
 
-def test_one_source_never_turns_a_name_round(tmp_path) -> None:
+def test_the_books_own_isbn_record_alone_turns_a_name_round() -> None:
+    """#2901: one source turns a name round only when it is the record the
+    book's own ISBN found, stating the name letter for letter."""
     report = _authors_report(("Smith, Jane",), (("Jane Smith",),))
+    result = _result(report, "authors")
+
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    assert _selected_value(result) == ("Jane Smith",)
+
+
+def test_one_source_writing_other_letters_never_turns_a_name_round(tmp_path) -> None:
+    report = _authors_report(("Smith, Jane",), (("Jane Smíth",),))
 
     assert _result(report, "authors").outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert _written(tmp_path, report, "authors", **_CANONICAL) == []

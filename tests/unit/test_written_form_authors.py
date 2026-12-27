@@ -59,6 +59,38 @@ def test_the_current_authors_stay_when_most_sources_state_them() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("current", "sources"),
+    (
+        (
+            ("Ada Author", "Bo Other"),
+            (("Bo Other", "Ada Author"), ("Bo Other", "Ada Author")),
+        ),
+        (("Ada Author", "Bo Other"), (("Bo Other", "Ada Author"),)),
+    ),
+    ids=("two_sources", "one_source"),
+)
+def test_the_same_people_in_another_order_keep_the_current_list(
+    current, sources
+) -> None:
+    """#2901: lists are compared person by person; the current order stays."""
+    result = _authors(current, sources)
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("contributor_names_written_alike",),
+    )
+    assert [a.value.value for a in result.alternatives] == [current]
+
+
+def test_a_list_adding_a_name_still_asks() -> None:
+    result = _authors(
+        ("Ada Author",), (("Ada Author", "Bo Other"), ("Ada Author", "Bo Other"))
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
 def test_different_people_still_ask() -> None:
     result = _authors(
         ("Robin F. Example",), (("Robin G. Example",), ("Robin G. Example",))
