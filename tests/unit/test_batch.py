@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -114,6 +115,14 @@ def test_manifest_rejects_tamper_and_config_fingerprint_excludes_secret_path():
         ReportLimits(),
     )
     assert batch_fingerprint(first) == batch_fingerprint(second)
+    # Nor where the owner opens Audiobookshelf, which no batch reads (#2876).
+    opened = replace(
+        first,
+        connections=(
+            replace(first.connections[0], browser_address="https://books.example.net"),
+        ),
+    )
+    assert batch_fingerprint(opened) == batch_fingerprint(first)
 
 
 def test_maximum_selection_round_trips_inside_bound():

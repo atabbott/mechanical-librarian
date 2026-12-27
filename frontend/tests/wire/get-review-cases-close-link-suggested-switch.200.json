@@ -30,6 +30,7 @@
               {
                 "language": null,
                 "observation": "Description: A stubborn engineer has one night to restart the tide engines of a drowned moon in this invented, entirely synthetic adventure.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -47,6 +48,7 @@
               {
                 "language": null,
                 "observation": "Description: A SYNTHETIC SUMMARY WRITTEN FOR MECHANICAL LIBRARIAN TESTS. • Winner of no award at all • Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea…",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -140,18 +142,21 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -169,12 +174,14 @@
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Title: Ember Tide Protocol",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -276,6 +283,7 @@
               {
                 "language": null,
                 "observation": "Subtitle: A Drowned Moon Story",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -370,18 +378,21 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -399,12 +410,14 @@
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Author: Corin Halloway",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -507,12 +520,14 @@
               {
                 "language": null,
                 "observation": "Narration credit: Ilsa Brandt",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Narration credit: Ilsa Brandt",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -689,18 +704,21 @@
               {
                 "language": null,
                 "observation": "Genre: Science Fiction & Fantasy",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Genre: Literature & Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Genre: Mystery, Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -901,12 +919,14 @@
               {
                 "language": null,
                 "observation": "Publisher: Quillfeather Audio",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": null,
                 "observation": "Publisher: Quillfeather Audio",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1013,6 +1033,7 @@
               {
                 "language": null,
                 "observation": "ISBN: 9798000001011",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1104,18 +1125,21 @@
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "ASIN: B0SYNE7P2K",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1211,12 +1235,14 @@
               {
                 "language": "english",
                 "observation": "Language: english",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               },
               {
                 "language": "english",
                 "observation": "Language: english",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1382,48 +1408,56 @@
               {
                 "language": null,
                 "observation": "Tag: Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Space Opera",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Hard Science Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Mystery, Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Action & Adventure",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Tag: Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -1531,12 +1565,14 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               },
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_observation",
                 "source": "Unnamed source"
               }
@@ -1554,6 +1590,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1571,6 +1608,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -1588,6 +1626,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_observation",
                 "source": "Unnamed source"
               }
@@ -1718,6 +1757,7 @@
                 {
                   "language": null,
                   "observation": "Your current cover.",
+                  "passage": null,
                   "role": "local_presence",
                   "source": "Local library record"
                 }
@@ -1734,6 +1774,7 @@
                 {
                   "language": null,
                   "observation": "Has this cover in its catalogue.",
+                  "passage": null,
                   "role": "external_corroboration",
                   "source": "Audible"
                 }
@@ -1750,6 +1791,7 @@
                 {
                   "language": null,
                   "observation": "Has this cover in its catalogue.",
+                  "passage": null,
                   "role": "external_corroboration",
                   "source": "Audible"
                 }

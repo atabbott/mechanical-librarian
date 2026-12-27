@@ -832,6 +832,56 @@ def test_mount_paths_are_absolute_in_generated_schema_and_runtime(field: str) ->
 
 
 @pytest.mark.parametrize(
+    ("address", "accepted"),
+    (
+        (None, True),
+        ("https://books.example.net/audiobookshelf", True),
+        ("books.example.net", False),
+        ("https://owner:pass@books.example.net", False),
+        ("https://books.example.net?library=1", False),
+        ("https://books.example.net#shelf", False),
+        ("", False),
+        ("https://books.example.net/" + "a" * 2048, False),
+    ),
+    ids=(
+        "unset",
+        "host_and_path",
+        "no_scheme",
+        "user_and_password",
+        "query",
+        "fragment",
+        "empty",
+        "too_long",
+    ),
+)
+def test_a_connection_takes_an_optional_browser_address(
+    tmp_path: Path, address: str | None, accepted: bool
+) -> None:
+    """Where the owner opens Audiobookshelf, kept apart from the endpoint the
+    server reads (#2876)."""
+    source = _source(tmp_path)
+    assert "browser_address" not in source["connections"][0]
+    if address is not None:
+        source["connections"][0]["browser_address"] = address
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+
+    if not accepted:
+        with pytest.raises(ConfigurationError):
+            load_configuration_file(path)
+        return
+    loaded = {
+        value.name: (value.endpoint, value.browser_address)
+        for value in load_configuration_file(path).connections
+    }
+    assert loaded == {
+        value["name"]: (value["endpoint"], value.get("browser_address"))
+        for value in source["connections"]
+    }
+    assert address in {opened for _, opened in loaded.values()}
+
+
+@pytest.mark.parametrize(
     ("section", "changes"),
     (
         ("connections", {"secret_file": "target.secret"}),

@@ -253,6 +253,7 @@ def _publish_audiobook(
         # The one-track manifest the double writes must digest to the file the
         # report is bound to, exactly as the composed inspector guarantees.
         content_digest="2" * 64,
+        excerpts={"Recorded Narrator": "narrators: Recorded Narrator"},
         chapters=(AudioChapter(1, 0, 1_800_000, "Chapter One"),),
         embedded_cover=AudioEmbeddedCover(True, AudioEvidenceSurface.CONTAINER_STREAM),
     )
@@ -3699,6 +3700,7 @@ def test_protected_cover_round_trip_preserves_explicit_owner_authority() -> None
                                         ),
                                         "language": None,
                                         "observation": "Synthetic automatic evidence.",
+                                        "passage": None,
                                         "role": "external_corroboration",
                                     }
                                 ]
@@ -7175,6 +7177,34 @@ def test_review_choice_group_keyboard_model(width: int) -> None:
             browser.close()
 
 
+def test_a_choices_evidence_quotes_a_long_passage_without_widening_a_phone() -> None:
+    """The longest passage a report keeps, with nowhere to break it (#2877)."""
+    words = "ISBN" + "9" * 508
+
+    def quoted(route: Route) -> None:
+        response = route.fetch()
+        detail = response.json()
+        for field in detail["fields"]:
+            for context in field["choice_contexts"]:
+                for row in context["evidence"]:
+                    row["passage"] = {"basis": "opening_matter", "text": words}
+        route.fulfill(response=response, json=detail)
+
+    with _owner_page(isbn_fixture=True, isbn_destination="ask") as (page, origin, case):
+        page.route(f"**/api/v1/review-cases/{case}", quoted)
+        page.set_viewport_size({"width": 320, "height": 800})
+        page.goto(f"{origin}/library?lens=all&preview={case}&field=isbn")
+        page.get_by_role("button", name=re.compile("Evidence")).last.click()
+        passage = page.locator(".evidence-passage").first
+        expect(passage).to_be_visible()
+        expect(passage).to_have_text(f"Opening pages: “{words}”")
+        assert page.evaluate(
+            "() => document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        box = passage.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 320, box
+
+
 def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
     """Walk the shipped browser to the evidence, because only that proves it.
 
@@ -7235,6 +7265,8 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(evidence).to_be_visible()
                 expect(evidence).to_contain_text("Recorded Narrator")
                 expect(evidence).to_contain_text("B0CW1KL2QD")
+                # The words each value was read from, beside where (#2877).
+                expect(evidence).to_contain_text("“narrators: Recorded Narrator”")
                 # A running time reads in hours and minutes (#1286).
                 expect(evidence).to_contain_text(re.compile(r"Running time\s*12 h"))
                 expect(evidence).not_to_contain_text("43200")

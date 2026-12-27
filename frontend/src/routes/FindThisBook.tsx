@@ -99,7 +99,8 @@ export function FindThisBookEntry({
   readAddress?: () => void
   row: FindEntryRow | undefined
   work: FindWork
-  /** A work with no case has no Evidence or More, so the entry brings its own nav. */
+  /** A work with no case has no Evidence or More, so the entry brings its own nav,
+   * asked for with null while there is no entry to show. */
   wrap?: (entry: ReactNode) => ReactNode
 }) {
   const { http, queryClient } = useReviewContext()
@@ -227,15 +228,16 @@ export function FindThisBookEntry({
         {failed}
       </p>
     ) : null
-  const entryParts = (
-    <>
-      {control}
-      {failure}
-    </>
-  )
+  const entryParts =
+    control === null ? null : (
+      <>
+        {control}
+        {failure}
+      </>
+    )
   return (
     <>
-      {control === null ? null : wrap ? wrap(entryParts) : entryParts}
+      {wrap ? wrap(entryParts) : entryParts}
       {status}
       {open && data && address ? (
         <FindThisBookDialog

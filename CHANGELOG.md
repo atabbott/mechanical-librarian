@@ -21,6 +21,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Ledger migration.** A work opens its own page in Audiobookshelf from More,
+  in a new tab, once Settings, Audiobookshelf has a browser address. The
+  address is optional, and separate from the endpoint, which your browser may
+  not be able to open. The start converts your stored settings, and nothing in
+  them changes (#2876).
+- A value read from your own file shows the words it was read from, such as
+  the opening-page line with the ISBN, in a case's evidence and in Recorded
+  evidence (#2877).
 - Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
   keys. Another service's `sk-` key is refused, with the same message as any
   key Setup does not recognise, and is sent nowhere (#2777).

@@ -421,3 +421,22 @@ describe('what the review says Save would change', () => {
     ])
   })
 })
+
+describe('the browser address', () => {
+  it('is listed as a change, and an empty one reads Not set', () => {
+    const changed = edited((value) => {
+      for (const connection of value.connections)
+        connection.browser_address = 'https://books.example.net'
+    })
+    const listed = (from: Document, to: Document) =>
+      describeChanges(from, to, {}, view()).map(({ fieldId, label, before, after }) => [
+        fieldId,
+        label,
+        before,
+        after,
+      ])
+    const row = ['connection.home.browser_address', 'Browser address']
+    expect(listed(document, changed)).toEqual([[...row, 'Not set', 'https://books.example.net']])
+    expect(listed(changed, document)).toEqual([[...row, 'https://books.example.net', 'Not set']])
+  })
+})

@@ -140,7 +140,11 @@ def file_settings_projection(
             "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
-                {"name": value.name, "endpoint": value.endpoint}
+                {
+                    "name": value.name,
+                    "endpoint": value.endpoint,
+                    "browser_address": value.browser_address,
+                }
                 for value in configuration.connections
             ],
             "providers": [

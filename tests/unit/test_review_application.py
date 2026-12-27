@@ -344,12 +344,20 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
     assert bound[0].reference == bound[1].reference
 
 
-def _settings_with(endpoint: str, revision: int = 2) -> OwnerSettingsDocument:
+def _settings_with(
+    endpoint: str, revision: int = 2, browser_address: str | None = None
+) -> OwnerSettingsDocument:
     return OwnerSettingsDocument.model_validate(
         {
             "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": revision,
-            "connections": [{"name": "primary", "endpoint": endpoint}],
+            "connections": [
+                {
+                    "name": "primary",
+                    "endpoint": endpoint,
+                    "browser_address": browser_address,
+                }
+            ],
             "libraries": [
                 {
                     "name": "books",
@@ -363,9 +371,12 @@ def _settings_with(endpoint: str, revision: int = 2) -> OwnerSettingsDocument:
 
 
 def _saved_settings(
-    repository: FakeReviewRepository, saved: OwnerSettingsDocument, endpoint: str
+    repository: FakeReviewRepository,
+    saved: OwnerSettingsDocument,
+    endpoint: str,
+    browser_address: str | None = None,
 ) -> list[object]:
-    """Save `endpoint` over `saved` and return what reached the store."""
+    """Save both addresses over `saved` and return what reached the store."""
     written: list[object] = []
 
     class Settings:
@@ -393,7 +404,9 @@ def _saved_settings(
         graceful_shutdown_seconds=30,
         settings=OwnerSettingsOperations(cast("OwnerSettingsRepository", Settings())),
     )
-    application.write_owner_settings(_settings_with(endpoint), 1, ())
+    application.write_owner_settings(
+        _settings_with(endpoint, browser_address=browser_address), 1, ()
+    )
     return written
 
 
@@ -447,6 +460,40 @@ def test_an_address_that_names_a_host_is_saved(
 ) -> None:
     saved = _saved_settings(repository, _settings_with("http://127.0.0.1", 1), endpoint)
     assert saved == [_settings_with(endpoint)]
+
+
+@pytest.mark.parametrize(
+    "address",
+    (
+        "books.example.net",
+        "https://owner:pass@books.example.net",
+        "https://books.example.net?library=1",
+        "https://books.example.net/#shelf",
+    ),
+    ids=("no scheme", "user and password", "query", "fragment"),
+)
+def test_a_browser_address_that_cannot_carry_a_link_is_refused_and_not_saved(
+    repository: FakeReviewRepository, address: str
+) -> None:
+    """A work's path is added to it, and it shows in the page (#2876)."""
+    endpoint = "http://127.0.0.1"
+    with pytest.raises(ReviewApplicationError) as error:
+        _saved_settings(repository, _settings_with(endpoint, 1), endpoint, address)
+    assert error.value.code == "settings_invalid"
+
+
+@pytest.mark.parametrize(
+    "address",
+    ("https://books.example.net/audiobookshelf", None),
+    ids=("set", "cleared"),
+)
+def test_a_browser_address_is_saved_and_cleared(
+    repository: FakeReviewRepository, address: str | None
+) -> None:
+    endpoint = "http://127.0.0.1"
+    before = _settings_with(endpoint, 1, "https://earlier.example.net")
+    saved = _saved_settings(repository, before, endpoint, address)
+    assert saved == [_settings_with(endpoint, browser_address=address)]
 
 
 def test_an_address_saved_before_this_check_does_not_block_other_settings(

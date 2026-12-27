@@ -770,6 +770,11 @@ to 300 seconds, which the owner settings schema names, so the application
 database takes ledger format 10 through a step that changes no row: a saved
 interval is kept. Every report, proposal and decision version is unchanged.
 
+Issue #2876 gives each connection in the owner settings an optional browser
+address, which the owner settings schema names, so the application database
+takes ledger format 12 through a step that changes no row: settings that name
+no address are stored without the key. No other version moves.
+
 Issue #1343 moves the catalogue and what preparation rebuilds. `catalogue-v7`
 keeps the reason an item is not prepared, so a `catalogue-v6` database is
 refused, and the container moves it aside as it starts. The reason stays out of

@@ -262,10 +262,16 @@ class TargetConnectionConfiguration:
     endpoint: str
     secret_file: str | None
     adapter: str = "audiobookshelf"
+    # Where the owner's browser opens Audiobookshelf; never called from here.
+    browser_address: str | None = None
 
     def __post_init__(self) -> None:
         _name(self.name, "target connection name")
-        if self.adapter != "audiobookshelf" or type(self.endpoint) is not str:
+        if (
+            self.adapter != "audiobookshelf"
+            or type(self.endpoint) is not str
+            or type(self.browser_address) not in {str, type(None)}
+        ):
             raise ConfigurationError("target connection is invalid")
         if self.secret_file is not None:
             _absolute_path(self.secret_file, "target secret file")

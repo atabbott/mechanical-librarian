@@ -246,7 +246,9 @@ the first reviewable work and records nothing. At 760 or narrower the list
 comes first. A search or outcome that moves the selected work off the page
 leaves it open, reading as not loaded only when its own read fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
-record that is its book.
+record that is its book. With a browser address set, Open in Audiobookshelf,
+under More, opens the work's own page there in a new tab. A work with no case
+has it in the header.
 
 ## Attention
 
@@ -538,6 +540,8 @@ shows internal identifiers.
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
   and comparison footer. An audiobook's iTunes lookup
   is for a cover only, so a listing it finds reads "Cover found".
+- A value read from your own file quotes its words there when they say more:
+  `Opening pages: “ISBN 0306406152 (ebook)”`.
 - History lists your choices and automatic outcomes for the case, each with its
   time, showing a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
