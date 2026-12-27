@@ -571,6 +571,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             "carry_waiting_destinations": [],
             "put_off_decision_documents": [],
         }
+        put_off_answers: list[tuple[str, str]] = []
         for (
             destination,
             opened,
@@ -580,6 +581,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             asked_again,
             waiting,
             put_off,
+            answer_id,
         ) in self._connection.execute(
             "SELECT held.destination,held.open_resume_id IS NOT NULL,"
             "EXISTS (SELECT 1 FROM owner_field_events failed "
@@ -598,9 +600,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + ",(SELECT put_off.document FROM human_decisions put_off "
             "WHERE put_off.decision_id=held.answer_id AND "
             + carry_deferred_sql("held", ":case")
-            + " AND NOT "
-            + answer_written_sql("held.answer_id")
-            + ") FROM "
+            + "),held.answer_id FROM "
             + _CASE_RECORD_ROWS_SQL.format(alias="held")
             + " ORDER BY held.destination",
             {"case": review_case_id},
@@ -627,6 +627,15 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             if waiting and destination != "cover":
                 states["carry_waiting_destinations"].append(destination)
             if put_off is not None:
+                put_off_answers.append((answer_id, put_off))
+        # Whether a put-off answer is written yet is asked only of those: no
+        # index finds the rows carried from its root, so asking it of every
+        # record row would read every owner decision for each.
+        for answer_id, put_off in put_off_answers:
+            (written,) = self._connection.execute(
+                "SELECT " + answer_written_sql("?"), (answer_id,)
+            ).fetchone()
+            if not written:
                 states["put_off_decision_documents"].append(put_off)
         return {
             **{name: tuple(values) for name, values in states.items()},
