@@ -19,6 +19,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
+from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
 )
@@ -231,3 +232,27 @@ def test_a_keep_must_cite_exactly_what_its_spellings_stand_on(
     )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
         _automatic_decision_value(rebound, case, report, proposal, altered)
+
+
+@pytest.mark.parametrize("which", (0, 1), ids=("first", "second"))
+def test_every_kept_spelling_must_hold_the_current_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: int
+) -> None:
+    decision, report, proposal, outcome = _publish(
+        tmp_path / "state.sqlite3", CURRENT.upper()
+    )
+    case = ReviewCase.create(proposal, report)
+    kept = [
+        alternative.value.value
+        for result in proposal.results
+        if result.destination.value == "publisher"
+        for alternative in result.alternatives
+    ]
+    assert sorted(map(str, kept)) == sorted((CURRENT, CURRENT.upper()))
+    monkeypatch.setattr(
+        field_effect_validation,
+        "values_match",
+        lambda destination, current, value: value != kept[which],
+    )
+    with pytest.raises(FieldEffectError, match="^authority_binding$"):
+        _automatic_decision_value(decision, case, report, proposal, outcome)
