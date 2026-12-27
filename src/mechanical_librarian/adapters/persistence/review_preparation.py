@@ -58,7 +58,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.genre_lists import current_genre_list
@@ -134,6 +134,11 @@ from mechanical_librarian.domain.review_case import (
     ReviewTransition,
     is_actionable,
 )
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
 
 # Each work whose current report and current case it prepared, in a package
 # at the case's current checkpoint. Every requeue of such a work to
@@ -1373,8 +1378,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             [str], ResolvedMetadataPolicy | None
         ],
         check_published_cover: Callable[[str, int], None],
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection, binding)
+        # The composing repository's store, for the folded genre list (#1347).
+        self._documents = documents
         self._has_open_resume_for_scan = has_open_resume_for_scan
         self._fail_open_resumes_for_scan = fail_open_resumes_for_scan
         self._require_staged_shadow_projection_current = (
@@ -3392,7 +3400,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         """
         try:
             policy = self._current_resolved_metadata_policy(report.target.library)
-            _, genre_list = current_genre_list(self._connection, report.target.library)
+            _, genre_list = current_genre_list(
+                self._connection, report.target.library, self._documents
+            )
             evaluated = evaluate_report(
                 report,
                 None if policy is None else policy.resolved_id,
@@ -3774,6 +3784,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         report_id: str,
         updated_at: int,
         transition_id: str | None,
+        *,
+        reread_moved: bool = False,
     ) -> tuple[str | None, str]:
         """Prepare one work's stored report again because what reads it
         changed: a policy activation (`transition_id`) or a genre list change.
@@ -3784,6 +3796,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         (nothing is written), `restarted` for one sent back to proposal, or
         extraction when its report predates a verified write, and `kept` for
         one still extracting or researching, which reaches the change itself.
+
+        With `reread_moved` (a genre list change) a finished work whose report
+        is not `report_id` is read again from the library instead, and is
+        `restarted`: Library's current report came from a reading the work
+        did not record, such as a one-off report command, and no scan is
+        certain to prepare it again (#1347). An activation's cohort is read
+        from the works themselves, so there `moved` stays a refusal.
         """
         connection, library, item = lineage
         work = self._connection.execute(
@@ -3797,14 +3816,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if stage == "provider" and work_report != report_id:
             outcome = "stale"
         elif stage not in {"extraction", "provider"} or state in {"failed", "stale"}:
-            if work_report != report_id and not (
+            moved = work_report != report_id and not (
                 stage == "extraction" and work_report is None
-            ):
+            )
+            if moved and not reread_moved:
                 return work_id, "moved"
             outcome = "restarted"
             if (
                 self._restart_metadata_policy_work(
-                    work_id, stage, report_id, updated_at
+                    work_id, "extraction" if moved else stage, report_id, updated_at
                 )
                 == "extraction"
                 != stage

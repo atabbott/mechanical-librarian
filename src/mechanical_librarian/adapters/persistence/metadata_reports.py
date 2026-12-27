@@ -381,6 +381,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_resolved_metadata_policy=(
                 lambda library: self.current_resolved_metadata_policy(library)
             ),
+            documents=self._documents,
         )
         self._cover_considerations = SQLiteCoverConsiderationRepository(
             connection,
@@ -464,6 +465,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            documents=self._documents,
         )
         self._owner_settings = OwnerSettingsStore(
             connection,
@@ -588,6 +590,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            documents=self._documents,
         )
         self._review_cases = SQLiteReviewCaseRepository(
             connection,
@@ -2218,7 +2221,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 request,
                 idempotency_digest,
                 created_at,
-                self._review_preparation._restart_for_changed_reading,
+                lambda lineage, report_id, at, transition_id: (
+                    self._review_preparation._restart_for_changed_reading(
+                        lineage, report_id, at, transition_id, reread_moved=True
+                    )
+                ),
                 self._documents,
             )
             follow_requeued_works(self._connection, restarted, created_at)
@@ -2566,6 +2573,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 ),
                 reconciled_at,
+                self._documents,
             )
             if self._binding is not None:
                 self._binding.require_current()

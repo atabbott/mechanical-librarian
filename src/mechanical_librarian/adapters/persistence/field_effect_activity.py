@@ -2579,14 +2579,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Whether an Automatic genres decision stands on a set the library's
         current genre list reads differently: a list change makes it stale
         until the work is prepared again (ADR-0118 decision 11). An owner's
-        choice names the values picked, so it stands."""
-        return self._connection.execute(
-            "SELECT 1 FROM automatic_decisions WHERE decision_id=? "
-            "AND destination='genres'",
-            (decision_id,),
-        ).fetchone() is not None and not self._review_case_genre_list_current(
-            review_case_id
-        )
+        choice names the values picked, so it stands.
+
+        A case whose set, report or list cannot be read back is stale, the way
+        an unreadable decision document is: it fails closed, and only a
+        storage fault (``sqlite3.Error``) passes through as an outage."""
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM automatic_decisions WHERE decision_id=? "
+                "AND destination='genres'",
+                (decision_id,),
+            ).fetchone()
+            is None
+        ):
+            return False
+        try:
+            return not self._review_case_genre_list_current(review_case_id)
+        except (MetadataReportError, ValueError):
+            return True
 
     def keep_authority_source(
         self,

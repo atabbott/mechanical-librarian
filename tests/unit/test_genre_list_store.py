@@ -46,7 +46,12 @@ from mechanical_librarian.domain.human_decision import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.genre_list_store import LIBRARY, genre_store, name_token
+from tests.support.genre_list_store import (
+    LIBRARY,
+    genre_store,
+    genre_work_report,
+    name_token,
+)
 
 HORROR = genre_id_for_starter("Horror")
 FANTASY = genre_id_for_starter("Fantasy")
@@ -190,6 +195,40 @@ def test_a_refused_change_writes_nothing(
         assert refused.value.code == code
         assert _rows(repository) == []
         assert _work_stages(repository) == [("complete", "complete")]
+    finally:
+        repository.close()
+
+
+def test_a_work_whose_current_report_it_never_recorded_is_read_again(
+    tmp_path: Path,
+) -> None:
+    """A report published outside the scan, as a one-off report command does,
+    is Library's current reading while the work still names its own: no scan
+    is certain to prepare it again, so a change that moves its names sends the
+    work back to read the item afresh, as a reading it never recorded."""
+    repository, published = genre_store(
+        tmp_path / "store", ((("Fantasy",), None), (("Fantasy",), None))
+    )
+    try:
+        report, _ = published[0]
+        outside = genre_work_report(0, ("Werewolves",), None)
+        assert outside.report_id != report.report_id
+        repository.publish(outside, lambda: True, report.report_id)
+        work_reports = repository._connection.execute(
+            "SELECT report_id FROM review_preparation_work ORDER BY ordinal"
+        ).fetchall()
+        assert work_reports[0] == (report.report_id,)
+        outcome = repository.record_genre_list_change(
+            _change(0, "map_name", name="Werewolves", genres=(HORROR,)), "a" * 64, 10
+        )
+        assert outcome.restarted == 1
+        assert _work_stages(repository) == [
+            ("extraction", "queued"),
+            ("complete", "complete"),
+        ]
+        assert repository._connection.execute(
+            "SELECT report_id FROM review_preparation_work ORDER BY ordinal"
+        ).fetchall()[0] == (None,)
     finally:
         repository.close()
 
@@ -472,6 +511,46 @@ def test_one_connection_reads_the_rows_of_a_revision_once(tmp_path: Path) -> Non
         assert again == first and first[0] == 2
         assert len(reads) == 1
         assert [s for s in statements if "revision<=" in s] == reads
+    finally:
+        repository.close()
+
+
+def test_publishing_sets_reads_the_rows_of_a_revision_once(tmp_path: Path) -> None:
+    """Each publish rechecks a set against the current list, through the
+    composing repository's store, so publishing many sets under one revision
+    folds its rows once."""
+    root = tmp_path / "store"
+    root.mkdir(mode=0o700)
+    documents = ActivityDocuments()
+    repository = open_repository(
+        root / "application.sqlite3", activity_documents=documents
+    )
+    try:
+        repository.record_genre_list_change(
+            _change(0, "leave_out", name="Zzqx"), "0" * 64, 1
+        )
+        reports = tuple(
+            genre_work_report(index, ("Werewolves", "Fantasy"), None)
+            for index in range(3)
+        )
+        for report in reports:
+            repository.publish(report, lambda: True)
+        _, reader = repository.current_genre_list(LIBRARY)
+        statements = _list_reads(repository)
+        for report in reports:
+            proposal = evaluate_report(report, genre_list=reader)
+            repository.publish_proposal(proposal)
+            assert (
+                proposal_genre_list(
+                    repository._connection,
+                    proposal.proposal_set_id,
+                    LIBRARY,
+                    documents,
+                )[0]
+                == 1
+            )
+        # The proposal stage's own read above already folded revision 1.
+        assert [s for s in statements if "revision<=" in s] == []
     finally:
         repository.close()
 

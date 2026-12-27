@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.genre_lists import (
@@ -45,6 +46,11 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
+
 
 class SQLiteProposalSetRepository(ConnectionScoped):
     """Persist and read exact evaluated ProposalSets."""
@@ -57,9 +63,13 @@ class SQLiteProposalSetRepository(ConnectionScoped):
         current_resolved_metadata_policy: Callable[
             [str], ResolvedMetadataPolicy | None
         ],
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection, binding)
         self.current_resolved_metadata_policy = current_resolved_metadata_policy
+        # The composing repository's store, so a publish reads the folded
+        # genre list once per revision, not once per set (#1347).
+        self._documents = documents
 
     @local_operation
     def publish_proposal(self, proposal_set: ProposalSet) -> str:
@@ -120,7 +130,7 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             # A set is published only as the library's current genre list
             # reads it, and names the revision it was read under (#1347).
             revision, genre_list = current_genre_list(
-                self._connection, report.target.library
+                self._connection, report.target.library, self._documents
             )
             if (
                 proposal_set.derived_epoch != epoch
