@@ -1268,7 +1268,7 @@ describe('ReviewApiClient', () => {
       observation: 'Language: pt-BR',
       passage: { basis: 'opening_matter', text: 'Texto em português do Brasil' },
       role: 'local_presence',
-      source: 'Local library record',
+      source: 'Audiobookshelf record',
     }
     expect(
       (

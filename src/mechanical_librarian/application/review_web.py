@@ -132,6 +132,7 @@ from mechanical_librarian.domain.owner_link import (
     link_state,
 )
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_SOURCE_LABELS,
     PROVIDER_LABELS,
     audio_edition_label,
     provider_label,
@@ -4595,7 +4596,7 @@ def _choice_contexts(
                         "language": None,
                         "observation": "Your current value.",
                         "role": "local_presence",
-                        "source": "Local library record",
+                        "source": LOCAL_SOURCE_LABELS["target_metadata"],
                     }
                 ]
                 if local_value_present
@@ -4850,9 +4851,8 @@ def _choice_source_label(evidence: dict[str, str | None]) -> str:
         return audio_edition_label(provider)
     if provider in PROVIDER_LABELS:
         return PROVIDER_LABELS[cast("str", provider)]
-    if _choice_is_local(evidence):
-        return "Local library record"
-    return "Unnamed source"
+    # A local fact is named by where it was read (#1797).
+    return LOCAL_SOURCE_LABELS.get(evidence.get("basis") or "", "Unnamed source")
 
 
 def _choice_is_local(evidence: dict[str, str | None]) -> bool:
@@ -4992,7 +4992,7 @@ def _review_unselectable_evidence(
             "destinations": ["language"],
             "language": stated,
             "role": "local_presence",
-            "source": "Local metadata",
+            "source": LOCAL_SOURCE_LABELS[local_claim.basis],
             "observation": (
                 f"Language: {stated}. "
                 + "Not offered as a choice."
@@ -5116,12 +5116,14 @@ def _evidence_by_reference(
         provider: str | None = None,
         candidate: str | None = None,
         edition: str | None = None,
+        basis: str | None = None,
     ) -> None:
         if type(fact) is not dict or type(fact.get(reference_key)) is not str:
             return
         reference = fact[reference_key]
         values[reference] = {
             **({"edition": edition} if edition is not None else {}),
+            **({"basis": basis} if basis is not None else {}),
             "candidate": candidate,
             "fact": json.dumps(
                 fact, ensure_ascii=False, separators=(",", ":"), sort_keys=True
@@ -5135,7 +5137,7 @@ def _evidence_by_reference(
     local = data["local"]
     assert type(local) is dict
     for fact in local["claims"]:
-        add("local", fact)
+        add("local", fact, basis=fact["basis"])
     public_authority_by_provider = {
         provider["provider"]: authority
         for provider in cast("list[object]", data["providers"])

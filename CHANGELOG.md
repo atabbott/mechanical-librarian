@@ -383,6 +383,9 @@ brackets are GitHub issues.
   you accepted such a value, no write went out for any book. Every name of up
   to 512 characters is now written, in any script. A value too large to write
   at all is left unwritten, and holds back no other change (#2110).
+- A value read from a book's own files names where it was read, such as "Audio
+  file tags" or "EPUB metadata", and Audiobookshelf's own value reads
+  "Audiobookshelf record". Both read "Local library record" before (#1797).
 
 ## 0.39.0 — Owner trust (in progress)
 

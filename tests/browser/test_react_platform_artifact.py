@@ -1540,7 +1540,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 expect(current_evidence).to_have_count(1)
                 expect(current_evidence).to_have_attribute("aria-expanded", "true")
                 expect(current_evidence).to_have_text("Hide evidence")
-                comparison.get_by_text("Local library record", exact=True).wait_for()
+                comparison.get_by_text("Audiobookshelf record", exact=True).wait_for()
                 expect(
                     comparison.locator(".library-cover-card.is-current")
                 ).to_have_attribute("aria-checked", "false")
@@ -1610,7 +1610,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.locator(".library-works").wait_for()
         page.locator(".workspace-detail").wait_for()
         page.get_by_role("button", name="Evidence for Current cover").click()
-        page.get_by_text("Local library record", exact=True).wait_for()
+        page.get_by_text("Audiobookshelf record", exact=True).wait_for()
         work_b = page.locator(".library-work-row").filter(has_text=LONG_TITLE)
         assert 1 == work_b.count()
         work_b.click()
@@ -1728,7 +1728,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         current_evidence.click()
         expect(page.locator("#choice-evidence-current")).to_be_visible()
         workspace_evidence = page.locator("#choice-evidence-current").inner_text()
-        assert "Local library record" in workspace_evidence
+        assert "Audiobookshelf record" in workspace_evidence
         assert "Already in the library" in workspace_evidence
         assert (
             "No recommendation retained"

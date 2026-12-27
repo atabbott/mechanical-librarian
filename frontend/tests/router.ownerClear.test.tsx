@@ -741,7 +741,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
               language: null,
               observation: 'Your current value.',
               role: 'local_presence',
-              source: 'Local library record',
+              source: 'Audiobookshelf record',
             },
             {
               language: null,
