@@ -584,7 +584,10 @@ class SQLiteCatalogueRepository:
             and held_library[:2] == (folders, int(read.audiobooks_only))
         )
         self._connection.execute(
-            "INSERT OR REPLACE INTO catalogue_libraries VALUES(?,?,?,?,?,?,?)",
+            "DELETE FROM catalogue_libraries WHERE connection=? AND library=?", key
+        )
+        self._connection.execute(
+            "INSERT INTO catalogue_libraries VALUES(?,?,?,?,?,?,?)",
             (
                 *key,
                 library.library_id,

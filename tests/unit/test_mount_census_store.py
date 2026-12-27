@@ -124,6 +124,13 @@ def test_a_file_keeps_the_time_it_was_first_seen_until_it_changes(
     store.close()
 
 
+def test_a_file_named_twice_in_one_walk_is_kept_once(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    walk_id = _walk(store, 100, _file(b"A"), _file(b"A", size=2))
+    assert [seen.file for seen in store.files(walk_id)] == [_file(b"A")]
+    store.close()
+
+
 def test_a_walk_replaces_the_last_one_only_when_it_finishes(tmp_path: Path) -> None:
     store = _store(tmp_path)
     first = _walk(store, 100, _file())

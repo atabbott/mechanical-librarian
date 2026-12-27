@@ -31,6 +31,7 @@ from argon2 import PasswordHasher
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
+    ReportLimits,
     ReviewWebConfiguration,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -873,7 +874,12 @@ def test_file_server_construction_failure_releases_what_the_generation_opened(
         owner_password_hash_file="/synthetic/owner.hash",
     )
     configuration = SimpleNamespace(
-        review=review, connections=(), providers=(), libraries=(), mounts=()
+        review=review,
+        connections=(),
+        providers=(),
+        libraries=(),
+        mounts=(),
+        limits=ReportLimits(),
     )
     (tmp_path / "private").mkdir(mode=0o700)
     stand_ins = {
@@ -949,7 +955,12 @@ def test_file_server_serving_failure_closes_the_generation_and_keeps_its_error(
         owner_password_hash_file="/synthetic/owner.hash",
     )
     configuration = SimpleNamespace(
-        review=review, connections=(), providers=(), libraries=(), mounts=()
+        review=review,
+        connections=(),
+        providers=(),
+        libraries=(),
+        mounts=(),
+        limits=ReportLimits(),
     )
     (tmp_path / "private").mkdir(mode=0o700)
     stand_ins = {

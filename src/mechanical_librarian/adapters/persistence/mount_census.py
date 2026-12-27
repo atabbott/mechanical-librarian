@@ -109,11 +109,13 @@ _READ = "state IN ('complete','partial')"
 # A file seen before as it is now keeps the time it was first seen; never a
 # later one than now, so a clock that was ahead cannot hold a file back.
 _ADD_FILE = (
-    "INSERT OR REPLACE INTO census_files"  # noqa: S608 - fixed predicate
+    "INSERT INTO census_files"
     "(walk_id,path,size,mtime_ns,device,inode,seen_at) "
-    "SELECT ?1,?2,?3,?4,?5,?6,min(?7,coalesce((SELECT held.seen_at "
+    "VALUES(?1,?2,?3,?4,?5,?6,min(?7,coalesce((SELECT held.seen_at "
     "FROM census_files held WHERE held.walk_id=?8 AND held.path=?2 "
-    "AND held.size=?3 AND held.mtime_ns=?4 AND held.device=?5 AND held.inode=?6),?7))"
+    "AND held.size=?3 AND held.mtime_ns=?4 AND held.device=?5 AND held.inode=?6),?7))) "
+    # A folder that changes while it is read can name a file twice.
+    "ON CONFLICT(walk_id,path) DO NOTHING"
 )
 _WALK_COLUMNS = (
     "walk_id,finished_at,state,stopped_by,files,links,hidden_folders,unreadable_folders"

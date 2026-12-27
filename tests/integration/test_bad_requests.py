@@ -84,6 +84,7 @@ _NOT_SERVED = {
     "GET /api/v1/covers/taste",
     "GET /api/v1/covers/taste/preview",
     "GET /api/v1/library/cover",
+    "GET /api/v1/library/file-census",
     "GET /api/v1/operations/status",
     "GET /api/v1/operations/support/preview",
     "POST /api/v1/covers/taste/retry",
