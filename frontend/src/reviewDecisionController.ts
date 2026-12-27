@@ -161,20 +161,26 @@ export const ownerRefusalCopy = (
         ? `The ${destinationPhrase(field.destination)} cannot be emptied. Choose a new value.`
         : field?.destination === 'authors'
           ? 'Enter at least one author.'
-          : 'Enter a title.',
+          : field?.destination === 'series'
+            ? 'Enter at least one series.'
+            : 'Enter a title.',
     owner_value_invalid:
       field?.destination === 'genres'
         ? 'These genres cannot be recorded. Choose up to 32 from the list.'
         : names
           ? 'These names cannot be recorded. Enter up to 32 different names, one per line, with no links or file paths.'
-          : 'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
+          : field?.destination === 'series'
+            ? 'These series cannot be recorded. Enter up to 16 different series, with no links or file paths.'
+            : 'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
     owner_value_unchanged: isClear(command?.selectedValue)
       ? 'This field is already empty.'
       : names
         ? 'Those are already the current names.'
         : field?.destination === 'genres'
           ? 'Those are already the current genres.'
-          : 'That is already the current value.',
+          : field?.destination === 'series'
+            ? 'Those are already the current series.'
+            : 'That is already the current value.',
     nothing_to_withdraw: 'No choice is recorded for this field.',
     automatic_hold:
       'You asked to resume automatic handling for this field, so this choice cannot be withdrawn.',

@@ -3809,6 +3809,52 @@ def test_a_case_that_failed_twice_is_checked_again_where_it_failed_last() -> Non
     assert service._last_failure == "authority_binding"
 
 
+@pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))
+def test_a_plan_that_no_longer_binds_is_named_and_the_walk_goes_on(error) -> None:
+    """A plan refused for what its decision binds is that decision's failure,
+    whichever step refuses it: the decisions behind it plan (#2875)."""
+    decisions = _decisions(3)
+    refusals = [error("authority_binding")]
+
+    def refused_once():
+        if refusals:
+            raise refusals.pop()
+
+    service, _, planners, _, _ = _walk_service(
+        decisions,
+        consented={value.review_case_id for value in decisions},
+        planned=refused_once,
+    )
+    service._run_until_idle()
+    # Each is tried once; only the first was refused.
+    assert planners[("primary", "beta")].planned == [
+        value.decision_id for value in decisions
+    ]
+    assert service._failed_decision == (decisions[0].decision_id, "authority_binding")
+
+
+@pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))
+@pytest.mark.parametrize("code", ("persistence", "consent", "decision_value"))
+def test_a_planning_failure_of_another_kind_still_stops_the_pass(error, code) -> None:
+    """A storage fault, or any code that is no refusal of one decision's
+    binding, is the pass's failure: the walk stays before that decision."""
+
+    def failing():
+        raise error(code)
+
+    decisions = _decisions(3)
+    service, _, planners, _, _ = _walk_service(
+        decisions,
+        consented={value.review_case_id for value in decisions},
+        planned=failing,
+    )
+    for _ in range(2):
+        with pytest.raises(error, match=f"^{code}$"):
+            service._run_until_idle()
+    assert planners[("primary", "beta")].planned == [decisions[0].decision_id] * 2
+    assert service._failed_decision is None
+
+
 def test_a_check_brings_back_a_plan_refused_for_its_authority() -> None:
     """The plan's own refusal is named as an evaluation's is, and is checked
     again the same way (#2653)."""
