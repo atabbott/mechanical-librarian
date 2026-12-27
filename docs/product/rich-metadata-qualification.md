@@ -57,8 +57,7 @@ above:
   `cover_order:fixed_source_order`.
 - An empty ebook ISBN chosen from the
   [file's own statement](automation-policy.md#identifiers) needs no record of
-  its own. The owner decided on 2026-12-27 to write it without a checked sample
-  ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
+  its own ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 - Replacing a current ISBN that is
   [not a valid one](automation-policy.md#identifiers) has its own record,
   whichever rule chose the replacement. The record does not exist yet, so
