@@ -200,9 +200,9 @@ automatically when its current list holds only format words such as "Audiobook"
 and exactly one source list, in the book's language, is offered. The book's
 files, its library's one declared language or its current value must name that
 language, and the source must not state or imply another. When none of them
-names a language, the one the source states is enough. A file language that
-cannot be read still asks, and so does a list that holds a format word. Every
-other field on such an audiobook still asks.
+names a language, the one the source states is enough. A file or source
+language that cannot be read still asks, and so does a list that holds a format
+word. Every other field on such an audiobook still asks.
 
 A genre list describes the work and not the recording, so a list from another
 recording of the same work still fits. On one full library every such list was

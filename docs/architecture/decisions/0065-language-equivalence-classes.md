@@ -210,7 +210,9 @@ holds:
 The file's package stating the current language does not stop this, because
 Audiobookshelf read the current value there: it is one statement, not two. A
 difference in script only, a value that cannot be read, and an audiobook still
-ask.
+ask. So does a name that may cover the other or is closely related to it, such
+as Norwegian beside Norwegian Bokmål, Croatian beside Serbian, Greek beside
+Ancient Greek, or "Multiple languages" beside any language.
 
 On one full library every ebook whose language at least two sources contradict
 was checked. The package states the current language each time, and the sources'
