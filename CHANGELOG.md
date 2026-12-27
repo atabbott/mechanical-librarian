@@ -431,8 +431,9 @@ brackets are GitHub issues.
   under the new policy (#2942).
 - A database could be refused at the next start after you removed a library,
   added it back and saved a policy during a pause (#2938).
-- Scan now and Resume could fail after you saved a policy, until the library's
-  books had been worked through (#2939).
+- Scan now and Resume could fail after a change in Settings while a library's
+  finished books were being worked through again, as after a policy save
+  (#2939).
 
 ## 0.39.0 — Owner trust (in progress)
 

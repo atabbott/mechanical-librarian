@@ -16,8 +16,13 @@ from typing import Any
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import (
+    review_cases,
+    review_preparation,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_settings import (
     OwnerSettingsStore,
@@ -269,6 +274,42 @@ def test_steps_that_could_cost_the_store_or_a_save(
     tmp_path: Path, steps: tuple[Step, ...]
 ) -> None:
     run(tmp_path / "store.sqlite3", steps)
+
+
+def test_a_library_added_back_proposes_a_book_with_nothing_to_review_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy saved while its library was removed can ask about a book that
+    had nothing to review. No case says so, so only the discovery after the
+    library is added back can propose the book again (#2942)."""
+    for module in (review_cases, review_preparation):
+        monkeypatch.setattr(module, "is_actionable", lambda _proposal: False)
+    store = tmp_path / "preparation.sqlite3"
+    run(
+        store,
+        (
+            *_TWO_PREPARED,
+            Step(2, "save_library", 1),
+            Step(3, "save_policy"),
+            Step(4, "save_library", 1),
+        ),
+    )
+    repository = open_repository(store, create=False)
+    try:
+        works = repository._connection.execute(
+            "SELECT work.library_name,work.outcome,"
+            "json_extract(proposal.document,'$.resolved_policy_id') "
+            "FROM review_preparation_work work JOIN proposal_sets proposal "
+            "ON proposal.proposal_set_id=work.proposal_set_id"
+        ).fetchall()
+        added = [work for work in works if work[0] == "fiction"]
+        assert added
+        assert {outcome for _, outcome, _ in added} == {"no_case"}
+        assert {policy for _, _, policy in added} == {
+            repository.current_resolved_policy_id("fiction")
+        }
+    finally:
+        repository.close()
 
 
 def test_a_seed_always_plays_the_same_way(tmp_path: Path) -> None:

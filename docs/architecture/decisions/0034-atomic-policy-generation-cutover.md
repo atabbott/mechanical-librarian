@@ -160,4 +160,5 @@ explicit activation persists that library's resolution".
 
 Write permission is not widened. It covers one library ID under one exact
 policy, so a library added later is written to only where the owner gave it
-permission under that same policy and has not withdrawn it.
+permission under that same policy and has not withdrawn it. Permission given
+before the library was removed counts again.
