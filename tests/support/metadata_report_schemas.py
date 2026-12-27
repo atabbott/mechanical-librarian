@@ -925,9 +925,13 @@ _RECORD_ATTENTION_STEPS = (
         " AND NOT " + review_sql._resumed_decision_sql("c") + " ORDER BY",
         " ORDER BY",
     ),
+    # Nor did the check asking the owner's chosen description again keep it
+    # from settling the field (#2175).
     (
         " AND (EXISTS (SELECT 1 FROM owner_authored_descriptions owner_authored "
-        "WHERE owner_authored.decision_id=authored.decision_id) OR NOT "
+        "WHERE owner_authored.decision_id=authored.decision_id AND NOT "
+        + review_sql._DESCRIPTION_ASKED_AGAIN_SQL
+        + ") OR NOT "
         + _RECORD_HOLDS_SQL
         + _NOT_WITHDRAWN_SQL
         + "))",

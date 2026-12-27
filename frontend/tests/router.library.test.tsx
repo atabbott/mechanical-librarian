@@ -15374,6 +15374,46 @@ it('says nothing about another work’s requested description advice (#2527)', a
   expect(http.retryDescriptionAdvice).toHaveBeenLastCalledWith('case-2')
 })
 
+it('still shows a running description advice request on returning to its work (#2680)', async () => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async (id: string) => ({ ...authored, id }))
+  let answer!: () => void
+  http.retryDescriptionAdvice = vi.fn<ReviewHttp['retryDescriptionAdvice']>(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+  )
+  const { queryClient, router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=description',
+    http,
+  )
+  await queryClient.query(detailQuery(http, 'case-2'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Retry description advice' }))
+  expect(await screen.findByRole('button', { name: 'Requesting retry…' })).toBeVisible()
+  const open = (id: string) =>
+    act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: id, field: 'description' },
+      }),
+    )
+  await open('case-2')
+  const other = await screen.findByRole('button', { name: 'Retry description advice' })
+  expect(other).not.toHaveAttribute('aria-disabled')
+  await open('case-1')
+  const back = await screen.findByRole('button', { name: 'Requesting retry…' })
+  expect(back).toHaveAttribute('aria-disabled', 'true')
+  await user.click(back)
+  expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
+  await act(async () => answer())
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Retry description advice' })).toBeVisible(),
+  )
+})
+
 it('keeps description advice retry natively disabled while a decision records', async () => {
   const authored = readCaseDetail(descriptionAdviceFixture)
   const http = createHttp()
@@ -16589,6 +16629,51 @@ it.each(['requested', 'running', 'failed', 'limited', 'interrupted', 'succeeded'
     }
   },
 )
+
+it('shows a carried description choice on a case no advice attempt ran on', async () => {
+  // The owner removed the description adviser after choosing, so the next
+  // reading's case has the carried choice and no attempt (#2172).
+  const { default: retries } = await import('./descriptionAdviceRetryFixture.json')
+  const carried = {
+    ...retries.failed,
+    state: null,
+    failure: null,
+    engine: null,
+    model: null,
+    attempt_id: null,
+    candidate: null,
+    current: false,
+    binding: retries.failed.selection.binding,
+  }
+  const payload = {
+    ...descriptionAdviceFixture,
+    fields: descriptionAdviceFixture.fields.map((field) =>
+      field.destination === 'description' ? { ...field, description_advice: carried } : field,
+    ),
+  }
+  const authored = readCaseDetail(payload)
+  const field = authored.fields.find((item) => item.destination === 'description')
+  if (!field?.descriptionAdvice?.selected_advice) throw new Error('carried fixture required')
+  expect(field.descriptionAdvice.attempt_id).toBeNull()
+  renderRoute('/library?lens=all&preview=case-1&field=description', {
+    ...createHttp(),
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+      ...authored,
+      id: 'case-1',
+      fields: [field],
+    })),
+  })
+  const choice = await screen.findByRole('radio', {
+    name: 'Choose advised value: Authored synthetic description.',
+  })
+  expect(choice).toHaveAttribute('aria-checked', 'true')
+  expect(choice).toBeDisabled()
+  expect(choice).toHaveTextContent('Description adviser · Earlier choice')
+  expect(choice).toHaveAccessibleDescription(/Your choice/u)
+  expect(choice).toHaveAccessibleDescription(/Activity shows whether your library was changed\./u)
+  expect(screen.queryByRole('button', { name: 'Retry description advice' })).toBeNull()
+  expect(document.querySelector('.description-advice-preparation')).toBeNull()
+})
 
 it('keeps retained automatic advice reversible during a preservation-only retry', async () => {
   const { default: payload } = await import('./descriptionAdvicePreservationFixture.json')

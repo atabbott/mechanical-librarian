@@ -219,3 +219,65 @@ describe('a choice answered after the owner opened another work', () => {
     expect(works.controller().statusFor('title')).toMatch(/pin/iu)
   })
 })
+
+// A confirmed choice is kept while the owner works elsewhere, and goes once a
+// later read of its own work shows another answer (#2680).
+describe('a confirmed choice on a work read again', () => {
+  const reread = async (
+    works: Awaited<ReturnType<typeof twoWorks>>,
+    humanDecision: Field['humanDecision'],
+  ) => {
+    const queryClient = (context.value as { queryClient: QueryClient }).queryClient
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      queryClient.setQueryData(detailQuery(createHttp(), 'first').queryKey, {
+        ...detail,
+        id: 'first',
+        fields: [{ ...offered, humanDecision }],
+      })
+    })
+    works.open('first')
+  }
+  const answered = (outcome: string, value: string | null) =>
+    ({
+      outcome,
+      selected_value: value === null ? null : { kind: 'text', value },
+    }) as unknown as NonNullable<Field['humanDecision']>
+
+  it('goes when another tab replaced it', async () => {
+    const works = await twoWorks()
+    await works.submit('one')
+    await works.answer('one')
+    works.open('second')
+    await reread(works, answered('keep_current', null))
+    expect(works.controller().phase('title')).toBeNull()
+  })
+
+  it('stays when the read shows it', async () => {
+    const works = await twoWorks()
+    await works.submit('one')
+    await works.answer('one')
+    works.open('second')
+    await reread(works, answered('accept', 'New title'))
+    expect(works.controller().phase('title')?.phase).toBe('confirmed')
+  })
+
+  it('stays when the read shows no answer', async () => {
+    const works = await twoWorks()
+    await works.submit('one')
+    await works.answer('one')
+    works.open('second')
+    await reread(works, null)
+    expect(works.controller().phase('title')?.phase).toBe('confirmed')
+  })
+
+  it('leaves a failed choice to be tried again', async () => {
+    const works = await twoWorks()
+    await works.submit('one')
+    await works.answer('one', new ApiError(503, 'persistence'))
+    works.open('second')
+    await reread(works, answered('keep_current', null))
+    expect(works.controller().phase('title')?.phase).toBe('failed')
+    expect(works.controller().canRetry).toBe(true)
+  })
+})

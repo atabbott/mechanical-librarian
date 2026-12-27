@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -38,10 +38,12 @@ from mechanical_librarian.domain.description_advice import (
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.interfaces.web.app import _DescriptionAdviceResponse
 from tests.support.authored_descriptions import (
     _CHOSEN,
     _ITEM,
     _SETTINGS,
+    _access,
     _advise,
     _advising,
     _book,
@@ -53,6 +55,8 @@ from tests.support.authored_descriptions import (
     _written,
 )
 from tests.support.description_advice import (
+    DESCRIPTION_KEY,
+    DESCRIPTION_MODEL,
     select_openrouter_description,
 )
 from tests.support.ledger_partition import rewrite
@@ -235,6 +239,74 @@ def test_a_new_reviewer_model_still_carries(tmp_path: Path) -> None:
             "primary", ("ebooks",), ("description",), 921
         )
         assert _written(library, tmp_path, 922) == [(carried, _CHOSEN)]
+        assert_record_recomputes(library.root._connection)
+
+
+def test_a_carried_description_shows_with_no_adviser(tmp_path: Path) -> None:
+    """#2172: after the choice the owner removes the description adviser, so
+    no advice runs on the next reading's case. Its page still shows the
+    owner's carried choice as current with the text that will be written,
+    with no attempt, and consent writes that text."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        _, chosen = _choose(library, _book())
+        access = _access(library, _never)
+        access.select_none(
+            expected_revision=access.read().revision, task="description_rewrite"
+        )
+        case_id = _again(library, "reread", 900)
+        outcome, carried = _outcome(library, chosen, case_id)
+        assert outcome == "carried" and carried is not None
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM current_description_advice WHERE review_case_id=?",
+            (case_id,),
+        ).fetchone() == (0,)
+
+        def page() -> dict[str, Any]:
+            field = next(
+                field
+                for field in InspectCurrentReviewCase(library.root).run(case_id)[
+                    "fields"
+                ]
+                if field["destination"] == "description"
+            )
+            return field["description_advice"]
+
+        advice = page()
+        assert advice["selection"]["decision_id"] == carried
+        assert advice["selection"]["origin"] == "human"
+        assert advice["selected_advice"]["current"] is True
+        assert advice["selected_advice"]["visible_text"] == _CHOSEN
+        assert advice["binding"] == advice["selection"]["binding"]
+        assert {
+            key: advice[key]
+            for key in (
+                "state",
+                "failure",
+                "engine",
+                "model",
+                "attempt_id",
+                "candidate",
+                "current",
+                "application_outcome",
+            )
+        } == {
+            "state": None,
+            "failure": None,
+            "engine": None,
+            "model": None,
+            "attempt_id": None,
+            "candidate": None,
+            "current": False,
+            "application_outcome": None,
+        }
+        _DescriptionAdviceResponse.model_validate(advice)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 921
+        )
+        assert _written(library, tmp_path, 922) == [(carried, _CHOSEN)]
+        assert page()["application_outcome"] == "verified"
+        _DescriptionAdviceResponse.model_validate(page())
         assert_record_recomputes(library.root._connection)
 
 
@@ -529,14 +601,18 @@ def test_a_kept_text_that_no_longer_reads_is_not_carried(
 
 
 @pytest.mark.parametrize(
-    "after", ["reviewer", "cleanup", "reader"], ids=["reviewer", "cleanup", "reader"]
+    "after",
+    ["reviewer", "automatic_switch", "cleanup", "reader"],
+    ids=["reviewer", "automatic_switch", "cleanup", "reader"],
 )
 def test_a_carried_descriptions_authority_after_the_carry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: str
 ) -> None:
-    """The carried row's authority names no reviewer: another description
-    model chosen after the carry leaves it writing its kept text. Other
-    cleanup choices, or a kept text the reader now refuses, end it."""
+    """The carried row's authority names no reviewer and of the description
+    settings holds only to the cleanup choices it was carried under: another
+    description model chosen after the carry, or the automatic-application
+    switch, leaves it writing its kept text. Other cleanup choices, or a kept
+    text the reader now refuses, end it (#2175)."""
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -549,10 +625,16 @@ def test_a_carried_descriptions_authority_after_the_carry(
         ).fetchone()
         decision = AuthoredDescriptionDecision.from_json(document)
         store = _store(library)
-        if after == "reviewer":
-            select_openrouter_description(
-                library.root, _advising("Another model's text."), _OTHER_MODEL
-            )
+        if after in {"reviewer", "automatic_switch"}:
+            if after == "reviewer":
+                select_openrouter_description(
+                    library.root, _advising("Another model's text."), _OTHER_MODEL
+                )
+            else:
+                store = _store(
+                    library,
+                    _SETTINGS.model_copy(update={"automatic_application": False}),
+                )
             assert store.authority_value(decision) == (
                 {"kind": "text", "value": _CHOSEN},
                 None,
@@ -564,6 +646,189 @@ def test_a_carried_descriptions_authority_after_the_carry(
             _refuse_every_description(monkeypatch)
         with pytest.raises(FieldEffectError, match="authority_binding"):
             store.authority_value(decision)
+
+
+def _project_again(library: Library, case_id: str, at: int) -> None:
+    """Project the work's current case again, as its next pass through the
+    pipeline does, so the question check runs on it."""
+    library.root.persist_shadow_outcome(case_id, at)
+
+
+def _passes_name_no_failure(library: Library, tmp_path: Path, at: int) -> None:
+    """Two passes of the writer under consent: neither names a failure, and
+    no description plan exists for the work."""
+    scheduler, _service, _target = applier(library, tmp_path / f"passes-{at}")
+    for offset in (0, 1):
+        library.now[0] = at + offset
+        scheduler.schedule()
+        assert scheduler._last_failure is None
+    assert {
+        decision: operation.state
+        for decision, operation in _description_plans(library).items()
+        if operation.state not in {"stale"}
+    } == {}
+
+
+def _asked_again_on_its_case(
+    library: Library, case_id: str, chosen: str, outcome: str
+) -> None:
+    """The owner's choice on ``case_id`` is asked again: its outcome there,
+    the field in Attention for it, nothing pending, and the earlier choice,
+    its text, the case's chosen advice and the record all kept."""
+    assert _outcome(library, chosen, case_id) == (outcome, None)
+    assert (case_id, "description") in library.attention()
+    # An authored description's text is not on the record, so the field
+    # reads the server's asked-again reason with no earlier-answer document.
+    field = next(
+        field
+        for field in InspectCurrentReviewCase(library.root).run(case_id)["fields"]
+        if field["destination"] == "description"
+    )
+    assert field["classification_cause"] == "asked_again"
+    assert chosen not in library.pending()
+    shown = library.root.description_advice_store().read(case_id)
+    assert shown is not None and shown["selection"]["decision_id"] == chosen
+    assert shown["selected_advice"]["visible_text"] == _CHOSEN
+    assert shown["selected_advice"]["current"] is False
+    connection = library.root._connection
+    assert connection.execute(
+        "SELECT decision_id FROM current_description_decisions WHERE review_case_id=?",
+        (case_id,),
+    ).fetchone() == (chosen,)
+    assert connection.execute(
+        "SELECT answer_id,source FROM owner_field_answers WHERE item_id=?", (_ITEM,)
+    ).fetchall() == [(chosen, "authored_description")]
+    assert [
+        (row[0], json.loads(row[1])["output"]["description"])
+        for row in connection.execute(
+            "SELECT decision_id,candidate_document FROM owner_authored_descriptions"
+        )
+    ] == [(chosen, _CHOSEN)]
+
+
+def _change(library: Library, change: str) -> None:
+    """A settings save after the owner's choice: other cleanup choices,
+    another description adviser, a save for the cover reviewer only, or the
+    automatic-application switch."""
+    if change == "cleanup":
+        _store(library, _SETTINGS.model_copy(update={"remove_marketing": False}))
+    elif change == "adviser":
+        select_openrouter_description(
+            library.root, _advising("Another model's text."), _OTHER_MODEL
+        )
+    elif change == "cover_reviewer":
+        access = _access(library, _advising(_CHOSEN))
+        access.configure_openrouter(
+            expected_revision=access.read().revision,
+            api_key=DESCRIPTION_KEY,
+            model=DESCRIPTION_MODEL,
+            task="cover_observation",
+        )
+    else:
+        assert change == "automatic_switch"
+        _store(library, _SETTINGS.model_copy(update={"automatic_application": False}))
+
+
+@pytest.mark.parametrize("change", ["cleanup", "adviser"], ids=["cleanup", "adviser"])
+def test_a_change_to_its_text_asks_the_owners_choice_again(
+    tmp_path: Path, change: str
+) -> None:
+    """ADR-0108, chosen-description amendment (#2175): a save that changes
+    the cleanup choices or the description adviser leaves the owner's
+    unwritten choice unable to write on the case it was chosen on. The
+    case's next projection asks it again there: Attention asks the field,
+    the writer plans nothing and names no failure, and the page still shows
+    the earlier choice with its text. Nothing is dropped."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        case_id, chosen = _choose(library, _book())
+        assert chosen in library.pending()
+        _change(library, change)
+        _project_again(library, case_id, 900)
+        _asked_again_on_its_case(library, case_id, chosen, "question_changed")
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 921
+        )
+        _passes_name_no_failure(library, tmp_path, 922)
+        assert _description_plans(library) == {}
+        # A later projection of the case leaves the outcome as it is.
+        _project_again(library, case_id, 930)
+        assert _outcome(library, chosen, case_id) == ("question_changed", None)
+        assert_record_recomputes(library.root._connection)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["cover_reviewer", "automatic_switch"],
+    ids=["cover_reviewer", "automatic_switch"],
+)
+def test_an_unrelated_save_leaves_the_owners_choice_to_be_written(
+    tmp_path: Path, change: str
+) -> None:
+    """A reviewer save for another task, or the automatic-application
+    switch, leaves the owner's choice standing on its case: the check writes
+    no row, Attention does not ask it, and under consent it is written once
+    (#2175)."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        case_id, chosen = _choose(library, _book())
+        _change(library, change)
+        _project_again(library, case_id, 900)
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM carry_outcomes WHERE answer_id=?", (chosen,)
+        ).fetchone() == (0,)
+        assert (case_id, "description") not in library.attention()
+        assert chosen in library.pending()
+        shown = library.root.description_advice_store().read(case_id)
+        assert shown is not None and shown["selected_advice"]["current"] is True
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 921
+        )
+        assert _written(library, tmp_path, 922) == [(chosen, _CHOSEN)]
+        assert _written(library, tmp_path, 923) == []
+        assert_record_recomputes(library.root._connection)
+
+
+def test_a_choice_being_written_is_asked_again_once_its_plan_ends(
+    tmp_path: Path,
+) -> None:
+    """A choice whose write is planned when the cleanup choices change is
+    put off (`deferred`) on its case, and the field stays settled meanwhile.
+    The plan then ends refused for its authority, and the writer's retry asks
+    the choice again there (#2175)."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        case_id, chosen = _choose(library, _book())
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 750
+        )
+        scheduler, service, target = applier(library, tmp_path / "writes-751")
+        library.now[0] = 751
+        scheduler.schedule()
+        (operation,) = _description_plans(library).values()
+        assert operation.plan.authority.decision_id == chosen
+        assert operation.state == "planned"
+        _change(library, "cleanup")
+        _project_again(library, case_id, 900)
+        assert _outcome(library, chosen, case_id) == ("deferred", None)
+        assert (case_id, "description") not in library.attention()
+        target.seed(operation.plan)
+        sent: list[object] = []
+        real = target.apply
+
+        def apply(plan: Any) -> Any:
+            sent.append(plan.desired_value)
+            return real(plan)
+
+        target.apply = apply  # type: ignore[method-assign]  # reason: record each write the target receives.
+        ended = service.apply(operation.plan.plan_id)
+        assert (ended.state, ended.failure) == ("stale", "authority")
+        assert sent == []
+        library.root.retry_question_checks(None, 910, provisional_only=True)
+        _asked_again_on_its_case(library, case_id, chosen, "question_changed")
+        _passes_name_no_failure(library, tmp_path, 920)
+        assert set(_description_plans(library)) == {chosen}
+        assert_record_recomputes(library.root._connection)
 
 
 # Each breaks the rule a carried description's question row keeps (#2153).

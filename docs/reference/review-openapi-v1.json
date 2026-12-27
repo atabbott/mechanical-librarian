@@ -7027,9 +7027,16 @@
             "title": "Application Outcome"
           },
           "attempt_id": {
-            "pattern": "^description_attempt_[0-9a-f]{32}$",
-            "title": "Attempt Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^description_attempt_[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Id"
           },
           "binding": {
             "$ref": "#/components/schemas/DescriptionAdviceBinding"
@@ -7049,13 +7056,20 @@
             "type": "boolean"
           },
           "engine": {
-            "enum": [
-              "anthropic",
-              "openai",
-              "openrouter"
+            "anyOf": [
+              {
+                "enum": [
+                  "anthropic",
+                  "openai",
+                  "openrouter"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Engine",
-            "type": "string"
+            "title": "Engine"
           },
           "failure": {
             "anyOf": [
@@ -7087,9 +7101,16 @@
             "title": "Formatted"
           },
           "model": {
-            "maxLength": 256,
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "readable": {
             "title": "Readable",
@@ -7116,15 +7137,22 @@
             ]
           },
           "state": {
-            "enum": [
-              "requested",
-              "running",
-              "succeeded",
-              "failed",
-              "interrupted"
+            "anyOf": [
+              {
+                "enum": [
+                  "requested",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "State",
-            "type": "string"
+            "title": "State"
           },
           "visible_text": {
             "anyOf": [

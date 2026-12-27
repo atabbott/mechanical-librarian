@@ -364,11 +364,12 @@ export function MetadataChoice({
       : (evidenceName ??
         (longDescription ? `Evidence for ${label} description` : `Evidence for ${label}: ${value}`))
   // The card's source line says a title-and-author value as Evidence does.
-  const rationale = adviceSource
-    ? `${adviceSource.engine} · ${adviceSource.model}`
-    : context?.rationale && !current && context.matchBasis === 'title_and_author'
-      ? `${context.rationale} · same title and author`
-      : context?.rationale
+  const rationale =
+    adviceSource?.engine && adviceSource.model
+      ? `${adviceSource.engine} · ${adviceSource.model}`
+      : context?.rationale && !current && context.matchBasis === 'title_and_author'
+        ? `${context.rationale} · same title and author`
+        : context?.rationale
   const recommendation = recording
     ? 'Recording…'
     : advice
