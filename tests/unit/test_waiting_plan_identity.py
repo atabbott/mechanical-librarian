@@ -33,6 +33,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support import waiting_cover_lane
+from tests.support.connection_probes import _automatic_tags_lane, _sent
 from tests.support.field_effects import _EffectEnvironment
 from tests.support.field_effects import effects as effects
 from tests.support.waiting_cover_lane import (
@@ -42,7 +43,6 @@ from tests.support.waiting_cover_lane import (
     _waiting_cover,
 )
 from tests.support.waiting_writes import decision_plans as _decision_plans
-from tests.unit.test_connection_replan import _automatic_tags_lane, _sent
 from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
 
 cover = waiting_cover_lane.cover
