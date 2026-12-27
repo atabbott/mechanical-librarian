@@ -1173,6 +1173,18 @@ def test_an_ebook_author_reorder_preserves_its_target() -> None:
     ]
 
 
+def test_a_reorder_in_another_spelling_preserves_its_target() -> None:
+    """A name a source spells with a curly apostrophe is the one the book holds,
+    so it keeps its place in Audiobookshelf's order (#2880)."""
+    result = _ebook_authors_result(
+        ("Zed Writer", "Flann O\u2019Brien"), ("Flann O'Brien", "Zed Writer")
+    )
+    assert result.outcome is ProposalOutcome.KEEP
+    assert [(value.assessment, value.value.value) for value in result.alternatives] == [
+        (ProposalAssessment.PRESERVES_TARGET, ("Flann O'Brien", "Zed Writer"))
+    ]
+
+
 def test_a_new_author_is_offered_after_the_ones_a_book_has() -> None:
     """Audiobookshelf adds a new name after the authors a book has, whatever
     order a source names them in (#2880)."""

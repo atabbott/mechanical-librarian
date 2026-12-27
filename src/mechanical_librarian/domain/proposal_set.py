@@ -7850,6 +7850,12 @@ def _alternatives(
             kept = with_library_spelling(
                 destination, target.value, proposal_value.value
             )
+            if destination is TargetDestination.AUTHORS and type(kept) is tuple:
+                # A name now in the library's spelling is one the book has,
+                # so it takes its place in Audiobookshelf's order (#2880).
+                kept = audiobookshelf_author_order(
+                    target.value, cast("tuple[str, ...]", kept)
+                )
             if kept != proposal_value.value:
                 proposal_value = _value(
                     destination, cast("str | tuple[str, ...]", kept)
