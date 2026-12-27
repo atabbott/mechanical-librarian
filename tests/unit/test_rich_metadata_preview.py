@@ -4196,6 +4196,23 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
         ),
         (
             ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {
+                "language_state": TargetFieldState.MALFORMED,
+                "source_language": "english",
+            },
+            None,
+        ),
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language_state": TargetFieldState.EMPTY, "source_language": "english"},
+            "Fantasy",
+        ),
+        (
+            ("Audiobook",),
             ("Krimis",),
             None,
             {"language": "English", "source_language": "german"},

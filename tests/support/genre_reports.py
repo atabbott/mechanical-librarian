@@ -288,6 +288,7 @@ def audiobook_genre_report(
     recording_runtime: str = "58200.000",
     language: str | None = None,
     source_language: str | None = None,
+    language_state: TargetFieldState = TargetFieldState.VALUE,
     library_languages: tuple[str, ...] = (),
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
@@ -326,9 +327,9 @@ def audiobook_genre_report(
                     current,
                 )
                 if field.destination is TargetDestination.GENRES
-                else TargetField(field.destination, TargetFieldState.VALUE, language)
+                else TargetField(field.destination, language_state, language)
                 if field.destination is TargetDestination.LANGUAGE
-                and language is not None
+                and (language, language_state) != (None, TargetFieldState.VALUE)
                 else field
                 for field in base.target.fields
             ),

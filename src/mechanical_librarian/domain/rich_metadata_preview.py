@@ -561,8 +561,8 @@ def _source_languages(
 ) -> frozenset[tuple[str, str | None]]:
     """The one language the sources state, for a book that names none itself.
 
-    A value nobody can read still names a language, and a library that declares
-    several holds no other, so each leaves the language open.
+    A current value nobody can read may name a language, and a library that
+    declares several holds no other, so each leaves the language open.
     """
     current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
     stated = frozenset(
@@ -571,6 +571,7 @@ def _source_languages(
     declared = _language_classes(report.library_languages)
     if (
         len(stated) != 1
+        or current.state not in {*_EMPTY, TargetFieldState.VALUE}
         or (declared and not stated <= declared)
         or any(
             value.strip() and not language_is_unknown(value)
