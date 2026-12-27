@@ -2714,7 +2714,10 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
      reaches into the row's padding rather than pushing the count down. */
   .genres-name-action { min-height:2.75rem; }
   .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
-  .genres-name-open, .genres-works .names-work-list a { display:inline-flex; align-items:center; min-height:2.75rem; margin-block:-.6rem; }
+  .genres-name-open { display:inline-flex; align-items:center; min-height:2.75rem; margin-block:-.6rem; }
+  /* A work's title can wrap to two lines above its authors, so its link
+     reaches only up into the row's padding and ends with the title. */
+  .genres-works .names-work-list a { display:block; margin-top:-.6rem; padding-top:.6rem; }
 }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
