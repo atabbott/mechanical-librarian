@@ -1724,7 +1724,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .library-view-switch .cm-segmented button { flex:1 1 auto; padding:.4rem min(1rem, 3vw); border-radius:999px; font-size:.85rem; }
 /* Phones: the six views as even rows of three, two or one, as wide as the
    text allows, rather than a ragged second row (#1347). */
-@media (max-width:760px) { .library-view-switch { width:100%; } .library-view-switch .cm-segmented { display:grid; grid-template-columns:repeat(auto-fill,minmax(max(30%,5.75rem),1fr)); width:100%; border-radius:1.4rem; } }
+@media (max-width:760px) { .library-title:has(> .library-view-switch) { flex:1 1 100%; } .library-view-switch { flex:1 1 100%; min-width:0; } .library-view-switch .cm-segmented { display:grid; grid-template-columns:repeat(auto-fill,minmax(max(30%,5.75rem),1fr)); width:100%; border-radius:1.4rem; } }
 .covers-tabs { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.75rem; }
 .covers-tabs button { min-height:44px; padding:.45rem .8rem; border:1px solid var(--line); border-radius:.65rem; color:var(--soft); background:var(--surface); }
 .covers-tabs button[aria-pressed='true'] { color:var(--surface); background:var(--accent-strong); border-color:var(--accent-strong); }

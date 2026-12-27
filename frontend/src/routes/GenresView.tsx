@@ -526,11 +526,13 @@ function NameDetail({
   name,
   list,
   titleRef,
+  titleId,
   next,
 }: {
   name: OpenName
   list: GenreListView
   titleRef: RefObject<HTMLHeadingElement | null>
+  titleId: string
   next: (() => void) | undefined
 }) {
   const { http } = useReviewContext()
@@ -559,7 +561,7 @@ function NameDetail({
     genreNames(list, name.meaning.genres).some((genre) => fold(genre) === fold(name.name))
   return (
     <>
-      <h2 className="genres-title" ref={titleRef} tabIndex={-1}>
+      <h2 className="genres-title" id={titleId} ref={titleRef} tabIndex={-1}>
         <bdi>{name.name}</bdi>
       </h2>
       {name.meaning.kind === 'unknown' && !name.mine ? (
@@ -702,12 +704,14 @@ function GenreDetail({
   genre,
   list,
   titleRef,
+  titleId,
   onName,
   onGone,
 }: {
   genre: GenreRow
   list: GenreListView
   titleRef: RefObject<HTMLHeadingElement | null>
+  titleId: string
   onName: (token: string) => void
   onGone: () => void
 }) {
@@ -772,7 +776,7 @@ function GenreDetail({
   return (
     <div className="genres-editor">
       <div className="genres-editor-head">
-        <h2 className="genres-title" ref={titleRef} tabIndex={-1}>
+        <h2 className="genres-title" id={titleId} ref={titleRef} tabIndex={-1}>
           <bdi>{genre.name}</bdi> {genrePill(genre)}
         </h2>
         <p className="genres-note">
@@ -1004,10 +1008,12 @@ function GenreNames({
 function NewGenre({
   list,
   titleRef,
+  titleId,
   onAdded,
 }: {
   list: GenreListView
   titleRef: RefObject<HTMLHeadingElement | null>
+  titleId: string
   onAdded: (name: string) => void
 }) {
   const id = useId()
@@ -1021,7 +1027,7 @@ function NewGenre({
   }
   return (
     <>
-      <h2 className="genres-title" ref={titleRef} tabIndex={-1}>
+      <h2 className="genres-title" id={titleId} ref={titleRef} tabIndex={-1}>
         {copy.addGenre}
       </h2>
       <form
@@ -1072,11 +1078,13 @@ function ReasonDetail({
   reason,
   list,
   titleRef,
+  titleId,
   onName,
 }: {
   reason: GenreReason
   list: GenreListView
   titleRef: RefObject<HTMLHeadingElement | null>
+  titleId: string
   onName: (token: string) => void
 }) {
   const held = list.names.filter(
@@ -1084,7 +1092,7 @@ function ReasonDetail({
   )
   return (
     <>
-      <h2 className="genres-title" ref={titleRef} tabIndex={-1}>
+      <h2 className="genres-title" id={titleId} ref={titleRef} tabIndex={-1}>
         {copy.reasonHeading(reason)}
       </h2>
       <ul className="genres-names" aria-label={copy.reasonHeading(reason)}>
@@ -1280,7 +1288,8 @@ export default function GenresView() {
     row(
       { kind: 'genre', id: genre.id },
       <>
-        <bdi>{genre.name}</bdi> {genrePill(genre)}
+        <bdi>{genre.name}</bdi>
+        {genre.state === 'starter' ? null : <> {genrePill(genre)}</>}
       </>,
       works(genre.works),
     )
@@ -1468,7 +1477,7 @@ export default function GenresView() {
         </section>
         <div className="workspace-detail">
           {detail ? (
-            <section className="names-detail genres-detail" aria-label={copy.heading}>
+            <section className="names-detail genres-detail" aria-labelledby={`${id}-detail`}>
               <button type="button" className="names-back" onClick={() => void go(undefined)}>
                 {copy.back}
               </button>
@@ -1478,6 +1487,7 @@ export default function GenresView() {
                   name={openName}
                   list={list}
                   titleRef={titleRef}
+                  titleId={`${id}-detail`}
                   next={next ? () => choose({ kind: 'name', token: next.token }) : undefined}
                 />
               ) : openGenre ? (
@@ -1486,6 +1496,7 @@ export default function GenresView() {
                   genre={openGenre}
                   list={list}
                   titleRef={titleRef}
+                  titleId={`${id}-detail`}
                   onName={(token) => choose({ kind: 'name', token })}
                   onGone={() => void go(undefined, true)}
                 />
@@ -1495,12 +1506,14 @@ export default function GenresView() {
                   reason={openReason}
                   list={list}
                   titleRef={titleRef}
+                  titleId={`${id}-detail`}
                   onName={(token) => choose({ kind: 'name', token })}
                 />
               ) : (
                 <NewGenre
                   list={list}
                   titleRef={titleRef}
+                  titleId={`${id}-detail`}
                   onAdded={(name) => {
                     // The list read again after the change: the genre just added.
                     const added = client
