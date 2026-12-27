@@ -24,6 +24,7 @@ from tests.support.genre_reports import (
     audnexus_book_report,
     genre_report,
     publish_genre_case,
+    sourced_genre_report,
 )
 
 CASES = {
@@ -124,6 +125,35 @@ def test_a_no_change_row_for_source_names_lets_the_store_reopen(
         assert repository.record_current_field_effect_no_change(decision, 10)
     with closing(open_repository(store)) as repository:
         assert _decision(repository, case_id) == decision
+
+
+@pytest.mark.parametrize(
+    ("audnexus", "withheld"),
+    (
+        # Both sources share Horror, so the one list offered holds every name.
+        (("Ghost Stories", "History"), None),
+        # Control: the second source's only name is left out of the list.
+        (
+            ("Literature & Fiction",),
+            "Another source gave a value that is not offered here. "
+            "Choose whether to use this one.",
+        ),
+    ),
+)
+def test_a_combined_list_is_not_said_to_leave_a_source_out(
+    tmp_path: Path, audnexus: tuple[str, ...], withheld: str | None
+) -> None:
+    """Automatic abstains over two sources' names; the owner is offered one list."""
+    report = sourced_genre_report(
+        ("hardcover", "hardcover", ("Horror Fiction",), ()),
+        ("audnexus", "audnexus", audnexus, ()),
+    )
+    with closing(open_repository(tmp_path / "combined.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        field = _genres(repository, case_id)
+    assert field["automatic_decision"] is None
+    assert len(field["proposed_values"]) == 1
+    assert field["automatic_withheld_reason"] == withheld
 
 
 def test_a_forged_genres_candidate_is_refused(tmp_path: Path) -> None:

@@ -297,6 +297,16 @@ export const selectedAutomaticLanguageForm = (field: ReviewField) =>
   !field.proposedValues.some((value) =>
     sameSelectedValue(value, field.automaticDecision?.selected_value),
   )
+// Automatic writes genres as their source names them, while the cards offer
+// them read through the genre list, so its value may be on no card (#1347).
+export const sourceNamedAutomaticGenres = (field: ReviewField) =>
+  field.destination === 'genres' &&
+  field.humanDecision === null &&
+  field.automaticDecision?.outcome === 'candidate' &&
+  !field.proposedValues.some((value) =>
+    sameSelectedValue(value, field.automaticDecision?.selected_value),
+  )
+
 export const choiceContext = (field: ReviewField, alternativeId: string | null) => {
   const context = field.choiceContexts.find((item) => item.alternativeId === alternativeId)
   return context && ownerContext(field, context)
