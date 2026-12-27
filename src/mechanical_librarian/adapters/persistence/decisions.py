@@ -471,7 +471,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         get_review_case: Callable[[str], str],
         requeue_title_projections: Callable[[int], None],
         review_case_accepts_authority: Callable[[str], bool],
-        review_case_genre_list_current: Callable[[str], bool] = lambda _: True,
+        review_case_genre_list_current: Callable[[str], bool],
         record_cover_decision_outcome: Callable[..., None],
         revoke_field_effect_authority_in_transaction: Callable[..., int],
         validate_shadow_outcome_row: Callable[
