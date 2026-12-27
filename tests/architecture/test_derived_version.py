@@ -206,6 +206,9 @@ PINNED: dict[int, tuple[str, int]] = {
     63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
     # Media health compares a recording with every edition (#1343).
     64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
+    # A dramatised audiobook matches a listing that says it is a dramatisation
+    # (#2787; fixed-conservative-v63).
+    65: ("4abf425fbda922412db1f80a7b50a73307f6e8275d81c0f59f03784f48e771a7", 2787),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

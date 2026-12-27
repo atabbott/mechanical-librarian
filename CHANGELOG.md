@@ -2492,6 +2492,11 @@ brackets are GitHub issues.
   (#2797).
 - **Derived regeneration required.** Automatic no longer moves an article behind
   a title, as in "Tower, The", because a source lists it that way (#2796).
+- **Derived regeneration required.** An audiobook your library names as a
+  dramatisation, such as a radio play or a GraphicAudio recording, now matches
+  its own store listing. Stores call such recordings unabridged, and that alone
+  refused them. The listing must say that it is a dramatisation, in its
+  publisher, title or subtitle (#2787).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

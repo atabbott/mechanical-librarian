@@ -62,6 +62,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.cover_rules import CoverMeasures
 from mechanical_librarian.domain.edition_words import (
+    DRAMATIZED,
     closing_edition_cut,
     edition_kind,
 )
@@ -122,8 +123,10 @@ from mechanical_librarian.domain.work_identity import (
     initials_folded_name,
     listed_translator_name,
     narrowing_work_query,
+    producer_dramatises,
     replay_provider_work_identity_admission,
     split_credit_suffix,
+    title_states_dramatisation,
     without_unabridged_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
@@ -4047,6 +4050,27 @@ def echoed_target_values(
     )
 
 
+def _states_dramatisation(candidate: ProviderCandidate) -> bool:
+    """Whether a product's publisher, title or subtitle says so (#2787).
+
+    A subtitle can be such a label and nothing else.
+    """
+    stated = [
+        (claim.kind, claim.value)
+        for claim in candidate.claims
+        if claim.state is FieldState.VALID and claim.value is not None
+    ]
+    return any(
+        (kind is ClaimKind.PUBLISHER and producer_dramatises(value))
+        or (
+            kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}
+            and title_states_dramatisation(value)
+        )
+        or (kind is ClaimKind.SUBTITLE and edition_kind(value) == DRAMATIZED)
+        for kind, value in stated
+    )
+
+
 def recording_variant_conflict(
     candidate: ProviderCandidate,
     local_claims: tuple[LocalClaim, ...],
@@ -4152,7 +4176,9 @@ def recording_variant_conflict(
     ):
         return "recording_variant_conflict"
     # A dramatisation and a reading are different recordings (#1880): a
-    # local claim of either refuses a product stating the other.
+    # local claim of either refuses a product stating the other. Stores list
+    # dramatisations as unabridged, so that alone does not state a reading
+    # where the product says it is a dramatisation (#2787).
     performances = {
         claim.canonical
         for claim in local_claims
@@ -4162,6 +4188,7 @@ def recording_variant_conflict(
     if (
         "dramatized" in performances
         and statements & {"unabridged", "abridged"}
+        and not _states_dramatisation(candidate)
         or (
             performances & {"unabridged", "abridged"}
             or local_variant in {"unabridged", "abridged"}

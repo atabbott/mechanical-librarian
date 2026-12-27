@@ -170,6 +170,145 @@ def test_a_listed_cut_never_contradicts_a_dramatised_file() -> None:
     )
 
 
+_DRAMATISED = audio_claim(ClaimKind.PERFORMANCE_TYPE, "dramatized", 9)
+
+
+def _product(
+    cut: str,
+    *,
+    title: str = "The Tower",
+    subtitle: str | None = None,
+    publisher: str = "Example Audio",
+) -> ProviderCandidate:
+    """An Audnexus-shaped product stating its cut, title and publisher."""
+    candidate = _recording(cut)
+    stated = [(ClaimKind.PUBLISHER, publisher)]
+    if subtitle is not None:
+        stated.append((ClaimKind.SUBTITLE, subtitle))
+    claims = [
+        replace(claim, value=title) if claim.kind is ClaimKind.TITLE else claim
+        for claim in candidate.claims
+    ]
+    last = claims[-1].raw_order
+    claims += [
+        replace(
+            claims[0],
+            reference=f"provider_{number:064x}",
+            kind=kind,
+            value=value,
+            raw_order=last + number,
+        )
+        for number, (kind, value) in enumerate(stated, 1)
+    ]
+    return replace(candidate, claims=tuple(claims))
+
+
+@pytest.mark.parametrize(
+    "stated",
+    (
+        {"publisher": "GraphicAudio"},
+        {"publisher": "Graphic  AUDIO"},
+        {"publisher": "Graphic\u00adAudio"},
+        {"title": "The Tower (Dramatized Adaptation)"},
+        {"title": "The Tower: A BBC Radio Drama"},
+        {"title": "Der Turm: Das Ho\u0308rspiel zum Buch"},
+        {"title": "De Toren (Hoorspel)"},
+        {"subtitle": "A Full-Cast Audio  Drama"},
+        {"subtitle": "The Dramatisation"},
+        {"subtitle": "Dramatised by Ben Writer"},
+        {"subtitle": "A Dramati\u200dzation"},
+        {"subtitle": "Hoorspel"},
+    ),
+)
+@pytest.mark.parametrize("cut", ("unabridged", "abridged", "Ungekürzt"))
+def test_a_dramatised_file_keeps_a_product_that_says_it_is_one(
+    stated: dict[str, str], cut: str
+) -> None:
+    """Stores list dramatised recordings as unabridged (#2787)."""
+    product = _product(cut, **stated)
+    assert recording_variant_conflict(product, (_DRAMATISED,), "The Tower") is None
+
+
+@pytest.mark.parametrize(
+    "stated",
+    (
+        {},
+        {"publisher": "Graphic Audio Books"},
+        {"publisher": "Radio Drama"},
+        {"title": "The Tower: Undramatized"},
+        {"title": "Radio Dramas of the Tower"},
+        {"title": "The Hoorspel Tower"},
+        {"title": "Hoorspel"},
+        {"subtitle": "A Dramatic Reading"},
+        {"subtitle": "With a Full Cast"},
+    ),
+)
+@pytest.mark.parametrize("cut", ("unabridged", "abridged"))
+def test_a_dramatised_file_refuses_a_product_that_does_not_say_so(
+    stated: dict[str, str], cut: str
+) -> None:
+    assert (
+        recording_variant_conflict(_product(cut, **stated), (_DRAMATISED,), "The Tower")
+        == "recording_dramatization_conflict"
+    )
+
+
+def test_a_product_saying_it_is_dramatised_still_meets_every_other_refusal() -> None:
+    reading = audio_claim(ClaimKind.PERFORMANCE_TYPE, "unabridged", 9)
+    product = _product("dramatized", publisher="GraphicAudio")
+    assert (
+        recording_variant_conflict(product, (reading,), "The Tower")
+        == "recording_dramatization_conflict"
+    )
+    product = _product("unabridged", publisher="GraphicAudio")
+    assert (
+        recording_variant_conflict(product, (_DRAMATISED,), "The Tower (Abridged)")
+        == "recording_variant_conflict"
+    )
+
+
+@pytest.mark.parametrize(
+    "publisher,minutes,written",
+    (
+        ("GraphicAudio", 600, True),
+        ("Example Audio", 600, False),
+        ("GraphicAudio", 500, False),
+    ),
+)
+def test_a_dramatised_book_is_filled_from_its_own_listing(
+    publisher: str, minutes: int, written: bool
+) -> None:
+    """The whole path: the record's genre against Audnexus's `unabridged`."""
+    record = Record(
+        1,
+        "Twenty-One Lanterns",
+        authors=("Ada Example",),
+        narrators=("Ben Reader",),
+        publisher=publisher,
+        asin="B000000001",
+        minutes=minutes,
+    )
+    decision = decide(
+        Book(
+            "audiobook",
+            (
+                ("title", "Twenty-One Lanterns"),
+                ("authors", ("Ada Example",)),
+                ("genres", ("Radio Drama",)),
+                ("asin", "B000000001"),
+            ),
+            (
+                ("title", "Twenty-One Lanterns", None),
+                ("creator", "Ada Example", "author"),
+                ("duration", "36000.000", None),
+                ("asin", "B000000001", None),
+            ),
+            (Connection("audnexus", "audnexus", (record,)),),
+        )
+    )
+    assert (decision.written().get("publisher") == publisher) is written
+
+
 def _decided(title: str, cut: str) -> dict[str, object]:
     record = Record(
         1,
