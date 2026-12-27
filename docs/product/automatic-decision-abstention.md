@@ -226,8 +226,10 @@ and leaves any later relaxation to the owner labels that #1418 can collect.
 
 The owner has since switched on one relaxation by decision (#2251): a narrowed
 `language_two_correlations_without_local`, for an empty or `und` language
-only. ADR-0092's amendment records it. The tables above were measured before
-that and have not been run again; a new run counts such a field under "Main
+only. The owner has also decided (#2256) that sources replace an ebook's
+language none of them names, which the tables count as `language_conflict`.
+ADR-0092's amendments record both. The tables above were measured before that
+and have not been run again; a new run counts both kinds of field under "Main
 already passes".
 
 ## Reproduce

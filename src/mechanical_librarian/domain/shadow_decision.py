@@ -23,6 +23,7 @@ from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
+    LANGUAGE_SOURCES_CONTRADICT_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
     mark_stripped_title,
@@ -43,7 +44,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v38"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v39"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -289,6 +290,7 @@ _RULE_TABLE = {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
+        "language_replacement_without_local_evidence": "ebook_and_every_source_names_it_and_two_independent_providers_on_the_book_isbn",
         "proposal_evidence_sufficiency_required_for": ["authors", "title"],
         "same_candidate_provider_correlation_required_for": ["title"],
         "source_evidence_report_only_destinations": sorted(
@@ -1045,6 +1047,11 @@ def _candidate_is_eligible(
         and support["local_evidence"] == 0
         and support["independent_provider_correlations"] >= 2
     )
+    # The proposal already proved the sources: two, independent, on the book's
+    # own ISBN, with none naming the current language or a third (#2256).
+    source_language_replacement = destination == "language" and reasons == [
+        LANGUAGE_SOURCES_CONTRADICT_REASON
+    ]
     if (
         (
             not source_evidence_report_only
@@ -1066,6 +1073,7 @@ def _candidate_is_eligible(
             and not decoration_tidy_title
             and not independent_title
             and not source_language_fill
+            and not source_language_replacement
             and support["local_evidence"] != (0 if provider_consensus_title else 1)
         )
         or (

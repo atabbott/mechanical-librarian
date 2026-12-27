@@ -182,13 +182,49 @@ language when the candidate fills an empty field, it is the only candidate,
 and at least two independent source correlations support it. Several sources
 repeating one upstream record remain one correlation. A second language, from
 a source or the file, is still a `field_policy_conflict` and stays the
-owner's, and so does a current value that names another language (#2256).
+owner's. A current value that names another language has its own rule, below
+(#2256).
 Respelling, the audiobook regional tag and the library's own language list
 (`library_languages_valid`) are unchanged. This switches on a narrowed form
 of `language_two_correlations_without_local`
 ([ADR-0092](0092-keep-the-automatic-decision-abstention-gate.md)). Decision
 policy `deterministic-shadow-decision-policy-v38` and derived version 68
 carry the change; the proposal policy does not move.
+
+## Amendment: sources replace a language none of them names (#2256)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2256)
+
+An ebook's current language is replaced automatically when every condition
+holds:
+
+1. The current value names a language, and the sources name one with another
+   base language.
+2. Every source that states a language names that one. None names the current
+   language or a third, and none states one that cannot be read.
+3. At least two independent sources name it on a record the book's own ISBN
+   reached. Sources repeating one upstream record count once, and a record
+   that names another title or author does not count.
+4. The file names no third language.
+
+The file's package stating the current language does not stop this, because
+Audiobookshelf read the current value there: it is one statement, not two. A
+difference in script only, a value that cannot be read, and an audiobook still
+ask.
+
+On one full library 13 ebooks have such a language, each contradicted by two to
+five sources. The package states the current language in all 13, and the
+sources' language as well in 5. No value was checked by hand. The owner's
+decision stands in place of the fresh measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for before a
+broader write. The known risk is a translation that carries the original
+edition's ISBN: the sources then describe the original. It still asks when
+their title or author differs from this book's, and is replaced wrongly when
+both are the same. The proposal states its own reason,
+`language_sources_contradict_current`. Proposal policy
+`fixed-conservative-v64`, decision policy
+`deterministic-shadow-decision-policy-v39` and derived version 70 carry the
+change.
 
 ## Alternatives considered
 

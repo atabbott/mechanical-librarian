@@ -183,7 +183,7 @@ audiobook "none" never takes the ebook entry.
 | `title_layout` | `title_and_subtitle` (default) | fill or replace | title: fill, preserve, replace; title/subtitle pair |
 | `date_precision` | `year` (default) | fill or replace | none |
 | `date_precision` | `full_date` | fill or replace | publishedDate: fill |
-| `language_rendering` | `display_name` (default) | fill or respell | language: fill, normalize, preserve |
+| `language_rendering` | `display_name` (default) | fill, respell or replace | language: fill, normalize, preserve |
 | `contributor_names` | `preserve` | fill or replace | authors: add, fill, normalize, preserve, replace |
 | `contributor_names` | `canonical` (default) | fill or replace | authors and narrators: add, fill, normalize, preserve, replace |
 | `publisher_preference` | `publisher` (default) | fill or replace | publisher: fill, preserve |
@@ -492,8 +492,17 @@ automatically, as a fill is, and never asks you. Codes are read in any letter
 case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
 which still asks: dropping the region is a replacement the audiobook
 qualification never measured. Beside a different language, a value that only
-respells the current one is not offered. Region is not written, and base or
-script disagreements stay your choice. No language is inferred.
+respells the current one is not offered. Region is not written, and script
+disagreements stay your choice. No language is inferred.
+
+An ebook's language that no source names is replaced. At least two independent
+sources, on records your book's own ISBN reached, must name one other language,
+and no source may name the current one or a third. Sources that repeat one
+record count once, and a record with another title or author does not count.
+The file's own details stating the current language do not stop this, because
+Audiobookshelf read it there. Any other disagreement about the language, and
+every one on an audiobook, needs your choice
+([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 
 A current value of `und`, in any letter case, says the language is not known.
 It counts as an empty field and is never offered as a choice. An empty

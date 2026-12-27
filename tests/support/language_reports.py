@@ -150,12 +150,15 @@ def sourced_language_report(
     *,
     local: tuple[str, ...] = (),
     state: TargetFieldState | None = None,
+    record: tuple[str, str] | None = None,
 ) -> MetadataReport:
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
     entries naming one authority repeat one upstream record. `local` is what
-    the file itself says, and `current` the library's value (#2251).
+    the file itself says, and `current` the library's value (#2251). `record`
+    is the title and author each source gives the book the library calls
+    "Current title" by "Ada Writer" (#2256).
     """
     providers = []
     for index, (authority, value) in enumerate(sources):
@@ -181,6 +184,29 @@ def sourced_language_report(
                         value,
                         scope=ClaimScope.EDITION,
                         order=1,
+                    ),
+                    *(
+                        ()
+                        if record is None
+                        else (
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.TITLE,
+                                record[0],
+                                scope=ClaimScope.WORK,
+                                order=2,
+                            ),
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.CREATOR,
+                                record[1],
+                                scope=ClaimScope.WORK,
+                                role="author",
+                                order=3,
+                            ),
+                        )
                     ),
                 ),
                 authority=authority,
@@ -208,7 +234,22 @@ def sourced_language_report(
         current,
     )
     return _report(
-        fields=_fields(language=field), local_claims=claims, providers=tuple(providers)
+        fields=_fields(
+            language=field,
+            **(
+                {}
+                if record is None
+                else {
+                    "authors": TargetField(
+                        TargetDestination.AUTHORS,
+                        TargetFieldState.VALUE,
+                        ("Ada Writer",),
+                    )
+                }
+            ),
+        ),
+        local_claims=claims,
+        providers=tuple(providers),
     )
 
 

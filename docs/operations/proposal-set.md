@@ -173,8 +173,12 @@ AI.
   states the class's display name, such as `English`. `bh` resolves to `bih`,
   and `und` gives no authority. A current value of that class spelled another
   way gets a `language_display_name` proposal, which Automatic decides like a
-  fill, except an audiobook's regional tag, which stays the owner's. Beside another language, an alternative of the current value's class
-  is dropped, so only the other language is offered
+  fill, except an audiobook's regional tag, which stays the owner's. Beside
+  another language, an alternative of the current value's class is dropped, so
+  only the other language is offered. When an ebook's sources all name one
+  other language, and two independent ones do so on a record its ISBN reached,
+  the proposal is `language_sources_contradict_current`, which Automatic
+  decides too; any other conflict is `field_policy_conflict`
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 - **Publisher** and imprint observations bound to the edition are separate
   acceptable alternatives. A provider observation also needs a compatible

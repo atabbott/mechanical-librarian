@@ -176,7 +176,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v63"
+POLICY_VERSION = "fixed-conservative-v64"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -383,6 +383,13 @@ WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
 POPULATED_VALUE_MEETS_FLOOR_REASON = "populated_value_meets_floor"
 # A current language one class's display name only spells differently (#1314).
 LANGUAGE_DISPLAY_NAME_REASON = "language_display_name"
+# Two independent sources name one other language than an ebook's current one,
+# and no source names the current one or a third (#2256).
+LANGUAGE_SOURCES_CONTRADICT_REASON = "language_sources_contradict_current"
+_LANGUAGE_REPLACEMENT_REASONS = (
+    (LANGUAGE_DISPLAY_NAME_REASON,),
+    (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+)
 
 _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
     ProposalOutcome.PROPOSE_CHANGE: frozenset(
@@ -390,7 +397,7 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
             ("unique_safe_cover",),
             (EVIDENCE_LED_TITLE_REASON,),
             ("unique_typed_candidate",),
-            (LANGUAGE_DISPLAY_NAME_REASON,),
+            *_LANGUAGE_REPLACEMENT_REASONS,
             ("explicit_author_corroborates_untyped_creator",),
             ("local_attested_subtitle",),
             (VERIFIED_MANIFESTATION_ISBN_REASON,),
@@ -905,10 +912,10 @@ class ProposalResult:
                         selected_alternative.assessment
                         is ProposalAssessment.REPLACES_TARGET
                     )
-                    != (self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,))
+                    != (self.reasons in _LANGUAGE_REPLACEMENT_REASONS)
                 )
                 or (
-                    self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,)
+                    self.reasons in _LANGUAGE_REPLACEMENT_REASONS
                     and (
                         self.destination is not TargetDestination.LANGUAGE
                         or len(self.alternatives) != 1
@@ -6484,6 +6491,18 @@ def _evaluate(
             (LANGUAGE_DISPLAY_NAME_REASON,),
             dependencies,
         )
+    contradicting = _language_sources_contradict(
+        destination, target, observations, alternatives, report
+    )
+    if contradicting is not None:
+        return ProposalResult(
+            destination,
+            ProposalOutcome.PROPOSE_CHANGE,
+            (contradicting,),
+            contradicting.alternative_id,
+            (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+            dependencies,
+        )
     if target.state in {
         TargetFieldState.UNLOADED,
         TargetFieldState.MALFORMED,
@@ -6702,6 +6721,74 @@ def _language_respelling(
         and alternatives[0].assessment is ProposalAssessment.REPLACES_TARGET
         and type(alternatives[0].value.value) is str
         and language_outcomes_compatible(target.value, alternatives[0].value.value)
+    )
+
+
+def _language_sources_contradict(
+    destination: TargetDestination,
+    target: TargetField,
+    observations: tuple[_Observed, ...],
+    alternatives: tuple[ProposalAlternative, ...],
+    report: MetadataReport,
+) -> ProposalAlternative | None:
+    """The language an ebook's sources state in place of its current one (#2256).
+
+    Every source that states a language names this one, and at least two
+    independent sources do so on a record the book's own ISBN reached that
+    does not name another book. The observations are read rather than the
+    alternatives, because one that only respells the current value is no longer
+    an alternative here. The file's own package stating the current language does
+    not count for it, because Audiobookshelf read the current value there.
+    """
+    if (
+        destination is not TargetDestination.LANGUAGE
+        or report.audio is not None
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not str
+        or (current := language_equivalence_class(target.value)) is None
+    ):
+        return None
+    local = _local_correlation(report)
+    stated: dict[bool, set[tuple[str, str | None] | None]] = {True: set(), False: set()}
+    for observed in observations:
+        stated[observed.correlation == local].add(
+            language_equivalence_class(cast("str", observed.value.value))
+        )
+    if len(stated[False]) != 1:
+        return None
+    (named,) = stated[False]
+    if named is None or named[0] == current[0] or stated[True] - {named, current}:
+        return None
+    context = report_work_identity_context(report)
+    witnesses = {
+        _provider_correlation(provider)
+        for provider in field_evidence_providers(report)
+        for candidate in provider.candidates
+        if any(
+            claim.kind is ClaimKind.LANGUAGE
+            and claim.scope is ClaimScope.EDITION
+            and claim.state is FieldState.VALID
+            for claim in candidate.claims
+        )
+        and _accepted_provider_manifestation_anchor(
+            report, provider.provider, candidate
+        )
+        and (
+            context is None
+            or provider_candidate_work_identity_contradiction(candidate, *context)
+            is not WorkIdentityContradiction.EXPLICIT
+        )
+    }
+    if len(witnesses) < 2:
+        return None
+    return next(
+        (
+            value
+            for value in alternatives
+            if type(value.value.value) is str
+            and language_equivalence_class(value.value.value) == named
+        ),
+        None,
     )
 
 
@@ -8898,6 +8985,7 @@ __all__ = [
     "DECORATION_TIDY_TITLE_REASONS",
     "FILE_PAGE_ISBN_REASON",
     "FILE_STATED_ISBN_REASON",
+    "LANGUAGE_SOURCES_CONTRADICT_REASON",
     "BibliographicCombination",
     "BibliographicSelection",
     "BibliographicSelectionKind",

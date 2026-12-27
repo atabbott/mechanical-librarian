@@ -1,5 +1,6 @@
 """An empty or undetermined language is filled when two independent sources
-agree and nothing disagrees (#2251)."""
+agree and nothing disagrees (#2251), and an ebook's language no source names is
+replaced by the one they all name (#2256)."""
 
 import json
 from contextlib import closing
@@ -175,17 +176,92 @@ def test_a_disagreeing_source_still_asks(tmp_path, sources, local, current) -> N
 
 
 @pytest.mark.parametrize("current", ("nl", "NL", "dut", "Dutch"))
-def test_a_dutch_tag_against_english_sources_still_asks(tmp_path, current) -> None:
-    report = sourced_language_report(_TWO_AGREE, current)
+@pytest.mark.parametrize(
+    "local",
+    # The package says nothing, the tag's language, or both languages.
+    ((), ("nl",), ("nl", "en-US"), ("und",)),
+)
+def test_a_tag_every_source_contradicts_is_replaced(tmp_path, local, current) -> None:
+    report = sourced_language_report(_TWO_AGREE, current, local=local)
     result, candidates, decision = _decided(report)
 
-    assert result.reasons == ("field_policy_conflict",)
+    assert result.reasons == ("language_sources_contradict_current",)
     assert [value["value"]["value"] for value in candidates] == ["English"]
     assert candidates[0]["assessment"] == "replaces_target"
+    assert decision.recommendation == "recommend_candidate"
+    field, decisions, outcome = _field(tmp_path, report)
+    assert field["notices"] == ["language_sources_contradict_current"]
+    assert field["automatic_decision"]["selected_value"]["value"] == "English"
+    assert outcome.disposition == "candidate"
+    assert len(decisions) == 1
+
+
+@pytest.mark.parametrize("current", ("nl", "Dutch"))
+@pytest.mark.parametrize(
+    "sources, local",
+    (
+        pytest.param(_TWO_AGREE[:1], ("en",), id="one-source"),
+        pytest.param(
+            (("hardcover", "en"), ("hardcover", "eng")), (), id="one-record-repeated"
+        ),
+        pytest.param(
+            (*_TWO_AGREE, ("google_books", "nl")), (), id="a-source-names-the-tag"
+        ),
+        pytest.param(
+            (*_TWO_AGREE, ("google_books", "fr")), (), id="a-source-names-a-third"
+        ),
+        pytest.param(
+            (*_TWO_AGREE, ("google_books", "qqq")), (), id="a-source-is-unreadable"
+        ),
+        pytest.param(_TWO_AGREE, ("fr",), id="the-file-names-a-third"),
+    ),
+)
+def test_a_tag_not_every_source_contradicts_still_asks(
+    tmp_path, sources, local, current
+) -> None:
+    report = sourced_language_report(sources, current, local=local)
+    result, _, decision = _decided(report)
+
+    assert result.reasons == ("field_policy_conflict",)
     assert decision.recommendation == "manual"
     field, decisions, _ = _field(tmp_path, report)
     assert field["notices"] == ["field_policy_conflict"]
     assert field["automatic_decision"] is None
+    assert decisions == []
+
+
+@pytest.mark.parametrize("current", ("zh-Hant", "Klingonish"))
+def test_a_script_or_an_unreadable_tag_is_not_another_language(current) -> None:
+    """Only a tag naming another base language is contradicted."""
+    sources = (("hardcover", "zh-Hans"), ("open_library", "zh-Hans"))
+    result, _, decision = _decided(sourced_language_report(sources, current))
+
+    assert result.reasons == ("field_policy_conflict",)
+    assert decision.recommendation == "manual"
+
+
+@pytest.mark.parametrize(
+    "record, reason",
+    (
+        (("Current title", "Ada Writer"), "language_sources_contradict_current"),
+        # A translation that carries the original's ISBN: the sources describe
+        # the original, which its own title gives away.
+        (("Original Title", "Ada Writer"), "field_policy_conflict"),
+        (("Current title", "Someone Else"), "field_policy_conflict"),
+    ),
+)
+def test_a_record_that_names_another_book_is_no_witness(record, reason) -> None:
+    report = sourced_language_report(_TWO_AGREE, "nl", local=("nl",), record=record)
+    result, _, _ = _decided(report)
+
+    assert result.reasons == (reason,)
+
+
+def test_an_audiobook_language_is_never_replaced_on_sources(tmp_path) -> None:
+    report = recording_language_report("english", "nl")
+    field, decisions, _ = _field(tmp_path, report)
+
+    assert field["notices"] == ["field_policy_conflict"]
     assert decisions == []
 
 
