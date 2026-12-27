@@ -710,14 +710,20 @@ def _proposal_actionable(
 # whose projection failed is left out until discovery retries it (#2198).
 _PAUSED_ANSWERS_SQL = (
     "SELECT consideration.consideration_id,w.proposal_set_id,"
-    "consideration.occurred_at,w.connection_name,w.library_name "
+    "consideration.occurred_at,"
+    "json_extract(consideration.document,'$.reviewer_failure.code'),"
+    "w.connection_name,w.library_name "
     + _CURRENT_COVER_WORK_SQL
     + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
     + "OR (w.stage='projection' AND w.state IN ('queued','running'))) "
     "AND (w.state!='failed' OR w.failed_retry_at<=:now) AND "
     + _FAILED_ANSWER_SQL
-    + " ORDER BY consideration.occurred_at,consideration.consideration_id"
+    # Held by the monthly limit, it spends no paused service's check
+    # (ADR-0120 decision 17).
+    + " AND json_extract(consideration.document,'$.reviewer_failure.code') "
+    "NOT IN ('spending_limit','spending_held')"
+    " ORDER BY consideration.occurred_at,consideration.consideration_id"
 )
 
 
@@ -765,7 +771,7 @@ def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, ob
 
 def _library_check(
     connection: sqlite3.Connection,
-    answers: list[tuple[str, str | None, int]],
+    answers: list[tuple[str, str | None, int, str]],
     ready: int,
     due: int,
     held_at: int | None = None,
@@ -774,12 +780,13 @@ def _library_check(
     when it is asked: the latest one that failed before it was sent since the
     check fell ``due``, by its own pace (`_UNSENT_CHECK_SQL`), or else the
     oldest, once due. A pause for unconfirmed charges, ``held_at``, asks one
-    attempted since it began while one waits: not one of the questions whose
-    cost went unconfirmed (ADR-0120 decision 10)."""
+    it refused while one waits, or else one attempted since it began: not one
+    of the questions whose cost went unconfirmed (ADR-0120 decision 10)."""
     if held_at is not None:
+        refused = [answer for answer in answers if answer[3] == "unconfirmed_charges"]
         since = [answer for answer in answers if answer[2] >= held_at]
-        answers = since or answers
-    for consideration_id, proposal_set_id, occurred_at in reversed(answers):
+        answers = refused or since or answers
+    for consideration_id, proposal_set_id, occurred_at, _code in reversed(answers):
         if occurred_at < due:
             break
         unsent = connection.execute(
@@ -788,7 +795,7 @@ def _library_check(
         ).fetchone()
         if unsent is not None and _proposal_actionable(connection, proposal_set_id):
             return consideration_id, int(unsent[0])
-    for consideration_id, proposal_set_id, _occurred_at in answers:
+    for consideration_id, proposal_set_id, _occurred_at, _code in answers:
         if _proposal_actionable(connection, proposal_set_id):
             return consideration_id, due
     return None
@@ -827,14 +834,18 @@ def paused_service_next_check(
         return None
     # In the order of each library's oldest answer, which `min` keeps
     # between checks due together.
-    answers: dict[tuple[str, str], list[tuple[str, str | None, int]]] = {}
-    for consideration_id, proposal_set_id, occurred_at, *library in connection.execute(
-        _PAUSED_ANSWERS_SQL, {"now": now}
-    ).fetchall():
+    answers: dict[tuple[str, str], list[tuple[str, str | None, int, str]]] = {}
+    for (
+        consideration_id,
+        proposal_set_id,
+        occurred_at,
+        code,
+        *library,
+    ) in connection.execute(_PAUSED_ANSWERS_SQL, {"now": now}).fetchall():
         pair = (str(library[0]), str(library[1]))
         if libraries is None or pair in libraries:
             answers.setdefault(pair, []).append(
-                (str(consideration_id), proposal_set_id, int(occurred_at))
+                (str(consideration_id), proposal_set_id, int(occurred_at), str(code))
             )
     checks = (
         _library_check(connection, each, ready, int(hold[0]), hold[1])

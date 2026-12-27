@@ -1029,3 +1029,32 @@ def test_a_pause_for_unconfirmed_charges_checks_an_answer_from_since_it_began() 
     connection.execute("UPDATE reviewer_service_holds SET held_at=2000")
     assert paused_service_check(connection, (7, "openrouter"), 5_000) == since
     assert _due(connection, since, 5_000) and not _due(connection, oldest, 5_000)
+
+
+def test_a_pause_for_unconfirmed_charges_checks_an_answer_it_refused() -> None:
+    """At its check, a pause for unconfirmed charges asks an answer it
+    refused unsent rather than one of the three that were charged, even one
+    attempted as it began (decision 10)."""
+    connection = _store()
+    refused = _fail(connection, 3_000, 7, code="unconfirmed_charges", case="case-a")
+    charged = _fail(connection, 4_000, 7, code="timed_out", case="case-b")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at,"
+        "held_at) VALUES('openrouter',7,5000,4000)"
+    )
+    assert paused_service_check(connection, (7, "openrouter"), 5_000) == refused
+    assert _due(connection, refused, 5_000) and not _due(connection, charged, 5_000)
+
+
+@pytest.mark.parametrize("code", ("spending_limit", "spending_held"))
+def test_an_answer_held_by_the_monthly_limit_is_no_pauses_check(code: str) -> None:
+    """A cover refused at the monthly limit, or held, spends no paused
+    service's check, even as the oldest (decision 17)."""
+    connection = _store()
+    _fail(connection, 1_000, 7, code=code, case="case-a")
+    later = _fail(connection, 3_000, 7, code="quota_exhausted", case="case-b")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) "
+        "VALUES('openrouter',7,5000)"
+    )
+    assert paused_service_check(connection, (7, "openrouter"), 5_000) == later
