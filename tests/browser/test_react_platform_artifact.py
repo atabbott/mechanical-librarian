@@ -4748,7 +4748,7 @@ _PANEL_PINS = """() => {
 
 
 def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
-    """The entry and subset controls, with the previous value among their
+    """The entry, subset and series controls, with the previous value among their
     choices, break no word at any width or text size, in light and dark, with
     motion and reduced (#1285)."""
     styles = {"default": "", "200%": "html { font-size: 200% !important; }"}
@@ -4776,6 +4776,12 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
             word
             for suggestion in title_field["owner_control"]["entry"]["suggestions"]
             for word in suggestion["value"].split()
+        }
+        # And in the series suggestions (#2110).
+        series_words = {
+            "Uncharacteristically",
+            "Interdisciplinary",
+            "Incomprehensibilities",
         }
         backgrounds = {}
         # Light with motion, then dark with reduced motion.
@@ -4831,6 +4837,42 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                     assert (
                         page.evaluate("document.documentElement.scrollWidth") <= width
                     ), where
+                    page.goto(
+                        "https://react-platform.invalid/library?lens=all"
+                        "&preview=case-1&field=series"
+                    )
+                    series = page.get_by_role("region", name="Your value for Series")
+                    series.get_by_role("button", name="Change").click()
+                    series.get_by_role("button", name="Add a series").click()
+                    expect(series.get_by_role("textbox")).to_have_count(4)
+                    page.evaluate(_TWO_FRAMES)
+                    broken = [
+                        word
+                        for word in page.evaluate(_POLICY_MID_WORD, ".owner-controls")
+                        if word.strip("“”") not in series_words
+                    ]
+                    assert not broken, f"{where}, series: {broken}"
+                    assert (
+                        page.evaluate("document.documentElement.scrollWidth") <= width
+                    ), f"{where}, series"
+                    small = page.evaluate(
+                        "() => [...document.querySelectorAll('.owner-series button, "
+                        ".owner-series input')].map(node => "
+                        "node.getBoundingClientRect().height)"
+                        ".filter(height => height < 44)"
+                    )
+                    assert not small, f"{where}, series: {small}"
+                    # Remove never covers the number beside it.
+                    covered = page.evaluate(
+                        "() => [...document.querySelectorAll('.owner-series-row')]"
+                        ".filter(row => { const [number, remove] = ["
+                        "row.querySelector('label:nth-of-type(2) input'), "
+                        "row.querySelector('button')]"
+                        ".map(node => node.getBoundingClientRect()); "
+                        "return number.right > remove.left && "
+                        "number.bottom > remove.top; }).length"
+                    )
+                    assert covered == 0, f"{where}, series"
                     # The controls never animate; reduced motion's global
                     # 0.01ms floor is the only duration they may carry.
                     transitions = page.evaluate(
