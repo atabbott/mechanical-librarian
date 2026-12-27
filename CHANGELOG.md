@@ -448,10 +448,24 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- **Derived regeneration required.** Audiobookshelf keeps the capitals it
+  already has for an author, so a write that changed only capitals was never
+  confirmed. Your names entry now records an author the work already has in
+  Audiobookshelf's capitals, and automatic suggestions no longer offer a
+  change of capitals alone, which you can still make in Audiobookshelf itself.
+  On a work whose authors Mechanical Librarian has already written, the value
+  before your change and suggested authors are offered only when
+  Audiobookshelf would store them as shown, and your names entry remains the
+  way back (#2884).
 - You can now pin an advised description after its choice has been asked
   again. When a later change to the cleanup options or the description
   adviser asked your choice again, nothing was waiting to be written, but
   Pin was still refused as if it were (#2873).
+- **Derived regeneration required.** Audiobookshelf keeps the authors a work
+  already has in their order and adds new names after them, so a write of
+  authors in another order was never confirmed. Your names entry and automatic
+  suggestions now arrange authors in that order. For ebooks, the same authors
+  in another order are no longer suggested (#2880).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark

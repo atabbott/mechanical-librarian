@@ -254,7 +254,9 @@ PINNED: dict[int, tuple[str, int]] = {
     73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
     # An empty description or genre list the Book matching level fills is decided
     # by the live set, and a short catalogue note is never the description chosen
-    # (#2899; shadow decision policy v41).
+    # (#2899; shadow decision policy v41). Authors are offered in the order and
+    # capitals Audiobookshelf keeps: the names a book has stay as they are and
+    # new names follow (#2880, #2884; fixed-conservative-v67).
     74: ("2e0b7160187cf6c052ab330162a9fb4929634608d8af7994bc0ee676b80a4cc5", 2899),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

@@ -3410,6 +3410,17 @@ class RecordHumanDecision:
                     ).get(destination)
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
+            elif destination == "authors" and outcome in {"accept", "keep_current"}:
+                # On the case that wrote its authors, a keep or accept must read
+                # back beside what that write left (#2884).
+                try:
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
+                except Exception as error:
+                    raise ReviewWebError("persistence") from error
+                if destination in written_values:
+                    written = (written_values[destination],)
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).

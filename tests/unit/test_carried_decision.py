@@ -403,7 +403,7 @@ def test_existing_decision_ids_do_not_move() -> None:
     T7): an owner request's decision keeps the id it had at human-decision-v8
     (values measured at 881a92c, restated under metadata-report-v94, #2819,
     metadata-report-v95, #1343, and fixed-conservative-v64, #2250, v65,
-    #2901, and v66, #2256)."""
+    #2901, v66, #2256, and v67, #2880)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(

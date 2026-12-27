@@ -44,7 +44,8 @@ from tests.support.level_answers import _report as _level_report
 _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,
 # restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343),
-# fixed-conservative-v64 (#2250), v65 (#2901) and v66 (#2256).
+# fixed-conservative-v64 (#2250), v65 (#2901), v66 (#2256) and
+# v67 (#2880).
 _PROPOSAL_SET_ID = (
     "proposal_set_3e4f6a0759b525b37bffdda5e03a81b3095906a5899c989b1ee866b14b72da8a"
 )
