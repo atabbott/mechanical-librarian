@@ -54,6 +54,7 @@ from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
     ReviewWebConfiguration,
+    TargetConnectionConfiguration,
 )
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
@@ -121,6 +122,7 @@ from tests.support.proposal_evidence import (
     bibliographic_source as _bibliographic_source,
 )
 from tests.support.review_cases import _report as _plain_report
+from tests.support.selected_cover import _selected_cover
 
 _GENERATED_AT = 10_000
 _ACCESSED = "1970-01-01T00:16:40.000000Z"  # 1000 in epoch seconds
@@ -1721,6 +1723,59 @@ def test_a_cover_choice_whose_case_has_ended_is_retired_by_the_scheduler(
         repository.close()
 
 
+def test_a_chosen_cover_without_consent_waits_for_permission(tmp_path: Path) -> None:
+    """Whether the owner's chosen cover binds stands on the live cover rules
+    and the picture's file, which the copies do not hold. Without consent to
+    write covers the scheduler writes it in neither case, so it waits for the
+    owner's permission and the install can be quiet (#2913). With consent it
+    stays unresolved.
+
+    Positive control: with the live cover check bound, the choice binds."""
+    tmp_path.chmod(0o700)
+    selected = _selected_cover(tmp_path)
+    database = tmp_path / "application.sqlite3"
+    repository = selected.repository
+    try:
+        repository.record_human_decision(
+            selected.decision,
+            cover_consideration_id=str(selected.consideration["consideration_id"]),
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": False,
+            },
+        )
+        snapshot = PersistedFieldEffectAuthority(repository).resolve(selected.decision)
+        key = (snapshot.connection, snapshot.library)
+    finally:
+        repository.close()
+    configuration = replace(
+        _configuration(),
+        connections=(
+            TargetConnectionConfiguration(
+                key[0], "https://synthetic.invalid", "/synthetic/primary.secret"
+            ),
+        ),
+        libraries=(
+            LibraryConfiguration(
+                key[1], key[0], "library-a", "ebook", "books", ("hardcover-main",)
+            ),
+        ),
+    )
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+
+    report = _assemble(database, recovery, configuration)
+
+    assert _write_queue(report) == {"waiting_for_owner.writes_awaiting_permission": 1}
+    assert cast("dict[str, object]", report["quiescence"])["quiescent"] is True
+    repository = open_repository(database)
+    try:
+        repository.grant_field_effect_consents(key[0], (key[1],), ("cover",), 200)
+    finally:
+        repository.close()
+    report = _assemble(database, recovery, configuration)
+    assert _write_queue(report) == {"undetermined.writes_unresolved": 1}
+
+
 @pytest.mark.parametrize(
     "state", ("complete", "failed"), ids=("finished", "failed-for-the-owner")
 )
@@ -3078,7 +3133,7 @@ def test_extraction_failures_count_by_medium_code_and_owner_hold(
         scan = _scan(connection, "completed")
         _work(connection, scan, "a", "failed", code="unreadable_media", root="track_2")
         _work(connection, scan, "b", "failed", code="unreadable_media")
-        _work(connection, scan, "c", "failed", code="item_no_media", retry_at=None)
+        _work(connection, scan, "c", "failed", code="configuration", retry_at=None)
         _work(connection, scan, "d", "failed", stage="provider", code="provider")
         other = _scan(connection, "completed", library="elsewhere")
         _work(connection, other, "e", "failed", library="elsewhere", code="unknown")
@@ -3100,7 +3155,7 @@ def test_extraction_failures_count_by_medium_code_and_owner_hold(
         "by_medium": {
             "audiobook": {},
             "ebook": {},
-            "unknown": {"item_no_media": 1, "unreadable_media": 2},
+            "unknown": {"configuration": 1, "unreadable_media": 2},
         },
     }
     assert library["failures_by_stage"] == {"extraction": 3, "provider": 1}
@@ -3112,7 +3167,68 @@ def test_extraction_failures_count_by_medium_code_and_owner_hold(
     ebooks = _assemble(database)
     (library,) = cast("list[dict[str, object]]", ebooks["libraries"])
     failures = cast("dict[str, dict[str, object]]", library["extraction_failures"])
-    assert failures["by_medium"]["ebook"] == {"item_no_media": 1, "unreadable_media": 2}
+    assert failures["by_medium"]["ebook"] == {"configuration": 1, "unreadable_media": 2}
+
+
+def test_an_item_discovery_cannot_read_waits_for_the_owner(tmp_path: Path) -> None:
+    """Discovery fails an item with no file, an unreadable or oversized one and
+    an audiobook of too many files until the owner changes the item: no pass
+    tries one again, so each waits for the owner and the install can be quiet
+    while they are listed (#2913). The rows are discovery's own."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    try:
+
+        def unread(item: str, **why: str) -> CatalogueEntry:
+            return CatalogueEntry(
+                "primary",
+                "ebooks",
+                "library-a",
+                item,
+                1,
+                "Unread",
+                (),
+                False,
+                False,
+                "needs-attention",
+                **why,
+            )
+
+        repository.request_review_scan(
+            "primary", "ebooks", "library-a", _hex("producer"), 300
+        )
+        discovery = repository.claim_review_pipeline_action(301)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            _hex("c"),
+            (
+                unread("no-file", unread="no_media"),
+                unread("unreadable", unread="unreadable"),
+                unread("oversized", unread="oversized"),
+                unread("wide", excluded="too_many_audio_files"),
+            ),
+            302,
+        )
+        # Nothing is left for the pipeline to claim, however late.
+        assert repository.claim_review_pipeline_action(_GENERATED_AT) is None
+    finally:
+        repository.close()
+    recovery = _recovery(
+        tmp_path / "provider-recovery.sqlite",
+        jobs=(("p1", "ebooks", 1, "complete", 0),),
+    )
+
+    report = _assemble(database, recovery)
+
+    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    assert quiescence["will_run"]["failed_retrying"] == 0
+    assert quiescence["waiting_for_owner"]["failed_works"] == 4
+    assert quiescence["quiescent"] is True
+    (library,) = cast("list[dict[str, object]]", report["libraries"])
+    failures = cast("dict[str, object]", library["extraction_failures"])
+    assert (failures["retrying"], failures["waiting_for_owner"]) == (0, 4)
 
 
 def _decision_store(database: Path) -> dict[str, object]:
