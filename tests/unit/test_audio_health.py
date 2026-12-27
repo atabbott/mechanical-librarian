@@ -1578,6 +1578,57 @@ def test_an_editions_partial_chapter_list_is_not_counted() -> None:
     assert stated.cited[1:] == ("single_file",)
 
 
+@pytest.mark.parametrize("count", (0, 1), ids=("none", "one"))
+def test_an_edition_with_no_more_chapters_is_no_expectation(count: int) -> None:
+    edition = ProviderChapterStructure(count, 7_200, (7_200,) * count, False)
+
+    [stated] = _chapter_list_statements(_recording(_single_track(), edition=edition))
+
+    assert stated.expected is None
+    assert stated.cited[1:] == ("single_file",)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    (
+        ("7200.000", None),
+        ("20000.000", "12 chapters stated by the matched edition"),
+    ),
+    ids=("the-same-recording", "another-recording"),
+)
+def test_a_second_count_silences_the_number_only_for_this_recording(
+    seconds: str, expected: str | None
+) -> None:
+    """Two sources of the matched running time disagree on its chapters; a
+    recording of another length has no say."""
+    claims = audio_local_claims("7200.000")
+    audio = _single_track()
+    four = audiobook_candidate(
+        claims,
+        identity="audnexus-product-B0SYNE7P2K",
+        asin="B0SYNE7P2K",
+        duration=seconds,
+        provider="second",
+        chapters=ProviderChapterStructure(4, 7_200, (1_800,) * 4, False),
+    )
+    report = _report(
+        claims,
+        audio=audio,
+        content_digest=audio.tracks[0].digest,
+        providers=(
+            qualified_audiobook(claims, duration="7200.000", chapters=_TWELVE),
+            qualified_audiobook(
+                claims, authority="audnexus", provider="second", candidates=(four,)
+            ),
+        ),
+    )
+
+    [stated] = _chapter_list_statements(report)
+
+    assert stated.kind is AudioHealthKind.CHAPTERS_ABSENT
+    assert stated.expected == expected
+
+
 _NUMBERS_ONLY = "titled only by number"
 _WORD_AND_NUMBER = "titled only by a word such as “Chapter” and a number"
 _BOOK_AND_NUMBER = "titled only by the book’s title and a number"
@@ -1617,11 +1668,6 @@ _BOOK_AND_NUMBER = "titled only by the book’s title and a number"
             ("Opening Credits", "OPENING  CREDITS"),
             "all with the same title",
             id="case",
-        ),
-        pytest.param(
-            ("The Lighthouse", None, None),
-            "only one title among them",
-            id="one-title-and-none",
         ),
         pytest.param((None, None), "none with a title", id="untitled"),
         pytest.param(("-", "..."), "none with a title", id="marks-only"),
@@ -1665,9 +1711,23 @@ def test_chapters_titled_by_position_are_stated(
     ),
 )
 def test_one_title_that_says_more_silences_the_list(said: str) -> None:
-    titled = _titled(said, "Chapter 2", "Chapter 3")
+    for others in (("Chapter 2", "Chapter 3"), (None, None)):
+        titled = _titled(said, *others)
+        report = _recording(_single_track(chapters=titled))
+        assert _chapter_list_statements(report) == []
 
-    assert _chapter_list_statements(_recording(_single_track(chapters=titled))) == []
+
+def test_a_set_with_embedded_chapters_is_read_like_any_other() -> None:
+    """How a recording holds its chapters does not change what they say."""
+    embedded = replace(
+        _of_files(3, ("Chapter 1", "Chapter 2", "Chapter 3")),
+        composition=AudioChapterComposition.EMBEDDED_CONCATENATED,
+    )
+
+    [stated] = _chapter_list_statements(_recording(embedded))
+
+    assert stated.kind is AudioHealthKind.CHAPTER_TITLES_POSITIONAL
+    assert stated.cited == ("embedded_concatenated",)
 
 
 @pytest.mark.parametrize(
@@ -1764,6 +1824,20 @@ def test_a_document_admits_the_recording_its_report_does(
     report = build()
 
     assert document_admits(report) is admitted_audiobook_identity(report)
+
+
+def test_an_edition_stated_in_whole_minutes_admits_within_its_minute() -> None:
+    """118 minutes reaches 7,139 seconds, 61 from a recording of two hours."""
+    claims = audio_local_claims("7200.000")
+    report = _report(
+        claims,
+        audio=_single_track(),
+        content_digest=_single_track().tracks[0].digest,
+        providers=(qualified_audiobook(claims, duration="7080.000", chapters=_TWELVE),),
+    )
+
+    assert admitted_audiobook_identity(report)
+    assert document_admits(report)
 
 
 def test_a_chapter_list_moves_no_proposal() -> None:

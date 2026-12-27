@@ -7427,6 +7427,9 @@ def test_a_works_media_health_reads_a_set_of_files_as_one_chapter_each() -> None
                     " match the edition’s"
                 )
                 expect(health).not_to_contain_text("only by position")
+                expect(health).to_contain_text(
+                    "Read from local evidence, Audible product B0SYNE7P1K"
+                )
 
                 page.set_viewport_size({"width": 320, "height": 640})
                 set_root_text(page, "200%")

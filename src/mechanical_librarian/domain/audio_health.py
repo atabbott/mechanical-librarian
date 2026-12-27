@@ -889,14 +889,14 @@ def _chapters_absent(evidence: _HealthEvidence) -> AudioHealthObservation | None
     ):
         return None
     # The edition's count is stated only where every structure retained in
-    # full agrees on it.
+    # full agrees on it, and only where it is more than the recording may have.
     counts = {
         edition.identity: chapters.chapter_count
         for edition in evidence.editions
         for chapters in edition.chapters
         if not chapters.durations_truncated
     }
-    agreed = len(set(counts.values())) == 1
+    agreed = len(set(counts.values())) == 1 and min(counts.values()) > 1
     return AudioHealthObservation(
         AudioHealthKind.CHAPTERS_ABSENT,
         (
@@ -933,18 +933,15 @@ def _positional_form(
 ) -> str | None:
     """How a list titles its chapters when none says more than its position.
 
-    None when at least one title does. A chapter without a title says nothing.
+    None when at least one title does. A chapter without a title says nothing;
+    one title given to every chapter tells none of them apart.
     """
     read = [tuple(_title_words(title)) for title in titles if title is not None]
     present = [words for words in read if words]
     if not present:
         return "none with a title"
-    if len(set(present)) == 1:
-        return (
-            "all with the same title"
-            if len(present) == len(titles)
-            else "only one title among them"
-        )
+    if len(present) == len(titles) and len(set(present)) == 1:
+        return "all with the same title"
     used = {word for words in present for word in words if not _numbers(word)}
     if not used:
         return "titled only by number"

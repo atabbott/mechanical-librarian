@@ -1,8 +1,8 @@
 """The File health read stays inside its budget on a large library, and its
 facts stay a small part of opening one (#1343).
 
-A synthetic library of 10,000 audiobooks whose reports each state a chapter
-finding, beside 1,000 items the catalogue leaves unprepared and 1,000 works
+A synthetic library of 10,000 admitted audiobooks whose reports each state two
+chapter findings, beside 1,000 items the catalogue leaves unprepared and 1,000 works
 whose preparation stopped on their files. The read counts every kind of all of
 them and derives one page's observations; its budget is a p95 under one second.
 Opening the store derives every report's kinds again to compare them, so the
@@ -22,12 +22,11 @@ from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.file_health import read_file_health
 from mechanical_librarian.domain.audio_inspection import AudioChapter
-from mechanical_librarian.domain.metadata_report import (
-    MetadataReport,
-    ProviderChapterStructure,
-    TargetFacts,
+from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFacts
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    audio_target_fields,
 )
-from tests.support.audiobook_reports import audio_target_fields, chapter_runtime_report
 from tests.support.file_health_library import (
     FileHealthLibrary,
     audio_files,
@@ -41,7 +40,7 @@ STOPPED = 1_000
 WORKS = REPORTS + EXCLUDED + STOPPED
 SAMPLES = 20
 BUDGET_SECONDS = 1.0
-# The comparison derives each report's kinds once, at under a millisecond a
+# The comparison derives each report's kinds once, at about a millisecond a
 # report. Deriving them twice, or from the whole report, does not fit.
 ADDED_OPEN_BUDGET_SECONDS = 15.0
 CHAPTERS = 37
@@ -49,16 +48,12 @@ CHAPTERS = 37
 
 def _reports() -> list[MetadataReport]:
     """One recording's report under many item ids, its chapters cut otherwise
-    than the edition it is compared with."""
-    recorded = chapter_runtime_report(
+    than the edition its running time admits it to, and none of them titled."""
+    recorded = admitted_audiobook_report(
         chapters=tuple(
-            AudioChapter(index + 1, index * 60_000, (index + 1) * 60_000, None)
+            AudioChapter(index + 1, index * 1_574_000, (index + 1) * 1_574_000, None)
             for index in range(CHAPTERS)
-        ),
-        structure=ProviderChapterStructure(
-            CHAPTERS, 60 * CHAPTERS, (30, 90, *(60,) * (CHAPTERS - 2))
-        ),
-        local_duration=f"{60 * CHAPTERS}.000",
+        )
     )
     return [
         MetadataReport.create(
@@ -117,6 +112,7 @@ def test_file_health_of_a_large_library_is_inside_its_budget(
                 assert len(body["items"]) == 50  # type: ignore[arg-type]
             assert body["counts"] == [
                 {"kind": "chapter_structure_mismatch", "works": REPORTS},
+                {"kind": "chapter_titles_positional", "works": REPORTS},
                 {"kind": "parser_refused", "works": STOPPED},
                 {"kind": "format_not_prepared", "works": EXCLUDED},
             ]
