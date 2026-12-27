@@ -23,6 +23,7 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version
 from tests.support.cover_taste_library import WORKS, _library
+from tests.support.question_charges import LedgerCharge, charged
 
 NOW = 1_000_000
 
@@ -32,11 +33,30 @@ Plan = dict[str, tuple[str, int, list[int]]]
 
 
 class _Client:
-    def __init__(self, library: _Library, plan: Plan) -> None:
+    """Answers by `plan`; each question is charged in the library's own
+    ledger as it is sent, at `now` (ADR-0120)."""
+
+    def __init__(self, library: _Library, plan: Plan, now: int = NOW) -> None:
         self.library = library
         self.plan = plan
+        self.now = now
 
     def run_taste_judge(
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        charge = LedgerCharge(
+            self.library.repository.reviewer_access_store(),
+            "cover_taste_judge",
+            lambda: self.now,
+            50,
+        )
+        return charged(charge, lambda: self._answer(profile, request, sent=sent))
+
+    def _answer(
         self,
         _profile: bytes,
         request: AdmittedTasteJudgeRequest,
@@ -97,7 +117,7 @@ def _judge(library: _Library, plan: Plan, now: int = NOW) -> None:
     store = library.repository.cover_taste_judge_store()
     service = CoverTasteJudgeService(
         lambda: store,
-        _Access(_Client(library, plan)),  # type: ignore[arg-type]  # reason: the methods the service reads
+        _Access(_Client(library, plan, now)),  # type: ignore[arg-type]  # reason: the methods the service reads
         library.artifacts.read_preview_digest,
         daily_limit=50,
         clock=lambda: now,

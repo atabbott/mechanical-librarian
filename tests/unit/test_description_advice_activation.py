@@ -2224,6 +2224,8 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
     assert posted[0]["provider"] == {
         "require_parameters": True,
         "allow_fallbacks": False,
+        # Twice the catalogue's prices, per million tokens (ADR-0120).
+        "max_price": {"prompt": 2.0, "completion": 4.0, "request": 0.0},
     }
     assert "image_url" not in json.dumps(posted)
     assert "synthetic-secret" not in json.dumps(posted)
