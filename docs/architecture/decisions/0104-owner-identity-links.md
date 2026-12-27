@@ -343,8 +343,9 @@ decision. What follows from it:
   shows it too, as decision 5's exception: its title must be the anchor's or,
   with no anchor read, the only title the linked ISBN's records state.
 - **Counting sources never outvotes the link.** Where the linked record states
-  another title or other authors than the ones ADR-0067's written-form rules
-  would keep or write, the field asks and the linked value stays a choice.
+  another title, another volume of the series included, or other authors than
+  the ones ADR-0067's written-form rules would keep or write, the field asks
+  and the linked value stays a choice.
 - **What the file says never contradicts the linked record itself.** Its cover
   is compared with the anchor, and an ISBN in the file that names another book
   does not refuse it. Every other record is held to both as before.

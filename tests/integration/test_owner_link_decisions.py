@@ -971,23 +971,30 @@ _FILE_ISBN = "9780140328721"
 
 
 @pytest.mark.parametrize(
-    ("anchored", "linked_title", "asks"),
+    ("anchored", "file_title", "linked_title", "asks"),
     [
-        pytest.param(True, LINKED_TITLE, True, id="anchor-read"),
-        pytest.param(False, LINKED_TITLE, True, id="no-anchor"),
+        pytest.param(True, prep.LOCAL_TITLE, LINKED_TITLE, True, id="anchor-read"),
+        pytest.param(False, prep.LOCAL_TITLE, LINKED_TITLE, True, id="no-anchor"),
         pytest.param(
-            False, f"{prep.LOCAL_TITLE} (Saga, #2)", False, id="same-title-decorated"
+            False, "Harbour Saga: Book 2", "Harbour Saga", True, id="another-volume"
+        ),
+        pytest.param(
+            False,
+            prep.LOCAL_TITLE,
+            f"{prep.LOCAL_TITLE} (Saga, #2)",
+            False,
+            id="same-title-decorated",
         ),
     ],
 )
 def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
-    tmp_path: Path, anchored: bool, linked_title: str, asks: bool
+    tmp_path: Path, anchored: bool, file_title: str, linked_title: str, asks: bool
 ) -> None:
     """The file carries another book's ISBN, title and author, so the lookup
     by that ISBN finds the wrong book at two sources (#2250, #2893)."""
     wrong = {
         "id": 77,
-        "title": prep.LOCAL_TITLE,
+        "title": file_title,
         "contributions": [
             {
                 "id": 1,
@@ -996,7 +1003,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
             }
         ],
     }
-    row = {"id": 901, "book_id": 77, "isbn_13": _FILE_ISBN, "title": prep.LOCAL_TITLE}
+    row = {"id": 901, "book_id": 77, "isbn_13": _FILE_ISBN, "title": file_title}
 
     def hardcover(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -1009,7 +1016,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
 
     def google(query: str) -> object:
         for isbn, title, author in (
-            (_FILE_ISBN, prep.LOCAL_TITLE, prep.LOCAL_AUTHOR),
+            (_FILE_ISBN, file_title, prep.LOCAL_AUTHOR),
             *(((prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),) if anchored else ()),
         ):
             if isbn in query:
@@ -1061,6 +1068,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
                 applicability_basis="ebook",
             ),
         ),
+        fields=prep._fields(file_title),
     )
     link = report.owner_link
     assert link is not None and link.outcome == "admitted"
@@ -1073,9 +1081,9 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
         for result in evaluate_report(report).results
     }
     assert results[TargetDestination.TITLE] == (
-        ("unresolved_choice", {prep.LOCAL_TITLE, linked_title})
+        ("unresolved_choice", {file_title, linked_title})
         if asks
-        else ("keep", {prep.LOCAL_TITLE})
+        else ("keep", {file_title})
     )
     # Open Library's ISBN lookup states no authors to offer.
     assert results[TargetDestination.AUTHORS] == (

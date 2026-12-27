@@ -4127,16 +4127,19 @@ def _linked_title_dissents(
 
     Counting sources never outvotes the owner's link: a file that carries
     another book's ISBN brings in records that agree with the file (#2893). A
-    title written alike, or one decoration that names no edition away, is the
-    same title.
+    title written alike, or one decoration away, is the same title unless that
+    decoration names an edition or tells one volume of a series from another.
     """
     if report.owner_link is None or not report.owner_link.stands:
         return False
+
+    series = _stated_series_names(report)
 
     def reads_as(title: str, key: str) -> bool:
         return written_title_key(title) == key or any(
             written_title_key(decoration.clean_title) == key
             and not edition_named(decoration.removed)
+            and not leaves_only_the_series(title, decoration.clean_title, series)
             for decoration in _closed_decorations(title, names_series)
         )
 
