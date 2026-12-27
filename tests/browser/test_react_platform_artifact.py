@@ -4862,6 +4862,17 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                         ".filter(height => height < 44)"
                     )
                     assert not small, f"{where}, series: {small}"
+                    # Remove never covers the number beside it.
+                    covered = page.evaluate(
+                        "() => [...document.querySelectorAll('.owner-series-row')]"
+                        ".filter(row => { const [number, remove] = ["
+                        "row.querySelector('label:nth-of-type(2) input'), "
+                        "row.querySelector('button')]"
+                        ".map(node => node.getBoundingClientRect()); "
+                        "return number.right > remove.left && "
+                        "number.bottom > remove.top; }).length"
+                    )
+                    assert covered == 0, f"{where}, series"
                     # The controls never animate; reduced motion's global
                     # 0.01ms floor is the only duration they may carry.
                     transitions = page.evaluate(
