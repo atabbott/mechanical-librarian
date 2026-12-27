@@ -213,7 +213,6 @@ VIRTUALENV_NOTICED = (
     "bin/activate*",
     "bin/deactivate.bat",
     "bin/pydoc.bat",
-    "lib/python3.*/site-packages/_virtualenv.p*",
 )
 VIRTUALENV_PLAIN = (
     ".gitignore",

@@ -62,6 +62,7 @@ from tests.support.review_cases import _report
 
 CONNECTION: Final = "primary"
 LIBRARIES: Final = ("ebooks", "fiction", "poetry")
+SOURCE: Final = "inventaire"
 MATCHING_LEVELS: Final = ("identifier", "title_and_creator")
 POLLING_SECONDS: Final = 60
 # Far enough from zero that no step back reaches a time the store refuses.
@@ -171,6 +172,9 @@ class PreparationStoreModel:
     shelves: dict[str, dict[str, int]] = field(default_factory=dict)
     # Libraries the owner was told would be scanned, and are still owed it.
     owed: set[str] = field(default_factory=set)
+    # Libraries given the source by a save whose scan is not checked yet: at
+    # once, or at Resume when the save was made while paused (#1495).
+    gained: set[str] = field(default_factory=set)
     paused: bool = False
     healthy: bool = False
     sources: int = 0
@@ -623,6 +627,7 @@ class PreparationStoreModel:
     def _do_resume(self, _choice: int) -> None:
         self.process.supervisor.set_paused(False)
         self.paused = False
+        self._require_source_scans()
 
     def _do_dismiss(self, _choice: int) -> None:
         shown = self.root.preparation_presentation(self.now)
@@ -643,11 +648,12 @@ class PreparationStoreModel:
         wanted = names ^ {toggled}
         if not wanted:
             return
-        self._save({"libraries": _libraries(wanted)})
+        self._save({"libraries": _libraries(wanted, self._with_source() & wanted)})
         if toggled in wanted:
             self.owed.add(toggled)
         else:
             self.owed.discard(toggled)
+            self.gained.discard(toggled)
 
     def _do_save_matching(self, choice: int) -> None:
         self._save(
@@ -661,10 +667,42 @@ class PreparationStoreModel:
     def _do_save_unchanged(self, _choice: int) -> None:
         self._save({})
 
-    def _do_save_sources(self, _choice: int) -> None:
-        """A change of sources gives every library another producer."""
+    def _with_source(self) -> set[str]:
+        return {
+            library.name
+            for library in self.document.libraries
+            if library.provider_connections
+        }
+
+    def _do_save_sources(self, choice: int) -> None:
+        """Tick the source for a library, or untick it; one choice in three does
+        so for all of them. Every library then has another producer."""
         self.sources += 1
-        self._save({})
+        names = {library.name for library in self.document.libraries}
+        chosen = names if choice % 3 == 0 else {self._library(choice)}
+        before = self._with_source()
+        after = before ^ chosen
+        self._save({"libraries": _libraries(names, after)})
+        self.owed |= after - before
+        self.gained = (self.gained | (after - before)) & after
+        if not self.paused:
+            self._require_source_scans()
+
+    def _require_source_scans(self) -> None:
+        """Each library given the source has a scan open under its new producer."""
+        for library in sorted(self.gained):
+            # No public read gives the producer a scan runs under.
+            latest = self.root._connection.execute(
+                "SELECT state,producer_fingerprint FROM review_preparation_scans "
+                "WHERE library_name=? ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
+                (library,),
+            ).fetchone()
+            if latest is None or latest not in {
+                (state, self._producer(library))
+                for state in ("queued", "discovering", "processing")
+            }:
+                raise self._failure(f"{library} gained a source and has {latest}")
+        self.gained.clear()
 
     def _do_save_description(self, _choice: int) -> None:
         advice = self.document.description_advice
@@ -804,14 +842,16 @@ def run(path: Path, steps: tuple[Step, ...]) -> PreparationStoreModel:
     return model
 
 
-def _libraries(names: set[str] | tuple[str, ...]) -> list[dict[str, object]]:
+def _libraries(
+    names: set[str] | tuple[str, ...], with_source: set[str]
+) -> list[dict[str, object]]:
     return [
         {
             "name": name,
             "connection": CONNECTION,
             "library_id": f"lib-{name}",
             "media_kind": "ebook",
-            "provider_connections": [],
+            "provider_connections": [SOURCE] if name in with_source else [],
             "mount": name,
         }
         for name in sorted(names)
@@ -826,7 +866,8 @@ def _settings(revision: int, libraries: tuple[str, ...]) -> OwnerSettingsDocumen
             "connections": [
                 {"name": CONNECTION, "endpoint": "https://library.example.invalid"}
             ],
-            "libraries": _libraries(libraries),
+            "providers": [{"name": SOURCE, "adapter": SOURCE, "enabled": True}],
+            "libraries": _libraries(libraries, set()),
         }
     )
 

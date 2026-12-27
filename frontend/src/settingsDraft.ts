@@ -552,36 +552,69 @@ export const rebaseSettings = (
   return [value, conflicts]
 }
 
-// Credential-bearing capabilities start disabled. Inventaire is keyless and
-// #883 defaults both its evidence lanes on. Every other source starts off with
-// its covers off; switching a cover source on in Settings turns its cover
-// evidence on (#2014), including after owner re-enable. The four audiobook
-// adapters are keyless (ADR-0061), and Audible's marketplace order stays with
-// the configuration file, so neither appears.
+// The kinds of work a source is asked about, from the adapters each kind is
+// dispatched to; a Python test holds the vocabulary to them. A "book" library
+// may hold both kinds, as setup reads it.
+export const servesKind = (adapter: Provider['adapter'], kind: 'ebook' | 'audiobook') =>
+  (settingsVocabulary.source_roles[kind] as readonly string[]).includes(adapter)
+export const servesLibrary = (
+  adapter: Provider['adapter'],
+  mediaKind: Document['libraries'][number]['media_kind'],
+) =>
+  mediaKind === 'book'
+    ? servesKind(adapter, 'ebook') || servesKind(adapter, 'audiobook')
+    : servesKind(adapter, mediaKind)
+
+// Ticks or unticks one source for one library. Both sections that show the
+// association write it here, in the name order the server keeps.
+export const tickSource = (
+  library: Document['libraries'][number],
+  source: string,
+  ticked: boolean,
+) => {
+  const others = library.provider_connections.filter((name) => name !== source)
+  library.provider_connections = ticked ? [...others, source].sort() : others
+}
+
+// Off removes the source's covers and leaves every library. On turns its
+// covers on and ticks every library it can serve, whichever it had before
+// (#2014, #1495).
+export const switchSource = (document: Document, name: string, on: boolean) => {
+  const source = document.providers.find((item) => item.name === name)
+  if (!source) return
+  source.enabled = on
+  if (hasCoverSwitch(source)) source.cover_enabled = on
+  for (const library of document.libraries)
+    if (!on || servesLibrary(source.adapter, library.media_kind)) tickSource(library, name, on)
+}
+
+// A source starts on, with its covers on where it has a cover switch (#1495).
+// Audible's marketplace order stays with the configuration file.
 export const newProvider = (
   capability: SettingsView['provider_capabilities'][number],
 ): Document['providers'][number] => {
-  const base = { cover_enabled: false as const, enabled: false, name: capability.name }
+  const covers = { cover_enabled: true, enabled: true, name: capability.name }
+  const evidence = { cover_enabled: false as const, enabled: true, name: capability.name }
   switch (capability.adapter) {
     case 'open_library':
-      return { ...base, adapter: 'open_library', contact_email: null }
+      return { ...covers, adapter: 'open_library', contact_email: null }
     case 'hardcover':
-      return { ...base, adapter: 'hardcover' }
+      return { ...covers, adapter: 'hardcover' }
     case 'google_books':
-      return { ...base, adapter: 'google_books' }
+      return { ...evidence, adapter: 'google_books' }
     case 'inventaire':
-      return { ...base, adapter: 'inventaire', cover_enabled: true, enabled: true }
+      return { ...covers, adapter: 'inventaire' }
     case 'audible_catalog':
       return {
-        ...base,
+        ...covers,
         adapter: 'audible_catalog',
         marketplaces: [...settingsAudibleMarketplaceOrder] as AudibleMarketplace[],
       }
     case 'audnexus':
-      return { ...base, adapter: 'audnexus' }
+      return { ...evidence, adapter: 'audnexus' }
     case 'audiosilo':
-      return { ...base, adapter: 'audiosilo' }
+      return { ...evidence, adapter: 'audiosilo' }
     case 'itunes_search':
-      return { ...base, adapter: 'itunes_search' }
+      return { ...covers, adapter: 'itunes_search' }
   }
 }

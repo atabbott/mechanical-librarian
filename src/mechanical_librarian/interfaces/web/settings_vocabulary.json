@@ -26,6 +26,17 @@
   "required_provider_keys": ["hardcover", "google_books"],
   "keyless_provider_adapters": ["audible_catalog", "audiosilo", "audnexus", "inventaire", "itunes_search"],
   "cover_switch_provider_adapters": ["audible_catalog", "hardcover", "inventaire", "itunes_search", "open_library"],
+  "source_roles": {
+    "ebook": ["google_books", "hardcover", "inventaire", "itunes_search", "open_library"],
+    "audiobook": [
+      "audible_catalog",
+      "audiosilo",
+      "audnexus",
+      "hardcover",
+      "itunes_search",
+      "open_library"
+    ]
+  },
   "provider_labels": {
     "audible_catalog": "Audible",
     "audiosilo": "AudioSilo",

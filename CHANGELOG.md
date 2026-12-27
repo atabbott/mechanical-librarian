@@ -31,6 +31,8 @@ brackets are GitHub issues.
   your provider's price, and you are asked again about one you chose (#2895).
 - A link's status, such as "Linked, preparing", no longer sits against the line
   below it on a work with nothing to decide (#2894).
+- The foot of Settings says which release or commit is running and links its
+  licence and source (#2910).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may
@@ -376,6 +378,10 @@ brackets are GitHub issues.
 - A cover comparison asks the reviewer only about the pictures it has not
   described before, in one request counted once, and sends nothing when it has
   described them all. Answers kept before are used picture by picture (#2277).
+- **Derived regeneration required.** Each metadata source lists its libraries
+  as tick boxes in Settings. A source added or turned back on is ticked for
+  every library it serves, and saving scans each library that gained one
+  (#1495).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:
@@ -416,9 +422,10 @@ brackets are GitHub issues.
   now asked (#2881).
 - Lookups stopped by a refused key or permission are retried once the source
   answers another lookup, in every library that uses it, without Retry now. If
-  that check does not end the refusal, the next one comes no sooner than 24
-  hours later. The source's waiting line says so. The source stops counting as
-  waiting on you as soon as it answers, and counts again if it refuses (#2676).
+  that check does not end the refusal, that library's next one comes no sooner
+  than 24 hours later. The source's waiting line says so. The source stops
+  counting as waiting on you as soon as it answers, and counts again if it
+  refuses (#2676).
 - iTunes covers download again. Every one was reported unavailable, because
   Apple's image servers repeat a header of their own. A book gets them the next
   time its sources are searched (#2923).

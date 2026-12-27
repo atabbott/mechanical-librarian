@@ -75,6 +75,7 @@ from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_NOTEBOOK_SCHEMA,
     METADATA_POLICY_TRANSITION_SCHEMA,
     REVIEW_TASTE_PROFILE_SCHEMA,
+    _running_build,
 )
 
 BUILD_IDENTITY = "a" * 64
@@ -3346,9 +3347,10 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 ],
             }
         )
-        return _settings_view(document, {}).model_dump(
+        view = _settings_view(document, {}).model_dump(
             mode="json", exclude={"document": {"schema_version"}}
         )
+        return {**view, "running": _running_build().model_dump()}
     if path == "/api/v1/review-preparation":
         return {
             "schema_version": REVIEW_PREPARATION_SCHEMA,

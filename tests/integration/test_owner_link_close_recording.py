@@ -717,7 +717,7 @@ def test_without_audibles_product_another_source_keeps_the_tight_band(
 ) -> None:
     for seconds, read in ((CLOSE, outcome), (STATED, ("admitted", None))):
         path = tmp_path / str(seconds)
-        path.mkdir()
+        path.mkdir(mode=0o700)
         searched = _report(path / "s", seconds, *_SAME_VALUES, audible=audible)
         filed = _report(path / "f", seconds, *_SAME_VALUES, audible=audible, link=FILED)
         assert _outcome(searched) == read

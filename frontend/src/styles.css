@@ -835,7 +835,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-password small.is-refused { color:var(--danger); font-size:.875rem; font-weight:650; }
 .settings-choice { display:grid; gap:.1rem; min-width:0; margin:0; padding:.35rem .7rem; border:1px solid var(--line-strong); border-radius:.45rem; }
 .settings-choice legend { padding:0 .25rem; color:var(--soft); font-size:.75rem; font-weight:700; }
-.settings-choice label { display:flex; align-items:center; gap:.5rem; min-height:44px; }
+.settings-choice label { display:flex; align-items:center; gap:.5rem; min-height:44px; overflow-wrap:anywhere; }
 .settings-choice input { flex:none; min-height:auto; }
 .settings-choice input[type='checkbox'] { flex:0 0 auto; width:1rem; height:1rem; min-width:1rem; min-height:1rem; margin:0; padding:0; accent-color:var(--accent-strong); }
 .settings-language-editor { display:grid; gap:.5rem; min-width:0; }
@@ -862,6 +862,9 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-empty p,.settings-capabilities p,.settings-empty-associations { max-width:65ch; color:var(--soft); font-size:.75rem; line-height:1.45; }
 .settings-capabilities > div { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.25rem; }
 .settings-empty-associations { margin:0; padding:.65rem .7rem; border:1px solid var(--line); border-radius:.45rem; background:var(--surface-strong); }
+.settings-source-notes { display:grid; gap:.4rem; }
+.settings-source-notes:empty { display:none; }
+.settings-source-notes p { max-width:65ch; margin:0; color:var(--soft); font-size:.75rem; line-height:1.45; }
 .settings-immediate { margin:0; padding:.7rem 1.25rem; border-bottom:1px solid var(--line); border-left:3px solid var(--notice); color:var(--ink); background:var(--notice-soft); font-size:.75rem; line-height:1.45; }
 /* Theme's three segments share one row, and stack one per row once the row is too narrow for whole words. */
 .settings-theme { container-type:inline-size; }
@@ -874,6 +877,8 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .settings-saved { position:fixed; z-index:20; inset-inline-end:1rem; bottom:calc(var(--finish-tray-height,0px) + 1rem); max-width:min(28rem,calc(100% - 2rem)); margin:0; padding:.75rem 1rem; border:1px solid var(--accent); border-radius:.6rem; color:var(--accent-strong); background:var(--accent-soft); box-shadow:var(--shadow); overflow-wrap:anywhere; }
 /* The Settings finish tray: the shared shell plus a scrolling change list
    that can never push the tray's own actions off screen. */
+.settings-running { display:flex; flex-wrap:wrap; align-items:center; gap:0 1.25rem; margin:1rem 0 0; color:var(--soft); font-size:.75rem; line-height:1.45; }
+.settings-running a { display:inline-flex; align-items:center; min-height:44px; }
 .settings-tray { margin-inline:0; }
 .settings-tray .cm-finish-summary { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:.75rem; }
 .settings-tray .cm-finish-summary > span,.settings-tray .cm-finish-summary > p { grid-column:1; }

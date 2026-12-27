@@ -25,8 +25,10 @@ import { RestorePointOffer } from '../components/RestorePointOffer'
 import type { ReplacedSecret } from '../components/RestorePointOffer'
 import { RestorePointSettings } from '../components/RestorePointSettings'
 import type { RestorePointState } from '../components/RestorePointSettings'
+import { RunningBuild } from '../components/RunningBuild'
 import { ReviewerAccessPanel } from '../components/ReviewerAccessPanel'
 import { SegmentedControl } from '../components/SegmentedControl'
+import { SourceLibraries } from '../components/SourceLibraries'
 import { ReloadApplication, StaleBuildRead } from '../components/StaleBuildRead'
 import { StatusPill } from '../components/StatusPill'
 import { controlId, descriptionId, errorId, offOn, unitId } from '../fieldControls'
@@ -55,6 +57,8 @@ import {
   sections,
   shownNumber,
   sizeAside,
+  switchSource,
+  tickSource,
   unitFactor,
   validationErrors,
   writeNumber,
@@ -590,10 +594,21 @@ const SettingsEditor = ({
       const value = clone(current)
       value.providers.push(newProvider(capability))
       value.providers.sort((left, right) => left.name.localeCompare(right.name))
+      switchSource(value, capability.name, true)
       return value
     })
     setStatus('idle')
     onEdited()
+    // The button pressed is gone, so focus goes to what the source still needs.
+    setFocusTarget(
+      `provider.${capability.name}.${
+        settingsProviderKeyless(capability.adapter)
+          ? 'enabled'
+          : capability.adapter === 'open_library'
+            ? 'contact_email'
+            : 'key'
+      }`,
+    )
   }
   // Opens the section, page and disclosure holding a field, then focuses it.
   const goTo = (fieldId: string) => {
@@ -611,7 +626,8 @@ const SettingsEditor = ({
       const target = document.getElementById(controlId(focusTarget))
       const control = target?.matches('input, button, select, textarea')
         ? target
-        : target?.querySelector<HTMLElement>('[aria-pressed="true"], button:enabled, input')
+        : (target?.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+          target?.querySelector<HTMLElement>('button:enabled, input'))
       control?.focus()
       setFocusTarget(null)
     })
@@ -925,20 +941,7 @@ const SettingsEditor = ({
                             options={offOn}
                             value={provider.enabled ? 'on' : 'off'}
                             onChange={(choice) =>
-                              update((value) => {
-                                const item = value.providers.at(index)
-                                if (!item) return
-                                item.enabled = choice === 'on'
-                                if (item.enabled && hasCoverSwitch(item)) item.cover_enabled = true
-                                if (!item.enabled) {
-                                  item.cover_enabled = false
-                                  for (const library of value.libraries)
-                                    library.provider_connections =
-                                      library.provider_connections.filter(
-                                        (name) => name !== item.name,
-                                      )
-                                }
-                              })
+                              update((value) => switchSource(value, provider.name, choice === 'on'))
                             }
                           />
                         )}
@@ -1032,6 +1035,19 @@ const SettingsEditor = ({
                           </a>
                         </FieldRow>
                       )}
+                      {provider.enabled && !locked ? (
+                        <SourceLibraries
+                          source={provider}
+                          libraries={draft.libraries}
+                          saved={base.libraries}
+                          onToggle={(name, ticked) =>
+                            update((value) => {
+                              const item = value.libraries.find((library) => library.name === name)
+                              if (item) tickSource(item, provider.name, ticked)
+                            })
+                          }
+                        />
+                      ) : null}
                     </div>
                   )
                 })}
@@ -1140,12 +1156,8 @@ const SettingsEditor = ({
                                   onChange={(event) =>
                                     update((value) => {
                                       const item = value.libraries.at(index)
-                                      if (!item) return
-                                      item.provider_connections = event.currentTarget.checked
-                                        ? [...item.provider_connections, provider.name].sort()
-                                        : item.provider_connections.filter(
-                                            (name) => name !== provider.name,
-                                          )
+                                      if (item)
+                                        tickSource(item, provider.name, event.currentTarget.checked)
                                     })
                                   }
                                 />
@@ -1322,6 +1334,7 @@ const SettingsEditor = ({
           </div>
         </div>
       </div>
+      <RunningBuild running={view.running} />
       {!locked &&
       (changed || errors.length > 0 || (status !== 'idle' && !settled) || mutation.isPending) ? (
         <FinishTray
