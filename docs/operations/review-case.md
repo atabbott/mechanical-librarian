@@ -152,7 +152,10 @@ decision, plan, write or deletion.
   rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
   16 hours apart, then every 24 hours, never sooner than the polling
   interval. Background activity says when. **Scan now** and **Retry** start a
-  new cycle for one library at once. Repeated requests coalesce.
+  new cycle for one library at once. A Settings save that gives a library a
+  source it did not have does the same for that library, or at Resume if
+  preparation is paused; a scan under way starts again with the new source.
+  Repeated requests coalesce.
 - **Concurrency.** Two fixed lanes let ready work pass a slow item. They
   serialize catalogue publication and share provider pacing.
 - **Reuse.** An unchanged work is reused; a changed source or producer

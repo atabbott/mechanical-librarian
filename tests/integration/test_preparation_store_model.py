@@ -2,8 +2,8 @@
 
 The model in `tests/support/preparation_store_model.py` plays seeded random
 steps against the real preparation pipeline and Settings store. This module
-plays a few short runs, and the shortest steps of each defect the model has
-found. `tests/slow/test_preparation_store_model.py` plays many longer ones.
+plays a few short runs, the shortest steps of each defect the model has found,
+and a source added after a scan finished (#1495). `tests/slow/test_preparation_store_model.py` plays many longer ones.
 
 To look at a failure, play its steps again: the message lists them in order,
 each as the `Step` it is.
@@ -161,9 +161,22 @@ def test_a_random_run_keeps_the_store_and_every_save(tmp_path: Path, seed: int) 
             ),
             id="resume_after_a_clock_step_back",
         ),
+        pytest.param(
+            (*(Step(0, "work_on"),) * 6, Step(0, "save_sources")),
+            id="source_added_after_a_finished_scan",
+        ),
+        pytest.param(
+            (
+                *(Step(0, "work_on"),) * 6,
+                Step(0, "pause"),
+                Step(0, "save_sources"),
+                Step(0, "resume"),
+            ),
+            id="source_added_while_paused",
+        ),
     ),
 )
-def test_steps_that_once_cost_the_store_or_a_save(
+def test_steps_that_could_cost_the_store_or_a_save(
     tmp_path: Path, steps: tuple[Step, ...]
 ) -> None:
     run(tmp_path / "store.sqlite3", steps)

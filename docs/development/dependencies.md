@@ -221,9 +221,8 @@ give the same bytes. The sections, in order:
   (`/opt/mechanical-librarian`), and the base image's own `pip`. Texts come
   from `.dist-info/licenses/` (PEP 639), else the legacy licence-named files.
   A file there or in the base image's site-packages that no RECORD lists must
-  match a short reviewed list: virtualenv's activation scripts,
-  `_virtualenv.py` and `_virtualenv.pth`, which uv writes and which get
-  virtualenv's MIT licence, or files without code such as `pyvenv.cfg` and
+  match a short reviewed list: virtualenv's activation scripts, which uv
+  writes and which get virtualenv's MIT licence, or files without code such as `pyvenv.cfg` and
   the `python` links.
 - **Code built into Python packages.** A distribution with compiled code (any
   ELF file it installs) needs a row in the script's reviewed table. Each

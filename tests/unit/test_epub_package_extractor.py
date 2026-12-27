@@ -2417,7 +2417,8 @@ def test_a_supplied_archive_must_list_exactly_the_validated_members() -> None:
         ("filename", "EPUB/other.opf"),
         ("orig_filename", "EPUB/other.opf"),
         ("header_offset", 0),
-        ("flag_bits", 0x800),
+        # Never the UTF-8 name flag, which zipfile sets itself from 3.15.3.
+        ("flag_bits", 0x8),
         ("compress_type", zipfile.ZIP_STORED),
         ("CRC", 0),
         ("compress_size", 1),

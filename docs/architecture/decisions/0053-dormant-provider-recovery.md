@@ -280,10 +280,10 @@ connection is then checked, at once or, if its last check did not end the
 refusal, 24 hours after that check. A wrong setting still waits for Retry now.
 
 A held answer proves nothing. The 24 hours run from the connection's newest
-such check, and a library already waiting for an earlier time moves to it. A
-library not yet known to be refused, or whose stopped lookups had all ended
-when a new book came, keeps its own first check, which can come inside those 24
-hours.
+such check, and a library already waiting for an earlier time moves to it at
+the source's next answer. A library not yet known to be refused, or whose
+stopped lookups had all ended when a new book came, keeps its own first check,
+which can come inside those 24 hours.
 
 It also amends "Until the generation is raised, a dormant scope with no
 outstanding job stays dormant", which becomes: until the generation is raised

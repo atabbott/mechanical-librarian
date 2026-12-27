@@ -239,11 +239,14 @@ PINNED: dict[int, tuple[str, int]] = {
     # decided as the same value (#2250; fixed-conservative-v64 and shadow
     # decision policy v39).
     70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A preparation run can record that a save added a metadata source to a
+    # library as its cause (#1495).
+    71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
     # An ebook's language no source names is replaced by the one they all name
     # (#2256; fixed-conservative-v65, shadow decision policy v40). An empty
     # ebook ISBN the file states is written without its own record, and an
     # unaccepted recording's format-only genres take the one offered list (#2898).
-    71: ("a8b4e1d4b29bc58a69a5bb5bdbafe960832024e48d72c094f850e859e9904bf1", 2256),
+    72: ("2799a250c377156ffda2b221ebcd9ddd939d88d3d4324cd858cf71ec1505db28", 2256),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

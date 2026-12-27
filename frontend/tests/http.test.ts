@@ -3415,8 +3415,9 @@ describe('ReviewApiClient', () => {
       'matching_changed',
       'book_linked',
       'reviewer_changed',
+      'source_added',
     ].map((trigger) => ({ ...presentation.triggers[0], trigger }))
-    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(8)
+    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(9)
     expect((await read({ triggers: [allTriggers[3]] })).presentation?.triggers[0]?.trigger).toBe(
       'title_recovery',
     )
@@ -3430,6 +3431,10 @@ describe('ReviewApiClient', () => {
     // A cover reviewer change compares covers again as its own cause (#2289).
     expect((await read({ triggers: [allTriggers[7]] })).presentation?.triggers[0]?.trigger).toBe(
       'reviewer_changed',
+    )
+    // A save that added a metadata source scans as its own cause (#1495).
+    expect((await read({ triggers: [allTriggers[8]] })).presentation?.triggers[0]?.trigger).toBe(
+      'source_added',
     )
     await expect(
       read({ triggers: [...allTriggers, { ...allTriggers[0], trigger: 'unknown' }] }),

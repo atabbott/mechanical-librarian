@@ -229,7 +229,7 @@ both are the same.
 
 The proposal states its own reason, `language_sources_contradict_current`.
 Proposal policy `fixed-conservative-v65`, decision policy
-`deterministic-shadow-decision-policy-v40` and derived version 71 carry the
+`deterministic-shadow-decision-policy-v40` and derived version 72 carry the
 change.
 
 ## Alternatives considered
