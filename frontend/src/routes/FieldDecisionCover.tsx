@@ -16,7 +16,7 @@ import {
   coverSourceLabels,
   reviewerFailureCopy,
 } from '../labels'
-import { fieldReason } from '../fieldReasons'
+import { closedCoverReason } from '../fieldReasons'
 import { useReviewContext } from '../router'
 import { KeyBadge } from './ReviewKeys'
 import { Button } from '../components/Button'
@@ -479,17 +479,19 @@ const coverRadioMap = (
     ]),
   )
 function PrepareCoverComparison({
+  field,
   disabled,
   cover,
   failure,
 }: {
+  field: ReviewField
   disabled: boolean
   cover: CoverData
   failure: CoverPrepareFailure | null
 }) {
   return (
     <section aria-label="Prepare cover comparison">
-      <p role="status">No cover comparison is ready.</p>
+      <p role="status">{closedCoverReason(field) ?? 'No cover comparison is ready.'}</p>
       <button
         type="button"
         disabled={disabled || cover.prepare.isPending}
@@ -931,13 +933,11 @@ function CoverReviewStatus({
         <p>Reviewer: {coverReviewerLabel(consideration.reviewerModel)}</p>
       ) : null}
       {field.humanDecision || field.automaticDecision ? (
-        // A closed cover says why in the server's words (#2611).
         <p className="reviewer-unavailable-detail">
-          {!field.editable
-            ? fieldReason(field)
-            : field.humanDecision
+          {closedCoverReason(field) ??
+            (field.humanDecision
               ? 'You can change your choice until it is written.'
-              : 'Chosen automatically. It changes again only for a fault, or when you choose.'}
+              : 'Chosen automatically. It changes again only for a fault, or when you choose.')}
         </p>
       ) : null}
     </>
@@ -1020,7 +1020,9 @@ function LibraryCoverChoicesContent({
       : `${reviewCaseId} ${field.coverTasteSuggestion.verdict_id}`,
   )
   if (consideration?.current !== true)
-    return <PrepareCoverComparison disabled={disabled} cover={cover} failure={failure} />
+    return (
+      <PrepareCoverComparison field={field} disabled={disabled} cover={cover} failure={failure} />
+    )
   const prepared = coverComparisonShape(
     consideration,
     mediaKind,

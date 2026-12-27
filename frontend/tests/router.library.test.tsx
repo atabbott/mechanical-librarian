@@ -8113,6 +8113,86 @@ describe('Library route', () => {
   })
 
   it.each([
+    {
+      who: 'your choice, with no comparison',
+      automatic: false,
+      comparison: null,
+      reason: 'You decided this field. You can change it once a cover comparison is ready.',
+    },
+    {
+      who: 'your choice, with an earlier comparison',
+      automatic: false,
+      comparison: 'earlier',
+      reason: 'You decided this field. You can change it once a cover comparison is ready.',
+    },
+    {
+      who: 'an automatic change, with no comparison',
+      automatic: true,
+      comparison: null,
+      reason: 'Automatic’s change was written and checked. It cannot be changed here.',
+    },
+    {
+      who: 'an automatic change, with an earlier comparison',
+      automatic: true,
+      comparison: 'earlier',
+      reason: 'Automatic’s change was written and checked. It cannot be changed here.',
+    },
+  ])('says why a decided cover is closed: $who', async ({ automatic, comparison, reason }) => {
+    const base = detail.fields[0]
+    if (!base) throw new Error('cover fixture requires a field')
+    const decision = {
+      destination: 'cover' as const,
+      occurred_at: 1,
+      proposal_id: base.proposalId,
+      review_case_id: 'case-1',
+      target_fingerprint: base.targetFingerprint,
+      selected_value: { kind: 'cover', value: `cover_${'a'.repeat(64)}` },
+    }
+    const decided: CaseDetailView['fields'][number] = {
+      ...base,
+      destination: 'cover' as const,
+      proposedValues: [{ kind: 'cover', value: `cover_${'a'.repeat(64)}` }],
+      coverConsideration:
+        comparison === null ? null : { ...retryableCover('completed'), current: false },
+      classification: automatic ? 'automatic_recorded' : 'human_recorded',
+      classificationCause: automatic ? 'automatic_decided' : 'human_decided',
+      classificationReason: reason,
+      needsAttention: false,
+      decisionActions: [],
+      editable: false,
+      humanDecision: automatic
+        ? null
+        : {
+            ...decision,
+            actor: 'owner' as const,
+            application: 'apply' as const,
+            application_reason: null,
+            decision_id: 'recorded-cover',
+            outcome: 'accept' as const,
+          },
+      automaticDecision: automatic
+        ? {
+            ...decision,
+            candidate_id: 'cover-candidate',
+            decision_id: 'automatic-cover',
+            outcome: 'candidate' as const,
+            supersedes_decision_id: null,
+          }
+        : null,
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [decided],
+      })),
+    })
+
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(screen.queryByText('No cover comparison is ready.')).toBeNull()
+  })
+
+  it.each([
     [
       new ApiError(500, 'invalid_error_response'),
       'No answer came back. Check whether the cover review restarted before retrying it.',
