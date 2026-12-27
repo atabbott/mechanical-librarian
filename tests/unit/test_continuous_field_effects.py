@@ -3377,13 +3377,11 @@ def test_a_buffered_decision_withdrawn_unannounced_is_not_a_failure(
         repository.decisions = [value for value in decisions if value is not stale]
     authority.failing[stale.decision_id] = FieldEffectError(code)
 
-    if code == "persistence" or (destination == "cover" and not withdrawn):
+    if code == "persistence":
         with pytest.raises(FieldEffectError) as raised:
             service.run_cycle()
         assert raised.value.code == code
-        assert repository.case_reads == (
-            [] if code == "persistence" else [stale.review_case_id]
-        )
+        assert repository.case_reads == []
         return
     service._run_until_idle()
 

@@ -584,6 +584,9 @@ brackets are GitHub issues.
   longer listed or replaced when the book is searched again, with what each
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
+- A cover you chose whose saved picture file is gone no longer holds back
+  other changes. Its write was closed, but after a restart every change chosen
+  after it waited too, until you decided that cover again (#2862).
 
 ## 0.38.0 — Owner-directed matching
 
