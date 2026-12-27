@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,6 +22,9 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 )
 from mechanical_librarian.adapters.persistence.review_scans import (
     request_source_scans,
+)
+from mechanical_librarian.application.review_pipeline import (
+    ReviewPreparationSupervisor,
 )
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from tests.support.preparation_store_model import (
@@ -361,6 +365,64 @@ def test_a_restart_during_the_pause_keeps_the_reason_for_resume(
     root.resume_review_pipeline(configured, 40)
 
     assert _scan(library) == ("queued", NEW_PRODUCER, 0)
+    assert root._connection.execute(
+        "SELECT accepted_count FROM review_preparation_presentation "
+        "WHERE row_id='trigger:source_added'"
+    ).fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    ("reopen", "stage"),
+    [
+        (_policy_activated, "_before_projection"),
+        (_field_handed_back, "_before_projection"),
+        (_failed_scan_tried_again, "_discover"),
+    ],
+)
+def test_resume_lets_work_in_flight_finish_before_it_asks_for_the_source(
+    library: Library,
+    monkeypatch: pytest.MonkeyPatch,
+    reopen: Callable[[Library], None],
+    stage: str,
+) -> None:
+    """Lanes run through a pause, so Resume can land inside an action. That
+    action settles, and the next pass after its scan closes asks for the
+    source, with no poll due."""
+    root, pipeline = library.root, library.pipeline
+    pipeline._libraries[("primary", "ebooks")] = ("lib-1", NEW_PRODUCER)
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, polling_interval_seconds=86_400, clock=lambda: library.now[0]
+    )
+    supervisor.set_paused(True)
+    with root._connection:
+        request_source_scans(root._connection, (("primary", "ebooks"),), 31)
+    library.now[0] = 32
+    reopen(library)
+    run = getattr(pipeline, stage)
+    resumed: list[tuple[str, str, int]] = []
+
+    def resume_inside(*arguments: Any) -> Any:
+        if not resumed:
+            supervisor.set_paused(False)
+            resumed.append(_scan(library))
+        return run(*arguments)
+
+    monkeypatch.setattr(pipeline, stage, resume_inside)
+    library.drain()
+
+    assert not pipeline.recovery_required
+    assert [(producer, mark) for _state, producer, mark in resumed] == [(PRODUCER, 1)]
+    assert _scan(library) == ("completed", PRODUCER, 1)
+
+    library.external.clear()
+    library.now[0] += 1
+    supervisor._schedule_due()
+    assert _scan(library) == ("queued", NEW_PRODUCER, 0)
+    library.drain()
+    library.now[0] += 1
+    supervisor._schedule_due()
+    assert library.external.count("discovery") == 1
+    assert _scan(library) == ("completed", NEW_PRODUCER, 0)
     assert root._connection.execute(
         "SELECT accepted_count FROM review_preparation_presentation "
         "WHERE row_id='trigger:source_added'"

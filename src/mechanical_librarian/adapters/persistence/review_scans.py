@@ -642,7 +642,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 # The failed works that wait for the owner, by the rule
                 # status reads them with (#2198, ADR-0114).
                 "COALESCE(SUM(CASE WHEN w.state='failed' AND w.failure_code IS NOT NULL "
-                "AND w.failed_retry_at IS NULL THEN 1 ELSE 0 END),0) "
+                "AND w.failed_retry_at IS NULL THEN 1 ELSE 0 END),0),"
+                "EXISTS(SELECT 1 FROM review_preparation_scans marked "
+                "WHERE marked.connection_name=s.connection_name "
+                "AND marked.library_name=s.library_name AND marked.source_added=1) "
                 "FROM review_preparation_scans s "
                 "LEFT JOIN review_preparation_work w ON w.scan_id=s.scan_id "
                 f"WHERE ({scope}) AND s.scan_id=(SELECT selected.scan_id "
@@ -687,6 +690,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     row[0] in enrolled,
                     row[7],
                     row[13 + len(_STAGE_BUCKETS)],
+                    bool(row[14 + len(_STAGE_BUCKETS)]),
                 )
                 for row in rows
             }
@@ -940,7 +944,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
 
         A marked scan opened again since, as a policy change does even during
         a pause, still has the producer from before the save, so it restarts
-        under the new one first.
+        under the new one first. Only a scan with nothing in flight can: the
+        lanes run through a Resume, and an action whose scan was reset under
+        it cannot settle. Its library stays marked, and the supervisor asks
+        again once the scan has closed.
         """
         marked = self._connection.execute(
             "SELECT s.connection_name,s.library_name,s.scan_id,s.state,"
@@ -963,6 +970,16 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 state in {"queued", "discovering", "processing"}
                 and producer != fingerprint
             ):
+                if (
+                    state == "discovering"
+                    or self._connection.execute(
+                        "SELECT 1 FROM review_preparation_work "
+                        "WHERE scan_id=? AND state='running' LIMIT 1",
+                        (scan_id,),
+                    ).fetchone()
+                    is not None
+                ):
+                    continue
                 self._restart_scan(scan_id, library_id, fingerprint)
             self._request_review_scan_unpaused(
                 connection,
