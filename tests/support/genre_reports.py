@@ -284,10 +284,13 @@ def audiobook_genre_report(
     current: tuple[str, ...] | None,
     genres: tuple[str, ...],
     second: tuple[str, ...] | None = None,
+    *,
+    recording_runtime: str = "58200.000",
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
 
-    The second product states `second` instead when it is given.
+    The second product states `second` instead when it is given. Another
+    `recording_runtime` is one the running-time rule refuses for both.
     """
     base = synthetic_audiobook_product_lookup_report(
         tuple(
@@ -304,7 +307,7 @@ def audiobook_genre_report(
             }
             for index in (1, 2)
         ),
-        recording_runtime="58200.000",
+        recording_runtime=recording_runtime,
     )
     return MetadataReport.create(
         target=replace(

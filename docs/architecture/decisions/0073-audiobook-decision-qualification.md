@@ -79,7 +79,8 @@ narrators of audio editions Audible cannot confirm
 ([ADR-0090](0090-hardcover-audio-edition-witness.md)), which stay unsettled.
 Every value comes from an exact work source, so a target without authors has
 no work route. Automatic is routed to Ask, Ignore remains authoritative, and
-persisted automatic reconstruction refuses this scope. It prepares a cover
+persisted automatic reconstruction refuses this scope, except for the genre
+fill in the #2898 amendment below. It prepares a cover
 consideration, with no image observer, only when it offers a cover, and never
 invokes authored-description preparation. Existing recording-admitted and
 ebook qualification and guarded manual effect contracts remain unchanged.
@@ -189,3 +190,21 @@ Status: accepted (accepted by the owner on 2026-12-25, #2429)
 - Becomes: "Valid-ASIN supersession is distinct from replacing an invalid
   incumbent, and so is replacing an ISBN that is not valid; neither invalid
   replacement is in the passing set (#2429)."
+
+## Amendment: genres on an audiobook with no accepted recording (#2898)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2898)
+
+An audiobook with no accepted recording may have its genres filled
+automatically when its current list holds only format words such as "Audiobook"
+and exactly one source list, in the book's language, is offered. Every other
+field on such an audiobook still asks.
+
+A genre list describes the work and not the recording, so a list from another
+recording of the same work still fits. On one full library this fills 11
+audiobooks: 10 from an Audible record whose running time the matching rule
+refuses, 1 from a Hardcover work record. No value was checked by hand; the
+owner's decision stands in place of the fresh measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
+risk is that a record refused for its running time describes another book,
+whose genres would then be written.

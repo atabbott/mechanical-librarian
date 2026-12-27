@@ -29,6 +29,9 @@ brackets are GitHub issues.
   record for the same book states it too, or when the file gives it in both its
   package details and its copyright page. It no longer waits for a sample you
   check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may

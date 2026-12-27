@@ -8476,6 +8476,48 @@ def test_audiobook_pair_recomputed_plan_tamper_still_refuses_persist(
     assert not audiobook_pair.patches()
 
 
+def test_an_unaccepted_recording_writes_its_one_genre_list(
+    effects: _EffectEnvironment,
+) -> None:
+    """Every other field routed to Automatic beside it still asks (#2898)."""
+    from tests.support.genre_reports import audiobook_genre_report
+
+    report = audiobook_genre_report(
+        ("Audiobook",), ("Fantasy",), recording_runtime="40000.000"
+    )
+    case_id, _ = publish_audiobook_preview(
+        effects.repository, report, ("genres", "description_fill", "title_layout")
+    )
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    (document,) = effects.repository.get_review_case_decisions(case_id)
+    decision = AutomaticDecision.from_json(document)
+    assert (decision.destination, decision.outcome) == ("genres", "candidate")
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.pre_value == ["Audiobook"]
+    assert snapshot.decision_value == {"kind": "list", "value": ["Fantasy"]}
+    effects.repository.grant_field_effect_consents(
+        "primary", ("audio",), ("genres",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="genres",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    assert service.apply(operation.plan.plan_id).state == "verified"
+
+
 @pytest.mark.parametrize("supplied", (True, False, None))
 @pytest.mark.parametrize("current", (True, False, None))
 def test_audiobook_adult_product_only_sets_true_and_otherwise_finishes_without_write(

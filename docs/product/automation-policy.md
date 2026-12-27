@@ -547,7 +547,9 @@ abstains. Under `fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
-list of only format words does not count.
+list of only format words does not count. This is the one automatic fill beside
+an audiobook with no accepted recording, and only when one source list, in the
+book's language, is offered.
 
 Compatible complete tag lists may be combined per source for fill or Add,
 keeping your tags and every reference. Tags are off by default. While they are
@@ -735,7 +737,8 @@ editions Audible cannot confirm, and always as an unsettled choice
 ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)).
 A library item with no authors cannot identify a work, so authors are never
 offered. Automatic becomes Ask me and Ignore stays Ignore, so no field in this
-case is automatic
+case is automatic, except the [genre fill](#genres-and-tags) over a list of
+format words
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)).
 Your view of it is in the [review experience](review-experience.md#audiobooks).
 

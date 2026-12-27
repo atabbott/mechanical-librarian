@@ -237,7 +237,8 @@ PINNED: dict[int, tuple[str, int]] = {
     69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
     # An ebook's language no source names is replaced by the one they all name
     # (#2256; fixed-conservative-v64, shadow decision policy v39). An empty
-    # ebook ISBN the file states is written without its own record (#2898).
+    # ebook ISBN the file states is written without its own record, and an
+    # unaccepted recording's format-only genres take the one offered list (#2898).
     70: ("c45b03c25d7fc32f2c9a7b8fd6309642f4c5acff63098444ef50e5f3742639dc", 2256),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

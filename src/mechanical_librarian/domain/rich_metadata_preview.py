@@ -80,6 +80,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueKind,
     case_series_names,
+    canonical_target_fields,
     level_evidence,
     malformed_identifier,
     ordinary_provider_description_source_is_safe,
@@ -481,6 +482,40 @@ def select_automatic_taxonomy_candidate(
     return candidate, evidence
 
 
+def unaccepted_recording_genre_fill(
+    report: MetadataReport,
+    result: ProposalResult,
+    option: str,
+    level: LevelEvidence | None = None,
+) -> ProposalAlternative | None:
+    """The genre list written beside an audiobook with no accepted recording.
+
+    A genre list describes the work, so the current list's format words are
+    replaced when exactly one source list is offered and Automatic would elect
+    it: in the item's language, from a record that does not contradict the
+    work (ADR-0073 amendment, #2898). Nothing else is automatic there.
+    """
+    if report.audio is None or admitted_audiobook_identity(report):
+        return None
+    current = canonical_target_fields(report.target.fields)[TargetDestination.GENRES]
+    if not audiobook_format_only_genres(_data_value(current.value)):
+        return None
+    offered = _one_list_candidate(
+        result,
+        tuple(
+            alternative
+            for alternative in result.alternatives
+            if not audiobook_format_only_genres(alternative.value.value)
+        ),
+    )
+    if offered is None:
+        return None
+    elected, _ = select_automatic_taxonomy_candidate(
+        report, result, "genres", option, level
+    )
+    return offered if elected == offered else None
+
+
 def _project(
     field: str,
     option: str,
@@ -508,7 +543,15 @@ def _project_at(
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
 ) -> RichFieldPreview:
-    if report.audio is not None and not admitted_audiobook_identity(report) and destination == "automatic":
+    if (
+        report.audio is not None
+        and not admitted_audiobook_identity(report)
+        and destination == "automatic"
+        and (
+            field != "genres"
+            or unaccepted_recording_genre_fill(report, result, option, level) is None
+        )
+    ):
         destination = "ask"
     current = _data_value(target.value)
     # An audiobook genre list naming only the recording's format says nothing
@@ -2236,4 +2279,5 @@ __all__ = [
     "project_f20_automatic_decision_value",
     "select_isbn_representation",
     "series_claim_pairs",
+    "unaccepted_recording_genre_fill",
 ]

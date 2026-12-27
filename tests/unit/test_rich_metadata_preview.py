@@ -4158,6 +4158,68 @@ def test_a_format_only_genre_alternative_does_not_make_a_real_one_ambiguous(
     ) == {"kind": "list", "value": ["Fantasy"]}
 
 
+@pytest.mark.parametrize(
+    ("current", "genres", "second", "filled"),
+    (
+        (("Audiobook",), ("Fantasy",), None, "Fantasy"),
+        # A second list, a set or empty list: each still asks.
+        (("Audiobook",), ("Fantasy",), ("Mystery",), None),
+        (("Drama",), ("Fantasy",), None, None),
+        (None, ("Fantasy",), None, None),
+        # A format-only list beside the real one is no second list.
+        (("Audiobook",), ("Fantasy",), ("Unabridged",), "Fantasy"),
+    ),
+)
+def test_an_unaccepted_recording_fills_only_format_only_genres(
+    current, genres, second, filled
+) -> None:
+    """The one automatic value beside a refused running time (#2898)."""
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        admitted_audiobook_identity,
+    )
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
+    from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+    from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+
+    report = audiobook_genre_report(
+        current, genres, second, recording_runtime="40000.000"
+    )
+    assert not admitted_audiobook_identity(report)
+
+    policy = resolve_policy(MetadataPolicyProfile.builtin(), report.target.library)
+    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
+    case = ReviewCase.create(proposal, report)
+    packet = ShadowReviewPacket.create(
+        case, proposal, report, include_policy_ignored=True
+    )
+    outcomes = {
+        value.destination: value
+        for value in ShadowOutcomeSet.create(
+            case,
+            decide_shadow_packet(packet),
+            policy,
+            1,
+            report,
+            proposal,
+            media_kind="audiobook",
+        ).outcomes
+    }
+
+    automatic = {
+        name: value
+        for name, value in outcomes.items()
+        if value.policy_destination == "automatic"
+    }
+    if filled is None:
+        assert automatic == {}
+        assert outcomes["genres"].disposition == "manual"
+    else:
+        assert set(automatic) == {"genres"}
+        assert automatic["genres"].disposition == "candidate"
+        assert automatic["genres"].policy_option == "fill_empty:audiobook_genres_fill"
+
+
 def test_two_real_audiobook_genre_lists_are_still_ambiguous() -> None:
     _, fields = _target_work_preview(
         audiobook_genre_report(None, ("Fantasy",), ("Mystery",))

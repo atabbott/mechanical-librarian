@@ -41,8 +41,10 @@ from mechanical_librarian.domain.proposal_set import (
     MEDIA_KINDS,
     PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
+    LevelEvidence,
     ProposalSet,
     canonical_target_fields,
+    level_evidence,
     malformed_identifier,
     select_language_representation,
     strip_series_names,
@@ -55,6 +57,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichFieldPreview,
     RichMetadataPreview,
     compile_rich_metadata_preview,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
@@ -814,6 +817,23 @@ def _current_values(report: MetadataReport) -> dict[str, object]:
     }
 
 
+def _unaccepted_recording_genres(
+    report: MetadataReport,
+    proposal: ProposalSet,
+    option: str,
+    preview: RichFieldPreview,
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether the genre fill beside an unaccepted recording is this value's."""
+    result = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.GENRES
+    )
+    fill = unaccepted_recording_genre_fill(report, result, option, level)
+    return fill is not None and fill.alternative_id == preview.source_candidate_id
+
+
 def _rich_routing(
     preview: RichMetadataPreview,
     report: MetadataReport,
@@ -823,6 +843,7 @@ def _rich_routing(
     options: dict[str, str],
     current_values: dict[str, object],
     media_kind: str,
+    work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
 ) -> _RichRouting:
     # The rich projection owns these destinations end to end, so the
     # deterministic decision policy's answer for them is not read at all.
@@ -866,6 +887,7 @@ def _rich_routing(
     # except one only the link reached: that keeps its route, and
     # `_rich_field_decision` withholds it naming the link (#2220).
     owner_band = bool(owner_band_recordings(report))
+    level = level_evidence(report, work_identity_level)
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
@@ -882,6 +904,12 @@ def _rich_routing(
                 identity
                 if recording_identity_decides(report)
                 or (owner_band and rich_category in link_only)
+                or (
+                    rich_category == "genres"
+                    and _unaccepted_recording_genres(
+                        report, proposal, options["genres"], rich["genres"], level
+                    )
+                )
                 else None,
                 rich_destination,
             )
@@ -1423,6 +1451,7 @@ class ShadowOutcomeSet:
             options=options,
             current_values=current_values,
             media_kind=media_kind,
+            work_identity_level=work_identity_level,
         )
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:
