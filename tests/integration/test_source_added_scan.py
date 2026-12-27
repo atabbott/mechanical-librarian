@@ -10,12 +10,15 @@ pause uses one work prepared under Automatic.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
 from mechanical_librarian.adapters.persistence import owner_settings
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    requeue_case_projection,
+)
 from mechanical_librarian.adapters.persistence.review_scans import (
     request_source_scans,
 )
@@ -250,30 +253,114 @@ def library(tmp_path: Path) -> Iterator[Library]:
 
 def _scan(library: Library) -> tuple[str, str, int]:
     (row,) = library.root._connection.execute(
-        "SELECT state,producer_fingerprint,rescan_requested "
-        "FROM review_preparation_scans"
+        "SELECT state,producer_fingerprint,source_added FROM review_preparation_scans"
     )
     return tuple(row)
 
 
-def test_a_marked_scan_reopened_while_paused_runs_under_the_new_producer(
+def _policy_activated(library: Library) -> None:
+    changed_policy(library, 32)
+
+
+def _field_handed_back(library: Library) -> None:
+    connection = library.root._connection
+    case_id = library.case_id()
+    with connection:
+        requeue_case_projection(connection, case_id, 32)
+
+
+def _failed_scan_tried_again(library: Library) -> None:
+    connection = library.root._connection
+    with connection:
+        connection.execute(
+            "UPDATE review_preparation_scans SET state='completed_with_failures',"
+            "discovery_failure='library_unavailable'"
+        )
+    changed_policy(library, 32)
+
+
+@pytest.mark.parametrize("settles", [False, True])
+@pytest.mark.parametrize(
+    ("reopen", "lists_library"),
+    [
+        (_policy_activated, False),
+        (_field_handed_back, False),
+        # A failed scan listed no library, so this one lists it, paused or not.
+        (_failed_scan_tried_again, True),
+    ],
+)
+def test_a_scan_reopened_while_paused_leaves_the_new_source_to_resume(
     library: Library,
+    reopen: Callable[[Library], None],
+    lists_library: bool,
+    settles: bool,
 ) -> None:
-    """A policy activated during the pause opens the finished scan again, under
-    the producer from before the save; Resume starts it afresh."""
+    """Other work can open the finished scan again during the pause, under the
+    producer from before the save. Whether or not it has finished by then,
+    Resume scans the library under the new producer, and says why."""
     root = library.root
     root.set_review_pipeline_paused(True, 30)
     with root._connection:
         request_source_scans(root._connection, (("primary", "ebooks"),), 31)
-    changed_policy(library, 32)
-    assert _scan(library) == ("processing", PRODUCER, 1)
+    library.external.clear()
+    library.now[0] = 32
+    reopen(library)
+    assert _scan(library) == (
+        "queued" if lists_library else "processing",
+        PRODUCER,
+        1,
+    )
+    if settles:
+        library.drain()
+        assert _scan(library) == ("completed", PRODUCER, 1)
+        assert ("discovery" in library.external) is lists_library
 
     root.resume_review_pipeline((("primary", "ebooks", "lib-1", NEW_PRODUCER),), 40)
 
     assert _scan(library) == ("queued", NEW_PRODUCER, 0)
     assert root._connection.execute(
+        "SELECT accepted_count FROM review_preparation_presentation "
+        "WHERE row_id='trigger:source_added'"
+    ).fetchone() == (1,)
+    library.external.clear()
+    library.now[0] = 41
+    library.drain()
+    assert library.external.count("discovery") == 1
+    assert _scan(library) == ("completed", NEW_PRODUCER, 0)
+
+
+def test_a_reopened_scan_restarts_its_works_at_resume(library: Library) -> None:
+    root = library.root
+    root.set_review_pipeline_paused(True, 30)
+    with root._connection:
+        request_source_scans(root._connection, (("primary", "ebooks"),), 31)
+    _policy_activated(library)
+
+    root.resume_review_pipeline((("primary", "ebooks", "lib-1", NEW_PRODUCER),), 40)
+
+    assert root._connection.execute(
         "SELECT DISTINCT stage,state,producer_fingerprint FROM review_preparation_work"
     ).fetchall() == [("extraction", "queued", NEW_PRODUCER)]
+
+
+def test_a_restart_during_the_pause_keeps_the_reason_for_resume(
+    library: Library,
+) -> None:
+    """Recovery restarts the reopened scan under the new producer, so Resume
+    joins that scan and Activity still says what it is for."""
+    root = library.root
+    root.set_review_pipeline_paused(True, 30)
+    with root._connection:
+        request_source_scans(root._connection, (("primary", "ebooks"),), 31)
+    _policy_activated(library)
+    configured = (("primary", "ebooks", "lib-1", NEW_PRODUCER),)
+    root.drain_library_additions(configured, 33)
+    root.recover_review_pipeline(configured)
+    assert _scan(library) == ("queued", NEW_PRODUCER, 1)
+
+    root.resume_review_pipeline(configured, 40)
+
+    assert _scan(library) == ("queued", NEW_PRODUCER, 0)
     assert root._connection.execute(
         "SELECT accepted_count FROM review_preparation_presentation "
         "WHERE row_id='trigger:source_added'"

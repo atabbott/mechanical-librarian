@@ -214,8 +214,7 @@ def request_source_scans(
             )
         else:
             connection.execute(
-                "UPDATE review_preparation_scans SET rescan_requested=1 "
-                "WHERE scan_id=?",
+                "UPDATE review_preparation_scans SET source_added=1 WHERE scan_id=?",
                 (scan_id,),
             )
 
@@ -897,7 +896,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             # A library added back joins its earlier enrollment, which leaves
             # a gap where its waiting addition stood (#2569).
             self._renumber_enrollments()
-        self._request_marked_scans(configured, updated_at, resuming=clear_pause)
+        self._request_marked_scans(configured, updated_at)
         level = self._connection.execute(
             "SELECT work_identity_level FROM review_preparation_owner_control "
             "WHERE singleton=1"
@@ -936,18 +935,20 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         self,
         configured: dict[tuple[str, str], tuple[str, str]],
         updated_at: int,
-        *,
-        resuming: bool,
     ) -> None:
         """Request the scans a save that added a source marked (#1495).
 
-        A marked scan reopened during a pause still has the producer from
-        before the save, so Resume restarts it under the new one first.
+        A marked scan opened again since, as a policy change does even during
+        a pause, still has the producer from before the save, so it restarts
+        under the new one first.
         """
         marked = self._connection.execute(
             "SELECT s.connection_name,s.library_name,s.scan_id,s.state,"
             "s.producer_fingerprint FROM review_preparation_scans s "
-            "WHERE s.rescan_requested=1 AND s.scan_id=(SELECT latest.scan_id "
+            "WHERE EXISTS(SELECT 1 FROM review_preparation_scans marked "
+            "WHERE marked.connection_name=s.connection_name "
+            "AND marked.library_name=s.library_name AND marked.source_added=1) "
+            "AND s.scan_id=(SELECT latest.scan_id "
             "FROM review_preparation_scans latest "
             "WHERE latest.connection_name=s.connection_name "
             "AND latest.library_name=s.library_name "
@@ -958,9 +959,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             if (connection, library) not in configured:
                 continue
             library_id, fingerprint = configured[(connection, library)]
-            if state in {"queued", "discovering", "processing"}:
-                if not resuming or producer == fingerprint:
-                    continue
+            if (
+                state in {"queued", "discovering", "processing"}
+                and producer != fingerprint
+            ):
                 self._restart_scan(scan_id, library_id, fingerprint)
             self._request_review_scan_unpaused(
                 connection,
@@ -970,6 +972,11 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 updated_at,
                 first_boot=False,
                 trigger=PreparationTrigger.SOURCE_ADDED,
+            )
+            self._connection.execute(
+                "UPDATE review_preparation_scans SET source_added=0 "
+                "WHERE connection_name=? AND library_name=?",
+                (connection, library),
             )
 
     def _request_pending_description_scans(

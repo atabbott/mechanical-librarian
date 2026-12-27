@@ -1183,8 +1183,8 @@ def _store_with_scan(
 
 def _scan_rows(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...]]:
     return repository._connection.execute(
-        "SELECT state,producer_fingerprint,requested_at,updated_at,rescan_requested "
-        "FROM review_preparation_scans"
+        "SELECT state,producer_fingerprint,requested_at,updated_at,"
+        "rescan_requested,source_added FROM review_preparation_scans"
     ).fetchall()
 
 
@@ -1202,22 +1202,22 @@ def _accepted_triggers(
     [
         (None, [], []),
         # Asked for already and not started: the same scan, with its reason.
-        ("queued", [("queued", "f" * 64, 100, 100, 0)], [("manual_scan", 1)]),
+        ("queued", [("queued", "f" * 64, 100, 100, 0, 0)], [("manual_scan", 1)]),
         (
             "discovering",
-            [("discovering", "f" * 64, 80, 100, 1)],
+            [("discovering", "f" * 64, 80, 100, 1, 0)],
             [("manual_scan", 1), ("source_added", 1)],
         ),
         (
             "processing",
-            [("processing", "f" * 64, 80, 100, 1)],
+            [("processing", "f" * 64, 80, 100, 1, 0)],
             [("manual_scan", 1), ("source_added", 1)],
         ),
         # Marked, for the start or Resume to request under the new producer.
-        ("completed", [("completed", "f" * 64, 80, 81, 1)], [("manual_scan", 1)]),
+        ("completed", [("completed", "f" * 64, 80, 81, 0, 1)], [("manual_scan", 1)]),
         (
             "completed_with_failures",
-            [("completed_with_failures", "f" * 64, 80, 81, 1)],
+            [("completed_with_failures", "f" * 64, 80, 81, 0, 1)],
             [("manual_scan", 1)],
         ),
     ],
@@ -1243,8 +1243,8 @@ def test_a_save_whose_scan_request_fails_saves_nothing(
     repository, store = _store_with_scan(tmp_path / "refused.sqlite3", state)
     before = _scan_rows(repository), _accepted_triggers(repository)
     repository._connection.execute(
-        "CREATE TEMP TRIGGER fail_source_scan BEFORE UPDATE OF rescan_requested "
-        "ON review_preparation_scans "
+        "CREATE TEMP TRIGGER fail_source_scan BEFORE UPDATE OF rescan_requested,"
+        "source_added ON review_preparation_scans "
         "BEGIN SELECT RAISE(ABORT,'synthetic scan request failure'); END"
     )
 

@@ -1114,7 +1114,11 @@ _REVIEW_SCANS_SQL = (
     "total INTEGER NOT NULL DEFAULT 0 CHECK(total>=0), refresh_count INTEGER NOT NULL DEFAULT 0 CHECK(refresh_count BETWEEN 0 AND 3), rescan_requested INTEGER NOT NULL DEFAULT 0 CHECK(rescan_requested IN (0,1)), "
     # #2013: why a whole library's discovery stopped, kept only while the scan
     # stands failed; every writer that moves it on clears it.
-    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))))"
+    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))), "
+    # #1495: a save gave the library a source while no scan of it was open.
+    # Only the request that answers it clears it, so a scan reopened or run
+    # during a pause cannot use it up.
+    "source_added INTEGER NOT NULL DEFAULT 0 CHECK(source_added IN (0,1)))"
 )
 # Preparation's scheduling: the claim order, the provider circuit and when
 # either last moved. Derived; the owner's controls are their own row.
