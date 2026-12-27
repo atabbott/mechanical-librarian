@@ -83,15 +83,15 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
-from tests.support.description_advice import _prepared
-from tests.support.prepared_library import accept as _accept
-from tests.unit.test_cover_activation import (
+from tests.support.cover_pipeline import (
     _measured_record,
-    _pipeline_configuration,
-    _qualified_cover_report,
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
+from tests.support.cover_producers import _qualified_cover_report
+from tests.support.description_advice import _prepared
+from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.prepared_library import accept as _accept
 from tests.unit.test_description_advice_persistence import _publish_successor
 
 C = AutomaticCondition
@@ -540,6 +540,12 @@ def test_description_sites_check_their_declared_sets(
         lambda _text: False,
         C.DESCRIPTION_FLOOR,
     )
+    # The floor's source condition (#2771): nothing it adds is unsourced.
+    unsourced = (
+        "adds_unsourced_address",
+        lambda _text, _sources: True,
+        C.DESCRIPTION_FLOOR,
+    )
     manifest = (
         "description_qualification_manifest",
         lambda _cleanup: "f" * 64,
@@ -573,7 +579,7 @@ def test_description_sites_check_their_declared_sets(
             held = {C.FIELD_AUTOMATIC: False}
             assert _mismatches(site, connection, "description", acts, held) == []
 
-    check("description_admission", admits, floor)
+    check("description_admission", admits, floor, unsourced)
     with monkeypatch.context() as bypassed:
         bypassed.setattr(
             description_advice, "automatic_safety_row_permits", lambda *_: True
@@ -600,7 +606,7 @@ def test_description_sites_check_their_declared_sets(
             return False
         return True
 
-    check("description_authority", resolves, floor, manifest)
+    check("description_authority", resolves, floor, unsourced, manifest)
     assert _edges(connection, resolves) == ["refuses", "refuses", "refuses"]
 
     repository.close()

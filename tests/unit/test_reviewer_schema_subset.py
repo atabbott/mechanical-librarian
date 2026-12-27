@@ -159,8 +159,8 @@ def test_admission_still_refuses_what_a_rendered_schema_admits() -> None:
         OpenRouterReviewerError,
         lab_profile,
     )
+    from tests.support.cover_packet_cases import _packet_case
     from tests.support.cover_taste import judge_request
-    from tests.unit.test_cover_packets import _packet_case
 
     # A description past 16,384 characters (maxLength dropped for both labs).
     with pytest.raises(ValueError):

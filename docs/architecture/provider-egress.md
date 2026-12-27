@@ -15,7 +15,9 @@ which enabling never restores.
   with a 20-second share of the 60-second preparation deadline.
 - Responses are read under per-response and aggregate byte ceilings and
   projected to closed facts. Overruns, quota and service failures are typed
-  outcomes, never a no-match.
+  outcomes, never a no-match. So is an answer that states no list of results,
+  and an Inventaire work whose authors' names could not be read, where they
+  alone kept it from matching.
 - A plan that cannot fit (more than eight ISBN families) is refused before
   a client exists; input with no ISBN and no complete title-and-author sends
   nothing.

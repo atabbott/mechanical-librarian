@@ -11,6 +11,7 @@ or value.
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Sequence
 
@@ -60,6 +61,12 @@ REFUSALS = {
         "The database's records do not match this build, so nothing was "
         "changed. Start the build that made it, or restore your backup of /data."
     ),
+    Refusal.NO_ACCESS: (
+        "User {uid} cannot use the database in /data, so nothing was changed. Do "
+        "not restore a backup. Make that user the owner of everything in /data "
+        "and set application.sqlite3 to mode 600, then run regenerate-derived "
+        "again."
+    ),
 }
 # The lines a start prints instead of a traceback (#2379). The reason stays
 # out of them, as for every other startup refusal. Settings it cannot read:
@@ -73,7 +80,8 @@ SETUP_SETTINGS_UNREADABLE = (
     "then restart Mechanical Librarian."
 )
 # A store-mode volume that is no install, setup or clean rebuild first boot
-# knows, and a /data that is not a folder the container's user owns:
+# knows, and a /data that is not a folder the container's user owns and can
+# change:
 VOLUME_UNRECOGNISED = (
     "Mechanical Librarian could not use what is in /data and did not start. "
     "Restore your backup of /data, or on a new install empty /data, then "
@@ -81,8 +89,9 @@ VOLUME_UNRECOGNISED = (
 )
 VOLUME_UNUSABLE = (
     "Mechanical Librarian did not start and changed nothing, because /data is "
-    "not a folder owned by user {uid}. Give that user the folder mounted at "
-    "/data, then restart Mechanical Librarian."
+    "not a folder that user {uid} owns and can change. Give that user the "
+    "folder mounted at /data, mounted read-write, then restart Mechanical "
+    "Librarian."
 )
 # Any other stop with nothing changed; nothing internal is ever printed.
 FAILED = (
@@ -300,7 +309,7 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
     lines: list[str]
     if outcome.kind == "refused":
         assert outcome.refusal is not None
-        lines = [REFUSALS[outcome.refusal]]
+        lines = [REFUSALS[outcome.refusal].replace("{uid}", str(os.geteuid()))]
     elif outcome.kind == "startup":
         assert outcome.message is not None
         lines = [outcome.message]

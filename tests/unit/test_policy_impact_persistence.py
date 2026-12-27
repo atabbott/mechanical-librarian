@@ -22,7 +22,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 
 
 def _case_report(index: int) -> MetadataReport:

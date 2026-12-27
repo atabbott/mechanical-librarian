@@ -76,16 +76,16 @@ from tests.support.consent_upgrade import (
     from_the_earlier_format,
 )
 from tests.support.ledger_chain import chain, identity
-from tests.support.ledger_fixture import ledger_dump
-from tests.support.ledger_partition import opens, rewrite
-from tests.support.owner_values import OwnerStore
-from tests.unit.test_ledger_fixture import (
+from tests.support.ledger_fixture import (
     _WRITTEN_BY_A_RUN,
     _copy,
     _fixture,
     _not_byte_for_byte,
+    ledger_dump,
 )
-from tests.unit.test_regenerate_derived import (
+from tests.support.ledger_partition import opens, rewrite
+from tests.support.owner_values import OwnerStore
+from tests.support.regenerated_stores import (
     GENRES,
     _closed,
     _fresh,

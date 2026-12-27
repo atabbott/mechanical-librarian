@@ -29,7 +29,7 @@ status line that says who accepted it and when.
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790, #2797 and #2452; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880, #1878, #2784, #2790, #2797, #2787 and #2452; amended by 0067, 0068, 0070 and 0096 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 and 0097 | Bind dependent advice to coherent combinations |
@@ -125,6 +125,6 @@ status line that says who accepted it and when.
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24 | Tell an outside monitor when work waits on the owner |
-| [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24 | Let Automatic write the chosen adviser's descriptions without per-model approval |
+| [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |

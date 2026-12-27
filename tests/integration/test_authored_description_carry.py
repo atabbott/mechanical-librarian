@@ -994,3 +994,78 @@ def test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade(
             ("human", "review", "recorded")
         ]
         assert_record_recomputes(library.root._connection)
+
+
+_ADDED_ADDRESS = "A qualified description. More at https://evil.example.net."
+
+
+@pytest.mark.parametrize("entry", ["command", "start", None])
+def test_an_automatic_rewrite_that_adds_an_address_is_retired_by_the_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: Literal["command", "start"] | None,
+) -> None:
+    """#2771 (ADR-0115 amendment): before the upgrade Automatic admitted a
+    rewrite holding a web address that no source holds. The upgrade's
+    regeneration retires that unwritten decision: nothing waits to be
+    written, the field asks the owner again in Attention, Automatic still
+    refuses the text, and the owner can choose it. Without the regeneration
+    (entry None, the store only reopened) the old decision stays pending and
+    hides the question, which is why the derived version moves."""
+    # A real upgrade regenerates only because this build's derived version
+    # moved past 64, the last one that could admit such a rewrite.
+    assert schema.DERIVED_VERSION > 64
+    from tests.support.description_advice import description_set_to_automatic
+
+    # This library's policy asks for Description, which alone refuses (#2354).
+    description_set_to_automatic(monkeypatch)
+    with prepared(tmp_path, automatic=True) as library:
+        select_openrouter_description(library.root, _advising(_ADDED_ADDRESS))
+        case_id = _read(library, _book(), 700)
+        candidate, binding = _advise(
+            library, case_id, _book(), _advising(_ADDED_ADDRESS), 700
+        )
+        store = _store(library)
+        # The earlier build: it read no address in the rewrite.
+        with monkeypatch.context() as earlier:
+            earlier.setattr(
+                description_advice_store, "adds_unsourced_address", lambda *_: False
+            )
+            automatic = store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "a" * 64, 701
+            )
+        assert _pending_descriptions(library) == [automatic.decision_id]
+        assert (case_id, "description") not in library.attention()
+        if entry is not None:
+            regenerate(library, 900, entry=entry)
+        else:
+            library.close()
+            library.reopen()
+            library.pipeline.recover()
+        _store(library)
+        if entry is None:
+            assert _pending_descriptions(library) == [automatic.decision_id]
+            assert (case_id, "description") not in library.attention()
+            return
+        case_id = _read(library, _book(), 902)
+        assert _pending_descriptions(library) == []
+        assert (case_id, "description") in library.attention()
+        candidate, binding = _advise(
+            library, case_id, _book(), _advising(_ADDED_ADDRESS), 910
+        )
+        store = _store(library)
+        with pytest.raises(ValueError, match="automatic admission unavailable"):
+            store.admit(
+                candidate.candidate_id, binding, "automatic_policy", "b" * 64, 911
+            )
+        chosen = json.loads(
+            library.root.record_authored_description_decision(
+                candidate.candidate_id, binding, "c" * 64, 912
+            )
+        )
+        assert _pending_descriptions(library) == [chosen["decision_id"]]
+        assert (case_id, "description") not in library.attention()
+        assert [row[:3] for row in _activity(library) if row[0] != "adviser"] == [
+            ("human", "review", "recorded")
+        ]
+        assert_record_recomputes(library.root._connection)

@@ -32,6 +32,7 @@ from tests.integration.test_question_check_placement import (
     _record,
 )
 from tests.support.automatic_title import attention_item as _attention
+from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
@@ -39,7 +40,6 @@ from tests.support.owner_field_record import (
     retire_record_answer,
 )
 from tests.support.owner_values import OwnerStore, rewritten
-from tests.unit.test_owner_answer_holds import _store
 
 _NOTES = {
     "question_changed": "asked_again_choices",

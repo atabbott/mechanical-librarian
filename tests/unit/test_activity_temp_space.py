@@ -29,14 +29,14 @@ from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.activity_seed import DAY, SEED_NOW, _environment, _report
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
+from tests.support.activity_fact_witness import (  # noqa: F401
     QUERIES,
     _facts_path,
     _Ledger,
     _pages,
     ledger,
 )
+from tests.support.activity_seed import DAY, SEED_NOW, _environment, _report
 
 ATTEMPTS = 600
 # Above SQLite's sorter floor, so the narrow keys stay in memory, and far below

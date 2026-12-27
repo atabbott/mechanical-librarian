@@ -212,9 +212,9 @@ Pull requests also run `dependency-review`, which checks the licences of the
 dependencies they add or change
 ([automated scanning](dependencies.md#automated-scanning)); it is a required
 check too, as are the `Analyze` checks of CodeQL's default setup, which are not
-part of this workflow. The workflow also runs on every push to `main`, so two
-green pull requests cannot break `main` together unnoticed. Each job that
-checks out the tree checks out
+part of this workflow. The workflow also runs on every push to `main` and to a
+release branch, so two green pull requests cannot break `main` together
+unnoticed. Each job that checks out the tree checks out
 `github.event.pull_request.head.sha || github.sha`; a newer head cancels only
 pull-request runs.
 

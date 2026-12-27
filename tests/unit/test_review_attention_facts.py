@@ -1446,8 +1446,8 @@ def test_pinning_and_a_changed_pin_keep_the_facts_equal_to_the_live_attention(
 ) -> None:
     """Each pin step refreshes the field's fact, and the Library agrees (#1346)."""
     from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.automatic_title import title_store as _store
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _store
 
     store, report, _ = _store(tmp_path, title="ask")
     connection = store.repository._connection
@@ -1485,8 +1485,8 @@ def test_a_pin_over_a_chosen_value_keeps_the_facts_equal_to_the_live_attention(
     unpin leaves the choice, and a pinned choice never read back asks; the
     facts and the Library agree at each step (#1346, K-D15)."""
     from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.automatic_title import title_store as _store
     from tests.support.owner_values import rewritten
-    from tests.unit.test_owner_answer_holds import _store
 
     store, report, _ = _store(tmp_path, title="ask")
     connection = store.repository._connection

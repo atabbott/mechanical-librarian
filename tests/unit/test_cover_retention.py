@@ -843,7 +843,7 @@ def test_composition_wires_retention_into_every_guarded_application(
         FakeTargetService,
     )
     from mechanical_librarian.bootstrap import composition
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     monkeypatch.setattr(
         composition,

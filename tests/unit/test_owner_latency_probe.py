@@ -11,6 +11,7 @@ import json
 
 import pytest
 import scripts.owner_latency_probe as probe
+from playwright.sync_api import Error as PlaywrightError
 
 from mechanical_librarian.domain.search_fold import search_fold
 
@@ -93,7 +94,7 @@ def test_a_failed_run_prints_a_code_and_never_the_browsers_words(
 
     def failing(origin: str, password: str, **_: object) -> dict[str, object]:
         given.append((origin, password))
-        raise probe.PlaywrightError(f"net::ERR at {ORIGIN}/library?q=Private title")
+        raise PlaywrightError(f"net::ERR at {ORIGIN}/library?q=Private title")
 
     monkeypatch.setattr(probe, "measure", failing)
     monkeypatch.setattr("sys.stdin", io.StringIO("synthetic-owner\n"))

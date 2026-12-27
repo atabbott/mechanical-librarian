@@ -31,6 +31,17 @@ brackets are GitHub issues.
   install that mounts the file moves its values or keeps it, as
   [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
   `compose.yaml`, `INSTALL.md` and the licences (#2370).
+- A taste build whose reply leaves no rules, or with fewer than 25 choices
+  left once those with missing pictures are dropped, fails and leaves the
+  profile in use (#2531, #2532).
+- No taste rebuild is scheduled while your rules use all 8,192 characters
+  (#2533).
+- On OpenAI and OpenRouter the taste judge can no longer return, and charge
+  for, a confidence the reply check refuses (#2537).
+- An OpenRouter cover reply that names the same field twice is refused, as on
+  the other engines (#2535).
+- A Retry's answer replaces the kept one even after the server's clock was set
+  back (#2536).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;
@@ -584,6 +595,11 @@ brackets are GitHub issues.
   longer listed or replaced when the book is searched again, with what each
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
+- A cover you chose whose saved picture file is gone no longer holds back
+  other changes. Its write was closed, but after a restart every change chosen
+  after it waited too, until you decided that cover again or the book was read
+  again. Activity also no longer says that writes are failing because of such
+  a cover (#2862).
 
 ## 0.38.0 — Owner-directed matching
 
@@ -1425,7 +1441,9 @@ brackets are GitHub issues.
   library and medium, the questions asked per 100 books, the automatic
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
-  `settled-library-report.json` (#2340).
+  `settled-library-report.json` (#2340). It also counts as still to run a work
+  that a written cover or a new book link marked to be prepared again, and a
+  chosen cover the scheduler is about to retire (#2665).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian
@@ -1902,6 +1920,19 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A start that cannot use the database because of its owner or mode, as when a
+  backup was copied back as root, shows a page that says so and how to put it
+  right, instead of advising to restore the backup again. The log reason is
+  `no_access`, and `regenerate-derived` has the same line. A `/data` mounted
+  read-only stops with one line instead of a traceback (#2285).
+- Stopping the container while it starts always stops it, with exit status 0.
+  A stop at some moments of a start was lost, so the server ran on until Docker
+  killed it, or ended the container with exit status 1 (#2860).
+- A newer build tries that rebuild once more also when it has the same
+  version number as the build before it, as every build has until 1.0.0. If
+  this build already rebuilt the database, a start on a full volume says at
+  once that the database could not be checked or upgraded, instead of first
+  asking you to free space (#2679).
 - A container start that finds the database needs a regeneration, a ledger
   migration or an index update now logs
   `{"event":"derived_regeneration","outcome":"checking"}` before it checks
@@ -2446,6 +2477,12 @@ brackets are GitHub issues.
   beside it is not chosen for you either and you are asked to decide. When your
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
+- **Derived regeneration required.** Automatically apply ready description
+  advice no longer writes a rewrite holding a link, an email address or an
+  invisible character, such as a zero-width space, that no source description
+  has; you can still choose it in Library. A rewrite keeping a source's link is
+  written as before. One decided but not yet written by an earlier version is
+  asked in Attention again; one already written is not touched (#2771).
 - **Derived regeneration required.** With Title set to Automatic, a source
   found by the file's ISBN no longer takes the volume number off a title that
   would keep only its series' name. Until now "Stone Saga, Book 2" could become
@@ -2499,6 +2536,16 @@ brackets are GitHub issues.
   (#2797).
 - **Derived regeneration required.** Automatic no longer moves an article behind
   a title, as in "Tower, The", because a source lists it that way (#2796).
+- **Derived regeneration required.** An audiobook your library names as a
+  dramatisation, such as a radio play or a GraphicAudio recording, now matches
+  its own store listing. Stores call such recordings unabridged, and that alone
+  refused them. The listing must say that it is a dramatisation, in its
+  publisher, title or subtitle (#2787).
+- **Derived regeneration required.** A title that sources spell with different
+  capitals is offered as most of them spell it. One of several words is not
+  offered all in capitals while a source spells it otherwise. Before, one
+  source's "SALT ROADS" was offered and could be written over "Salt Roads"
+  from three others (#2728).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
@@ -2626,6 +2673,16 @@ brackets are GitHub issues.
   synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
   121 seconds of processor time in the container. It looks at the same things
   and refuses the same damaged databases with the same messages (#2852).
+- A link you chose from a search now says the same after a source recovers as
+  it would have at once. When Audible failed, another source's copy of the
+  recording ran more than 90 seconds longer or shorter than your files, and
+  Audible then had no record of it, the link said it needed replacing. It now
+  says the running time does not match (#2349).
+- A source that fails is no longer recorded as having no match. An Audible or
+  iTunes answer with no list of results, and one from Google Books to your own
+  search that gives no count, now counts as unreadable. An Inventaire search
+  that finds the book but gets no answer when it reads the author ends with that
+  failure, and is tried again as other unanswered searches are (#2585).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

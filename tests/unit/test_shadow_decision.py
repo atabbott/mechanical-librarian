@@ -47,8 +47,11 @@ from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
 from tests.support.proposal_evidence import _claim, _fields, _provider, _report
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 from tests.support.shadow_packets import _packet, _rebuild
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
 
 
 def _local_title(value: str) -> LocalClaim:

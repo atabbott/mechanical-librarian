@@ -74,6 +74,9 @@ class Refusal(StrEnum):
     ROLLED_BACK = "rolled_back"
     # An altered ledger object: refused before anything else (S1 precedence).
     LEDGER_ALTERED = "ledger_altered"
+    # The process may not use the database's files: another owner, a wrong
+    # mode or a read-only folder (#2285).
+    NO_ACCESS = "no_access"
 
 
 class RegenerationRefusal(MetadataReportError):
@@ -434,6 +437,7 @@ class Waiting(StrEnum):
     IN_USE = "in_use"
     NEWER_BUILD = "newer_build"
     STOPPED = "stopped"
+    NO_ACCESS = "no_access"
     SET_ASIDE_UNFINISHED = "set_aside_unfinished"
     # The upgrade resets what it cannot keep and waits for the owner (#2156).
     RESET = "reset"
@@ -446,6 +450,7 @@ _ADMISSION: dict[Refusal, Waiting | None] = {
     Refusal.IN_USE: Waiting.IN_USE,
     Refusal.INTEGRITY: Waiting.INTEGRITY,
     Refusal.BACKUP_UNSAFE: Waiting.BACKUP_UNSAFE,
+    Refusal.NO_ACCESS: Waiting.NO_ACCESS,
     Refusal.NO_DATABASE: None,
 }
 

@@ -43,16 +43,16 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
     provider_candidate_represents_target_series_work,
 )
-from tests.support.provider_recovery_rail import (
-    _automatic_series_report,
-    _series_claims,
-    _series_provider,
-)
-from tests.unit.test_admission_rule_ledger import (
+from tests.support.admission_ledgers import (
     AUDIO_REVISION,
     _arguments,
     _database,
     _no_attention,
+)
+from tests.support.provider_recovery_rail import (
+    _automatic_series_report,
+    _series_claims,
+    _series_provider,
 )
 from tests.unit.test_rich_metadata_preview import _automatic_series_preview
 

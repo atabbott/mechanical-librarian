@@ -41,12 +41,14 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_bounds,
     provider_client_lifetime,
 )
+from mechanical_librarian.adapters.providers.sdk import (
+    retained_cover_descriptors as _retained_cover_descriptors,
+)
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
     claim_text,
     formatted_claim,
     projected_description,
-    trimmed_text,
 )
 from mechanical_librarian.application.failure_diagnostics import (
     merge_provider_diagnostics,
@@ -72,10 +74,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
-from mechanical_librarian.domain.evidence_bounds import (
-    EvidenceValueError,
-    validate_projection_text,
-)
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
     FailureComponent,
@@ -464,7 +463,7 @@ class ITunesSearchMetadataProvider(SchemaRejections):
                 ),
             )
             self._cover_descriptors = _cover_descriptors(
-                self._name, payload.get("results", []), self._cover_wait
+                self._name, payload.get("results"), self._cover_wait
             )
             if lookup.audio is not None:
                 # The cover observer takes four, so the store's order decides.
@@ -613,9 +612,11 @@ def _candidates(
     | None = None,
 ) -> tuple[ProviderCandidate, ...]:
     """Read one page. `matching` picks an audiobook's listings out of it, so
-    its length refuses nothing (#2640); without it a wide page is refused."""
+    its length refuses nothing (#2640); without it a wide page is refused. An
+    empty search states an empty list, so an answer with none is malformed
+    (#2585)."""
     schema_rejections(len(set(payload) - _SEARCH_TOP_LEVEL))
-    results = payload.get("results", [])
+    results = payload.get("results")
     if type(results) is not list:
         raise ValueError("provider candidate list is malformed")
     if matching is None and len(results) > _MAX_RETURNED_RESULTS:
@@ -777,22 +778,6 @@ def _candidate(
     )
 
 
-def _retained_cover_descriptors(
-    descriptors: tuple[ProviderCoverDescriptor, ...],
-    observation: ProviderObservation,
-) -> tuple[ProviderCoverDescriptor, ...]:
-    """Keep only the covers of the candidates this lane's report retains."""
-    if observation.status is not ProviderStatus.CANDIDATES:
-        return ()
-    identities = {candidate.identity for candidate in observation.candidates}
-    return tuple(
-        value
-        for value in descriptors
-        if value.provenance is not None
-        and value.provenance.edition_identity in identities
-    )
-
-
 def _cover_descriptors(
     provider: str,
     results: object,
@@ -897,12 +882,6 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             else FieldState.MALFORMED,
             None,
         )
-
-
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(
-        trimmed_text(value), "provider evidence value", maximum
-    )
 
 
 class ITunesSearchPacer(ProviderRequestPacer):

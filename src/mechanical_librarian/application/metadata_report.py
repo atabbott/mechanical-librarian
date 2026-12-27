@@ -173,6 +173,7 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
     derive_field_results,
     discovery_lane_identity,
+    dramatised_cut_evidence,
     echoed_target_values,
     edition_marketplace_evidence,
     identifier_only_candidate,
@@ -4720,7 +4721,7 @@ def _admitted_candidate_shape(
         filtered_claims,
         tuple(
             value
-            for value in candidate.evidence
+            for value in dramatised_cut_evidence(candidate)
             if (
                 not (
                     reject_creator_authority

@@ -79,7 +79,19 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration.test_cover_rules_activation import (
+from tests.integration.test_regenerate_derived_owner_state import (
+    _another_build,
+    _run,
+)
+from tests.support.activity_reading import activity_paths, regenerated_reading
+from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_pipeline import (
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
+from tests.support.cover_producers import _preview
+from tests.support.cover_reviewer_results import _observer_result
+from tests.support.cover_rule_changes import (
     _attention,
     _pending,
     _Prepared,
@@ -88,17 +100,9 @@ from tests.integration.test_cover_rules_activation import (
     _selections,
     _service,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_regenerate_derived_owner_state import (
-    _another_build,
-    _run,
-)
-from tests.support.activity_reading import activity_paths, regenerated_reading
-from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
-from tests.support.cover_producers import _preview
-from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import copied_store, rewrite
 from tests.support.owner_field_record import (
@@ -107,13 +111,9 @@ from tests.support.owner_field_record import (
     resume,
 )
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
+from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
-from tests.unit.test_shadow_outcome_persistence import (
-    _pipeline_configuration,
-    _run_qualified_cover_pipeline,
-    _test_reviewer_access,
-)
 
 _CHOSEN_AT = 11
 

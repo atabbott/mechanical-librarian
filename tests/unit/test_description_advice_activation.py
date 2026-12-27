@@ -396,6 +396,8 @@ def test_authority_refuses_automatic_decision_below_floor(
     )
     with monkeypatch.context() as floor:
         floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        # Their invisible characters are in no source either (#2771).
+        floor.setattr(description_advice, "adds_unsourced_address", lambda *_: False)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
@@ -426,6 +428,8 @@ def test_advice_whose_references_show_nothing_is_never_automatic(
         store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     with monkeypatch.context() as floor:
         floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        # Their invisible characters are in no source either (#2771).
+        floor.setattr(description_advice, "adds_unsourced_address", lambda *_: False)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
@@ -631,10 +635,8 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.unit.test_shadow_outcome_persistence import (
-        _pipeline_configuration,
-        _run_qualified_cover_pipeline,
-    )
+    from tests.support.cover_pipeline import _run_qualified_cover_pipeline
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     def pipeline_probe(repository, report, deterministic, access, calls):
         configuration = _pipeline_configuration()
@@ -818,10 +820,8 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.unit.test_shadow_outcome_persistence import (
-        _pipeline_configuration,
-        _run_qualified_cover_pipeline,
-    )
+    from tests.support.cover_pipeline import _run_qualified_cover_pipeline
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     scan_sql = (
         "SELECT state,requested_at,updated_at FROM review_preparation_scans "
@@ -1554,7 +1554,7 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
     from dataclasses import replace
 
     from mechanical_librarian.bootstrap import composition
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     repository, store, binding, candidate, _ = _prepared(tmp_path)
     configuration = _pipeline_configuration()
@@ -1907,11 +1907,9 @@ def test_coalesced_successor_continues_through_real_projection(
     from mechanical_librarian.domain.metadata_report import TargetField
     from mechanical_librarian.domain.proposal_set import evaluate_report
     from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.cover_pipeline import _run_qualified_cover_pipeline
+    from tests.support.preparation_pipeline import _pipeline_configuration
     from tests.support.proposal_evidence import _report
-    from tests.unit.test_shadow_outcome_persistence import (
-        _pipeline_configuration,
-        _run_qualified_cover_pipeline,
-    )
 
     original, *_ = _automatic_no_change_inputs("description_preserved")
     successor = _report(
@@ -2142,7 +2140,7 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
     from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterReviewer
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.metadata_report import MetadataReport
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     repository, store, binding, _, _ = _prepared(tmp_path, automatic=False)
     posted = []
@@ -2299,7 +2297,7 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
     )
     from mechanical_librarian.bootstrap import composition
     from tests.support.field_effects import CAPABILITY
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     repository, _, binding, _, _ = _prepared(tmp_path)
     reopened = open_repository(
@@ -2900,10 +2898,8 @@ def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.unit.test_shadow_outcome_persistence import (
-        _pipeline_configuration,
-        _run_qualified_cover_pipeline,
-    )
+    from tests.support.cover_pipeline import _run_qualified_cover_pipeline
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     captured = []
     repository, store, binding, _, deterministic = _prepared(
@@ -3682,10 +3678,8 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
     )
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.unit.test_shadow_outcome_persistence import (
-        _pipeline_configuration,
-        _run_qualified_cover_pipeline,
-    )
+    from tests.support.cover_pipeline import _run_qualified_cover_pipeline
+    from tests.support.preparation_pipeline import _pipeline_configuration
 
     scan_sql = (
         "SELECT state,refresh_count FROM review_preparation_scans "

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import resource
 
+from tests.support.activity_fact_witness import _Ledger, ledger  # noqa: F401
 from tests.support.activity_seed import SEED_NOW
-from tests.unit.test_activity_fact_witness import _Ledger, ledger  # noqa: F401
 from tests.unit.test_activity_temp_space import _read
 
 ATTEMPTS = 300_000
