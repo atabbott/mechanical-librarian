@@ -16522,7 +16522,7 @@ def test_library_states_provider_throttling_and_idle_preparation_controls(
     """The real server's throttling projection and idle masthead (#1282)."""
     from mechanical_librarian.interfaces.web import app as web_app
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     monkeypatch.setattr(
         web_app,

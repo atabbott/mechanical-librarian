@@ -256,9 +256,9 @@ from tests.support.provider_recovery_rail import (
     _series_claims,
     _series_provider,
 )
+from tests.support.provider_recovery_rail import _job as _provider_recovery_job
 from tests.support.review_cases import _report
 from tests.unit.test_cover_consideration import _audiobook_case
-from tests.unit.test_provider_recovery import _job as _provider_recovery_job
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
 

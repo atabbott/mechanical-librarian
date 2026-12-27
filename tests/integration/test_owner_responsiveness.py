@@ -2059,7 +2059,7 @@ def test_dormant_preparation_classifies_startup_and_recovery_as_background(
 def test_active_cover_acquisition_has_collection_detail_attention_parity(tmp_path):
     from dataclasses import replace
 
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     fixture = OwnerResponsivenessFixture(tmp_path, 1)
     try:
