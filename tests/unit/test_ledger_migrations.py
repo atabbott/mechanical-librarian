@@ -85,7 +85,7 @@ from tests.support.ledger_fixture import (
 )
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_regenerate_derived import (
+from tests.support.regenerated_stores import (
     GENRES,
     _closed,
     _fresh,

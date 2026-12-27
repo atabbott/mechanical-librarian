@@ -86,11 +86,11 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.support.regenerated_stores import _stage
 from tests.unit.test_metadata_policy_activation import (
     _current_case_with_completed_work,
     _draft,
 )
-from tests.unit.test_regenerate_derived import _stage
 
 
 def _store_mode() -> Any:
