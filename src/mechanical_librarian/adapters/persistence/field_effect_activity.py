@@ -2414,6 +2414,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         binding: _LinuxDatabaseBinding | None = None,
         *,
         review_case_accepts_authority: Callable[[str], bool],
+        review_case_genre_list_current: Callable[[str], bool],
         get_review_case: Callable[[str], str],
         checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
@@ -2437,6 +2438,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         super().__init__(connection, binding)
         self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
+        self._review_case_genre_list_current = review_case_genre_list_current
         self.get_review_case = get_review_case
         self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
@@ -2573,6 +2575,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
 
+    def _automatic_genres_stale(self, decision_id: str, review_case_id: str) -> bool:
+        """Whether an Automatic genres decision stands on a set the library's
+        current genre list reads differently: a list change makes it stale
+        until the work is prepared again (ADR-0118 decision 11). An owner's
+        choice names the values picked, so it stands."""
+        return self._connection.execute(
+            "SELECT 1 FROM automatic_decisions WHERE decision_id=? "
+            "AND destination='genres'",
+            (decision_id,),
+        ).fetchone() is not None and not self._review_case_genre_list_current(
+            review_case_id
+        )
+
     def keep_authority_source(
         self,
         decision: AutomaticDecision | AuthoredDescriptionDecision,
@@ -2599,6 +2614,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         paired_bundle_id = None
         paired_decision_id = None
         if not self._review_case_accepts_authority(decision.review_case_id):
+            raise FieldEffectError("authority_binding")
+        if self._automatic_genres_stale(decision.decision_id, decision.review_case_id):
             raise FieldEffectError("authority_binding")
         if type(decision) is AuthoredDescriptionDecision:
             row = self._connection.execute(
@@ -3776,6 +3793,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             == (1,)
             and self._review_case_accepts_authority(authority.review_case_id)
+            and not self._automatic_genres_stale(
+                authority.decision_id, authority.review_case_id
+            )
             # An owner decision from before its case was admitted again
             # authorizes nothing in the new episode (#1358).
             and self._connection.execute(

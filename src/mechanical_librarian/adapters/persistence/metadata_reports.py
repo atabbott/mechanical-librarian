@@ -628,6 +628,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     review_case_id
                 )
             ),
+            review_case_genre_list_current=(
+                lambda review_case_id: (
+                    self._review_cases.review_case_genre_list_current(review_case_id)
+                )
+            ),
             get_review_case=(
                 lambda review_case_id: self.get_review_case(review_case_id)
             ),

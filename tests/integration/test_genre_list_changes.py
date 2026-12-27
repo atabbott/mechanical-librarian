@@ -36,7 +36,11 @@ from mechanical_librarian.application.genre_lists import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewAdmissionStaleError
-from mechanical_librarian.domain.field_effect import validate_effect_value
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.field_effect import (
+    FieldEffectError,
+    validate_effect_value,
+)
 from mechanical_librarian.domain.genre_list import (
     MOST_OWNER_ROWS,
     genre_id_for_owner,
@@ -59,6 +63,7 @@ from tests.support.genre_list_store import (
     genre_store,
     local_genre_report,
 )
+from tests.support.genre_reports import genre_report, publish_genre_case
 
 HORROR = genre_id_for_starter("Horror")
 FANTASY = genre_id_for_starter("Fantasy")
@@ -555,3 +560,69 @@ def test_genre_list_changes_are_append_only_at_the_store(
         assert repository.read_genre_list(LIBRARY)[0] == 1
     finally:
         repository.close()
+
+
+# --- ADR-0118 decision 11: what a change leaves standing ----------------------------
+
+
+def test_an_owners_accept_from_before_a_change_writes_what_was_chosen(
+    tmp_path: Path,
+) -> None:
+    """The owner's recorded choice names the exact values picked: after a
+    change reads the work's names differently, its authority still carries
+    those values, never a reading of them through the changed list."""
+    repository, published = genre_store(
+        tmp_path / "store", ((("Werewolves", "Fantasy"), None),)
+    )
+    try:
+        report, case_id = published[0]
+        assert case_id is not None
+        chosen = _genre_values(evaluate_report(report))[0]
+        assert chosen == {"kind": "list", "value": ["Fantasy"]}
+        kept = _answer(
+            _case(repository, case_id), "genres", "accept", "chosen-01", chosen
+        )
+        repository.record_human_decision(kept)
+        _change(repository, 0, "map_name", "c", name="Werewolves", genres=(HORROR,))
+        _, reader = repository.current_genre_list(LIBRARY)
+        assert chosen not in _genre_values(evaluate_report(report, genre_list=reader))
+        assert not repository._review_cases.review_case_genre_list_current(case_id)
+        snapshot = PersistedFieldEffectAuthority(repository).resolve(kept)
+        assert snapshot.decision_value == kept.selected_value == chosen
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("moved", (True, False))
+def test_an_automatic_genres_decision_from_before_a_change_is_never_written(
+    tmp_path: Path, moved: bool
+) -> None:
+    """A change that reads the work's names differently makes Automatic's
+    genres decision stale: it authorizes nothing until the work is prepared
+    again. A change that reads them alike leaves it standing."""
+    report = genre_report(genres=("Fantasy Fiction", "Ghost Stories"))
+    with closing(open_repository(tmp_path / "automatic.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        (decision,) = (
+            AutomaticDecision.from_json(raw)
+            for raw in repository.get_review_case_decisions(case_id)
+            if json.loads(raw)["destination"] == "genres"
+        )
+        before = repository.field_effect_authority_source(decision)
+        repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Ghost Stories" if moved else "Zzqx Unsent",
+                genres=(FANTASY,),
+                replace=True,
+            ),
+            "a" * 64,
+            100,
+        )
+        if moved:
+            with pytest.raises(FieldEffectError, match="authority_binding"):
+                repository.field_effect_authority_source(decision)
+        else:
+            assert repository.field_effect_authority_source(decision) == before
