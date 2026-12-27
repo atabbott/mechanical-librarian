@@ -92,17 +92,36 @@ def _named_fields(title: str, index: int) -> tuple[TargetField, ...]:
     )
 
 
+def _genre_fields(
+    fields: tuple[TargetField, ...], index: int
+) -> tuple[TargetField, ...]:
+    """A work's fields holding two genres: one most works share, and one of
+    fifty only every fiftieth work holds (#1347)."""
+    return tuple(
+        TargetField(
+            field.destination,
+            TargetFieldState.VALUE,
+            ("Horror", f"Shelf {index % 50:02d}"),
+        )
+        if field.destination is TargetDestination.GENRES
+        else field
+        for field in fields
+    )
+
+
 def _representative_database(
     path: Path,
     works: int = _WORKS,
     *,
     updated_in_place: bool = False,
     names: bool = False,
+    genres: bool = False,
 ) -> sqlite3.Connection:
     """A store of `works` works. `updated_in_place` builds it under an
     earlier build's plain indexes, then updates them to this build's in place
     as `regenerate-derived` does, changing no row (#2149). With `names` each
-    work holds authors and a narrator in varied forms (#1522)."""
+    work holds authors and a narrator in varied forms (#1522); with `genres`
+    each holds two genres (#1347)."""
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA foreign_keys=ON")
     connection.create_function(
@@ -147,12 +166,13 @@ def _representative_database(
             if index % 2 == 0
             else "Exact evaluator candidate"
         )
+        fields = _named_fields(title, index) if names else default_target_fields(title)
         report = MetadataReport.create(
             target=TargetFacts(
                 "primary",
                 "books",
                 item_id,
-                _named_fields(title, index) if names else default_target_fields(title),
+                _genre_fields(fields, index) if genres else fields,
             ),
             file=FileFacts(0, identity, f"{works + index:064x}"),
             local_claims=actionable_source.local_claims,
