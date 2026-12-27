@@ -12,6 +12,7 @@ import asyncio
 import html
 import json
 import logging
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -117,7 +118,9 @@ def test_each_reason_has_one_fixed_page(reason: Waiting) -> None:
     assert page.text.count("<h1") == 1
     assert "<title>Not started · Mechanical Librarian</title>" in page.text
     (paragraph,) = re.findall(r"<p>(.*?)</p>", page.text)
-    assert html.unescape(re.sub(r"<[^>]+>", "", paragraph)) == COPY[reason]
+    words = html.unescape(re.sub(r"<[^>]+>", "", paragraph))
+    assert words == COPY[reason].replace("{uid}", str(os.geteuid()))
+    assert "{" not in words
     assert "<b>" not in page.text
     assert "<form" not in page.text and "<button" not in page.text
 
@@ -128,7 +131,7 @@ def test_the_guide_is_linked_and_nothing_is_code(reason: Waiting) -> None:
     names a command to run (#2155): a start runs the regeneration itself."""
     (paragraph,) = re.findall(r"<p>(.*?)</p>", waiting_html(reason))
     links = re.findall(r"<a [^>]*>[^<]*</a>", paragraph)
-    named = reason is Waiting.NEWER_BUILD
+    named = reason in {Waiting.NEWER_BUILD, Waiting.NO_ACCESS}
     assert links == (
         [f'<a href="{_GUIDE}" rel="noreferrer">Upgrades</a>'] if named else []
     )

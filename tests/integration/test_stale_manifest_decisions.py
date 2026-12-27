@@ -36,9 +36,10 @@ from mechanical_librarian.application.continuous_field_effects import (
     SUPPORTED_DESTINATIONS,
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain import automatic_decision
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
-from tests.support.prepared_library import Library, accept
+from tests.support.prepared_library import Library, accept, prepared, regenerate
 from tests.support.prepared_library import library as library
 from tests.support.waiting_writes import FieldLane, decision_plans, owner_decision_id
 
@@ -320,6 +321,29 @@ def test_granting_permission_with_a_stale_decision_returns_activity(
     for _ in range(3):
         lane.scheduler._run_until_idle()
     assert decision_plans(library.root, decision.decision_id) == []
+
+
+def test_an_upgrade_that_changes_a_record_replaces_the_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work's pages read every decision as authority. A release that
+    changes a qualification record takes a new derived version
+    (tests/architecture/test_derived_version.py), so its start regenerates
+    the decision under the new record and both pages open (#2706)."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _make_stale(monkeypatch, library.automatic())
+
+        regenerate(library, 100, entry="start")
+
+        assert library.automatic().qualification_manifest_sha256 == "f" * 64
+        pages = InspectCurrentReviewCase(library.root)
+        assert pages.run(library.case_id())
+        assert "automatic_decision_recorded" in {
+            item["kind"]
+            for item in cast(
+                list[dict[str, object]], pages.history(library.case_id())["items"]
+            )
+        }
 
 
 def test_the_count_and_the_lane_agree_on_what_an_earlier_version_decided(
