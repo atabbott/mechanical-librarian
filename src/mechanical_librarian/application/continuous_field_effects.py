@@ -1515,8 +1515,9 @@ class ContinuousGuardedApplication:
             # later decision -- human accepts included -- until a restart
             # meets the same row again. A cover this retired once on a case
             # still current is pending on every later walk (#2862). Name the
-            # failure and move on; a storage fault still propagates, because it says nothing
-            # about this decision and the next read would fault too.
+            # failure and move on; a storage fault still propagates, because
+            # it says nothing about this decision and the next read would
+            # fault too.
             if type(error) is FieldEffectError:
                 self._name_decision_failure(decision, code or "unavailable")
                 return False

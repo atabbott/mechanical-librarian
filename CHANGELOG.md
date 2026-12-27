@@ -586,7 +586,9 @@ brackets are GitHub issues.
   match. The rebuild checks run it too (#1353).
 - A cover you chose whose saved picture file is gone no longer holds back
   other changes. Its write was closed, but after a restart every change chosen
-  after it waited too, until you decided that cover again (#2862).
+  after it waited too, until you decided that cover again or the book was read
+  again. Activity also no longer says that writes are failing because of such
+  a cover (#2862).
 
 ## 0.38.0 — Owner-directed matching
 
