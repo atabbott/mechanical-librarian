@@ -595,6 +595,71 @@ describe the owner's own library and are kept privately.
 decision policy to `deterministic-shadow-decision-policy-v39`. **Derived
 regeneration required**; no clean rebuild.
 
+### Wider written-form rules (#2901)
+
+Accepted by the owner on 2026-12-27. The rules above now also
+decide in four cases where a field kept asking only because of how a value
+is written, or because one book was entered twice.
+
+1. *One book entered twice.* A source whose records name more than one work
+   counts as naming one work when all of these hold:
+   - every record states one title and a complete author list;
+   - every pair of records names the same people, compared as in 2;
+   - every pair of titles is written alike, or one is the other plus a
+     subtitle after a colon, a sales line or a generic tail such as
+     `A Novel`.
+
+   A different title, series text, a tail that numbers a volume (`Book 2`,
+   `Part II`, `2`), a subtitle after the book's own series name, an edition
+   word or a record without an author list still makes them two works.
+2. *Authors person by person.* A record carries this book's authors when its
+   list names the same people as each of the book's lists (package metadata
+   and current authors). People are matched one to one, in any order, under
+   ADR-0096's creator comparison: the closed comparison, the dotted-initials
+   fold with its collapse guard, and a middle initial stated on one side
+   only. A name on the book's list that the record credits in another role,
+   such as translator, narrator or illustrator, is left out of the book's
+   side. A name that only one side has still keeps the record out.
+
+   Rule 5 likewise matches people one to one, in any order, with its own
+   name comparison above. A source that names the current people in another
+   order states the current list, and the current list keeps its own order. Rule 5 also turns a `Family, Given` name round on a
+   single source when all of these hold:
+   - the record that states the turned list is one the book's own ISBN
+     found;
+   - it states that list letter for letter, accents included;
+   - no source states another list.
+3. *The book's own longer title.* A title that only the book states no
+   longer keeps the field asking when both of these hold:
+   - it is the current title plus one closed decoration that names no
+     edition, or plus a subtitle after a colon that names no edition and
+     numbers no volume;
+   - at least two independent sources state the current title and none
+     states another.
+
+   The current title is kept and nothing is written.
+4. *Narrators joined into one line.* The current narrator list is kept
+   (`contributor_names_written_alike`) and nothing is written when every
+   narrator value offered beside it is that list joined by a comma or a
+   semicolon, in the same order and written alike. Another order, another
+   name, or a credit prefix such as `Read by:` still asks.
+
+**Left out.** These rules do not cover a subtitle offered on its own that is
+already the end of the title, a full middle name on one side, `St.` against
+`Saint`, or honorifics. The first could only safely be decided once the
+title is settled, so it stays with the title question. Matching is also
+left out: its duplicate-entry rule under ADR-0096 does not change.
+
+**Authority.** No option is added. Rule 5's turned name writes under
+`contributor_names` as before.
+
+**Evidence.** As for #2250: a replay of the build before and after over the
+owner's store, and the owner's reading of the private list of changed values
+before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v65`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive
