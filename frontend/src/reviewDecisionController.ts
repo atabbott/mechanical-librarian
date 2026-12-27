@@ -145,6 +145,13 @@ export const linkChangedNotice =
 export const unusedLinkNotice = (line: string) => `Not recorded. ${line}`
 export const linkChanged = (error: unknown) =>
   error instanceof ApiError && error.code === 'link_changed'
+// A genres answer refused because the library's genre list reads the work
+// differently since its case was prepared (#1347): nothing is recorded until
+// the work is prepared again under the list as it is now.
+export const genreListChangedNotice =
+  'Not recorded. The genre list changed. Choose again when this work has been prepared again.'
+export const genreListChanged = (error: unknown) =>
+  error instanceof ApiError && error.code === 'genre_list_changed'
 // The store's refusal for an owner command, in the words the owner acts on.
 export const ownerRefusalCopy = (
   error: unknown,
@@ -187,6 +194,7 @@ export const ownerRefusalCopy = (
     decision_written: writtenRefusal,
     pinned: 'This field is pinned. Unpin it to withdraw your choice.',
     link_changed: linkChangedNotice,
+    genre_list_changed: genreListChangedNotice,
     // A keep of a description whose formatting can't be written back (#1424).
     restore_unavailable: formattedNoWayBackSentence,
   }[error.code]
@@ -560,9 +568,25 @@ export const useReviewDecisionController = (page: ControllerPage) => {
           announce(
             caseId,
             command.destination,
-            pinFailureCopy(command, refreshedField, wasFollowing),
+            // A changed genre list refuses every press until the work is
+            // prepared again, so no sentence asks for the pin again.
+            genreListChanged(error)
+              ? command.outcome === 'unpin'
+                ? 'This field is still pinned.'
+                : wasFollowing
+                  ? pinNotRecorded(undefined)
+                  : 'The pin was not recorded.'
+              : pinFailureCopy(command, refreshedField, wasFollowing),
             true,
           )
+        await returnUnlessActive(caseId, command.destination)
+        return
+      }
+      if (genreListChanged(error)) {
+        // Not retried: the work is prepared again under the list as it is now,
+        // and the owner stays on the field until then.
+        forget(caseId, command)
+        announce(caseId, command.destination, genreListChangedNotice, true)
         await returnUnlessActive(caseId, command.destination)
         return
       }
