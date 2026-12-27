@@ -13,6 +13,7 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
     SQLiteCoverDownloadStore,
     open_cover_download_store,
 )
+from mechanical_librarian.adapters.persistence.mount_census import open_mount_census
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
@@ -496,6 +497,21 @@ def test_a_stopped_preparation_start_resumes_setup(tmp_path: Path) -> None:
     assert _select(root, resume=True) is FirstBootMode.RESUME_SETUP
     journal.unlink()
     assert before == sorted(path.relative_to(root) for path in root.rglob("*"))
+
+
+def test_a_preparation_start_holding_a_file_census_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """So the census makes its store at its first check, once setup is saved
+    as complete, never while the server is composed (#1344)."""
+    root = tmp_path / "data"
+    _preparation_start(root)
+    store = open_mount_census(root / "private" / "mount-census.sqlite", create=True)
+    assert store is not None
+    store.close()
+
+    with pytest.raises(FirstBootError):
+        _select(root, resume=True)
 
 
 def test_a_stopped_preparation_start_without_readable_setup_fails_closed(

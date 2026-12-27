@@ -17,6 +17,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.file_census import FileCensus
 from mechanical_librarian.application.operations import (
     StageTimer,
     SupportExporter,
@@ -130,6 +131,7 @@ def create_transport_test_app(
     owner_search: OwnerSearchService | None = None,
     mount_paths: dict[str, str] | None = None,
     restore_point_lapse: bool = False,
+    file_census: FileCensus | None = None,
 ):
     """Wire synthetic store capabilities before creating the HTTP adapter.
 
@@ -187,6 +189,7 @@ def create_transport_test_app(
         owner_search=owner_search,
         mount_paths=mount_paths,
         restore_point_lapse=restore_point_lapse,
+        file_census=file_census,
     )
     with patch(
         "mechanical_librarian.interfaces.web.app.ReactAssetLoader",

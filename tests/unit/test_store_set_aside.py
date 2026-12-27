@@ -50,16 +50,19 @@ from mechanical_librarian.adapters.persistence.reviewer_answers import (
 )
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.catalogue import CatalogueError
+from mechanical_librarian.application.file_census import CensusResult
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     MetadataReportError,
 )
 from mechanical_librarian.application.regenerate_derived import Waiting
+from mechanical_librarian.domain.file_census import Gap
 from tests.support.store_set_aside import (
     BUILDERS,
     COPIED,
     PATHS,
     _catalogue_earlier,
+    _census,
     _damaged,
     _hot,
 )
@@ -70,7 +73,8 @@ DAY = 86400
 # What each opener raises when it refuses a store; the catalogue's no-follow
 # open of a link raises the system's own error.
 REFUSED = (CatalogueError, ProviderRecoveryStoreError, MetadataReportError, OSError)
-# The provider-response, reviewer-answer and cover-download stores (#2244).
+# The provider-response, reviewer-answer, cover-download and mount-census stores
+# (#2244, #1344).
 CACHES = [store for store in PATHS if store not in COPIED]
 # Each store's own refusal; every other store's is a `MetadataReportError`.
 _REFUSAL: dict[str, type[Exception]] = {
@@ -92,8 +96,10 @@ def _open(store: str, path: Path) -> None:
         SQLiteProviderResponseStore.open(path).close()
     elif store == "reviewer_answers":
         SQLiteReviewerAnswerStore.open(path).close()
-    else:
+    elif store == "cover_downloads":
         SQLiteCoverDownloadStore.open(path).close()
+    else:
+        _census(path).close()
 
 
 def _volume(tmp_path: Path) -> Path:
@@ -477,9 +483,8 @@ def test_a_hot_journaled_cache_of_another_schema_is_left_then_moved(
 
     assert _snapshot(data) == before
     assert _events(capsys) == []
-    assert _OPENERS[store](path) is None
+    _refused(store, path, capsys)
     assert not Path(f"{path}-journal").exists()
-    assert _events(capsys) == [_UNAVAILABLE[store]]
     restored = path.read_bytes()
 
     assert set_aside_stores(data, clock=lambda: NOW + 60) is None
@@ -551,6 +556,16 @@ def _cover_round_trip(path: Path) -> None:
         store.close()
 
 
+def _census_round_trip(path: Path) -> None:
+    store = _census(path)
+    try:
+        gap = Gap(b"A.epub", 1, "audiobooks_only")
+        store.keep_result("mount", CensusResult("a", 5, "ready", gaps=1), [gap])
+        assert store.gaps("mount", 0, 9) == (gap,)
+    finally:
+        store.close()
+
+
 # Each cache's opener as the server calls it, which degrades instead of
 # raising, the one event it logs then, and a write and read through it of a
 # value its earlier schema refuses.
@@ -567,10 +582,25 @@ _UNAVAILABLE = {
         ("cover_downloads", "cover_download_store"),
     )
 }
+
+
+def _refused(store: str, path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The store's opener refuses the file, with the one event it logs."""
+    if store in _OPENERS:
+        assert _OPENERS[store](path) is None
+        assert _events(capsys) == [_UNAVAILABLE[store]]
+    else:
+        # The census logs its own failure and tries again (#1344).
+        with pytest.raises(MetadataReportError):
+            _census(path)
+        assert _events(capsys) == []
+
+
 _ROUND_TRIPS = {
     "provider_responses": _provider_round_trip,
     "reviewer_answers": _reviewer_round_trip,
     "cover_downloads": _cover_round_trip,
+    "mount_census": _census_round_trip,
 }
 
 
@@ -598,10 +628,9 @@ def test_an_empty_cache_file_is_left_and_made_by_its_opener(
     for mode in (0o644, 0o700, 0o400):
         path.write_bytes(b"")
         path.chmod(mode)
-        assert _OPENERS[store](path) is None
+        _refused(store, path, capsys)
         assert path.read_bytes() == b""
         assert path.stat().st_mode & 0o777 == mode
-        assert _events(capsys) == [_UNAVAILABLE[store]]
 
 
 @pytest.mark.parametrize("store", CACHES)

@@ -1,0 +1,138 @@
+{
+  "body": {
+    "files": [
+      {
+        "folder": "Author B",
+        "item_title": "Loose in author 2",
+        "key": "m1-1",
+        "mount": "m1",
+        "name": "Loose in author.epub",
+        "reason": "several_in_item",
+        "size": 937
+      },
+      {
+        "folder": "Author B/Title B",
+        "item_title": "Loose in author 2",
+        "key": "m1-2",
+        "mount": "m1",
+        "name": "Title B.epub",
+        "reason": "several_in_item",
+        "size": 921
+      },
+      {
+        "folder": "Author C/Sub1",
+        "item_title": "Loose C1",
+        "key": "m1-3",
+        "mount": "m1",
+        "name": "Sub1.epub",
+        "reason": "several_in_item",
+        "size": 915
+      },
+      {
+        "folder": "Author C/Sub2",
+        "item_title": "Loose C1",
+        "key": "m1-4",
+        "mount": "m1",
+        "name": "Sub2.epub",
+        "reason": "several_in_item",
+        "size": 915
+      },
+      {
+        "folder": "Bad/N�",
+        "item_title": null,
+        "key": "m1-5",
+        "mount": "m1",
+        "name": "B�.epub",
+        "reason": "name_unreadable",
+        "size": 913
+      },
+      {
+        "folder": "Flat Folder",
+        "item_title": "Flat 0",
+        "key": "m1-6",
+        "mount": "m1",
+        "name": "Flat 1.epub",
+        "reason": "several_in_item",
+        "size": 919
+      },
+      {
+        "folder": "Flat Folder",
+        "item_title": "Flat 0",
+        "key": "m1-7",
+        "mount": "m1",
+        "name": "Flat 2.epub",
+        "reason": "several_in_item",
+        "size": 919
+      },
+      {
+        "folder": "Flat Folder",
+        "item_title": "Flat 0",
+        "key": "m1-8",
+        "mount": "m1",
+        "name": "Flat 3.epub",
+        "reason": "several_in_item",
+        "size": 919
+      },
+      {
+        "folder": "Flat Folder",
+        "item_title": "Flat 0",
+        "key": "m1-9",
+        "mount": "m1",
+        "name": "Flat 4.epub",
+        "reason": "several_in_item",
+        "size": 919
+      },
+      {
+        "folder": "Kfx/K",
+        "item_title": null,
+        "key": "m1-10",
+        "mount": "m1",
+        "name": "K.kfx",
+        "reason": "format_not_read",
+        "size": 1
+      },
+      {
+        "folder": "New Author",
+        "item_title": null,
+        "key": "m1-11",
+        "mount": "m1",
+        "name": "New Book.epub",
+        "reason": "not_added",
+        "size": 9
+      },
+      {
+        "folder": "Unsupported/Fb2",
+        "item_title": null,
+        "key": "m1-12",
+        "mount": "m1",
+        "name": "Fb2.fb2",
+        "reason": "format_not_read",
+        "size": 6
+      }
+    ],
+    "listed": 12,
+    "mounts": [
+      {
+        "added": 38,
+        "checked_at": 1798383600,
+        "files": 42,
+        "hidden_folders": 1,
+        "key": "m1",
+        "libraries": ["ebooks"],
+        "links": 2,
+        "recent": 0,
+        "service_path": "/books",
+        "state": "ready",
+        "unknown": 0,
+        "unreadable_folders": 0,
+        "works": 20
+      }
+    ],
+    "page": 1,
+    "schema_version": "review-file-census-v1",
+    "total": 12
+  },
+  "method": "GET",
+  "path": "/api/v1/library/file-census",
+  "status": 200
+}

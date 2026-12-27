@@ -92,6 +92,7 @@ from tests.support.description_advice import _prepared, _preserved_description_r
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
+from tests.support.file_census import MountedLibrary
 from tests.support.file_health_library import (
     FileHealthLibrary,
     audio_files,
@@ -103,6 +104,7 @@ from tests.support.identifier_import_site import identifier_web
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
+from tests.support.listed_files import plant, recorded_details
 from tests.support.name_variants import named_report
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
@@ -850,6 +852,25 @@ def test_library_file_health(tmp_path: Path) -> None:
     finally:
         library.close()
     _expect_wire("get-library-file-health", capture, {})
+
+
+def test_library_file_census(tmp_path: Path) -> None:
+    """#1344: one mount with a file of each kind to check but the ebook an
+    audiobook library refuses."""
+    mounted = MountedLibrary(tmp_path)
+    plant(mounted.mount)
+    (mounted.mount / "New Author").mkdir()
+    (mounted.mount / "New Author/New Book.epub").write_bytes(b"synthetic")
+    mounted.details = recorded_details()
+    mounted.works = 20
+    mounted.settle()
+    repository = open_repository(mounted.data / "application.sqlite3", create=True)
+    try:
+        with _signed_in(tmp_path, repository, file_census=mounted.census) as live:
+            capture = live.call("GET", "/api/v1/library/file-census")
+    finally:
+        repository.close()
+    _expect_wire("get-library-file-census", capture, {})
 
 
 def _shelf_settings() -> OwnerSettingsOperations:

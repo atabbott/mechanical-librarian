@@ -3,8 +3,8 @@
 
 The container entry point runs this after the upgrade and before the server.
 It holds the volume's lock and checks the catalogue, the provider-recovery,
-session, provider-response, reviewer-answer and cover-download databases
-without changing them. A store is moved into `/data/set-aside/<store>-<time>/`,
+session, provider-response, reviewer-answer, cover-download and mount-census
+databases without changing them. A store is moved into `/data/set-aside/<store>-<time>/`,
 with any journal or log beside it, only when it is the runtime user's own
 regular file within its opener's mode rule, opens, passes SQLite's integrity
 check and its own CHECK constraints, and its objects differ from this
@@ -49,6 +49,7 @@ from urllib.parse import quote
 from mechanical_librarian.adapters.persistence import (
     catalogue,
     cover_downloads,
+    mount_census,
     provider_recovery,
     provider_responses,
     review_sessions,
@@ -160,6 +161,14 @@ _STORES: tuple[
         "private/cover-downloads.sqlite",
         _not_owner_only,
         cover_downloads.other_schema,
+        (),
+        True,
+    ),
+    (
+        "mount_census",
+        "private/mount-census.sqlite",
+        _not_owner_only,
+        mount_census.other_schema,
         (),
         True,
     ),

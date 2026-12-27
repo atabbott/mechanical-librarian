@@ -201,6 +201,7 @@ from mechanical_librarian.domain.upgrade_notice import (
 from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import (
+    file_census,
     find_this_book,
     identifier_import,
     live_stream,
@@ -4743,6 +4744,9 @@ def _register_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
     _register_name_routes(app, application, session_cookie)
+    file_census.register_routes(
+        app, application, session_cookie, _require_session, _ErrorResponse
+    )
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
