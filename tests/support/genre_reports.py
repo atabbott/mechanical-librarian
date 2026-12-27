@@ -23,6 +23,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
+from tests.support.language_reports import language_report
 from tests.support.proposal_evidence import (
     _claim,
     _target_work_candidate,
@@ -290,12 +291,14 @@ def audiobook_genre_report(
     source_language: str | None = None,
     language_state: TargetFieldState = TargetFieldState.VALUE,
     library_languages: tuple[str, ...] = (),
+    file_language: str | None = None,
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
 
     The second product states `second` instead when it is given. Another
     `recording_runtime` is one the running-time rule refuses for both.
-    `language` is the item's current value and `source_language` the products'.
+    `language` is the item's current value, `source_language` the products' and
+    `file_language` the file tag's.
     """
     base = synthetic_audiobook_product_lookup_report(
         tuple(
@@ -335,7 +338,14 @@ def audiobook_genre_report(
             ),
         ),
         file=base.file,
-        local_claims=base.local_claims,
+        local_claims=base.local_claims
+        + tuple(
+            claim
+            for claim in language_report(
+                () if file_language is None else (file_language,), audio=True
+            ).local_claims
+            if claim.kind is ClaimKind.LANGUAGE
+        ),
         local_reasons=base.local_reasons,
         providers=base.providers,
         audio=base.audio,

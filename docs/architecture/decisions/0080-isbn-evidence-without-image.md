@@ -62,10 +62,9 @@ Each case records its own reason, apart from `verified_manifestation_isbn`.
 Automatic writes both, as it writes any other ISBN fill. The owner checked no
 sample: the owner's decision of 2026-12-27 (#2898) stands in place of the
 fresh measurement [ADR-0087](0087-operation-bound-qualification-authority.md)
-asks for before a broader write. On one full library the rule fills 63 empty
-ISBNs, 56 with a source record and 7 from the package and the copyright page.
-All 63 were checked against public sources, not by the owner: each belongs to
-its book, 60 as an ebook edition and 3 with no format stated.
+asks for before a broader write. On one full library every ISBN the rule fills
+was checked against public sources, not by the owner: each belongs to its book,
+most as an ebook edition and the rest with no format stated.
 The known risk is a file that carries a print edition's or another book's ISBN
 with no label saying so. The rule fills an empty field only, never an
 audiobook or an ASIN, and filling an ISBN does not by itself confirm which

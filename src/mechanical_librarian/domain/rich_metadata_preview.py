@@ -346,6 +346,15 @@ def _language_classes(values: Iterable[str]) -> frozenset[tuple[str, str | None]
     )
 
 
+def _language_unreadable(value: str) -> bool:
+    """Whether a value names something, and no language this product reads."""
+    return (
+        bool(value.strip())
+        and not language_is_unknown(value)
+        and language_equivalence_class(value) is None
+    )
+
+
 def _stated_languages(
     source: ProviderCandidate,
 ) -> frozenset[tuple[str, str | None]]:
@@ -544,6 +553,9 @@ def unaccepted_recording_genre_fill(
         if reference in retained
         and type(source := retained[reference].candidate) is ProviderCandidate
     )
+    # A file value nobody can read may name another language.
+    if any(map(_language_unreadable, _item_language_values(report))):
+        return None
     known = (
         _item_languages(report)
         or _current_languages(report)
@@ -573,11 +585,7 @@ def _source_languages(
         len(stated) != 1
         or current.state not in {*_EMPTY, TargetFieldState.VALUE}
         or (declared and not stated <= declared)
-        or any(
-            value.strip() and not language_is_unknown(value)
-            for value in (*_item_language_values(report), current.value)
-            if type(value) is str
-        )
+        or (type(current.value) is str and _language_unreadable(current.value))
     ):
         return frozenset()
     return stated

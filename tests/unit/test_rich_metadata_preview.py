@@ -4194,6 +4194,21 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
             {"language": "Synthetic tongue", "source_language": "english"},
             None,
         ),
+        # Nor a file tag nobody can read, whatever the current value names.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            _IN_ENGLISH | {"file_language": "en"},
+            "Fantasy",
+        ),
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            _IN_ENGLISH | {"file_language": "Synthetic tongue"},
+            None,
+        ),
         (
             ("Audiobook",),
             ("Fantasy",),

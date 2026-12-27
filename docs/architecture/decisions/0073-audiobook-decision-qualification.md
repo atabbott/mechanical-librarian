@@ -205,14 +205,10 @@ format word itself still asks. Every other field on such an audiobook still
 asks.
 
 A genre list describes the work and not the recording, so a list from another
-recording of the same work still fits. On one full library 11 audiobooks hold
-only a format word and are offered one source list: 10 from an Audible record
-whose running time the matching rule refuses, 1 from a Hardcover work record.
-This fills 10 of them, 6 in the language only the source states. The other
-still asks because its list holds a format word. All 11 lists were checked
-against public sources, not by the owner: 10 fit the book, and 1 held a
-character's name and the word "Audiobook", which is why a list with a format
-word asks. The owner's decision stands in place of the fresh measurement
+recording of the same work still fits. On one full library every such list was
+checked against public sources, not by the owner, and each list this rule fills
+fits its book. The one that did not held a character's name and the word
+"Audiobook", which is why a list with a format word asks. The owner's decision stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
 risk is that a record refused for its running time describes another book,
 whose genres would then be written.

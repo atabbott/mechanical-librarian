@@ -212,13 +212,12 @@ Audiobookshelf read the current value there: it is one statement, not two. A
 difference in script only, a value that cannot be read, and an audiobook still
 ask.
 
-On one full library at least two sources contradict the language of 13 ebooks,
-and the package states the current language in all 13. This rule replaces it on
-2 of them, two copies of one title. The other 11 still ask: the book's own ISBN
-reached no source for 9, and fewer than two independent sources name the title
-and author of 2. The sources' language is right for all 13. That was judged
-from stored front matter, covers and descriptions, not from the books' text and
-not by the owner. The owner's decision stands in place of the fresh measurement
+On one full library every ebook whose language at least two sources contradict
+was checked. The package states the current language each time, and the sources'
+language is right each time. That was judged from stored front matter, covers
+and descriptions, not from the books' text and not by the owner. Most of them
+still ask, because the book's own ISBN reached no source or too few sources
+name its title and author. The owner's decision stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for before a
 broader write. The known risk is a translation that carries the original
 edition's ISBN: the sources then describe the original. It still asks when
