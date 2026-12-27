@@ -314,6 +314,7 @@ def test_a_resumed_answer_without_entry_keeps_only_a_recorded_value(
                 "entry": None,
                 "subset": None,
                 "names": None,
+                "series": None,
                 "clear": False,
                 "current": None,
                 "withdraw": None,

@@ -269,7 +269,9 @@ describe('Activity route', () => {
     ).toBeVisible()
   })
 
-  const stoppedWrite = (note: 'retry_waiting' | 'retry_stopped' | 'retry_spent') =>
+  const stoppedWrite = (
+    note: 'retry_waiting' | 'retry_stopped' | 'retry_spent' | 'title_stopped',
+  ) =>
     activity({
       events: [
         {
@@ -347,6 +349,22 @@ describe('Activity route', () => {
     expect(
       within(row).getByText(
         'Mechanical Librarian stopped writing this cover. Choose the cover again from the work’s page.',
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
+  it('says a title left unwritten when its pair stopped waits to be chosen (#2270)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('title_stopped'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /, stopped,/u)
+    expect(within(row).getByText('Stopped')).toBeVisible()
+    expect(
+      within(row).getByText(
+        'Mechanical Librarian stopped writing this title when its write with the subtitle stopped. Choose the title again from the work’s page.',
       ),
     ).toBeVisible()
     expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
@@ -1394,19 +1412,26 @@ describe('Activity route', () => {
     ['alone', {}, false],
     ['while writes are paused', { paused: true }, false],
     ['while a connection notice holds', {}, true],
-  ] as const)('says once that writes are failing %s (#2711)', async (_name, rest, notice) => {
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
-    }
-    if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
-    renderRoute('/activity', http)
+  ] as const)(
+    'says once that writes are failing %s (#2711, #2752)',
+    async (_name, rest, notice) => {
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
+      }
+      if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
+      renderRoute('/activity', http)
 
-    expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
-    expect(screen.getAllByText(writesFailingParagraph)).toHaveLength(1)
-    expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
-    expect(screen.queryByText('No action needed')).toBeNull()
-  })
+      expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
+      expect(
+        screen.getAllByText(
+          'Writes have kept failing for at least 30 minutes. Nothing is being written to Audiobookshelf. Mechanical Librarian tries again every few seconds, and writes the waiting changes once a try works. Things to check: the disk that holds /data has free space, and no other program has the database open. The container log names the error on a line marked field_application_pass_failed.',
+        ),
+      ).toHaveLength(1)
+      expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
+      expect(screen.queryByText('No action needed')).toBeNull()
+    },
+  )
 
   it.each([
     [1, '1 change waits until its work is prepared again. Resume preparation to continue.'],

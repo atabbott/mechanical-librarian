@@ -237,9 +237,14 @@ def _decide(
     )
     result = cast("dict[str, object]", proposal["result"])
     alternatives = cast("list[dict[str, object]]", result["alternatives"])
-    selected = (
+    selected: dict[str, object] | None = (
         cast("dict[str, object]", alternatives[0]["value"])
         if outcome == "accept"
+        else {
+            "kind": "series",
+            "value": [{"name": "Entered Series", "sequence": None}],
+        }
+        if outcome == "owner_entered"
         else None
     )
     repository.record_human_decision(
@@ -357,15 +362,15 @@ def test_lists_exactly_the_hardcover_only_ebook_series_fields(tmp_path: Path) ->
 
 @pytest.mark.parametrize(
     "outcome",
-    ("accept", "keep_current", "reject"),
-    ids=("accept", "keep_current", "reject"),
+    ("accept", "keep_current", "reject", "owner_entered"),
+    ids=("accept", "keep_current", "reject", "owner_entered"),
 )
 def test_a_decided_field_drops_out_and_a_withdrawn_one_returns(
     tmp_path: Path, outcome: str
 ) -> None:
     """Each decision settles the field; withdrawing an accept reopens it.
 
-    A series takes no owner-entered value (`OWNER_TEXT_DESTINATIONS`), and a
+    A series the owner enters settles it like any other answer (#2110). A
     historical reject cannot be withdrawn.
     """
     database = tmp_path / "application.sqlite3"

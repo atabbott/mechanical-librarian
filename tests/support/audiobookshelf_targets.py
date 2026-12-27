@@ -10,6 +10,7 @@ import json
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -125,6 +126,8 @@ class FieldEffectTargetCase:
                 "tags": ["old"],
             },
         }
+        # Other works the service holds, by item id: read and written plainly.
+        self.others: dict[str, dict[str, Any]] = {}
         self.cover_bytes: bytes | None = None
         self.write_status = 200
         self.paired_mode = "normal"
@@ -136,6 +139,25 @@ class FieldEffectTargetCase:
         def handle(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
             self.events.append(request.method)
+            other = next(
+                (
+                    detail
+                    for item, detail in self.others.items()
+                    if request.url.path
+                    in (f"/api/items/{item}", f"/api/items/{item}/media")
+                ),
+                None,
+            )
+            if other is not None and request.method in {"GET", "PATCH"}:
+                if request.method == "PATCH":
+                    other["media"]["metadata"].update(
+                        json.loads(request.content)["metadata"]
+                    )
+                    other["updatedAt"] += 1
+                    return httpx.Response(200, json={"updated": True})
+                return httpx.Response(
+                    200, headers={"content-type": "application/json"}, json=other
+                )
             if request.method == "GET" and request.url.path == "/api/items/item-1":
                 if self.fail_read_once:
                     self.fail_read_once = False

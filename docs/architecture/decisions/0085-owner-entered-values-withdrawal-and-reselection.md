@@ -599,3 +599,26 @@ It came with pins in #1911 (2026-11-16), and Amendment 2 did not mention it.
 The record changes because the suggestion gives the owner the value they
 pinned without typing it again. No owner decision was found on record before
 2026-12-24.
+
+## Amendment 9: the owner may enter series (2026-12-27)
+
+- Status: accepted (accepted by the owner on 2026-12-27)
+
+This amends "every other destination stay excluded" under Owner-entered values.
+Series takes a list of 1 to 16 entries, each a name of 1 to 512 code points and
+an optional number of up to 128 bytes of text, with no name repeated ignoring
+case; it is never cleared. The list is sent in the order Audiobookshelf keeps,
+the book's current series first in their own order and capitals and new ones
+after them, and the server refuses any other form (`owner_value_invalid`) and
+never rewrites it.
+
+Audiobookshelf ignores a new order, or new capitals, of the series a book
+already has (checked on 2.26.0 and 3.0.1), so entry offers no way to change
+either. Where the series a case read could not come back in their own order, it
+offers no way back to them beside the entry. A repeat ignores case, composed
+accents and invisible marks. It does not use the form the sources' series are
+compared in, because that form drops "The" and "Trilogy" and would refuse a
+trilogy beside the series around it. The write, its read-back and its audit are
+unchanged.
+
+Proof: `tests/unit/test_owner_series.py`.

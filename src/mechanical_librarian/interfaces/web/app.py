@@ -1148,6 +1148,22 @@ class _OwnerNames(_ClosedModel):
     )
 
 
+class _OwnerSeries(_ClosedModel):
+    """Series entry: names, each with an optional number (#2110).
+
+    It opens with the field's current series. `offered` is each series a source
+    gives that the field does not list so; `previous` is what the field held
+    before its latest verified write, and `pinned` what a changed pin keeps.
+    """
+
+    max_items: Literal[16]
+    max_characters: Literal[512]
+    max_number_bytes: Literal[128]
+    offered: list[_SeriesValue] = Field(max_length=16)
+    previous: list[_SeriesValue] | None = Field(max_length=16)
+    pinned: list[_SeriesValue] | None = Field(max_length=16)
+
+
 class _OwnerControl(_ClosedModel):
     """F59's owner controls for one field; each part is offered or null.
 
@@ -1159,8 +1175,9 @@ class _OwnerControl(_ClosedModel):
     entry: _OwnerEntry | None
     subset: _OwnerSubset | None
     names: _OwnerNames | None
+    series: _OwnerSeries | None
     clear: StrictBool
-    current: StrictStr | list[StrictStr] | None
+    current: StrictStr | list[StrictStr] | list[_SeriesValue] | None
     withdraw: Literal["available", "in_progress", "written"] | None
 
 
@@ -3097,7 +3114,9 @@ class _ActivityEvent(_ClosedModel):
     # write's latest row reads `retry_waiting` while it is tried again, and
     # `retry_stopped` once it stopped trying and waits for Try again,
     # `retry_spent` once its history has no room for another try, and a
-    # stopped cover's `cover_stopped` until it is chosen again (#2245).
+    # stopped cover's `cover_stopped` until it is chosen again (#2245). A
+    # stopped title and subtitle write with only its subtitle answered reads
+    # `title_stopped` until the title is chosen (#2270).
     note: (
         Literal[
             "asked_again",
@@ -3114,6 +3133,7 @@ class _ActivityEvent(_ClosedModel):
             "retry_spent",
             "retry_stopped",
             "retry_waiting",
+            "title_stopped",
             "waiting_for_check",
             "waiting_for_link",
             "waiting_for_preparation",

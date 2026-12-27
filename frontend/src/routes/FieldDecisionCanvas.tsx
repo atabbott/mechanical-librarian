@@ -463,7 +463,10 @@ export function FieldDecisionCanvas({
   const anotherOffered =
     selected.destination === 'cover' ||
     Boolean(
-      selected.ownerControl?.entry ?? selected.ownerControl?.subset ?? selected.ownerControl?.names,
+      selected.ownerControl?.entry ??
+      selected.ownerControl?.subset ??
+      selected.ownerControl?.names ??
+      selected.ownerControl?.series,
     ) ||
     directChoices.some((choice) => !choice.selected)
   // A decision Automatic made before the pin is not the field's recorded outcome.

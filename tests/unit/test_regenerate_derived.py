@@ -78,6 +78,7 @@ from mechanical_librarian.domain.owner_settings import (
 )
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import regenerated_stores
+from tests.support.audiobook_pair import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
 from tests.support.field_effects import effects  # noqa: F401  # reason: the companion pair's fixture asks for it.
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain, identity
@@ -115,7 +116,6 @@ from tests.support.regenerated_stores import (
     _store_mode,
 )
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
-from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
 
 owner = regenerated_stores.owner
 

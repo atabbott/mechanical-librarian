@@ -15009,6 +15009,43 @@ def test_same_name_series_owner_journey(media, destination):
         browser.close()
 
 
+@pytest.mark.parametrize("touch", (None, (390, 844)), ids=("desktop", "phone"))
+def test_the_owner_enters_a_trilogy_and_the_series_around_it(touch):
+    """Rows of a name and an optional number, sent as one answer (#2110)."""
+    with _owner_page(
+        touch=touch, series_fixture="audiobook", series_destination="ask"
+    ) as (page, origin, case_id):
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
+        panel = page.get_by_role("region", name="Your value for Series")
+        panel.get_by_role("button", name="Enter series", exact=True).click()
+        first = panel.get_by_role("textbox", name="Name, series 1")
+        expect(first).to_be_focused()
+        first.fill("Harbour World")
+        panel.get_by_role("textbox", name="Number (optional), series 1").fill("4")
+        panel.get_by_role("button", name="Add a series").click()
+        second = panel.get_by_role("textbox", name="Name, series 2")
+        expect(second).to_be_focused()
+        second.fill("harbour world")
+        panel.get_by_role("button", name="Record these series").click()
+        expect(panel.get_by_role("alert")).to_have_text("Enter each series once.")
+        second.fill("The Harbour World Trilogy")
+        _owner_layout_holds(page)
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as recorded:
+            panel.get_by_role("button", name="Record these series").click()
+        assert recorded.value.status == 200
+        said = panel.get_by_text(
+            "You entered Harbour World (4) and The Harbour World Trilogy."
+        )
+        expect(said).to_be_focused()
+        page.reload()
+        expect(said).to_be_visible()
+        panel.get_by_role("button", name="Change", exact=True).click()
+        expect(first).to_have_value("Harbour World")
+        expect(second).to_have_value("The Harbour World Trilogy")
+
+
 def test_a_prepared_work_route_cover_keeps_the_case_readable():
     """Preparing a work-route cover leaves the case readable (#1642).
 

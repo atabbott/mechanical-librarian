@@ -69,6 +69,7 @@ const description: CaseDetailView['fields'][number] = {
     entry: { maxCharacters: 4_000, suggestions: [] },
     subset: null,
     names: null,
+    series: null,
     withdraw: null,
     clear: false,
     current: null,

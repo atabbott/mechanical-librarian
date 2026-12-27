@@ -989,11 +989,20 @@ export interface OwnerControlView {
   } | null
   // Names entry, one per line: authors, and narrators on an audiobook (#1523).
   names: { maxItems: number; maxCharacters: number; previous: readonly string[] | null } | null
+  // Series entry, each a name and an optional number (#2110).
+  series: {
+    maxItems: number
+    maxCharacters: number
+    maxNumberBytes: number
+    offered: readonly ResponseSchema<'_SeriesValue'>[]
+    previous: readonly ResponseSchema<'_SeriesValue'>[] | null
+    pinned: readonly ResponseSchema<'_SeriesValue'>[] | null
+  } | null
   // An emptied field records a clear here (#1523).
   clear: boolean
   // What owner entry compares with: on the case that wrote the field, the
   // written value (#1523).
-  current: string | readonly string[] | null
+  current: string | readonly string[] | readonly ResponseSchema<'_SeriesValue'>[] | null
   withdraw: 'available' | 'in_progress' | 'written' | null
 }
 export interface CoverObservationView {
@@ -3849,6 +3858,7 @@ const mapOwnerControl = ({
   entry,
   subset,
   names,
+  series,
   clear,
   current,
   withdraw,
@@ -3879,6 +3889,17 @@ const mapOwnerControl = ({
           maxItems: names.max_items,
           maxCharacters: names.max_characters,
           previous: names.previous,
+        },
+  series:
+    series === null
+      ? null
+      : {
+          maxItems: series.max_items,
+          maxCharacters: series.max_characters,
+          maxNumberBytes: series.max_number_bytes,
+          offered: series.offered,
+          previous: series.previous,
+          pinned: series.pinned,
         },
   clear,
   current,

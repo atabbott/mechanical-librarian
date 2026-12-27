@@ -195,7 +195,7 @@ Rationale: [ADR-0031](decisions/0031-persisted-review-preparation.md),
 A `HumanDecision` is one immutable owner fact for one case, proposal and
 destination. Its outcome is `accept` (a retained alternative), `keep_current`,
 `owner_entered` (typed text for title, subtitle or publisher, an in-order
-genre subset, names for authors or an audiobook's narrators, or the valueless
+genre subset, names for authors or an audiobook's narrators, a list of series, or the valueless
 `empty` kind that clears a subtitle, publisher, genres or narrators),
 `withdraw` (the field is undecided again), `pin` or `unpin` (a
 standing instruction to keep the library's value, which writes nothing), or

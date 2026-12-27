@@ -1704,6 +1704,7 @@ _BEFORE_OWNER_ENTRY: dict[str, object] = {
     "genres": ["Qualification"],
     "narrators": ["Synthetic Narrator"],
     "authors": ["Synthetic Author"],
+    "series": [{"name": "Synthetic Series", "sequence": "1"}],
 }
 _CLEARED: dict[str, object] = {
     "subtitle": None,
@@ -1717,7 +1718,8 @@ def test_the_owner_canary_enters_goes_back_and_clears_every_clearable_field() ->
     """Each entry is followed by the value it replaced, then a clear (#1523).
 
     Going back on a field that was empty is itself the clear; a field that
-    held a value is cleared after going back. Authors are never emptied.
+    held a value is cleared after going back. Authors and series are never
+    emptied.
     """
     rows, applied, repositories = _owner_canary(_BEFORE_OWNER_ENTRY, _CLEARED)
 
@@ -1735,6 +1737,8 @@ def test_the_owner_canary_enters_goes_back_and_clears_every_clearable_field() ->
         ("narrators", None),
         ("authors", entered["authors"]),
         ("authors", ["Synthetic Author"]),
+        ("series", entered["series"]),
+        ("series", [{"name": "Synthetic Series", "sequence": "1"}]),
     ]
     assert [(row["destination"], row["step"]) for row in rows] == [
         ("subtitle", "entered"),
@@ -1749,6 +1753,8 @@ def test_the_owner_canary_enters_goes_back_and_clears_every_clearable_field() ->
         ("narrators", "clear"),
         ("authors", "entered"),
         ("authors", "back"),
+        ("series", "entered"),
+        ("series", "back"),
     ]
     assert {row["destination"] for row in rows if row["cleared"]} == set(_CLEARED)
     assert all(row["state"] == "verified" for row in rows)
@@ -1787,6 +1793,17 @@ def test_a_clear_the_service_holds_in_another_form_fails_the_run(
         _owner_canary(_BEFORE_OWNER_ENTRY, raw)
 
 
+def test_series_entered_on_an_empty_field_have_no_way_back() -> None:
+    rows, applied, _ = _owner_canary({**_BEFORE_OWNER_ENTRY, "series": None}, _CLEARED)
+
+    assert [value for value in applied if value[0] == "series"] == [
+        ("series", dict(qualification.OWNER_VALUE_ENTRIES)["series"])
+    ]
+    assert [row["step"] for row in rows if row["destination"] == "series"] == [
+        "entered"
+    ]
+
+
 def test_an_owner_field_the_service_will_not_write_fails_the_run() -> None:
     """Every pinned version empties all four fields, so a refusal is a defect."""
     with pytest.raises(QualificationError, match="owner_value_capability_subtitle"):
@@ -1813,6 +1830,7 @@ def _going_back_field(
             "entry": {"max_characters": 512, "suggestions": suggestions or []},
             "subset": None,
             "names": None,
+            "series": None,
             "clear": True,
             "current": current,
             "withdraw": "written",
