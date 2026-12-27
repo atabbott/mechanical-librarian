@@ -2710,8 +2710,11 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .genres-works { display:grid; gap:.45rem; margin-top:.6rem; max-width:34rem; }
 @media (max-width:760px) {
   .genres-answer-pick { grid-template-columns:minmax(0,1fr); }
-  .genres-name-action, .genres-name-open { min-height:2.75rem; }
-  .genres-works .names-work-list a { display:inline-flex; align-items:center; min-height:2.75rem; }
+  /* Targets of 2.75rem that keep a name next to its count: the extra height
+     reaches into the row's padding rather than pushing the count down. */
+  .genres-name-action { min-height:2.75rem; }
+  .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
+  .genres-name-open, .genres-works .names-work-list a { display:inline-flex; align-items:center; min-height:2.75rem; margin-block:-.6rem; }
 }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
