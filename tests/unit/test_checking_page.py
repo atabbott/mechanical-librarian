@@ -18,10 +18,12 @@ from starlette.testclient import TestClient
 from starlette.types import Message
 
 from mechanical_librarian.interfaces.web import review_frontend
-from mechanical_librarian.interfaces.web.upgrade_waiting import (
+from mechanical_librarian.interfaces.web.review_frontend import (
     CHECKING_JS,
-    COPY,
     WAITING_CSS,
+)
+from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    COPY,
     checking_html,
     create_checking_app,
 )
@@ -170,12 +172,34 @@ def test_the_page_loads_only_its_own_stylesheet_and_scripts() -> None:
         _secured(answer.headers)
 
 
-def test_the_page_loads_itself_again_without_scripts_and_no_sooner() -> None:
-    (seconds,) = re.findall(
-        r'<noscript><meta http-equiv="refresh" content="(\d+)"></noscript>',
-        checking_html(),
-    )
+def test_the_page_loads_itself_again_unless_its_script_runs() -> None:
+    """The refresh stands in the page itself: a tab whose script or styling
+    never arrives leaves the page all the same. The script calls it off
+    (tests/browser/test_checking_page_browser.py)."""
+    page = checking_html()
+    (seconds,) = re.findall(r'<meta http-equiv="refresh" content="(\d+)">', page)
     assert int(seconds) >= 15
+    assert "<noscript" not in page
+
+
+def test_the_script_asks_after_one_second_then_every_three() -> None:
+    """A small library is checked in about a second. The questions after the
+    first stay as far apart as before: the page has a small processor share."""
+    assert re.findall(r"setTimeout\(ask, (\d+)\)", CHECKING_JS) == ["3000", "1000"]
+    assert CHECKING_JS.endswith("  setTimeout(ask, 1000);\n})();\n")
+
+
+def test_the_script_forgets_a_miss_once_the_check_answers() -> None:
+    """Only three misses in a row say that answers stopped."""
+    assert "      missed = 0;\n      show('checking');" in CHECKING_JS
+
+
+def test_the_silent_words_are_the_owners() -> None:
+    assert COPY["silent"] == (
+        "Mechanical Librarian has stopped answering. This page opens it if it "
+        "starts again. If it does not, or this keeps happening, check the "
+        "container and its log."
+    )
 
 
 def test_the_script_acts_only_on_whole_words_readiness_can_answer() -> None:

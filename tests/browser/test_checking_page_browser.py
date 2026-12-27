@@ -4,7 +4,8 @@ The page is served the way a start serves it, from `StartPage` over TLS, and
 the tab is carried into the server that takes the listener over. It must read
 at 320, 390 and 1440 px, in light and dark, and with text at 200%, without
 sideways scrolling, console errors or a refused style or script; load again
-only for a word of Mechanical Librarian's own; and say when answers stop.
+only for a word of Mechanical Librarian's own, or by itself when its script
+never came; and say when answers stop.
 """
 
 from __future__ import annotations
@@ -179,6 +180,16 @@ def _tab(
         context.close()
 
 
+_WITHIN_THE_CARD = """() => {
+  const card = document.querySelector('.login-card').getBoundingClientRect();
+  const heading = document.getElementById('waiting-title');
+  const words = document.createRange();
+  words.selectNodeContents(heading);
+  return [...words.getClientRects()].every((line) => line.right <= card.right)
+    && heading.scrollWidth <= heading.clientWidth;
+}"""
+
+
 def _shows(page: Page, state: str) -> None:
     expect(page).to_have_title(COPY[f"{state}_title"], timeout=20_000)
     expect(page.get_by_role("heading", level=1)).to_have_text(COPY[f"{state}_heading"])
@@ -221,6 +232,76 @@ def test_an_open_tab_becomes_mechanical_librarian_at_its_own_address(
             start.finish()
             expect(page).to_have_title("Opened", timeout=30_000)
             assert page.url == start.origin + _ADDRESS + fragment
+    assert errors == []
+
+
+def test_a_tab_whose_script_never_came_still_leaves_the_page(
+    browser: Browser,
+) -> None:
+    """The page asked for just before the hand-over asks for its script just
+    after it. Whatever becomes of that request, the tab loads itself again."""
+    errors: list[str] = []
+    with _started() as start:
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        for asset in ("checking.js", "waiting.css", "theme.js"):
+            page.route(f"**/assets/{asset}", lambda route: route.abort())
+        try:
+            page.goto(start.origin + _ADDRESS)
+            expect(page).to_have_title(COPY["checking_title"])
+            start.finish()
+            expect(page).to_have_title("Opened", timeout=30_000)
+        finally:
+            context.close()
+    assert errors == []
+
+
+@pytest.mark.parametrize("api", [True, False], ids=["navigation", "stop"])
+def test_a_running_script_calls_the_pages_own_refresh_off(
+    browser: Browser, api: bool
+) -> None:
+    """Past the refresh's 15 seconds with nothing listening the page is still
+    there to say so, not the browser's own error, and has asked all along. A
+    person's own reload still works."""
+    errors: list[str] = []
+    loads: list[str] = []
+    with _started() as start:
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
+        if not api:
+            page.add_init_script("delete window.navigation")
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("framenavigated", lambda frame: loads.append(frame.url))
+        page.route("**/health/ready", lambda route: route.abort())
+        try:
+            page.goto(start.origin + _ADDRESS)
+            assert page.evaluate("() => 'navigation' in window") is api
+            page.wait_for_timeout(18_000)
+            assert loads == [start.origin + _ADDRESS]
+            _shows(page, "silent")
+            page.reload()
+            assert len(loads) == 2
+            _shows(page, "checking")
+        finally:
+            context.close()
+    assert errors == []
+
+
+def test_not_answering_fits_its_card_at_the_narrowest_and_largest(
+    browser: Browser,
+) -> None:
+    errors: list[str] = []
+    with _started() as start:
+        with _tab(browser, start.origin, errors, width=320) as page:
+            page.route(
+                "**/health/ready", lambda route: route.fulfill(status=200, body="x")
+            )
+            _shows(page, "silent")
+            for size in ("", "200%"):
+                set_root_text(page, size)
+                assert page.evaluate(_WITHIN_THE_CARD), size
+                assert page.evaluate(_NO_SIDEWAYS_SCROLL), size
     assert errors == []
 
 

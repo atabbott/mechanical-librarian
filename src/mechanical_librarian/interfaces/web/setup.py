@@ -426,6 +426,8 @@ def create_setup_app(
             review_frontend.THEME_JS, media_type="text/javascript; charset=utf-8"
         )
 
+    review_frontend.add_start_assets(app)
+
     @app.get("/assets/review-app/{asset_path:path}")
     def font_asset(asset_path: str) -> Response:
         """Serve the workspace build's fonts, and nothing else from that build."""

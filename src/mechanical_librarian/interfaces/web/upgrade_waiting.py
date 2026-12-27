@@ -151,7 +151,8 @@ COPY: dict[str, str] = {
     "finishing_title": "Upgrading · Mechanical Librarian",
     "finishing_heading": "Upgrading",
     "finishing": (
-        "Mechanical Librarian starts in a few minutes. The link below opens it then."
+        "Mechanical Librarian starts in a few minutes. Until then the link "
+        "below does not answer."
     ),
     "finishing_link": "Open Mechanical Librarian",
     # The page a start shows while it checks the database (#2852), and what it
@@ -167,7 +168,8 @@ COPY: dict[str, str] = {
     "silent_heading": "Not answering",
     "silent": (
         "Mechanical Librarian has stopped answering. This page opens it if it "
-        "starts again. If it does not, the container's log says why."
+        "starts again. If it does not, or this keeps happening, check the "
+        "container and its log."
     ),
 }
 # The refusals end by naming the upgrades guide; on the page that name links
@@ -178,16 +180,6 @@ _GUIDE = (
 )
 
 _HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
-# The sign-in stylesheet, plus the reason's body text. A path such as
-# /data/regeneration-backup is wider than the card at 320 px and 200% text,
-# so the reason may break inside a word.
-WAITING_CSS = review_frontend.LOGIN_CSS + (
-    "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main ul{margin:.5rem 0 1rem;padding-left:1.25rem;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main p+p{margin-top:.75rem}\n"
-    "main [role=alert]{color:var(--danger);font-weight:700}\n"
-    "#finish-status{min-height:1.3em}\n"
-)
 # The form's limits (#2156): its body, its three fields and the password's
 # bytes, and the sign-in throttle's window and counts (#1384).
 _BODY_BYTES = 4096
@@ -376,55 +368,12 @@ def finishing_html() -> str:
     )
 
 
-# The page's script. It asks readiness every three seconds and loads the page
-# again only for a word of the server or the waiting page, whole and exact, so
-# nothing a proxy answers in between is taken for either. `draining` is a
-# server about to stop: it counts as no answer, as a page of the proxy does.
-# After three of those it says that answers stopped, and keeps asking.
-CHECKING_JS = """(() => {
-  const states = document.querySelectorAll('[data-state]');
-  const heading = document.getElementById('waiting-title');
-  const show = (name) => states.forEach((state) => {
-    state.hidden = state.dataset.state !== name;
-    if (!state.hidden && heading.textContent !== state.dataset.heading) {
-      heading.textContent = state.dataset.heading;
-      document.title = state.dataset.title;
-    }
-  });
-  let missed = 0;
-  const ask = async () => {
-    let word = '';
-    try {
-      const answer = await fetch('/health/ready', {cache: 'no-store', signal: AbortSignal.timeout(10000)});
-      word = await answer.text();
-    } catch (_) {
-      word = '';
-    }
-    if (word === 'ready\\n' || word === 'upgrade_waiting\\n') {
-      location.reload();
-      return;
-    }
-    if (word === 'checking\\n') {
-      missed = 0;
-      show('checking');
-    } else {
-      missed += 1;
-      if (missed === 3) {
-        show('silent');
-      }
-    }
-    setTimeout(ask, 3000);
-  };
-  setTimeout(ask, 3000);
-})();
-"""
-
-
 def checking_html() -> str:
     """The fixed page a start shows while it checks the database: what is
     happening, with no count, step or time. The text sits in one polite live
-    region, so a screen reader hears it change. Without scripts the page loads
-    itself again."""
+    region, so a screen reader hears it change. The page loads itself again
+    unless its script runs and calls that off, so a tab never depends on a
+    second request to leave this page."""
     words = {key: html.escape(value) for key, value in COPY.items()}
     states = "".join(
         f'<p data-state="{state}" data-heading="{words[f"{state}_heading"]}" '
@@ -436,7 +385,7 @@ def checking_html() -> str:
         "checking_heading",
         f'<div role="status">{states}</div>',
         '\n  <script src="/assets/checking.js" defer></script>'
-        '\n  <noscript><meta http-equiv="refresh" content="15"></noscript>',
+        '\n  <meta http-equiv="refresh" content="15">',
     )
 
 
@@ -530,9 +479,8 @@ def create_checking_app(
     hsts = canonical_origin.startswith("https://")
     page = checking_html()
     assets = {
-        "/assets/waiting.css": (WAITING_CSS, "text/css"),
+        **review_frontend.START_ASSETS,
         "/assets/theme.js": (review_frontend.THEME_JS, "text/javascript"),
-        "/assets/checking.js": (CHECKING_JS, "text/javascript"),
     }
 
     def answer(request: Request) -> Response:
@@ -627,7 +575,9 @@ def create_upgrade_waiting_app(
             # again until they act and restart (#2208).
             Route("/health/owner", _answer("needs_owner\n", "text/plain", 503)),
             # A route, not inline: the security headers allow `style-src 'self'`.
-            Route("/assets/waiting.css", _answer(WAITING_CSS, "text/css")),
+            Route(
+                "/assets/waiting.css", _answer(review_frontend.WAITING_CSS, "text/css")
+            ),
             Route(
                 "/assets/theme.js", _answer(review_frontend.THEME_JS, "text/javascript")
             ),
@@ -639,9 +589,7 @@ def create_upgrade_waiting_app(
 
 
 __all__ = [
-    "CHECKING_JS",
     "COPY",
-    "WAITING_CSS",
     "FinishUpdate",
     "ResetPending",
     "Waiting",

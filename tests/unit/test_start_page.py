@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import signal
 import socket
 import ssl
@@ -35,7 +36,10 @@ from mechanical_librarian.infrastructure.review_server import (
     review_listener_config,
 )
 from mechanical_librarian.infrastructure.start_page import StartPage
-from mechanical_librarian.interfaces.web.upgrade_waiting import create_checking_app
+from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    checking_html,
+    create_checking_app,
+)
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.ports import ReservedPort
 from tests.support.start_volume import StartVolume
@@ -546,6 +550,41 @@ def test_a_start_answers_checking_then_serves(tmp_path: Path, mode: str) -> None
         f"Uvicorn running on http://127.0.0.1:{volume.port} (Press CTRL+C to quit)"
         in log
     )
+
+
+@pytest.mark.parametrize("mode", ["file", "store", "setup"])
+def test_the_server_answers_what_the_page_before_it_asks_for(
+    tmp_path: Path, mode: str
+) -> None:
+    """A page that arrives just before the hand-over asks for its script and
+    styling just after it. Whichever server follows gives the same answer."""
+    volume = StartVolume(tmp_path, mode, _port())
+
+    def loaded() -> dict[str, tuple[int, dict[str, str], bytes]]:
+        page = checking_html()
+        answers = {}
+        for path in re.findall(r'(?:src|href)="([^"]+)"', page):
+            answer, body = _asked(volume.port, path)
+            headers = {name.lower(): value for name, value in answer.getheaders()}
+            headers.pop("connection", None)
+            # The server alone names the build its workspace came from.
+            headers.pop("x-ml-build-identity", None)
+            assert "no-store" in headers["cache-control"]
+            if mode == "setup":
+                # Setup sets security headers of its own on all it answers.
+                headers = {"content-type": headers["content-type"]}
+            answers[path] = (answer.status, headers, body)
+        return answers
+
+    with _started(volume, 1.0) as process:
+        _follow(volume, process, _CHECKING)
+        before = loaded()
+        _follow(volume, process, _READY)
+        after = loaded()
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=60)
+    assert len(before) == 3 and {status for status, _, _ in before.values()} == {200}
+    assert after == before
 
 
 @pytest.mark.parametrize("mode", ["file", "store"])
