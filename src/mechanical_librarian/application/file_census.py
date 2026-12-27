@@ -2,10 +2,10 @@
 (#1344, ADR-0118).
 
 One daemon thread per served generation walks each mount once a day, reading
-names, sizes and times and opening no file, and compares what it saw with the
-item lists the catalogue keeps. It takes no admission and no gate, so it holds
-up neither a request nor preparation. The File health page reads the stored
-result. A path appears only there: never in an event, a log or an error.
+names, sizes and modification times and opening no file, and compares what it
+saw with the item lists the catalogue keeps. It takes no admission and no gate,
+so it holds up neither a request nor preparation. The File health page reads the
+stored result. A path appears only there: never in an event, a log or an error.
 """
 
 from __future__ import annotations

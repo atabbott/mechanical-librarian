@@ -51,7 +51,8 @@ on its file system, to tell a link from a copy. Neither allows opening a file.
    the file as it is, and it is still there. No time from the file system or
    another machine is trusted. Every other file is counted, not listed.
 6. **A store of its own.** `/data/private/mount-census.sqlite` holds each
-   mount's last walk and result. It is made by the first check after a scan,
+   mount's last walk and result. The device and inode numbers are kept to know a
+   file again. It is made by the first check after a scan,
    never when the server is composed, so a stopped setup can still be resumed.
    The page reads the last finished result while a new walk runs. The store can
    be lost: the next check fills a fresh one.

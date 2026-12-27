@@ -4,9 +4,9 @@ has not added, on their own private SQLite database (#1344, ADR-0118).
 The file follows the private stores' rules (ADR-0101): an absent file is
 created owner-only with the exact schema, the exact current schema is
 accepted, and anything else is refused without mutation. It holds names,
-sizes and times read from the mounts and nothing decided from them, so losing
-it costs one more walk. A fault raises `MetadataReportError`, which names no
-file.
+sizes, modification times and device and inode numbers read from the mounts and
+nothing decided from them, so losing it costs one more walk. A fault raises
+`MetadataReportError`, which names no file.
 """
 
 from __future__ import annotations

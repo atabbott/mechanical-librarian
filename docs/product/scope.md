@@ -18,7 +18,7 @@ non-goals.
 - Read-only access to an audiobook's tags, chapters and running time.
 - A count of the book files on each media mount beside those Audiobookshelf
   has added, and a list of the ones it has not. It reads names, sizes and
-  dates, and opens no file.
+  modification times, and opens no file.
 - Metadata sources, each behind its own replaceable adapter.
 - SQLite storage for state, job recovery, the audit history and configuration.
 - Readiness and backup checks, a check that the planned change still matches
