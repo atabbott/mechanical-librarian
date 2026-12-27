@@ -98,19 +98,22 @@ OFFER_RULE_REASONS: Final[dict[OfferReason, str]] = {
 }
 
 # Why a decided field cannot be changed now: a write of it is in flight; a
-# cover's write is checked, which closes it on this review by design; or the
-# cover's comparison is not current or not ready (#2611).
-ReviewFieldClosure = Literal["writing", "written", "comparison"]
+# cover's write is checked, which closes it on this review by design, for the
+# decision shown or for an earlier one; or the cover's comparison is not
+# current or not ready (#2611).
+ReviewFieldClosure = Literal["writing", "written", "earlier_written", "comparison"]
 _COMPARISON_REASON = "You can change it once a cover comparison is ready."
 _HUMAN_CLOSED_REASONS: Final[dict[ReviewFieldClosure, str]] = {
     "writing": "Your choice is being written and cannot be changed yet.",
     "written": "Your choice was written and checked. It cannot be changed here.",
+    "earlier_written": "You decided this field.",
     "comparison": f"You decided this field. {_COMPARISON_REASON}",
 }
 _AUTOMATIC_CLOSED_REASONS: Final[dict[ReviewFieldClosure, str]] = {
     "writing": "Automatic\u2019s change is being written and cannot be changed yet.",
     "written": "Automatic\u2019s change was written and checked. It cannot be changed "
     "here.",
+    "earlier_written": "Automatic decided this field.",
     "comparison": f"Automatic decided this field. {_COMPARISON_REASON}",
 }
 

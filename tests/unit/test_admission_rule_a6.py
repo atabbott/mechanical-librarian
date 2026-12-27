@@ -13,7 +13,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import scripts.admission_rule_a6 as a6
@@ -254,16 +254,30 @@ def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
     )
     assert a6.failing_checks(proposal, fill, "v38", report_only=True) == ()
     assert a6.relax(proposal) == ("main_passes", None)
-    one = dataclasses.replace(fill, correlations=1)
-    rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
-    replace = dataclasses.replace(fill, assessment="replaces_target")
-    for candidates in ([one], [fill, rival], [replace]):
-        refused = _proposal(text, "language", candidates)
-        assert a6.failing_checks(refused, candidates[0], "v38", report_only=True) == (
-            "support_local",
-        )
     publisher = _proposal(text, "publisher", [fill])
     assert a6.failing_checks(publisher, fill, "v38", report_only=True) == (
+        "support_local",
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "rivals"),
+    [
+        pytest.param({"correlations": 1}, 0, id="one-source"),
+        pytest.param({}, 1, id="competing-languages"),
+        pytest.param({"assessment": "replaces_target"}, 0, id="replaces-a-language"),
+    ],
+)
+def test_the_v38_table_still_wants_local_support_for_other_languages(
+    changed: dict[str, Any], rivals: int
+) -> None:
+    """Only an uncontested fill on two sources passes on them alone (#2251)."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    candidate = dataclasses.replace(fill, **changed)
+    rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
+    proposal = _proposal(text, "language", [candidate, *[rival] * rivals])
+    assert a6.failing_checks(proposal, candidate, "v38", report_only=True) == (
         "support_local",
     )
 

@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { useRef } from 'react'
 import type {
   ProviderRecoveryActivityView,
   ProviderRecoveryDispatchReason,
@@ -8,6 +9,9 @@ import type { preparationPausedCopy } from '../activityLabels'
 import { formatWhen } from '../dates'
 import type { activityPauseCopy } from '../reviewerPauses'
 import type { activityLimitCopy } from '../reviewerLimits'
+import { usePreparationAction } from '../preparationAction'
+import { useReviewContext } from '../router'
+import { useRetryButton } from '../standingFailure'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -33,6 +37,38 @@ export const writesFailingHeading = 'Writes are failing'
 export const writesFailingParagraph =
   'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
 
+// The heading above it says preparation is paused; the masthead's popover holds
+// the same command (#2260). Once preparation runs the button goes, and focus
+// moves to the heading that replaces it, or to the page's where none does.
+function ResumePreparation() {
+  const { http, queryClient } = useReviewContext()
+  const action = usePreparationAction(http, queryClient)
+  const button = useRef<HTMLButtonElement | null>(null)
+  const ref = useRetryButton(button, () => {
+    // The whole status can go with the button. Its heading is still in the page
+    // here, so the page's own heading takes a dropped focus once it has gone.
+    queueMicrotask(() => {
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>('[data-route-focus]')?.focus({ preventScroll: true })
+    })
+    return document.getElementById('activity-status-title')
+  })
+  return (
+    <>
+      <button
+        ref={ref}
+        type="button"
+        aria-disabled={action.pending}
+        aria-busy={action.pending || undefined}
+        onClick={action.command('resume', false)}
+      >
+        Resume preparation
+      </button>
+      {action.failure ? <p role="alert">{action.failure}</p> : null}
+    </>
+  )
+}
+
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
 // after the owner's own pause and a lapse, which only the owner can end
@@ -55,6 +91,7 @@ export function ActivityStatusCopy({
   writesHeld,
   lapse,
   preparationPaused,
+  resumable,
 }: {
   /** Passes have failed unexpectedly for 30 minutes (#2711). */
   writesFailing: boolean
@@ -75,10 +112,11 @@ export function ActivityStatusCopy({
   lapse: string | null
   /** Changes that wait for paused preparation, in the words of `preparationPausedCopy` (#2260). */
   preparationPaused: ReturnType<typeof preparationPausedCopy>
+  /** Preparation that stopped needs a restart, so Resume is not offered. */
+  resumable: boolean
 }) {
   // The reviewer pause speaks only when nothing above it does.
-  const pauseHeading =
-    reviewerPause !== null &&
+  const quiet =
     !writesFailing &&
     !recoveryCount &&
     !ownerAction &&
@@ -86,25 +124,13 @@ export function ActivityStatusCopy({
     !throttleRemedy &&
     !paused &&
     !lapse
-      ? reviewerPause
-      : null
+  const pauseHeading = quiet ? reviewerPause : null
   // A daily limit speaks after it, and sends the owner nowhere.
   const limitHeading =
-    reviewerLimit !== null &&
-    reviewerPause === null &&
-    preparationPaused === null &&
-    !writesFailing &&
-    !recoveryCount &&
-    !ownerAction &&
-    !throttled &&
-    !throttleRemedy &&
-    !paused &&
-    !lapse
-      ? reviewerLimit
-      : null
+    quiet && reviewerPause === null && preparationPaused === null ? reviewerLimit : null
   return (
     <>
-      <h2 id="activity-status-title">
+      <h2 id="activity-status-title" tabIndex={-1}>
         {writesFailing
           ? writesFailingHeading
           : recoveryCount
@@ -172,6 +198,8 @@ export function ActivityStatusCopy({
         <Link to="/settings" search={{ group: 'reviewer' }}>
           {pauseHeading.link}
         </Link>
+      ) : quiet && preparationPaused && resumable ? (
+        <ResumePreparation />
       ) : null}
     </>
   )

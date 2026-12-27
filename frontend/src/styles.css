@@ -1689,7 +1689,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .cm-activity-authority-actions > .activity-command-status { flex-basis:100%; margin:0; }
 
 /* One review entry beside the status copy, and the requirement beside Confirm (#1279). */
-.cm-activity-status-copy > button { margin-top:.7rem; }.cm-activity-status-copy > a { display:inline-block; margin:.7rem 1.25rem 0 0; }
+.cm-activity-status-copy > button { margin:.7rem .55rem 0 0; }.cm-activity-status-copy > a { display:inline-block; margin:.7rem 1.25rem 0 0; }
 /* Its own rules: the id would outrank every variant inside a shared :is(). */
 #activity-consent button[aria-disabled='true'] { cursor:progress; color:color-mix(in srgb,var(--ink) 55%,var(--surface)); border-color:color-mix(in srgb,var(--line) 55%,var(--surface)); }
 #activity-consent .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); }
@@ -1699,7 +1699,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .activity-consent-actions > p { flex:1 0 100%; order:-1; margin:0; color:var(--soft); font-size:.85rem; line-height:1.45; }
 .activity-consent-library label strong, .activity-consent-library li span, .activity-consent-library li small { min-width:0; overflow-wrap:break-word; }
 @media (max-width:760px) {
-  .cm-activity-status-copy > button { width:100%; }
+  .cm-activity-status-copy > button { width:100%; margin-right:0; }
   .activity-consent-actions { align-items:stretch; flex-direction:column; flex-wrap:nowrap; }
   .activity-consent-actions > p { flex:none; }
 }

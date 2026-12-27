@@ -17319,8 +17319,8 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
     the works with a finding, names each finding on its row, and Back from a
     work keeps the lens."""
     from mechanical_librarian.interfaces.web import app as web_app
+    from tests.support.flagged_library import _publish, _work
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_flagged_lens import _publish, _work
 
     monkeypatch.setattr(
         web_app,

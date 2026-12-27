@@ -39,9 +39,9 @@ from mechanical_librarian.application.reviewer_contracts import OpenRouterReview
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_SETTLE_SECONDS,
 )
-from tests.integration.test_cover_taste_build import _Built, _client
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.cover_taste import JUDGE_MODEL, _answer, _first_version, _Library
+from tests.support.cover_taste_builds import _Built, _client
 from tests.support.cover_taste_judgements import _choose
 from tests.support.cover_taste_library import WORKS, _library
 
