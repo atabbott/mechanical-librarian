@@ -3248,8 +3248,9 @@ def test_one_damaged_comparison_of_two_for_a_report_is_refused(
     assert len(refusal) == 2
 
 
+@pytest.mark.parametrize("held", (True, False), ids=("documents_held", "none_held"))
 def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
-    no_change_works: tuple[Path, str, str], tmp_path: Path
+    no_change_works: tuple[Path, str, str], tmp_path: Path, held: bool
 ) -> None:
     """The try beside the no-change rows raises nothing, so a defect of a check
     between the two is still the one reported (#2852)."""
@@ -3266,12 +3267,13 @@ def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
         )
         == 1
     )
-    for documents in (ActivityDocuments(), None):
-        assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
+    documents = ActivityDocuments() if held else None
+    assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
 
 
+@pytest.mark.parametrize("held", (True, False), ids=("documents_held", "none_held"))
 def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
-    no_change_works: tuple[Path, str, str],
+    no_change_works: tuple[Path, str, str], held: bool
 ) -> None:
     """One currentness check for each comparison, and no compaction: that is
     what the start saves (#2852)."""
@@ -3279,22 +3281,22 @@ def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
     connection = sqlite3.connect(path)
     ((comparisons,),) = connection.execute("SELECT count(*) FROM cover_considerations")
     connection.close()
-    for documents in (ActivityDocuments(), None):
-        with (
-            patch.object(
-                schema,
-                "cover_consideration_currentness_document",
-                wraps=schema.cover_consideration_currentness_document,
-            ) as currentness,
-            patch.object(
-                cover_consideration_documents,
-                "compact_cover_consideration",
-                wraps=compact_cover_consideration,
-            ) as compacted,
-        ):
-            assert _contents_refusal(path, documents) == ()
-        assert currentness.call_count == comparisons
-        assert compacted.call_count == 0
+    documents = ActivityDocuments() if held else None
+    with (
+        patch.object(
+            schema,
+            "cover_consideration_currentness_document",
+            wraps=schema.cover_consideration_currentness_document,
+        ) as currentness,
+        patch.object(
+            cover_consideration_documents,
+            "compact_cover_consideration",
+            wraps=compact_cover_consideration,
+        ) as compacted,
+    ):
+        assert _contents_refusal(path, documents) == ()
+    assert currentness.call_count == comparisons
+    assert compacted.call_count == 0
 
 
 def _facts_answer(connection: sqlite3.Connection) -> tuple[type, str] | None:

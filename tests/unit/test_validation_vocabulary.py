@@ -179,28 +179,35 @@ def test_prefixed_hex_identity_requires_exact_lowercase_64_hex_suffix() -> None:
     assert not check(_Text("record_" + "a" * 64))
 
 
+_DIGEST = "0123456789abcdef" * 4
+
+
 def test_prefixed_hex_identity_reads_the_whole_value_and_its_prefix_literally() -> None:
-    check = prefixed_hex_identity("a.b(")
-    digest = "0123456789abcdef" * 4
-    assert check("a.b(" + digest)
-    for refused in (
-        "a.b(" + digest + "\n",
-        "a.b(" + digest + "0",
-        "\na.b(" + digest,
-        " a.b(" + digest,
-        "axb(" + digest,
-        "A.b(" + digest,
-        digest,
-        "a.b(" + digest[:-1] + "g",
-        "a.b(" + digest[:-1] + "\u0660",
-        "a.b(" + digest[:-1] + "\uff11",
-        "",
-        None,
-        b"a.b(" + digest.encode(),
-        1,
-        ["a.b(" + digest],
-    ):
-        assert not check(refused), refused
+    assert prefixed_hex_identity("a.b(")("a.b(" + _DIGEST)
+
+
+@pytest.mark.parametrize(
+    "refused",
+    (
+        pytest.param("a.b(" + _DIGEST + "\n", id="line_end_after"),
+        pytest.param("a.b(" + _DIGEST + "0", id="digit_too_many"),
+        pytest.param("\na.b(" + _DIGEST, id="line_end_before"),
+        pytest.param(" a.b(" + _DIGEST, id="space_before"),
+        pytest.param("axb(" + _DIGEST, id="prefix_as_pattern"),
+        pytest.param("A.b(" + _DIGEST, id="prefix_in_capitals"),
+        pytest.param(_DIGEST, id="no_prefix"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "g", id="not_hexadecimal"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "\u0660", id="arabic_digit"),
+        pytest.param("a.b(" + _DIGEST[:-1] + "\uff11", id="fullwidth_digit"),
+        pytest.param("", id="empty"),
+        pytest.param(None, id="none"),
+        pytest.param(b"a.b(" + _DIGEST.encode(), id="bytes"),
+        pytest.param(1, id="integer"),
+        pytest.param(["a.b(" + _DIGEST], id="list"),
+    ),
+)
+def test_prefixed_hex_identity_refuses_all_but_the_whole_value(refused: object) -> None:
+    assert not prefixed_hex_identity("a.b(")(refused)
 
 
 def test_one_of_accepts_only_exact_text_from_its_closed_set() -> None:
