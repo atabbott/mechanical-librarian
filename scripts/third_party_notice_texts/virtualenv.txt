@@ -1,6 +1,5 @@
-virtualenv's activation scripts and its _virtualenv interpreter patch, as uv
-writes them into the virtual environment (bin/activate* and _virtualenv.py
-and _virtualenv.pth in site-packages). No package's RECORD lists them. This is
+virtualenv's activation scripts, as uv writes them into the virtual environment
+(bin/activate* and two .bat files). No package's RECORD lists them. This is
 the LICENSE file of the virtualenv 21.19.0 release, unchanged, from its sdist
 virtualenv-21.19.0.tar.gz (SHA-256
 123b198e16bd4700b02c01513d1c3c4e97fb0efb19cdb76c434bb1a3585e9d05).
