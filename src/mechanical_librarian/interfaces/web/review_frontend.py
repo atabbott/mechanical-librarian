@@ -10,6 +10,13 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
 
+from mechanical_librarian._version import guide_url
+
+# The guide's recovery steps, as the running version has them (#2904).
+_RECOVERY_GUIDE = html.escape(
+    guide_url("docs/operations/deployment.md#forgotten-owner-password")
+)
+
 
 def login_html(return_path: str | None = None) -> str:
     """The caller validates ``return_path`` as a same-origin workspace page."""
@@ -55,7 +62,9 @@ def login_html(return_path: str | None = None) -> str:
         <p>Mechanical Librarian can't show or reset it here.</p>
         <p>If you set it with a password hash file, write a new Argon2id hash to that file and restart Mechanical Librarian. The restart signs every browser out.</p>
         <p>If you set it during setup, there is no reset yet. Restore a backup of the data volume from when you knew the password, or start again with an empty volume.</p>
-        <p><a href="https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#forgotten-owner-password" rel="noreferrer">Recovery steps in the deployment guide</a></p>
+        <p><a href=\""""
+        + _RECOVERY_GUIDE
+        + """\" rel="noreferrer">Recovery steps in the deployment guide</a></p>
       </details>
     </section>
   </main>

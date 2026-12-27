@@ -13,8 +13,9 @@ pages call, with no metadata source and no reviewer, so nothing is sent to a
 source or an AI service. It then checks that the book was prepared and nothing
 was written to Audiobookshelf, that health answers, that the container runs
 with the hardening Compose gives it, and that the image carries the licences
-the bundle ships, and that the `ports` line the notes give for another machine
-leaves that one binding. Everything it creates, except the pulled
+the bundle ships, that the `ports` line the notes give for another machine
+leaves that one binding, and that the bundle keeps one project and data volume
+whatever its folder is called. Everything it creates, except the pulled
 Audiobookshelf image, is removed afterwards unless `--keep`, also when stopped
 by SIGTERM.
 
@@ -29,6 +30,7 @@ import hashlib
 import http.cookiejar
 import io
 import json
+import os
 import re
 import shlex
 import shutil
@@ -67,6 +69,10 @@ RELEASE_IMAGE_REF: Final = "ghcr.io/atabbott/mechanical-librarian"
 AUDIOBOOKSHELF_VERSION: Final = "2.26.0"
 AUDIOBOOKSHELF_IMAGE: Final = IMAGES[AUDIOBOOKSHELF_VERSION]
 SERVICE: Final = "mechanical-librarian"
+# What an owner's own commands must call the project and its data, in every
+# release: another name would start the next release on an empty volume.
+PROJECT: Final = "mechanical-librarian"
+DATA_VOLUME: Final = "mechanical-librarian-data"
 ORIGIN: Final = "http://localhost:8080"
 LICENCE_EXPRESSION: Final = "AGPL-3.0-or-later AND OFL-1.1"
 # Where the image's notices stage puts the third-party notices.
@@ -79,6 +85,8 @@ RELEASE_MANIFEST_SIBLINGS: Final = (
     "sbom.spdx.json",
     "image-scan.json",
 )
+# After those, the FFmpeg source, whose real name carries the pinned version.
+FFMPEG_SOURCE: Final = "ffmpeg-0.0.0.tar.xz"
 # The commands of INSTALL.md this check runs, word for word; the tests hold
 # INSTALL.md to them.
 INSTALL_COMMANDS: Final = (
@@ -220,7 +228,8 @@ def release_digest(image: str, tag: str, created: list[str]) -> str:
 
 def release_manifest(bundle_line: str) -> str:
     """`SHA256SUMS` shaped as the release publishes it, around the bundle's line."""
-    siblings = [f"{'0' * 64}  {name}\n" for name in RELEASE_MANIFEST_SIBLINGS]
+    names = (*RELEASE_MANIFEST_SIBLINGS, FFMPEG_SOURCE)
+    siblings = [f"{'0' * 64}  {name}\n" for name in names]
     return "".join(siblings) + bundle_line
 
 
@@ -799,6 +808,34 @@ def check_port_edit(install: Path, project: str, report: Report) -> None:
 # --- the run ---------------------------------------------------------------
 
 
+def check_project_name(install: Path, report: Report) -> None:
+    """Require the project and volume every release's bundle must share.
+
+    The install itself runs under a throwaway project name, so that it never
+    touches a real one on this host. This reads the names the owner's own
+    command would use, and starts nothing.
+    """
+    merged = json.loads(
+        run(
+            "docker",
+            "compose",
+            "config",
+            "--format",
+            "json",
+            cwd=install,
+            env={k: v for k, v in os.environ.items() if k != "COMPOSE_PROJECT_NAME"},
+            step="project_name_unreadable",
+        )
+    )
+    volumes = merged.get("volumes") or {}
+    names = [merged.get("name"), (volumes.get(DATA_VOLUME) or {}).get("name")]
+    report.record(
+        "project_name_fixed",
+        names == [PROJECT, f"{PROJECT}_{DATA_VOLUME}"],
+        ", ".join(str(name) for name in names),
+    )
+
+
 def preflight(report: Report) -> None:
     engine = run(
         "docker",
@@ -870,6 +907,7 @@ def install_and_check(
         install = unpack(bundle.archive, work / "install")
         report.record("bundle_checked_and_unpacked", True, install.name)
         check_port_edit(install, project, report)
+        check_project_name(install, report)
         media = work / "media"
         write_media(media)
         add_media_folder(install / "compose.yaml", media)

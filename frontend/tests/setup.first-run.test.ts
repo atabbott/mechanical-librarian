@@ -2001,9 +2001,9 @@ describe('shipped first-run setup script', () => {
     const guide = within(remedy).getByRole('link', {
       name: 'Media mounts in the deployment guide',
     })
-    expect(guide).toHaveAttribute(
-      'href',
-      'https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts',
+    // The running build's tag, or main for a build with no tag (#2904).
+    expect(guide.getAttribute('href')).toMatch(
+      /^https:\/\/github\.com\/atabbott\/mechanical-librarian\/blob\/[^/]+\/docs\/operations\/deployment\.md#media-mounts$/,
     )
     expect(guide).toHaveAttribute('rel', 'noreferrer')
     expect(document.querySelectorAll('#setup-main a')).toHaveLength(1)

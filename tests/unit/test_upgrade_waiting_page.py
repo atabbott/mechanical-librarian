@@ -24,6 +24,7 @@ from argon2 import PasswordHasher
 from starlette.testclient import TestClient
 from starlette.types import Message
 
+from mechanical_librarian._version import guide_url
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.domain.validation import owner_password
 from mechanical_librarian.interfaces.web import review_frontend, upgrade_waiting
@@ -42,10 +43,7 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
 _ORIGIN = "https://library.example"
 # The reasons with one fixed page; a reset's page takes a confirmation.
 _REASONS = [reason for reason in Waiting if reason is not Waiting.RESET]
-_GUIDE = (
-    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
-    "upgrades.md#the-waiting-page"
-)
+_GUIDE = guide_url("docs/operations/upgrades.md#the-waiting-page")
 
 
 def _client(
