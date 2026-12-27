@@ -2236,7 +2236,14 @@ def _genre_result(
     """One genres result, read through `genre_list` or, without one, as named."""
     destination = TargetDestination.GENRES
     target = targets[destination]
-    observations = _list_observations(report, destination, level, genre_list)
+    # Read as named, a source whose name cannot be a value offers nothing,
+    # and the result chooses nothing (#1347): the list's reading had already
+    # dropped that name and published the case, so the reading Automatic
+    # previews and binds must be total over every report.
+    unrepresentable: set[str] | None = set() if genre_list is None else None
+    observations = _list_observations(
+        report, destination, level, genre_list, unrepresentable
+    )
     result = _evaluate(
         destination, target, observations, report, _dependencies(destination), level
     )
@@ -2245,7 +2252,25 @@ def _genre_result(
         result = _withhold_unoffered(result, unoffered, target)
     if work_only:
         result = _bound_immaterial_work_alternatives(result, target)
-    return _populated_value_meets_floor(result, target)
+    result = _populated_value_meets_floor(result, target)
+    if unrepresentable:
+        # Automatic abstains rather than decide from the other sources as if
+        # that one had said nothing: no alternative is left to elect, so the
+        # current value stays, as when no source is supported.
+        defer = target.state is TargetFieldState.VALUE
+        result = ProposalResult(
+            result.destination,
+            ProposalOutcome.DEFER if defer else ProposalOutcome.INELIGIBLE,
+            (),
+            None,
+            (
+                "no_positive_preservation_evidence"
+                if defer
+                else "no_supported_evidence",
+            ),
+            result.dependencies,
+        )
+    return result
 
 
 def _title_result(
@@ -4907,6 +4932,7 @@ def _list_observations(
     destination: TargetDestination,
     level: LevelEvidence | None = None,
     genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> tuple[_Observed, ...]:
     if destination is TargetDestination.AUTHORS:
         kind, role, scope = ClaimKind.CREATOR, "author", ClaimScope.WORK
@@ -4926,7 +4952,15 @@ def _list_observations(
     )
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
     values = _local_list_observations(
-        report, destination, kind, role, scope, observed_scope, work_only, genre_list
+        report,
+        destination,
+        kind,
+        role,
+        scope,
+        observed_scope,
+        work_only,
+        genre_list,
+        unrepresentable,
     )
     if work_only and destination is TargetDestination.NARRATORS:
         return _unconfirmed_edition_narrators(report)
@@ -4941,6 +4975,7 @@ def _list_observations(
             work_only,
             level,
             genre_list,
+            unrepresentable,
         )
     )
     if genre_list is not None:
@@ -5003,6 +5038,7 @@ def _local_list_observations(
     observed_scope: ProposalScope,
     work_only: bool,
     genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per local basis."""
     values: list[_Observed] = []
@@ -5088,12 +5124,17 @@ def _local_list_observations(
                 )
             continue
         if claims:
+            named = _named_list_value(
+                destination,
+                tuple(cast("str", claim.canonical) for claim in claims),
+                tuple(claim.reference for claim in claims),
+                unrepresentable,
+            )
+            if named is None:
+                continue
             values.append(
                 _Observed(
-                    _value(
-                        destination,
-                        tuple(cast("str", claim.canonical) for claim in claims),
-                    ),
+                    named,
                     tuple(claim.reference for claim in claims),
                     _local_correlation(report),
                     observed_scope,
@@ -5113,6 +5154,7 @@ def _provider_list_observations(
     work_only: bool,
     level: LevelEvidence | None,
     genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per provider candidate.
 
@@ -5224,12 +5266,17 @@ def _provider_list_observations(
                     )
                 continue
             if claims:
+                named = _named_list_value(
+                    destination,
+                    tuple(cast("str", claim.value) for claim in claims),
+                    tuple(claim.reference for claim in claims),
+                    unrepresentable,
+                )
+                if named is None:
+                    continue
                 values.append(
                     _Observed(
-                        _value(
-                            destination,
-                            tuple(cast("str", claim.value) for claim in claims),
-                        ),
+                        named,
                         tuple(claim.reference for claim in claims),
                         _provider_correlation(provider),
                         observed_scope,
@@ -5237,6 +5284,27 @@ def _provider_list_observations(
                     )
                 )
     return values
+
+
+def _named_list_value(
+    destination: TargetDestination,
+    names: tuple[str, ...],
+    references: tuple[str, ...],
+    unrepresentable: set[str] | None,
+) -> ProposalValue | None:
+    """One source's list as it names it.
+
+    Without `unrepresentable` a name that cannot be a value raises, as it
+    always has. With it (the source-named genres reading) the source offers
+    nothing at all, never a partial list, and its claims are recorded there.
+    """
+    if unrepresentable is None:
+        return _value(destination, names)
+    try:
+        return _value(destination, names)
+    except ValueError:
+        unrepresentable.update(references)
+        return None
 
 
 def _listed_genres(

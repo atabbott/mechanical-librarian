@@ -894,6 +894,9 @@ brackets are GitHub issues.
   genres, leave it out or add it as a genre, and rename, add or remove genres.
   The genres offered for your choice follow your list. No work's genres change,
   and Automatic still writes them as the source named them (#1347).
+  as one list. Automatic still writes genres as the source named them. After
+  the upgrade, a genres answer is asked again where the list reads that book's
+  genres differently from its sources' names (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 
