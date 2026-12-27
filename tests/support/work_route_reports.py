@@ -71,8 +71,7 @@ _Current = str | tuple[TargetSeries, ...]
 
 
 _OPEN_LIBRARY_PAYLOAD = (
-    Path(__file__).parents[1]
-    / "support"
+    Path(__file__).parent
     / "audiobook_provider_payloads"
     / "open_library_original_date.json"
 )

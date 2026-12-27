@@ -15,7 +15,7 @@ queued, moves on exactly as a requested refresh does (ADR-0102).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases build the same pipeline
-over the real owner cover decision of `test_waiting_plan_identity.py`.
+over the real owner cover decision of `tests/support/waiting_cover_lane.py`.
 """
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
-"""One audiobook case with two provider covers retrieved through the real service."""
+"""Cover comparison cases: an ebook with its service and store, and an audiobook
+with two provider covers."""
 
 from __future__ import annotations
 

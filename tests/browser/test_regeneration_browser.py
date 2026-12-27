@@ -831,7 +831,7 @@ def test_a_failed_resume_is_said_outside_the_resume_offer() -> None:
 
 def _policy_store(root: Path) -> None:
     """One policy activation whose one work failed, as
-    tests/unit/test_metadata_policy_activation.py makes it."""
+    tests/support/policy_activations.py makes it."""
     repository = open_repository(root / "owner.sqlite", create=True)
     try:
         report = _policy_report()

@@ -15,7 +15,7 @@ case can return only as a new episode (#1657).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases drive the real owner cover
-decision of `test_waiting_plan_identity.py`.
+decision of `tests/support/waiting_cover_lane.py`.
 """
 
 from __future__ import annotations

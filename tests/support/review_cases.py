@@ -14,9 +14,6 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING
 
-from mechanical_librarian.adapters.persistence.metadata_reports import (
-    SQLiteMetadataReportRepository,
-)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
