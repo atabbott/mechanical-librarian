@@ -29,9 +29,9 @@ from mechanical_librarian.adapters.persistence.review_scans import (
 )
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.discovered_runs import _discovered_run
 from tests.support.preparation_pipeline import PRODUCER, entry
-from tests.unit.test_preparation_presentation import _discovered_run
-from tests.unit.test_preparation_scan_takeover import (
+from tests.support.scan_takeovers import (
     PRODUCERS,
     _change_matching,
     _claim,

@@ -778,4 +778,5 @@ media-health observation each report supports, derived as the report is
 inserted, and a failed preparation may name the file count or an encrypted EPUB
 as its cause. An upgrade regenerates both; no ledger table changes. The two
 every-edition kinds of [ADR-0074](0074-headers-only-media-health-facts.md) widen
-that table's `CHECK` and are regenerated the same way.
+that table's `CHECK` and are regenerated the same way. So does the failure
+`daily_limit` of a description attempt refused at its daily limit (#2798).

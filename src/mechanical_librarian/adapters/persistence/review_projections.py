@@ -386,10 +386,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 shadow_abstention_destinations=self._shadow_abstention_destinations(
                     review_case_id
                 ),
-                override_blocked_destinations=self._override_blocked_destinations(
-                    review_case_id
+                override_blocked_destinations=tuple(
+                    blocked := self._override_blocked_destinations(review_case_id)
                 ),
-                cover_choice_written=self._cover_choice_written(review_case_id),
+                cover_written=blocked.get("cover") is False,
                 suspended_destinations=self._field_effect_capability_suspended_destinations(
                     review_case_id
                 ),
@@ -1287,13 +1287,15 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def _override_blocked_destinations(
         self,
         review_case_id: str,
-    ) -> tuple[str, ...]:
+    ) -> dict[str, bool]:
+        """Each destination whose decision cannot be replaced now, and whether
+        a write of it is in flight; a cover's checked write is not (#2611)."""
         # An owner's own recorded decision is superseded by the next one. Only
         # an in-flight effect blocks scalar replacement; verified cover effects
         # remain closed because their incumbent artifact is not a new selectable
         # target. `record_human_decision` enforces this exact boundary on write.
         rows = self._connection.execute(
-            "SELECT DISTINCT recorded.destination FROM ("
+            "SELECT recorded.destination,max(effect.state<>'verified') FROM ("
             "SELECT destination,decision_id FROM automatic_decisions WHERE review_case_id=? "
             "UNION ALL "
             + " UNION ALL ".join(
@@ -1313,35 +1315,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
             "(effect.state='verified' AND recorded.destination='cover') "
-            "ORDER BY recorded.destination",
+            "GROUP BY recorded.destination ORDER BY recorded.destination",
             (review_case_id,) * 4,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
-        return tuple(row[0] for row in rows)
-
-    def _cover_choice_written(self, review_case_id: str) -> bool:
-        """Whether the owner's latest cover choice was written and checked,
-        with no write of it still in flight (#2611)."""
-        states = {
-            row[0]
-            for row in self._connection.execute(
-                "SELECT effect.state FROM (SELECT decision_id FROM human_decisions "
-                "WHERE review_case_id=? AND destination='cover' "
-                "ORDER BY ordinal DESC LIMIT 1) recorded JOIN field_effects effect ON "
-                "(effect.decision_id=recorded.decision_id OR "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=recorded.decision_id)",
-                (review_case_id,),
-            ).fetchall()
-        }
-        if any(type(state) is not str for state in states):
-            raise MetadataReportError("review attention is unavailable")
-        return "verified" in states and not states & {
-            "claimed",
-            "applying",
-            "reconciling",
-        }
+        return {destination: bool(in_flight) for destination, in_flight in rows}
 
     def _field_effect_capability_suspended_destinations(
         self,

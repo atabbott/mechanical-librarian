@@ -2221,6 +2221,7 @@ describe('ReviewApiClient', () => {
       waiting: {
         applying: 1,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 3,
         retrying: 4,
         scheduled: 5,
@@ -2250,6 +2251,7 @@ describe('ReviewApiClient', () => {
     expect(activity.waiting).toEqual({
       applying: 1,
       awaiting_permission: 2,
+      awaiting_preparation: 0,
       held_for_recovery: 3,
       retrying: 4,
       scheduled: 5,
@@ -4953,6 +4955,7 @@ describe('deferred Activity permission contract', () => {
     const waiting = {
       applying: 1,
       awaiting_permission: 2,
+      awaiting_preparation: 0,
       held_for_recovery: 3,
       retrying: 4,
       scheduled: 5,

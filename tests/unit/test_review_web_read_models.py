@@ -4301,7 +4301,7 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
         _CaseDetailResponse,
         _ReportDetailResponse,
     )
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     report = _companion_report()
     case = ReviewCase.create(evaluate_report(report), report)
@@ -4485,7 +4485,7 @@ def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
 
 
 def test_an_alternative_admission_states_its_running_times_too(web) -> None:
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     body = _band_case_body(web, _companion_report())
     basis = cast("dict[str, object]", body["recording_match_basis"])

@@ -23,7 +23,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from tests.unit.test_work_route_measurement import (
+from tests.support.work_route_reports import (
     AUTHOR,
     NARRATOR,
     TITLE,

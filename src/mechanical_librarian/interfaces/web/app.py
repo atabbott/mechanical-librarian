@@ -1043,7 +1043,9 @@ class _SelectedDescriptionAdvice(_ClosedModel):
 
 class _DescriptionAdviceResponse(_ClosedModel):
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
-    failure: Literal["unavailable", "invalid_output", "interrupted"] | None
+    failure: (
+        Literal["unavailable", "invalid_output", "daily_limit", "interrupted"] | None
+    )
     engine: Literal["anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
     attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
@@ -1257,8 +1259,6 @@ class _ReviewField(_ClosedModel):
     pin: _FieldPin | None
     # A refused pin waits only for the next scan: the change is written (#1984).
     change_written: bool
-    # The owner's cover choice was written and checked (#2611).
-    cover_choice_written: bool
     pin_control: _PinControl | None
     # The owner's accept holds the value already written (ADR-0105).
     no_change_required: bool = False
@@ -2511,7 +2511,7 @@ _ExcludedFileKind: TypeAlias = Literal[
     "title_unreadable",
 ]
 _FileHealthKind: TypeAlias = Literal[
-    _MediaHealthKind, _StoppedFileKind, _ExcludedFileKind
+    _MediaHealthKind, "ebook_encrypted", _StoppedFileKind, _ExcludedFileKind
 ]
 
 
@@ -2542,13 +2542,16 @@ class _FileHealthExcluded(_ClosedModel):
 
 
 class _FileHealthWork(_ClosedModel):
-    """One work: its media-health statements, the failure that stopped it, or
-    why the catalogue leaves it unprepared. No path or file name."""
+    """One work: its media-health statements, its ebook's declared encryption,
+    the failure that stopped it, or why the catalogue leaves it unprepared. No
+    path or file name."""
 
     authors: list[Annotated[str, Field(max_length=512)]] = Field(
         max_length=MAX_FILE_HEALTH_AUTHORS
     )
     connection: str = Field(max_length=512)
+    # Whether the prepared ebook's header declares encryption.
+    ebook_encrypted: bool
     excluded: _FileHealthExcluded | None
     item: str = Field(max_length=512)
     library: str = Field(max_length=512)
@@ -3180,6 +3183,7 @@ class _ActivityLedger(_ClosedModel):
 class _ActivityWaitingReasons(_ClosedModel):
     applying: int = Field(ge=0)
     awaiting_permission: int = Field(ge=0)
+    awaiting_preparation: int = Field(ge=0)
     held_for_recovery: int = Field(ge=0)
     retrying: int = Field(ge=0)
     scheduled: int = Field(ge=0)

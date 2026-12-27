@@ -61,6 +61,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from tests.support.catalogue_entries import _audio_entry
 from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
 from tests.support.close_recordings import _report as _linked_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
@@ -71,7 +72,6 @@ from tests.support.preparation_pipeline import (
     install_settings_authority as _install_settings_authority,
 )
 from tests.support.review_cases import _report
-from tests.unit.test_review_pipeline import _audio_entry
 
 _WEEK = RESEARCH_INTERVAL_SECONDS
 _PERIOD = REFRESH_INTERVAL_SECONDS

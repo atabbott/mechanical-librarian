@@ -63,14 +63,14 @@ from tests.support.field_effects import (
     effects as effects,
 )
 from tests.support.owner_field_record import record_recomputes  # noqa: F401
-from tests.unit.test_cover_retention import _automatic_cover
-from tests.unit.test_cover_retention import (
-    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
-)
-from tests.unit.test_not_matched_lens import (
+from tests.support.unmatched_books import (
     _audiobook,
     _completes_without_identity,
     _for,
+)
+from tests.unit.test_cover_retention import _automatic_cover
+from tests.unit.test_cover_retention import (
+    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
 )
 
 # A real image, so the original decodes like any cover.

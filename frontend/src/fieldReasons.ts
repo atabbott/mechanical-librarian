@@ -45,6 +45,15 @@ export const dispositionReasons = {
   defer: 'This field needs your choice.',
   ineligible: 'None of these values can be chosen for you.',
 } satisfies Record<ProposalOutcome, string>
+// Why a decided cover cannot be changed now, in the server's words, wherever
+// the cover is shown: beside its comparison or with none (#2611).
+export const closedCoverReason = (field: ReviewField) =>
+  field.destination === 'cover' &&
+  !field.editable &&
+  (field.humanDecision !== null || field.automaticDecision !== null)
+    ? fieldReason(field)
+    : null
+
 export const fieldReason = (field: ReviewField) =>
   bounded(
     field.humanDecision

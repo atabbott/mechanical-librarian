@@ -18,7 +18,6 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from argon2 import PasswordHasher
@@ -53,6 +52,12 @@ from mechanical_librarian.domain.field_effect import (
     field_hold_seconds,
 )
 from mechanical_librarian.domain.readable_activity import failure_reason
+from tests.support.connection_probes import (
+    _automatic_tags_lane,
+    _kinds,
+    _probes,
+    _sent,
+)
 from tests.support.field_effects import (
     _current_case,
     _EffectEnvironment,
@@ -67,12 +72,6 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_activity_notes import _activity, _events
-from tests.unit.test_connection_replan import (
-    _automatic_tags_lane,
-    _kinds,
-    _probes,
-    _sent,
-)
 
 
 def _circuit_open(
@@ -1662,11 +1661,9 @@ def test_nothing_a_revival_reads_in_an_open_transaction_is_kept(
 
 
 def _running_time(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Put the kept answer's running time under the test's hand."""
+    """Put the clock a kept answer is timed by under the test's hand."""
     running = [50_000.0]
-    monkeypatch.setattr(
-        field_effects, "time", SimpleNamespace(monotonic=lambda: running[0])
-    )
+    monkeypatch.setattr(field_effects, "_elapsed", lambda: running[0])
     return running
 
 

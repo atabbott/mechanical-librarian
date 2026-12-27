@@ -69,9 +69,9 @@ from tests.support.audiobook_reports import (
     asserted_asin_report,
     numbered_audiobook_report,
 )
+from tests.support.name_variants import GROUPED, NEVER_GROUPED, named_report
 from tests.support.provider_recovery_rail import provider_failure_report
-from tests.support.review_cases import _report
-from tests.unit.test_name_variants import GROUPED, NEVER_GROUPED, named_report
+from tests.support.review_cases import _report, _resolve_policies
 
 # --- Equality oracle: the statements as they read before #1199 (verbatim). ---
 
@@ -545,38 +545,6 @@ _EDGE_SEARCHES: tuple[str | None, ...] = (
 _EDGE_PAGES = ((25, 0), (3, 0), (3, 3), (2, 7), (4, 50))
 
 
-def _resolve_policies(
-    repository: SQLiteMetadataReportRepository, ask_library: str
-) -> None:
-    """Resolve every proposal's policy: one library asks, the rest automate."""
-    connection = repository._connection
-    destinations = (
-        "title_layout",
-        "contributor_names",
-        "series",
-        "description_fill",
-        "isbn_form",
-        "genres",
-        "language_rendering",
-        "subtitle",
-    )
-    for library, resolved in connection.execute(
-        "SELECT DISTINCT mr.library_name,json_extract(p.document,'$.resolved_policy_id') "
-        "FROM proposal_sets p JOIN metadata_reports mr USING(report_id)"
-    ).fetchall():
-        mode = "ask" if library == ask_library else "automatic"
-        connection.execute(
-            "INSERT INTO metadata_policy_resolutions"
-            "(generation,library_name,resolved_policy_id,document) VALUES(1,?,?,?)",
-            (
-                library,
-                resolved,
-                json.dumps({"destinations": dict.fromkeys(destinations, mode)}),
-            ),
-        )
-    connection.commit()
-
-
 def _edge_report(
     index: int,
     title: str | None,
@@ -991,7 +959,7 @@ def test_connection_without_casefold_writes_and_validates_nothing(
         # The field facts' offer rule is read too (#2252); the fold alone is
         # missing here.
         unfolded.create_function(
-            "ml_offer_rule", 5, schema._offer_rule, deterministic=True
+            "ml_offer_rule", 6, schema._offer_rule, deterministic=True
         )
         # Facts are validated through the registered function only.
         with pytest.raises(sqlite3.OperationalError, match="ml_casefold"):
@@ -1658,10 +1626,10 @@ def _register_all_but(connection: sqlite3.Connection, function: str) -> None:
         ("ml_casefold", 1, schema._review_casefold),
         ("ml_value_flags", 2, schema._review_value_flags),
         ("ml_pin_fingerprint", 2, schema._pin_fingerprint),
-        ("ml_media_health", 3, schema._review_media_health),
+        ("ml_media_health", 4, schema._review_media_health),
         ("ml_name_form_key", 1, schema._name_form_key),
         ("ml_name_form_digest", 1, schema._name_form_digest),
-        ("ml_offer_rule", 5, schema._offer_rule),
+        ("ml_offer_rule", 6, schema._offer_rule),
     ):
         if name != function:
             connection.create_function(name, arity, call, deterministic=True)

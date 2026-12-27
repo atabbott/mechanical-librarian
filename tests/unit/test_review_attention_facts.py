@@ -41,6 +41,13 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
+from tests.support.attention_states import (
+    _automatic_decision,
+    _cover_selection,
+    _hex,
+    _human_decision,
+    _shadow_outcome,
+)
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     publish_audiobook_preview,
@@ -57,15 +64,8 @@ from tests.support.metadata_report_schemas import (
 )
 from tests.support.owner_field_record import insert_record_row
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit.test_browse_attention_statements import (
-    _automatic_decision,
-    _cover_selection,
-    _hex,
-    _human_decision,
-    _shadow_outcome,
-)
-from tests.unit.test_report_browse_facts import _resolve_policies
-from tests.unit.test_review_read_indexes import _plan, _representative_database
+from tests.support.representative_library import _plan, _representative_database
+from tests.support.review_cases import _resolve_policies
 
 _FACTS_SQL = (
     "SELECT connection_name,library_name,item_id,report_id,destination,"

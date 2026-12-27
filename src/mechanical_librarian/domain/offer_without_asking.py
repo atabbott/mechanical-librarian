@@ -52,6 +52,7 @@ def offer_rule(
     *,
     media_kind: str,
     asking: bool,
+    split_asking: bool,
     current_title: object,
 ) -> OfferRule | None:
     """The rule that offers one proposal result without asking, or None.
@@ -60,7 +61,10 @@ def offer_rule(
     result's). `asking` says the field's policy is Ask me: the owner asked to
     be asked, so no rule but the ASIN's applies, because ASIN is Ask me by
     default. #1310's single source reads as before on every posture: an Ask
-    me that names its field asks through the policy. An empty subtitle one
+    me that names its field asks through the policy. `split_asking` says Title
+    and subtitle is Ask me and a source pairs a new subtitle with a new title:
+    a subtitle that repeats words of the current title is then the other half
+    of its split, and asks beside it (#2766). An empty subtitle one
     source offers that only restates the series is `subtitle_single_source`
     too: the work's page says which (`subtitle_restates_series`), because the
     case's series names need its whole report and the facts read none.
@@ -131,7 +135,8 @@ def offer_rule(
             current_title,
         )
         if subtitle is not None:
-            return subtitle
+            split = split_asking and subtitle == "subtitle_repeats_title"
+            return None if split else subtitle
     if (
         outcome == "unresolved_choice"
         and reasons == ["insufficient_independent_corroboration"]

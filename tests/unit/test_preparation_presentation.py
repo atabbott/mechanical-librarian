@@ -10,7 +10,6 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import review_preparation, review_scans
 from mechanical_librarian.adapters.persistence.metadata_reports import (
-    SQLiteMetadataReportRepository,
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
@@ -25,6 +24,7 @@ from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
     PreparationTriggerRecord,
 )
+from tests.support.discovered_runs import _discovered_run
 from tests.support.preparation_pipeline import PRODUCER, entry
 
 
@@ -186,41 +186,6 @@ def test_the_presentation_table_admits_a_reviewer_change_trigger_row() -> None:
         "'trigger',?,?,7,1,1,1,1)",
         ("preparation_run_" + "0" * 64, "reviewer_changed"),
     )
-
-
-def _discovered_run(
-    path: Path, libraries: tuple[tuple[str, str, int], ...]
-) -> SQLiteMetadataReportRepository:
-    """A repository whose owner-triggered run has discovered each library."""
-
-    repository = open_repository(path)
-    for index, (library, library_id, _works) in enumerate(libraries):
-        repository.request_review_scan(
-            "primary",
-            library,
-            library_id,
-            PRODUCER,
-            10 + index,
-            trigger=PreparationTrigger.MANUAL_SCAN,
-        )
-    for index, (library, library_id, works) in enumerate(libraries):
-        discovery = repository.claim_review_pipeline_action(20 + index * 2)
-        assert discovery is not None and discovery.library == library
-        repository.complete_review_discovery(
-            discovery,
-            1,
-            f"{index + 1:064x}",
-            tuple(
-                replace(
-                    entry(f"{library}-{item:05d}", f"{index:032x}{item:032x}"),
-                    library=library,
-                    library_id=library_id,
-                )
-                for item in range(works)
-            ),
-            21 + index * 2,
-        )
-    return repository
 
 
 def test_discovery_presentation_refresh_grows_linearly(tmp_path: Path) -> None:

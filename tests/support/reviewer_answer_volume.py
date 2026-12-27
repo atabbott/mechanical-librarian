@@ -286,8 +286,9 @@ class _Volume:
         def extract(bound, action, claim_next):
             report = self.reports[action.item_id]
             current = bound._connection.execute(
-                "SELECT report_id FROM current_metadata_reports WHERE item_id=?",
-                (action.item_id,),
+                "SELECT report_id FROM current_metadata_reports "
+                "WHERE item_id=? AND file_identity=?",
+                (action.item_id, report.file.identity),
             ).fetchone()
             bound.publish(
                 report,

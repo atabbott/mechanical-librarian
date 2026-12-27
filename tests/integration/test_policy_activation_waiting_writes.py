@@ -15,7 +15,7 @@ case can return only as a new episode (#1657).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases drive the real owner cover
-decision of `test_waiting_plan_identity.py`.
+decision of `tests/support/waiting_cover_lane.py`.
 """
 
 from __future__ import annotations
@@ -49,16 +49,16 @@ from tests.support.field_effects import Clock
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import library as library
-from tests.support.waiting_writes import FieldLane as _FieldLane
-from tests.support.waiting_writes import decision_plans as _decision_plans
-from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
-from tests.unit.test_waiting_plan_identity import (
+from tests.support.waiting_cover_lane import (
     _cleanup,
     _CoverLane,
     _signals,
     _waiting_cover,
 )
-from tests.unit.test_waiting_plan_identity import cover as cover
+from tests.support.waiting_cover_lane import cover as cover
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 
 _CLOSED = ("superseded", "authority_superseded")
 

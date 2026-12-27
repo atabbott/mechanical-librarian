@@ -22,7 +22,7 @@ from mechanical_librarian.application.review_web import (
     history_cover_choice,
 )
 from mechanical_librarian.domain.cover_automatic_decision import SCHEMA_VERSION
-from tests.unit.test_cover_activation import _selected_cover
+from tests.support.selected_cover import _selected_cover
 
 _A, _B, _C = ("a" * 64, "b" * 64, "c" * 64)
 _CASE = "review_case_" + "1" * 64

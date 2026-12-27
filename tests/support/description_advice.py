@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -394,3 +395,38 @@ class _DescriptionRepository:
     def description_advice_store(self) -> SimpleNamespace:
         self.store_reads += 1
         return SimpleNamespace(read=lambda _case: None)
+
+
+def _publish_successor(repository, binding):
+    from mechanical_librarian.domain.metadata_policy import human_review_destinations
+    from mechanical_librarian.domain.metadata_report import TargetField
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.proposal_evidence import _report
+
+    original, *_ = _automatic_no_change_inputs("description_preserved")
+    successor = _report(
+        fields=tuple(
+            TargetField(field.destination, field.state, "Observed successor text.")
+            if field.destination.value == "description"
+            else field
+            for field in original.target.fields
+        ),
+        local_claims=original.local_claims,
+        providers=original.providers,
+    )
+    resolved = repository.current_resolved_metadata_policy(successor.target.library)
+    proposal = evaluate_report(
+        successor, resolved.resolved_id, human_review_destinations(resolved)
+    )
+    repository.publish(successor, lambda: True, expected_current=original.report_id)
+    repository.publish_proposal(proposal)
+    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+    return successor, binding.model_copy(
+        update={
+            "review_case_id": case_id,
+            "report_id": successor.report_id,
+            "proposal_set_id": proposal.proposal_set_id,
+            "target_fingerprint": successor.target.fingerprint,
+        }
+    )
