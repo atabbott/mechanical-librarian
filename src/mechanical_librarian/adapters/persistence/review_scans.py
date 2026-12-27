@@ -26,6 +26,9 @@ from typing import cast
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     RESUME_REPROJECTION_SQL,
 )
+from mechanical_librarian.adapters.persistence.policy_transitions import (
+    release_removed_libraries_from_transition,
+)
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     accept_preparation_trigger,
     defer_preparation_library_addition,
@@ -447,12 +450,20 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 (pipeline_scan_id(connection, library),),
             ).fetchone()
             first_boot = False
+        if (
+            row is not None
+            and row[2] != producer_fingerprint
+            and self._open_scan_idle(row[0], row[1])
+        ):
+            # Work put back in the queue, as by a policy save, opened again a
+            # scan that closed before the producer changed. It starts again
+            # under the new producer. One with something in flight cannot: it
+            # is asked to scan again as it is, and the first request after it
+            # closes gives it the new producer (#2939).
+            self._restart_scan(row[0], library_id, producer_fingerprint)
+            row = (row[0], "queued", producer_fingerprint, 0)
         if row is not None:
             if row[1] in {"queued", "discovering", "processing"}:
-                if row[2] != producer_fingerprint:
-                    raise MetadataReportError(
-                        "review preparation producer changed during active work"
-                    )
                 if row[1] == "queued":
                     self._connection.execute(
                         "UPDATE review_preparation_scans SET requested_at=?,"
@@ -943,11 +954,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         """Request the scans a save that added a source marked (#1495).
 
         A marked scan opened again since, as a policy change does even during
-        a pause, still has the producer from before the save, so it restarts
-        under the new one first. Only a scan with nothing in flight can: the
-        lanes run through a Resume, and an action whose scan was reset under
-        it cannot settle. Its library stays marked, and the supervisor asks
-        again once the scan has closed.
+        a pause, still has the producer from before the save. The request
+        starts it again under the new one unless something is in flight, as
+        the lanes run through a Resume. Such a library stays marked, and the
+        supervisor asks again once the scan has closed.
         """
         marked = self._connection.execute(
             "SELECT s.connection_name,s.library_name,s.scan_id,s.state,"
@@ -969,18 +979,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             if (
                 state in {"queued", "discovering", "processing"}
                 and producer != fingerprint
+                and not self._open_scan_idle(scan_id, state)
             ):
-                if (
-                    state == "discovering"
-                    or self._connection.execute(
-                        "SELECT 1 FROM review_preparation_work "
-                        "WHERE scan_id=? AND state='running' LIMIT 1",
-                        (scan_id,),
-                    ).fetchone()
-                    is not None
-                ):
-                    continue
-                self._restart_scan(scan_id, library_id, fingerprint)
+                continue
             self._request_review_scan_unpaused(
                 connection,
                 library,
@@ -1054,6 +1055,20 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 first_boot=False,
                 trigger=PreparationTrigger.BOOK_LINKED,
             )
+
+    def _open_scan_idle(self, scan_id: str, state: str) -> bool:
+        """Whether an open scan can start again: none of its actions is running.
+
+        An action whose scan was reset under it cannot settle.
+        """
+        return state in {"queued", "processing"} and (
+            self._connection.execute(
+                "SELECT 1 FROM review_preparation_work "
+                "WHERE scan_id=? AND state='running' LIMIT 1",
+                (scan_id,),
+            ).fetchone()
+            is None
+        )
 
     def _restart_scan(
         self, scan_id: str, library_id: str, producer_fingerprint: str
@@ -1150,6 +1165,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     "WHERE scan_id=? AND state IN ('queued','discovering','processing')",
                     (scan_id,),
                 )
+            release_removed_libraries_from_transition(
+                self._connection, configured_scopes, latest
+            )
             # A refused key or setting waits for the owner's Scan now or
             # Retry, which a library no longer configured does not offer: its
             # failed works read as due, so nothing waits on the owner and a

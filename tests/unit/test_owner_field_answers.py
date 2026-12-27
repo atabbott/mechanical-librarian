@@ -1363,7 +1363,7 @@ def _readmit(repository, report: MetadataReport) -> str:
         "WHERE connection_name=? AND library_name=? AND item_id=?",
         (target.connection, target.library, target.item),
     ).fetchone()
-    resolved = repository.metadata_policy_resolution_for_preview(target.library)
+    resolved = repository.current_resolved_metadata_policy(target.library)
     proposal_set = evaluate_report(
         report, resolved.resolved_id, human_review_destinations(resolved)
     )

@@ -137,3 +137,27 @@ amendment 1, one whose report predates a verified write is read again. The
 transition's total and the policy preview count these works beside the
 unapplied cohort. Turning on a field a library ignored can restart most of that
 library. A change that only ignores fields restarts none.
+
+## Amendment 4: libraries added or removed since a policy was saved (#2941, #2942)
+
+- Status: proposed
+
+This replaces "After activation, a newly configured library may be represented
+in read-only preview, but proposal execution remains unavailable until the next
+explicit activation persists that library's resolution".
+
+1. **A library added later follows the active policy.** Its resolution is
+   stored when its first book is proposed, as under generation one.
+2. **A removed library does not refuse an activation.** Its current cases
+   retire with the others and none is prepared. Removed while an activation is
+   still processing, its items complete as `stale`.
+3. **A library added back is prepared under the policy active then.** Books
+   proposed before that activation are proposed again.
+4. **A book being prepared does not refuse an activation.** Work already on a
+   newer report continues under the new policy, and its item fails `stale`.
+   Work whose running action used the replaced policy returns to proposal when
+   that action ends.
+
+Write permission is not widened. It covers one library ID under one exact
+policy, so a library added later is written to only where the owner gave it
+permission under that same policy and has not withdrawn it.

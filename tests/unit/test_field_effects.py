@@ -400,6 +400,37 @@ def test_activation_carries_each_current_consent_to_the_new_policy(
     assert _consent_rows(effects) == rows
 
 
+def test_activity_reads_the_consent_of_a_library_added_after_a_policy_save(
+    effects: _EffectEnvironment,
+) -> None:
+    """The active policy covers a library added since it was saved, before its
+    first book stores the resolution: an earlier policy's grant lapsed by the
+    policy, and one given now counts, in Activity as at a write (#2941)."""
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 1)
+    _activate_replacement(effects, ("remaining",), 2)
+    _consent_library(effects, "library-1")
+
+    def read() -> tuple[object, object]:
+        activity = effects.repository.field_effect_activity_data(
+            1, include_events=False
+        )
+        return activity["consented_destinations"], activity["lapsed_consents"]
+
+    assert read() == (
+        [],
+        [{"connection": "primary", "library": "books", "reason": "policy_changed"}],
+    )
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 3)
+    effects.repository.current_field_effect_consent("primary", "books", "title")
+    assert read() == (
+        [{"connection": "primary", "library": "books", "destination": "title"}],
+        [],
+    )
+
+
 def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
     effects: _EffectEnvironment,
 ) -> None:

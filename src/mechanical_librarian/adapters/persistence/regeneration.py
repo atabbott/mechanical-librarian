@@ -1538,7 +1538,7 @@ class SQLiteRegenerationSession:
             )
         )
         consenting = _resolved_policy_ids(connection, libraries)
-        unbound = _unbound_libraries(connection, libraries)
+        stored = _stored_resolutions(connection, libraries)
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
@@ -1552,7 +1552,7 @@ class SQLiteRegenerationSession:
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
         counts["consents_carried"], counts["consents_added"] = (
             effects._carry_consents_across_upgrade_in_transaction(
-                _consent_carries(connection, before[0], consenting, unbound),
+                _consent_carries(connection, before[0], consenting, stored),
                 _added_destinations(before[0]),
                 before[1] + 1,
                 at,
@@ -1764,18 +1764,21 @@ _RESOLUTION_SQL = (
 
 
 def _resolved_policy_ids(
-    connection: sqlite3.Connection, libraries: tuple[str, ...]
+    connection: sqlite3.Connection,
+    libraries: tuple[str, ...],
+    stored: frozenset[str] = frozenset(),
 ) -> dict[str, str | None]:
-    """Each library's resolved policy id, or None when the active policy
-    resolves none for it. A first generation that stores no resolution
-    resolves from its profile; one that cannot be read refuses the run
+    """Each library's resolved policy id, or None without an active policy.
+    A library that stores no resolution resolves from the policy's profile,
+    unless it is one of the ``stored`` ones, whose resolution the chain
+    removed: it resolves none. A profile that cannot be read refuses the run
     rather than lapse a consent (#2184)."""
     resolved: dict[str, str | None] = {}
     for library in libraries:
         row = connection.execute(_RESOLUTION_SQL, (library,)).fetchone()
         if row is not None and row[1] is not None:
             resolved[library] = row[1]
-        elif row is not None and row[0] == 1:
+        elif row is not None and library not in stored:
             try:
                 profile = MetadataPolicyProfile.from_data(json.loads(row[2]))
                 resolved[library] = resolve_policy(profile, library).resolved_id
@@ -1786,18 +1789,16 @@ def _resolved_policy_ids(
     return resolved
 
 
-def _unbound_libraries(
+def _stored_resolutions(
     connection: sqlite3.Connection, libraries: tuple[str, ...]
 ) -> frozenset[str]:
-    """The libraries whose resolution is an unbound first generation's: one
-    this build's code works out, since none is stored (#2184)."""
+    """The libraries the active generation stores a resolution for."""
     return frozenset(
         library
         for library in libraries
         if (row := connection.execute(_RESOLUTION_SQL, (library,)).fetchone())
         is not None
-        and row[0] == 1
-        and row[1] is None
+        and row[1] is not None
     )
 
 
@@ -1805,24 +1806,29 @@ def _consent_carries(
     connection: sqlite3.Connection,
     version: int,
     before: dict[str, str | None],
-    unbound: frozenset[str],
+    stored: frozenset[str],
 ) -> tuple[tuple[str, str | None, str], ...]:
     """Each library with a consent current before the chain, under format
     `version`'s envelope over its resolution then, with that envelope and
-    this build's over its resolution now. At an unbound first generation,
-    whose resolution is this build's code, every consent current for a
-    resolved library carries, so its envelope then is None. A library whose
+    this build's over its resolution now. ``stored`` holds the libraries that
+    stored a resolution then. At an unbound first generation, whose
+    resolution is this build's code, every consent current for a resolved
+    library carries, so its envelope then is None; a later one may hold a
+    consent an activation lapsed, so there it is compared. A library whose
     consent was current and that resolves no policy after the chain refuses
     the run rather than lapse it (#2184)."""
     schema_version, destinations = ledger_migrations.CONSENT_ENVELOPES[version]
-    after = _resolved_policy_ids(connection, tuple(before))
+    after = _resolved_policy_ids(connection, tuple(before), stored)
+    first = connection.execute(
+        "SELECT 1 FROM metadata_policy_state WHERE singleton=1 AND generation=1"
+    ).fetchone()
     carries: list[tuple[str, str | None, str]] = []
     for library, resolved in before.items():
         if resolved is None:
             continue
         outgoing = (
             None
-            if library in unbound
+            if first is not None and library not in stored
             else consent_envelope_identity(
                 library,
                 resolved,

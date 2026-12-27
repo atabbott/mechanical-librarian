@@ -180,7 +180,7 @@ def test_storing_a_cases_policy_later_re_derives_its_settled_facts(
         # No row of the policy is stored yet, so nothing settles the choice.
         assert _tags_fact(repository, case_id) == 1
         assert resolved.resolved_id == (
-            repository.bind_initial_metadata_policy_resolution(resolved.canonical_json)
+            repository.bind_metadata_policy_resolution(resolved.canonical_json)
         )
         assert _tags_fact(repository, case_id) == 0
     with closing(open_repository(database, create=False)) as repository:

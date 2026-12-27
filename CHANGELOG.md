@@ -419,6 +419,20 @@ brackets are GitHub issues.
 - iTunes covers download again. Every one was reported unavailable, because
   Apple's image servers repeat a header of their own. A book gets them the next
   time its sources are searched (#2923).
+- The books of a library added after you saved a Metadata policy could not be
+  prepared until you saved another. They are now prepared under the active
+  policy (#2941).
+- Saving a Metadata policy was refused after you removed a library that had
+  books in review. It is now saved, and a library you add back is prepared
+  under the policy active then (#2942).
+- Saving a Metadata policy could be refused while a changed book was being
+  prepared again, or stop preparation until a restart while a book's covers
+  were being compared. Neither happens now, and a book in progress is prepared
+  under the new policy (#2942).
+- A database could be refused at the next start after you removed a library,
+  added it back and saved a policy during a pause (#2938).
+- Scan now and Resume could fail after you saved a policy, until the library's
+  books had been worked through (#2939).
 
 ## 0.39.0 — Owner trust (in progress)
 

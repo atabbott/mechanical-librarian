@@ -35,6 +35,15 @@ _SEEDS = range(8)
 _STEPS = 30
 
 
+def _prepared(at: int) -> tuple[Step, ...]:
+    """Enough steps to prepare every book of one library."""
+    return (Step(at, "work_on"),) * 6
+
+
+# Every book of the first library prepared, and then of a second one added.
+_TWO_PREPARED = (*_prepared(0), Step(1, "save_library", 1), *_prepared(1))
+
+
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_a_random_run_keeps_the_store_and_every_save(tmp_path: Path, seed: int) -> None:
     run(tmp_path / "store.sqlite3", plan(seed, _STEPS))
@@ -173,6 +182,86 @@ def test_a_random_run_keeps_the_store_and_every_save(tmp_path: Path, seed: int) 
                 Step(0, "resume"),
             ),
             id="source_added_while_paused",
+        ),
+        pytest.param(
+            (
+                *_prepared(0),
+                Step(1, "save_policy"),
+                *_prepared(1),
+                Step(2, "save_library", 1),
+                *_prepared(2),
+            ),
+            id="library_added_after_a_policy_save",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "save_policy"),
+                Step(4, "save_library", 1),
+            ),
+            id="policy_saved_without_a_removed_library",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_policy"),
+                Step(3, "save_library", 1),
+                *_prepared(3),
+                Step(4, "save_policy"),
+            ),
+            id="library_removed_during_a_policy_save",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "pause"),
+                Step(4, "save_library", 1),
+                Step(5, "hand_back", 2),
+            ),
+            id="field_given_back_in_a_library_waiting_for_resume",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "pause"),
+                Step(4, "save_library", 1),
+                Step(5, "save_policy"),
+                Step(6, "resume"),
+            ),
+            id="policy_saved_with_a_library_waiting_for_resume",
+        ),
+        pytest.param(
+            (*_TWO_PREPARED, Step(2, "hand_back"), Step(3, "scan_now")),
+            id="scan_now_on_a_scan_from_before_a_save",
+        ),
+        pytest.param(
+            (*_prepared(0), Step(1, "hand_back"), Step(2, "work", 0, "save_policy")),
+            id="policy_saved_while_a_cover_is_compared",
+        ),
+        pytest.param(
+            (
+                *_prepared(0),
+                Step(1, "scan_now"),
+                Step(1, "work", 3),
+                Step(1, "work"),
+                Step(2, "save_policy"),
+            ),
+            id="policy_saved_while_a_changed_book_is_prepared",
+        ),
+        pytest.param(
+            (
+                *(Step(0, "work"),) * 4,
+                Step(1, "save_policy"),
+                Step(2, "save_matching", 1),
+            ),
+            id="policy_and_matching_saved_before_a_first_projection",
+        ),
+        pytest.param(
+            (*_prepared(0), Step(9, "save_policy"), *(Step(0, "work_on"),) * 6),
+            id="policy_transition_after_a_clock_step_back",
         ),
     ),
 )
