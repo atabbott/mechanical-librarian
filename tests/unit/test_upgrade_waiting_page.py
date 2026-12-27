@@ -29,7 +29,6 @@ from mechanical_librarian.domain.validation import owner_password
 from mechanical_librarian.interfaces.web import review_frontend, upgrade_waiting
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
     COPY,
-    WAITING_CSS,
     FinishUpdate,
     ResetPending,
     Waiting,
@@ -147,6 +146,13 @@ def test_the_page_names_the_servers_own_refusals() -> None:
         "guide",
         *Waiting,
         *_RESET_WORDS,
+        # The start's page (#2852), tested in test_checking_page.py.
+        "checking_title",
+        "checking_heading",
+        "checking",
+        "silent_title",
+        "silent_heading",
+        "silent",
     }
     assert COPY[Waiting.NEWER_BUILD] == str(LedgerFromNewerBuild())
 
@@ -155,7 +161,7 @@ def test_the_stylesheet_and_theme_script_are_the_sign_in_pages() -> None:
     client = _client()
     css = client.get("/assets/waiting.css")
     script = client.get("/assets/theme.js")
-    assert (css.status_code, css.text) == (200, WAITING_CSS)
+    assert (css.status_code, css.text) == (200, review_frontend.WAITING_CSS)
     assert css.text.startswith(review_frontend.LOGIN_CSS)
     assert css.headers["content-type"] == "text/css; charset=utf-8"
     assert "@font-face" not in css.text
@@ -462,6 +468,11 @@ def test_the_owner_password_finishes_the_upgrade_and_stops_the_server() -> None:
         COPY["finishing"],
         f'<a href="/">{COPY["finishing_link"]}</a>',
     ]
+    # Nothing answers during the upgrade itself, and the page says so.
+    assert COPY["finishing"] == (
+        "Mechanical Librarian starts in a few minutes. Until then the link "
+        "below does not answer."
+    )
     assert "<form" not in answer.text
     assert (finish.confirmed, stopped) == (_DIGEST, [None])
 

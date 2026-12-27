@@ -286,8 +286,8 @@ standard output.
 ## Coverage and test value
 
 No coverage percentage is enforced. A threshold measures lines executed, not
-behaviour proven. A change that adds a code path adds the tests that prove
-it, and review enforces that.
+behaviour proven. A change that adds a code path adds the tests that prove it,
+and review enforces that.
 Security behaviour is proven in the unit and integration cohorts; there is no
 separate security, contract or documentation cohort.
 

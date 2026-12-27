@@ -134,3 +134,11 @@ carry no secret, and whoever can set them already controls the deployment.
 
 **Consequences.** A local HTTP install starts from `compose.yaml` alone.
 Configuration documents and stored schemas are unchanged.
+
+## Amendment: the page of a start that checks the database (#2852)
+
+- Status: accepted (2026-12-27, the owner's own answer), as drafted.
+
+This adds to the amendment of 2026-12-24 on the health routes, for the page of
+[ADR-0108](0108-ledger-and-derived-state.md)'s amendment for #2852: the three
+health paths are exempt on this page too, as on the upgrade waiting page.

@@ -15,9 +15,14 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     InspectCurrentReviewCase,
     _needs_attention,
+    _own_files_only,
     _single_source_choice,
 )
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    LocalClaim,
+    MetadataReport,
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -33,6 +38,11 @@ from tests.support.single_source_reports import _with_publisher
 _SINGLE_SOURCE = (
     "Only one source suggests this, and nothing else confirms it, so it is "
     "not used and there is nothing to decide. You can still choose it."
+)
+# Said instead when every row behind the value is the book's own file's (#1797).
+_OWN_FILES = (
+    "Only this book's own files suggest this, and nothing else confirms it, so "
+    "it is not used and there is nothing to decide. You can still choose it."
 )
 
 
@@ -153,7 +163,7 @@ def test_an_ebooks_single_source_title_is_choosable_and_asks_only_under_ask(
 ) -> None:
     """An EPUB's opening matter alone proposing a title is single-source.
 
-    It never reads "nothing to decide": it is choosable with the single-source
+    It never reads "nothing to decide": it is choosable with the own-files
     wording, and an explicit Ask for titles still asks.
     """
     report = _report(competing=False)
@@ -180,7 +190,115 @@ def test_an_ebooks_single_source_title_is_choosable_and_asks_only_under_ask(
     if title_layout == "automatic":
         assert read["field"]["classification"] == "owner_choosable"
         assert read["fact"] == 0
-        assert read["field"]["classification_reason"] == _SINGLE_SOURCE
+        assert read["field"]["classification_reason"] == _OWN_FILES
+
+
+@pytest.mark.parametrize(
+    ("medium", "bases", "sources"),
+    (
+        ("ebook", ("package_metadata",), ["EPUB metadata"]),
+        (
+            "ebook",
+            ("package_metadata", "opening_matter"),
+            ["EPUB metadata", "Opening pages"],
+        ),
+        ("audiobook", ("embedded_tag",), ["Audio file tags"]),
+        (
+            "audiobook",
+            ("embedded_tag", "sidecar", "path"),
+            ["Audio file tags", "Folder and file name", "Sidecar file"],
+        ),
+    ),
+)
+@pytest.mark.parametrize("provider_too", (False, True))
+def test_a_value_only_the_books_own_files_suggest_says_so(
+    tmp_path: Path,
+    medium: str,
+    bases: tuple[str, ...],
+    sources: list[str],
+    provider_too: bool,
+) -> None:
+    """However many places in the files state it, the reason names the files,
+    so no count contradicts the evidence rows below it (#1797). A provider that
+    states it too confirms it, so the value is not a single source's."""
+    base = (
+        admitted_audiobook_report()
+        if medium == "audiobook"
+        else genre_report(current=("Mystery",), genres=("Fantasy",))
+    )
+    stated = _with_publisher(
+        base, "Old Mill Books", ("Harbor Light Audio",) if provider_too else ()
+    )
+    report = MetadataReport.create(
+        target=stated.target,
+        file=stated.file,
+        local_claims=stated.local_claims
+        + tuple(
+            LocalClaim.create(
+                kind=ClaimKind.PUBLISHER,
+                observed="Harbor Light Audio",
+                canonical="Harbor Light Audio",
+                excerpt="Harbor Light Audio",
+                applicability="not_applicable",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                scope=ClaimScope.EDITION,
+                basis=basis,
+                occurrence=40 + index,
+            )
+            for index, basis in enumerate(bases)
+        ),
+        local_reasons=stated.local_reasons,
+        providers=stated.providers,
+        audio=stated.audio,
+    )
+    with closing(open_repository(tmp_path / "application.sqlite3")) as repository:
+        case_id, _ = publish_audiobook_preview(repository, report, ("isbn_form",))
+        detail = InspectCurrentReviewCase(repository).run(case_id)
+    field = next(f for f in detail["fields"] if f["destination"] == "publisher")
+    proposed = next(
+        context
+        for context in field["choice_contexts"]
+        if context["selection"] == "proposed"
+    )
+    shown = {row["source"] for row in proposed["evidence"]}
+    if provider_too:
+        assert shown > set(sources)
+        assert field["classification_reason"] not in {_OWN_FILES, _SINGLE_SOURCE}
+    else:
+        assert sorted(shown) == sources
+        assert field["classification"] == "owner_choosable"
+        assert field["classification_reason"] == _OWN_FILES
+
+
+@pytest.mark.parametrize(
+    ("references", "own_files"),
+    (
+        (["local_a"], True),
+        (["local_a", "local_b"], True),
+        (["provider_a"], False),
+        # Sources that count as one, a file and a provider among them, keep the
+        # one-source sentence.
+        (["local_a", "provider_a"], False),
+        ([], False),
+    ),
+)
+def test_only_file_evidence_makes_a_value_the_files_own(
+    references: list[str], own_files: bool
+) -> None:
+    """The current value's own evidence is not the proposed value's."""
+    proposal: dict[str, object] = {
+        "result": {
+            "alternatives": [
+                {
+                    "assessment": "preserves_target",
+                    "evidence_references": ["provider_current"],
+                },
+                {"assessment": "fills_empty", "evidence_references": references},
+            ]
+        }
+    }
+    assert _own_files_only(proposal) is own_files
 
 
 def test_two_sources_proposing_different_titles_still_ask(tmp_path: Path) -> None:

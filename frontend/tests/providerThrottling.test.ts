@@ -13,6 +13,7 @@ import {
   retryOutcome,
   ringFill,
   throttleLine,
+  throttleWhen,
   timerDelay,
   workLabel,
 } from '../src/providerThrottling'
@@ -78,6 +79,20 @@ describe('needsYou (#1494 acceptance 1)', () => {
     expect(throttleLine(entry({ deferred: 1, reasons: [], state: 'dormant' }), new Date(NOW))).toBe(
       '1 lookup waiting. No automatic retry. Fix the source, then retry.',
     )
+  })
+
+  const refused =
+    'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
+  const setting = 'No automatic retry. Fix the source, then retry.'
+  it.each<[ProviderThrottleEntry['reasons'], string]>([
+    [['authentication'], refused],
+    [['authorization'], refused],
+    [['authentication', 'authorization', 'transient'], refused],
+    [['configuration'], setting],
+    [['authentication', 'configuration'], setting],
+    [['authorization', 'configuration'], setting],
+  ])('says what ends the wait of a source stopped by %j (#2676)', (reasons, sentence) => {
+    expect(throttleWhen(entry({ reasons, state: 'dormant' }), new Date(NOW))).toBe(sentence)
   })
 
   it.each([

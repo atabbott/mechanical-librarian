@@ -514,8 +514,10 @@ def table_for(version: str) -> Table | None:
     wider refusal, and mirror_disagreements counts each candidate that this
     changes. v36 again refuses a chosen name list only (#2824),
     and v37 moves how a title and its subtitle are decided together (#2838).
-    The checkout's v38 lets two independent sources fill an empty language
-    with no local evidence (#2251), which is its own table.
+    v38 lets two independent sources fill an empty language with no local
+    evidence (#2251), which is its own table. The checkout's v39 widens only
+    the title reason sets the clauses read (#2250), which the replay takes
+    from the engine itself, so it keeps that table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -527,7 +529,7 @@ def table_for(version: str) -> Table | None:
         return "v22"
     if 23 <= number <= 37:
         return "v23"
-    if number == 38:
+    if number in {38, 39}:
         return "v38"
     return None
 

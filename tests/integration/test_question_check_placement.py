@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -884,6 +885,67 @@ def test_a_put_off_choice_still_reads_as_the_owners_until_it_is_written(
     )
     assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "written"
     assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_put_off_choice_reads_as_the_owners_on_its_own_field_alone(
+    tmp_path: Path,
+) -> None:
+    """A put-off title is shown as the owner's choice on the title only. The
+    ISBN, which the record also holds here (so Automatic does not settle it)
+    with no row of the case's own, shows no owner choice (#2874)."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    store.plan(accepted)
+    store.publish(_publisher_changed(report))
+    read = store.repository.read_current_review_case
+
+    def held(case_id: str, limit: int | None) -> Any:
+        snapshot = read(case_id, limit)
+        return replace(
+            snapshot, held_destinations=(*snapshot.held_destinations, "isbn")
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store.repository, "read_current_review_case", held)
+        title = cast("dict[str, Any]", _field(store, "title")["human_decision"])
+        assert title["decision_id"] == accepted.decision_id
+        assert _field(store, "isbn")["human_decision"] is None
+    store.close()
+
+
+def test_a_put_off_choice_is_not_shown_while_automatic_settles_its_field(
+    tmp_path: Path,
+) -> None:
+    """Where Automatic settles the field, as with a Resume open over the
+    put-off title, the later case does not show the put-off choice as the
+    owner's (#2874)."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    store.plan(accepted)
+    store.publish(_publisher_changed(report))
+    assert cast("dict[str, Any]", _field(store, "title")["human_decision"])[
+        "decision_id"
+    ] == (accepted.decision_id)
+    # Resume is refused while the plan is in flight, so the open Resume the
+    # record would show is put on the case's read directly.
+    read = store.repository.read_current_review_case
+
+    def resumed(case_id: str, limit: int | None) -> Any:
+        snapshot = read(case_id, limit)
+        return replace(
+            snapshot,
+            return_requested_destinations=(
+                *snapshot.return_requested_destinations,
+                "title",
+            ),
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store.repository, "read_current_review_case", resumed)
+        assert _field(store, "title")["human_decision"] is None
     store.close()
 
 

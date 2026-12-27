@@ -14,8 +14,6 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast
 
-import uvicorn
-
 from mechanical_librarian.adapters.cover_evidence_observer import CoverEvidenceObserver
 from mechanical_librarian.adapters.evidence_extractors.isolated_audio import (
     IsolatedAudioInspector,
@@ -303,6 +301,11 @@ from mechanical_librarian.domain.setup_state import (
 from mechanical_librarian.domain.validation import OWNER_SESSION_LIFETIME_DEFAULT
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.first_boot import FirstBootMode
+from mechanical_librarian.infrastructure.review_server import (
+    ReviewServer,
+    open_start_page,
+    review_listener_config,
+)
 from mechanical_librarian.infrastructure.security.credentials import (
     audible_catalog_client,
     audiosilo_client,
@@ -317,13 +320,7 @@ from mechanical_librarian.infrastructure.security.credentials import (
     target_client,
     target_client_token,
 )
-from mechanical_librarian.infrastructure.security.review_protocol import (
-    MAX_REVIEW_CONNECTIONS,
-    REVIEW_TLS_CIPHERS,
-    BoundedReviewH11Protocol,
-)
 from mechanical_librarian.infrastructure.security.review_tls import (
-    REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD,
     ReviewTLSIdentity,
     open_review_tls_identity,
 )
@@ -336,6 +333,7 @@ from mechanical_librarian.infrastructure.setup_claim_token import (
     mint_setup_claim_token,
     retire_setup_claim_token,
 )
+from mechanical_librarian.infrastructure.start_page import StartPage
 from mechanical_librarian.interfaces.web import (
     StoreOwnerPassword,
     create_review_app,
@@ -352,6 +350,7 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
     FinishUpdate,
     ResetPending,
     Waiting,
+    create_checking_app,
     create_upgrade_waiting_app,
     finish_update,
 )
@@ -530,7 +529,7 @@ class _PublicationReceiptRepository(Protocol):
         claim_next: bool = False,
         provider_failure_root: str | None = None,
         recording_unmatched: bool = False,
-    ) -> None: ...
+    ) -> bool: ...
 
 
 class _ManifestEntry(TypedDict):
@@ -2843,13 +2842,6 @@ def _reachable_setup_mount_names(
     return tuple(sorted(names))
 
 
-class _ReviewTLSOptions(TypedDict, total=False):
-    ssl_certfile: str | None
-    ssl_keyfile: str | None
-    ssl_keyfile_password: str
-    ssl_ciphers: str
-
-
 def _serve_runtime_dispatcher(
     dispatcher: MutableRuntimeDispatcher,
     host: str,
@@ -2858,35 +2850,19 @@ def _serve_runtime_dispatcher(
     private_key_file: str | None,
     *,
     after_start: Callable[[], None] | None = None,
+    start_page: StartPage | None = None,
+    command: bool = False,
 ) -> None:
     """Bind one mutable generation dispatcher to one outer HTTPS server."""
-    config = uvicorn.Config(
+    config = review_listener_config(
         dispatcher,
-        host=host,
-        port=port,
-        proxy_headers=False,
-        server_header=False,
-        date_header=False,
-        access_log=False,
-        http=BoundedReviewH11Protocol,
-        timeout_graceful_shutdown=dispatcher.current().shutdown_seconds,
-        limit_concurrency=MAX_REVIEW_CONNECTIONS,
-        backlog=MAX_REVIEW_CONNECTIONS,
-        h11_max_incomplete_event_size=16_384,
-        **(
-            _ReviewTLSOptions(
-                {
-                    "ssl_certfile": certificate_file,
-                    "ssl_keyfile": private_key_file,
-                    "ssl_keyfile_password": REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD,
-                    "ssl_ciphers": REVIEW_TLS_CIPHERS,
-                }
-            )
-            if certificate_file is not None
-            else {}
-        ),
+        host,
+        port,
+        certificate_file,
+        private_key_file,
+        shutdown_seconds=dispatcher.current().shutdown_seconds,
     )
-    server = uvicorn.Server(config)
+    server = ReviewServer(config)
     dispatcher.bind_outer_server(
         lambda: setattr(server, "should_exit", True),
         lambda seconds: setattr(config, "timeout_graceful_shutdown", seconds),
@@ -2894,7 +2870,7 @@ def _serve_runtime_dispatcher(
     dispatcher.start()
     if after_start is not None:
         after_start()
-    server.run()
+    server.serve_review(start_page, command=command)
 
 
 def _review_listener(
@@ -2925,6 +2901,10 @@ def _review_listener(
         else nullcontext(None)
     )
     return configuration, bootstrap, listener, identity
+
+
+# The page a start answers with while it checks the database (#2852).
+checking_page = partial(open_start_page, _review_listener, create_checking_app)
 
 
 def serve_upgrade_waiting(
@@ -2973,32 +2953,31 @@ def run_review_server(
     port: int,
     *,
     first_boot_mode: FirstBootMode | None = None,
+    repository: SQLiteMetadataReportRepository | None = None,
+    start_page: StartPage | None = None,
 ) -> None:
+    """Serve until stopped. A start that already opened and checked the store
+    passes it as `repository`, on the terms it is opened with below, and the
+    page it answered with meanwhile, whose listener the server takes over."""
     configuration, bootstrap, _, identity = _review_listener(config_path)
     with identity as tls:
         if bootstrap is not None:
-            operation_admission = OperationAdmission()
-            activity_documents = (
-                None
-                if first_boot_mode
-                in {FirstBootMode.INITIALIZE_SETUP, FirstBootMode.RESUME_SETUP}
-                else ActivityDocuments()
-            )
-            control = open_repository(
+            in_setup = first_boot_mode in {
+                FirstBootMode.INITIALIZE_SETUP,
+                FirstBootMode.RESUME_SETUP,
+            }
+            control = repository or open_repository(
                 database_path,
                 create=True,
                 cross_thread=True,
-                admission=operation_admission,
+                admission=OperationAdmission(),
                 recover_stale_bindings=True,
-                activity_documents=activity_documents,
+                activity_documents=None if in_setup else ActivityDocuments(),
             )
             setup_session_store: SQLiteReviewSessionRepository | None = None
             activation: _StoreRuntimeActivation | None = None
             try:
-                if first_boot_mode in {
-                    FirstBootMode.INITIALIZE_SETUP,
-                    FirstBootMode.RESUME_SETUP,
-                }:
+                if in_setup:
                     setup_session_store = _open_review_session_store(database_path)
                     runtime, activation = _compose_setup_runtime_generation(
                         bootstrap,
@@ -3011,6 +2990,8 @@ def run_review_server(
                     )
                     acknowledge = None
                 else:
+                    operation_admission = control.operation_admission
+                    assert operation_admission is not None
                     activation = _StoreRuntimeActivation(
                         bootstrap,
                         database_path,
@@ -3019,7 +3000,7 @@ def run_review_server(
                         control.owner_settings_store(),
                         control.authority,
                         operation_admission=operation_admission,
-                        activity_documents=activity_documents,
+                        activity_documents=control.activity_documents,
                     )
                     runtime, _ = compose_store_runtime_generation(
                         bootstrap,
@@ -3041,6 +3022,7 @@ def run_review_server(
                         None if tls is None else tls.certificate_file,
                         None if tls is None else tls.private_key_file,
                         after_start=acknowledge,
+                        start_page=start_page,
                     )
                 except BaseException:
                     runtime.close()
@@ -3114,39 +3096,14 @@ def run_review_server(
             raise
         try:
             dispatcher = MutableRuntimeDispatcher(runtime)
-            dispatcher.start()
-            uvicorn.run(
+            _serve_runtime_dispatcher(
                 dispatcher,
-                host=host,
-                port=port,
-                proxy_headers=False,
-                server_header=False,
-                date_header=False,
-                access_log=False,
-                http=BoundedReviewH11Protocol,
-                # The owner's configured shutdown budget, applied to draining
-                # connections as well as to the background lanes it already
-                # governed. A live-update stream is a long HTTP response, and
-                # the server waits for in-flight responses before it runs the
-                # lifespan shutdown that stops those lanes -- so without a bound
-                # here one open browser tab would hold the process open past the
-                # point the owner asked it to stop (#641).
-                timeout_graceful_shutdown=review.graceful_shutdown_seconds,
-                limit_concurrency=MAX_REVIEW_CONNECTIONS,
-                backlog=MAX_REVIEW_CONNECTIONS,
-                h11_max_incomplete_event_size=16_384,
-                **(
-                    _ReviewTLSOptions(
-                        {
-                            "ssl_certfile": tls.certificate_file,
-                            "ssl_keyfile": tls.private_key_file,
-                            "ssl_keyfile_password": REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD,
-                            "ssl_ciphers": REVIEW_TLS_CIPHERS,
-                        }
-                    )
-                    if tls is not None
-                    else {}
-                ),
+                host,
+                port,
+                None if tls is None else tls.certificate_file,
+                None if tls is None else tls.private_key_file,
+                start_page=start_page,
+                command=True,
             )
         except Exception as error:
             try:

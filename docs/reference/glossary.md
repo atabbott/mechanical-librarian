@@ -32,7 +32,8 @@ set. It has a stable content-derived reference and a bounded occurrence
 ordinal, so duplicate occurrences survive replay. Its field state is one of
 `valid`, `absent`, `malformed`, `oversized`, `unsupported`, `untyped` or
 `inapplicable`. Audiobookshelf's own `metadata.json` is its record, not a
-sidecar.
+sidecar. Review names each by where it was read, such as "EPUB metadata" or
+"Audio file tags"; a value Audiobookshelf holds reads "Audiobookshelf record".
 
 **Neutral provider observation**
 One provider's own status and complete bounded candidate set. It has no

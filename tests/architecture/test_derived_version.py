@@ -235,6 +235,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # Media health states a long recording without chapters, and chapters
     # titled only by their position (#1521).
     69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
+    # Titles, authors and covers that differ only in how they are written are
+    # decided as the same value (#2250; fixed-conservative-v64 and shadow
+    # decision policy v39).
+    70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
