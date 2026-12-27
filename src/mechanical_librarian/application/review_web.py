@@ -381,8 +381,9 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
-    # The cover is blocked by a checked write, with none in flight (#2611).
-    cover_written: bool = False
+    # The case's cover decisions whose write is checked; none while a cover
+    # write is in flight (#2611).
+    written_cover_decision_ids: frozenset[str] = frozenset()
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -391,7 +392,8 @@ class CurrentReviewCaseSnapshot:
     # document and its own (#1372 PR 4b, J8).
     cover_taste_verdict: tuple[str, str, str, int] | None = None
     cover_history: tuple[dict[str, object], ...] = ()
-    current_cover_selection: tuple[str, str, str | None] | None = None
+    # Its id, whose it is ("owner" or "automatic"), its picture and its decision.
+    current_cover_selection: tuple[str, str, str | None, str] | None = None
     current_cover_automatic_decision_id: str | None = None
     # The stage would switch the current comparison's cover but for the
     # owner's hold or choice, so cover Resume may show (#1372 PR 5, K9).
@@ -1614,6 +1616,18 @@ def _classify_field(
         result["outcome"] == "propose_change"
         and destination in snapshot.policy_kept_destinations
     )
+    # A case read again while its cover was being written holds no decision
+    # row: the owner's pointer names the decision shown (#2611).
+    owner_cover = _owner_cover_decision_id(context, destination)
+    shown_decision_id = (
+        decision.decision_id
+        if decision is not None
+        else owner_cover
+        if owner_cover is not None
+        else None
+        if automatic_decision is None
+        else automatic_decision["decision_id"]
+    )
     other_human = _other_human(
         context,
         destination,
@@ -1674,9 +1688,11 @@ def _classify_field(
         ),
         closed=(
             (
-                "written"
-                if destination == "cover" and snapshot.cover_written
-                else "writing"
+                "writing"
+                if destination != "cover" or not snapshot.written_cover_decision_ids
+                else "written"
+                if shown_decision_id in snapshot.written_cover_decision_ids
+                else "earlier_written"
             )
             if destination in snapshot.override_blocked_destinations
             else "comparison"
@@ -1880,20 +1896,28 @@ def _other_human(
             destination in snapshot.carry_waiting_destinations
             and not _automatic_settles(snapshot, destination)
         )
-        # The owner's cover pointer, unless the cover check asked the
-        # record's cover again here, which the pointer then does not settle
-        # (#2154).
-        or (
-            destination == "cover"
-            and context.cover_is_current
-            and snapshot.current_cover_selection is not None
-            and snapshot.current_cover_selection[1] == "owner"
-            and destination not in snapshot.asked_again_destinations
-        )
+        or _owner_cover_decision_id(context, destination) is not None
         or (
             type(authored_selection) is dict
             and authored_selection.get("origin") == "human"
         )
+    )
+
+
+def _owner_cover_decision_id(
+    context: _ReviewCaseReadContext, destination: str
+) -> str | None:
+    """The decision of the owner's cover pointer where it settles the field:
+    not where the cover check asked the record's cover again here (#2154)."""
+    selection = context.snapshot.current_cover_selection
+    return (
+        selection[3]
+        if destination == "cover"
+        and context.cover_is_current
+        and selection is not None
+        and selection[1] == "owner"
+        and destination not in context.snapshot.asked_again_destinations
+        else None
     )
 
 

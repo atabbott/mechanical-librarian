@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -17,8 +16,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from argon2 import PasswordHasher
-from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -27,8 +24,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.cover_taste_build import CoverTasteBuildService
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
@@ -46,74 +41,21 @@ from mechanical_librarian.domain.cover_taste import TASTE_MIN_ARTS, TasteProfile
 from mechanical_librarian.interfaces.web.app import REVIEW_TASTE_PROFILE_SCHEMA
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.support.cover_taste import record_owner_cover_decisions
+from tests.support.cover_taste_builds import (
+    NOW,
+    SENTINEL,
+    _Built,
+    _client,
+    _TasteOpenRouter,
+)
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import (
     copied_store,
     regenerate,
     reopen_without_derived_rows,
 )
-from tests.unit.review_app_fixture import (
-    TEST_REACT_BUILD_IDENTITY,
-    create_transport_test_app,
-)
 
-ORIGIN = "https://review.test"
 MODEL = "example/vision"
-NOW = 20 * 86_400 + 600
-SENTINEL = "Drawn to SENTINELQUILL illustrated art."
-
-
-@dataclass
-class _TasteOpenRouter:
-    """OpenRouter for one model: it records each request and answers a profile."""
-
-    key: str
-    model: str
-    requests: list[AdmittedTasteBuildRequest] = field(default_factory=list)
-    answer: object = None
-
-    def probe(self) -> OpenRouterAccountStatus:
-        return OpenRouterAccountStatus(
-            tier="paid",
-            model=self.model,
-            input_modalities=("text", "image"),
-            output_modalities=("text",),
-            structured_outputs=True,
-            observed_at=1,
-            prompt_price="0.000003",
-            completion_price="0.000015",
-            image_price="0.0048",
-        )
-
-    def run_taste_build(
-        self, _profile: bytes, request: AdmittedTasteBuildRequest
-    ) -> TasteBuildReply:
-        self.requests.append(request)
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return TasteBuildReply(
-            {
-                "sections": {
-                    "drawn_to": [SENTINEL],
-                    "avoid": [],
-                    "trade_offs": ["Prefers a sharper copy of the same art."],
-                    "keep_or_switch": [],
-                }
-            },
-            True,
-        )
-
-    def close(self) -> None:
-        return None
-
-
-@dataclass
-class _Built:
-    root: Path
-    repository: SQLiteMetadataReportRepository
-    access: ReviewerAccessOperations
-    service: CoverTasteBuildService
-    openrouter: list[_TasteOpenRouter]
 
 
 def _reviewer_access(
@@ -512,41 +454,6 @@ def test_owner_rule_text_never_reaches_operational_output(
     }.items():
         assert "OWNERQUILL" not in text, name
     assert '"unavailable"' in failures
-
-
-@contextmanager
-def _client(built: _Built) -> Iterator[tuple[TestClient, dict[str, str]]]:
-    password = built.root / "owner.hash"
-    password.write_text(PasswordHasher().hash("correct horse"), encoding="utf-8")
-    os.chmod(password, 0o600)
-    app = create_transport_test_app(
-        built.repository,
-        ReviewWebConfiguration(
-            tls_certificate_file="/synthetic/review.crt",
-            tls_private_key_file="/synthetic/review.key",
-            canonical_origin=ORIGIN,
-            owner_password_hash_file=str(password),
-            session_lifetime_seconds=600,
-        ),
-        clock=lambda: NOW,
-        reviewer_access=built.access,
-        cover_taste=built.service,
-    )
-    with TestClient(app, base_url=ORIGIN) as client:
-        login = client.post(
-            "/api/v1/session/login",
-            json={"password": "correct horse"},
-            headers={"Origin": ORIGIN},
-        )
-        assert login.status_code == 200, login.text
-        yield (
-            client,
-            {
-                "Origin": ORIGIN,
-                "X-CSRF-Token": login.json()["csrf_token"],
-                "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
-            },
-        )
 
 
 def _taste_reading(path: Path, watermark: int) -> tuple[object, ...]:

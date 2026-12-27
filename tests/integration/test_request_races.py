@@ -713,44 +713,72 @@ def test_an_overtaken_settings_save_is_out_of_date(prepared: _Races) -> None:
         ], passed
 
 
+_RETOLD = "Frankenstein, Retold for the Race"
+
+
+def _scan_during_the_write(service: RaceService, tabs: Sequence[Tab]) -> Actors:
+    """The owner's chosen title is written while a library check reads it."""
+    chosen = _choose(tabs[0], _QUIET_BOOK, "title", _RETOLD)()
+    assert chosen.status == 200, chosen
+
+    def scan() -> object:
+        answer = tabs[1].post(_SCAN)
+        service.run_preparation()
+        return answer
+
+    return {"writes": service.run_writes, "scan": scan}
+
+
+@pytest.fixture(scope="module")
+def claimed_write(prepared: _Races) -> tuple[int, int]:
+    """The writer's steps, run alone, at which the title's claim is written
+    and its PATCH is sent."""
+    alone = prepared.end(_scan_during_the_write, [("writes", None)])
+    labels = [label for actor, label in alone.run.trace if actor == "writes"]
+    sent = [index for index, label in enumerate(labels) if label.startswith("PATCH ")]
+    written = next(
+        index for index, (_, body) in enumerate(alone.writes) if _RETOLD in body
+    )
+    # The step after the claim's lock writes the claim. A reading published
+    # before it replaces the plan, as #2264 has it.
+    lock = max(
+        index
+        for index in range(sent[written])
+        if labels[index].startswith("lock application.field_effects")
+    )
+    return lock + 1, sent[written]
+
+
+# How far the writer is before its PATCH when the library check runs whole.
+_OVERLAPS = {
+    "claim-written": 4,
+    "claim-read-back": 3,
+    "before-the-current-value-is-asked": 2,
+    "current-value-asked": 1,
+    "before-the-title-is-sent": 0,
+    "title-sent": -1,
+}
+
+
+def test_the_overlaps_cover_the_claim_through_the_write(
+    claimed_write: tuple[int, int],
+) -> None:
+    claim, sent = claimed_write
+    assert list(_OVERLAPS.values()) == list(range(sent - claim - 1, -2, -1))
+
+
+@pytest.mark.parametrize("before", _OVERLAPS.values(), ids=_OVERLAPS.keys())
 def test_a_reading_published_while_its_write_is_sent_asks_nothing(
-    prepared: _Races,
+    prepared: _Races, claimed_write: tuple[int, int], before: int
 ) -> None:
     """A library check that read the book after the owner's title was claimed
     for writing, and before it was sent, saw the title the write replaces. The
     choice was written once, then asked again as a changed value until the
     next reading (#2695)."""
-    title = "Frankenstein, Retold for the Race"
-
-    def scenario(service: RaceService, tabs: Sequence[Tab]) -> Actors:
-        chosen = _choose(tabs[0], _QUIET_BOOK, "title", title)()
-        assert chosen.status == 200, chosen
-
-        def scan() -> object:
-            answer = tabs[1].post(_SCAN)
-            service.run_preparation()
-            return answer
-
-        return {"writes": service.run_writes, "scan": scan}
-
-    alone = prepared.end(scenario, [("writes", None)])
-    labels = [label for actor, label in alone.run.trace if actor == "writes"]
-    sent = [index for index, label in enumerate(labels) if label.startswith("PATCH ")]
-    written = next(
-        index for index, (_, body) in enumerate(alone.writes) if title in body
-    )
-    # From the step after the claim's lock, which writes the claim, through
-    # the PATCH. A reading published before the claim replaces the plan, as
-    # #2264 has it.
-    claim = max(
-        index
-        for index in range(sent[written])
-        if labels[index].startswith("lock application.field_effects")
-    )
-    for passed in range(claim + 2, sent[written] + 2):
-        steps: list[Step] = [("writes", passed), ("scan", None), ("writes", None)]
-        ended = prepared.end(scenario, steps)
-        fields: Any = ended.state["fields"]
-        library: Any = ended.state["library"]
-        assert library[_QUIET_BOOK]["title"] == title, steps
-        assert fields[f"{_QUIET_BOOK} title"][2:4] == [False, "owner_entered"], steps
+    passed = claimed_write[1] - before
+    steps: list[Step] = [("writes", passed), ("scan", None), ("writes", None)]
+    ended = prepared.end(_scan_during_the_write, steps)
+    fields: Any = ended.state["fields"]
+    library: Any = ended.state["library"]
+    assert library[_QUIET_BOOK]["title"] == _RETOLD, steps
+    assert fields[f"{_QUIET_BOOK} title"][2:4] == [False, "owner_entered"], steps

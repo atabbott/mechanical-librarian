@@ -5,11 +5,10 @@ import json
 import re
 import sqlite3
 import tempfile
-import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 import pytest
 
@@ -23,11 +22,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.adapters.persistence.review_projections import (
     _CASE_NO_CHANGE_DECISIONS_SQL,
-)
-from mechanical_librarian.adapters.persistence.review_sql import (
-    _CURRENT_REVIEW_CASE_COUNT_SQL,
-    _LATEST_PREPARATION_WORK_SQL,
-    _SHADOW_OUTCOME_HISTORY_SQL,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _NO_UPDATE_SQL,
@@ -66,6 +60,13 @@ from tests.architecture.test_derived_version import (
     derived_digest,
     plain_index_digest,
 )
+from tests.support.bounded_reads import (
+    _READ_VM_STEP_BUDGET,
+    _READ_WALL_BUDGET_SECONDS,
+    _call_with_step_limit,
+    _count_with_step_limit,
+    _representative_owner_action_count,
+)
 from tests.support.ledger_partition import opens
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.plain_indexes import (
@@ -87,7 +88,6 @@ from tests.support.proposal_evidence import (
 from tests.support.representative_library import (
     _EARLIER_BUILD_INDEX,
     _NAME_FORMS,
-    _WORKS,
     _person,
     _plan,
     _representative_database,
@@ -95,14 +95,6 @@ from tests.support.representative_library import (
     _traced_selects,
 )
 from tests.support.review_cases import _report
-
-_READ_VM_STEP_BUDGET = 4_000_000
-_READ_WALL_BUDGET_SECONDS = 1.0
-_Result = TypeVar("_Result")
-
-
-def _representative_owner_action_count(works: int) -> int:
-    return len(range(0, works, 2))
 
 
 def _field_fact_digest(value: object) -> str:
@@ -117,68 +109,6 @@ def _field_fact_digest(value: object) -> str:
 _EITHER_WAY = pytest.mark.parametrize(
     "updated_in_place", [False, True], ids=["fresh", "updated_in_place"]
 )
-
-
-def _call_with_step_limit(
-    connection: sqlite3.Connection,
-    maximum: int,
-    call: Callable[[], _Result],
-) -> tuple[_Result, int, float]:
-    calls = 0
-
-    def progress() -> int:
-        nonlocal calls
-        calls += 1
-        return int(calls * 1_000 > maximum)
-
-    connection.set_progress_handler(progress, 1_000)
-    started = time.perf_counter()
-    try:
-        result = call()
-    finally:
-        elapsed = time.perf_counter() - started
-        connection.set_progress_handler(None, 0)
-    return result, calls * 1_000, elapsed
-
-
-def _count_with_step_limit(
-    connection: sqlite3.Connection, maximum: int
-) -> tuple[tuple[int, int], int, float]:
-    row, steps, elapsed = _call_with_step_limit(
-        connection,
-        maximum,
-        lambda: connection.execute(
-            _CURRENT_REVIEW_CASE_COUNT_SQL,
-            (None, None, None, "", "", "", "", "", "[]", ""),
-        ).fetchone(),
-    )
-    assert row is not None
-    return (int(row[0]), int(row[1])), steps, elapsed
-
-
-def _read_each_preparation_lineage(
-    connection: sqlite3.Connection,
-) -> None:
-    for index in range(_WORKS):
-        connection.execute(
-            _LATEST_PREPARATION_WORK_SQL,
-            ("primary", "books", f"item-{index:04d}"),
-        ).fetchone()
-
-
-def _read_each_shadow_history(connection: sqlite3.Connection) -> None:
-    case_ids = tuple(
-        str(row[0])
-        for row in connection.execute(
-            "SELECT review_case_id FROM shadow_decision_outcomes"
-        )
-    )
-    for _ in range(2):
-        for case_id in case_ids:
-            connection.execute(
-                _SHADOW_OUTCOME_HISTORY_SQL,
-                (case_id, 100),
-            ).fetchall()
 
 
 def test_indexes_preserve_exact_browse_search_detail_and_history_results() -> None:
