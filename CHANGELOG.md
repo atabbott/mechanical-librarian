@@ -595,6 +595,11 @@ brackets are GitHub issues.
   longer listed or replaced when the book is searched again, with what each
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
+- A cover you chose whose saved picture file is gone no longer holds back
+  other changes. Its write was closed, but after a restart every change chosen
+  after it waited too, until you decided that cover again or the book was read
+  again. Activity also no longer says that writes are failing because of such
+  a cover (#2862).
 
 ## 0.38.0 — Owner-directed matching
 
@@ -1429,7 +1434,9 @@ brackets are GitHub issues.
   library and medium, the questions asked per 100 books, the automatic
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
-  `settled-library-report.json` (#2340).
+  `settled-library-report.json` (#2340). It also counts as still to run a work
+  that a written cover or a new book link marked to be prepared again, and a
+  chosen cover the scheduler is about to retire (#2665).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian
