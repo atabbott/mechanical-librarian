@@ -33,7 +33,12 @@ from mechanical_librarian.application.file_census import (
     WalkOutcome,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.domain.file_census import CensusFile
+from mechanical_librarian.domain.file_census import (
+    CensusFile,
+    Comparison,
+    ListedItem,
+    compare,
+)
 
 _HOUR = 3_600
 _DAY = 86_400
@@ -430,6 +435,40 @@ def test_one_mount_s_libraries_are_read_together(tmp_path: Path) -> None:
         ("m1-1", "2.epub", "several_in_item", "Title A"),
         ("m1-2", "D.epub", "not_added", None),
     ]
+
+
+def test_items_with_no_path_of_their_own_give_each_library_folder_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However many there are: a library can state thousands of each."""
+    given: list[ListedItem] = []
+
+    def compared(*lists: Any, **facts: Any) -> Comparison:
+        given[:] = lists[2]
+        return compare(lists[0], lists[1], given, **facts)
+
+    monkeypatch.setattr(file_census, "compare", compared)
+    lane = _Lane(tmp_path)
+    lane.disk = {b"A/A.epub": 1, b"D/D.epub": 1}
+    lane.catalogue.lists["ebooks"] = _listed("A/A.epub")
+    folders = ("/books", "/more/")
+    begun = lane.now
+    lane.now += _HOUR
+    for revision, known in enumerate((True, False), 1):
+        lane.catalogue.entries = [
+            _entry("ebooks", "A", "A", read_at=lane.now),
+            _entry("ebooks", "B", None, read_at=lane.now),
+            _entry("ebooks", "C", None, read_at=begun, files_known=known),
+            _entry("ebooks", "D", None, read_at=lane.now),
+        ]
+        lane.catalogue.read("ebooks", lane.now, revision, folders=folders)
+        lane.census.check()
+        assert given == [
+            ListedItem("/books/A", True, lane.now),
+            ListedItem("/books", known, begun),
+            ListedItem("/more", known, begun),
+        ]
+        assert (lane.mount()["recent"], lane.mount()["unknown"]) == (known, not known)
 
 
 def test_a_library_that_is_not_set_up_makes_the_files_in_its_folders_unknown(

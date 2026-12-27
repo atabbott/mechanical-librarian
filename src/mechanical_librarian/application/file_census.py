@@ -444,8 +444,7 @@ class FileCensus:
             [
                 item
                 for library, read in reads.items()
-                for entry in entries[library]
-                for item in _items(entry, read, roots.get(library))
+                for item in _items(entries[library], read, roots.get(library))
             ]
             + [
                 # Another library lists its own files, and nothing here reads
@@ -597,15 +596,22 @@ def _listed(
 
 
 def _items(
-    entry: CatalogueEntry, read: LibraryListing, service_path: str | None
+    entries: Iterable[CatalogueEntry], read: LibraryListing, service_path: str | None
 ) -> Iterator[ListedItem]:
-    """Where the item's files lie: its own folder, or its library's folders
-    when its own is not known."""
-    folders = read.folders
-    if service_path is not None and entry.item_path is not None:
-        folders = (posixpath.join(service_path, entry.item_path),)
-    for folder in folders:
+    """Where one library's items lie: each in its own folder, and all those
+    whose own is not known together in the library's folders."""
+    unplaced: list[CatalogueEntry] = []
+    for entry in entries:
+        if service_path is None or entry.item_path is None:
+            unplaced.append(entry)
+            continue
+        folder = posixpath.join(service_path, entry.item_path)
         yield ListedItem(folder.rstrip("/"), entry.files_known, entry.read_at or 0)
+    if unplaced:
+        known = all(entry.files_known for entry in unplaced)
+        oldest = min(entry.read_at or 0 for entry in unplaced)
+        for folder in read.folders:
+            yield ListedItem(folder.rstrip("/"), known, oldest)
 
 
 def _file(mount: int, ordinal: int, gap: Gap) -> dict[str, object]:
