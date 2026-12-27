@@ -822,6 +822,16 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
     repository.close()
 
 
+def _asking(repository: Any) -> None:
+    """Open the read window, so a monthly limit limits and holds nothing
+    (ADR-0120 S8)."""
+    repository._connection.execute(
+        "INSERT INTO reviewer_spending_state(singleton,asking,asking_since) "
+        "VALUES(1,1,0) ON CONFLICT(singleton) DO UPDATE SET asking=1,asking_since=0"
+    )
+    repository._connection.commit()
+
+
 def _charges(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
     return store._connection.execute(
         "SELECT month,task,engine,model,worst_case,opened_at "
@@ -1300,6 +1310,7 @@ def test_questions_racing_for_the_last_of_the_limit_send_one(tmp_path: Path) -> 
     path = tmp_path / "library.sqlite3"
     repository = open_repository(path)
     repository.reviewer_access_store().set_spending_limit(1, 0, 100)
+    _asking(repository)
     repository.close()
     # The database admits one repository: eight raw connections to its file.
     connections = [
@@ -1347,6 +1358,7 @@ def test_a_refusal_at_the_limit_writes_only_its_own_mark(tmp_path: Path) -> None
     repository = open_repository(tmp_path / "library.sqlite3")
     store = repository.reviewer_access_store()
     store.set_spending_limit(1, 0, 100)
+    _asking(repository)
     store.record_refusal("anthropic", "quota_exhausted", 1, 100, checked=False)
     assert store.spending_used_up(_JANUARY_END) is False
     first = _ask(store, _JANUARY_END - 20, revision=1, worst_case=600_000_000)
@@ -1379,6 +1391,7 @@ def test_the_month_is_used_up_when_its_figure_reaches_the_limit(
     store.settle_question(opened.charge_id, _DOLLAR)
     assert store.spending_used_up(_JANUARY_END) is False
     store.set_spending_limit(1, 0, 100)
+    _asking(repository)
     assert store.spending_used_up(_JANUARY_END) is True
     store.set_spending_limit(2, 1, 100)
     assert store.spending_used_up(_JANUARY_END) is False
@@ -1405,6 +1418,7 @@ def test_a_model_without_a_usable_price_is_not_asked_while_a_limit_is_set(
     month = store.spending_month(_JANUARY_END)
     assert (month.unpriced_questions, month.unpriced) == (1, unpriced)
     store.set_spending_limit(30, 0, 100)
+    _asking(repository)
     before = (_counts(store), _charges(store))
     assert _ask(store, _JANUARY_END, revision=1, worst_case=None) == "spending_limit"
     assert (_counts(store), _charges(store)) == before
@@ -1441,6 +1455,7 @@ def test_a_question_dearer_than_the_whole_limit_is_refused_as_too_large(
     repository = open_repository(tmp_path / "library.sqlite3")
     store = repository.reviewer_access_store()
     store.set_spending_limit(1, 0, 100)
+    _asking(repository)
     for worst_case in (1_260_000_000, 1_100_000_000):
         assert (
             _ask(store, _JANUARY_END, revision=1, worst_case=worst_case)
@@ -1482,6 +1497,7 @@ def test_three_different_unconfirmed_questions_in_a_row_pause_their_service(
         _unconfirmed(store, question, 100)
     assert store.holds() == ()
     store.set_spending_limit(30, 0, 100)
+    _asking(repository)
     for question in (a, a, a, b, b):
         _unconfirmed(store, question, 200)
     assert store.holds() == ()

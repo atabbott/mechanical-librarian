@@ -819,6 +819,8 @@ def readable_activity_event(
                     if failure == "daily_limit"
                     else "It was left out at the monthly limit. It waits until it fits a new month or a higher limit."
                     if failure == "spending_limit"
+                    else "It waits until the new questions fit what is left of your monthly limit."
+                    if failure == "spending_held"
                     else "Request it again from Description in Library. It is not retried on its own.",
                 }
             )

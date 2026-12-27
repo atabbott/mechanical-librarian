@@ -2245,6 +2245,12 @@ def _limited_operations(
     database = path / "access.sqlite"
     connection = sqlite3.connect(database, isolation_level=None)
     _create_schema(connection)
+    # A read the owner let ask, so a monthly limit limits and holds nothing
+    # (ADR-0120 S8).
+    connection.execute(
+        "INSERT INTO reviewer_spending_state(singleton,asking,asking_since) "
+        "VALUES(1,1,0)"
+    )
     calls: list[tuple[str, str, str]] = []
     seen: list[tuple[str, int]] = []
     now = [3 * _DAY + 100]

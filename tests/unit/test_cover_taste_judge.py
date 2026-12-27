@@ -102,6 +102,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         return charged(self.charging(), lambda: self._answer(request, sent))
 

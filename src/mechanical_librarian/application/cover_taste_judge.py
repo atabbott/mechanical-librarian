@@ -463,6 +463,7 @@ class CoverTasteJudgeService:
                     profile,
                     request,
                     sent=self._access.counting("cover_taste_judge") if first else None,
+                    owner=not first,
                 )
             except TasteChargeUnknownError:
                 repository.fail(

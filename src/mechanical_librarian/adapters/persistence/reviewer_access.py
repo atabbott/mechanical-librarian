@@ -365,7 +365,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                         "SELECT p.review_case_id FROM current_description_advice p "
                         "JOIN description_advice_attempts a "
                         "ON a.attempt_id=p.attempt_id WHERE a.engine=? "
-                        "AND a.state='failed' AND a.failure='unavailable' "
+                        "AND a.state='failed' "
+                        "AND a.failure IN ('unavailable','unconfirmed_charges') "
                         "ORDER BY p.review_case_id",
                         (engine,),
                     ).fetchall()
@@ -446,12 +447,15 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         worst_case: int | None,
         *,
         early: bool,
+        exempt: bool = False,
     ) -> OpenedQuestion | QuestionRefusal:
         """Just before a question is sent, in one committed transaction:
-        refuse it at its daily limit; take a paused service's due check, or
-        refuse it while the check is not due, unless it may go ``early``
-        without one; then count it and open its charge at ``worst_case``. A
-        refusal changes no count, check or charge."""
+        hold it while a monthly limit is set and no read may ask, unless it
+        is ``exempt``; refuse it at its daily limit; take a paused service's
+        due check, or refuse it while the check is not due, unless it may go
+        ``early`` without one; refuse it at the monthly limit; then count it
+        and open its charge at ``worst_case``. A refusal changes no count,
+        check or charge."""
         self._valid_day(now, limit)
         if (
             task not in _TASKS
@@ -459,6 +463,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             or type(model) is not str
             or not 1 <= len(model) <= 256
             or type(revision) is not int
+            or type(exempt) is not bool
             or (
                 worst_case is not None
                 and (
@@ -477,7 +482,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             try:
                 transaction.begin()
                 refusal = self._open(
-                    task, engine, model, revision, now, limit, worst_case, early
+                    task, engine, model, revision, now, limit, worst_case, early, exempt
                 )
                 transaction.commit()
                 return refusal
@@ -497,9 +502,13 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         limit: int,
         worst_case: int | None,
         early: bool,
+        exempt: bool,
     ) -> OpenedQuestion | QuestionRefusal:
-        """The gate's frozen order: the daily limit, a paused service, then
-        the monthly limit; a refusal writes only its own mark (ADR-0120)."""
+        """The gate's frozen order: held while no read may ask, the daily
+        limit, a paused service, then the monthly limit; a refusal writes only
+        its own mark (ADR-0120)."""
+        if self._held(task, exempt):
+            return "spending_held"
         if self._capped(task, now, limit):
             return "daily_limit"
         hold = self._paused(
@@ -844,6 +853,22 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 raise
 
         return self._serialized(write)
+
+    def spending_held(self, task: LimitedTask) -> bool:
+        """Whether a question of ``task`` that is not exempt is held: a
+        monthly limit is set and no read may ask. Read only."""
+        if task not in _TASKS:
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+        return self._serialized(lambda: self._held(task, False))
+
+    def _held(self, task: LimitedTask, exempt: bool) -> bool:
+        # A taste build is the owner's, or the cadence's, and only limited.
+        if exempt or task == "cover_taste_build" or self._limit().limit is None:
+            return False
+        row = self._paused(
+            "SELECT asking FROM reviewer_spending_state WHERE singleton=1", ()
+        ).fetchone()
+        return row is None or row[0] == 0
 
     def spending_used_up(self, now: int) -> bool:
         """Whether a monthly limit is set and already used up: a question was

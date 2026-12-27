@@ -714,7 +714,9 @@ def test_the_owners_retry_does_not_reuse_a_failed_answer(case: _Case) -> None:
             retry=True,
             snapshot=lambda: (report, "proposal", False),
         )
-    cover.prepare_observation.assert_called_once_with(ANY, report, reask_failed=True)
+    cover.prepare_observation.assert_called_once_with(
+        ANY, report, reask_failed=True, owner=True
+    )
 
 
 def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
@@ -3539,6 +3541,7 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
         ("daily_limit", "daily_limit"),
         ("unconfirmed_charges", "unconfirmed_charges"),
         ("spending_limit", "spending_limit"),
+        ("spending_held", "spending_held"),
         ("not_configured", None),
         ("credential_unavailable", None),
     ),
@@ -3548,6 +3551,7 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
         "daily-limit",
         "unconfirmed",
         "monthly-limit",
+        "held",
         "not-configured",
         "no-key",
     ),

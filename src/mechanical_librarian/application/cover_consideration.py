@@ -1257,6 +1257,7 @@ class CoverConsiderationService:
         reviewer_profile: bytes | None = None,
         reviewer: ReviewRunner | None = None,
         reviewer_dispatch: Callable[[], ReviewerDispatch] | None = None,
+        owner_dispatch: Callable[[], ReviewerDispatch] | None = None,
         reviewer_identity: (
             Callable[[], tuple[int, str, str, bytes] | None] | None
         ) = None,
@@ -1284,6 +1285,9 @@ class CoverConsiderationService:
         self._reviewer_profile = reviewer_profile
         self._reviewer = reviewer
         self._reviewer_dispatch = reviewer_dispatch
+        # The owner's own Retry, which a monthly limit never holds, only
+        # limits (ADR-0120 decision 16); without it, the ordinary dispatch.
+        self._owner_dispatch = owner_dispatch or reviewer_dispatch
         self._reviewer_identity = reviewer_identity
         self._reviewer_revision_current = reviewer_revision_current
         if reviewer_dispatch is not None and (
@@ -1502,10 +1506,16 @@ class CoverConsiderationService:
             return None
 
     def prepare_observation(
-        self, review_case_id: str, report_document: str, *, reask_failed: bool = False
+        self,
+        review_case_id: str,
+        report_document: str,
+        *,
+        reask_failed: bool = False,
+        owner: bool = False,
     ) -> _ObservationRequest:
         """Capture bounded observer inputs while mutable product state is
-        serialized. With ``reask_failed`` a failed answer is not reused."""
+        serialized. With ``reask_failed`` a failed answer is not reused; the
+        ``owner``'s own question goes through the owner's dispatch."""
         report = MetadataReport.from_json(report_document)
         packet = self._packet(report_document, report)
         if packet is None or report.file.format in AUDIO_FILE_FORMATS:
@@ -1536,9 +1546,10 @@ class CoverConsiderationService:
             )
         binding: ReviewerDispatch | None = None
         failure: dict[str, object] | None = None
+        dispatch = self._owner_dispatch if owner else self._reviewer_dispatch
         try:
-            if self._reviewer_dispatch is not None:
-                binding = self._reviewer_dispatch()
+            if dispatch is not None:
+                binding = dispatch()
         except Exception as error:
             failure, dynamic_identity = _dispatch_failure(error, live_identity)
         else:
@@ -2379,7 +2390,12 @@ class CoverConsiderationService:
                         and (
                             failure_code in CREDIT_REFUSALS
                             or failure_code
-                            in {"daily_limit", "spending_limit", "unconfirmed_charges"}
+                            in {
+                                "daily_limit",
+                                "spending_limit",
+                                "spending_held",
+                                "unconfirmed_charges",
+                            }
                         )
                     )
                 )

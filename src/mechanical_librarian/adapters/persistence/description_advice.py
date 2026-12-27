@@ -1146,6 +1146,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "invalid_output",
             "daily_limit",
             "spending_limit",
+            "spending_held",
+            "unconfirmed_charges",
         }:
             raise ValueError("description result failure mismatch")
         with self._transaction("description_finish"):
@@ -1720,6 +1722,8 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
                     "unavailable",
                     "daily_limit",
                     "spending_limit",
+                    "spending_held",
+                    "unconfirmed_charges",
                 }
             )
             or (state == "interrupted" and failure != "interrupted")

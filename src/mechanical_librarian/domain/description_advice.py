@@ -49,11 +49,18 @@ from mechanical_librarian.domain.validation import (
 # upgrade notice's count of questions to the reviewer.
 type DescriptionRetry = Literal["product", "owner"]
 # Why an attempt failed. "daily_limit" is one refused unsent at the daily
-# limit, which the product asks again itself (#2798), and "spending_limit"
-# one refused unsent at the monthly limit, asked again as a month starts or
-# the limit is raised or removed (ADR-0120).
+# limit, which the product asks again itself (#2798); "spending_limit" one
+# refused unsent at the monthly limit, and "spending_held" one held while no
+# read may ask, each asked again by a release (ADR-0120); and
+# "unconfirmed_charges" one refused unsent while its service is paused for
+# charges it did not confirm, asked again as the pause ends.
 type DescriptionAdviceFailure = Literal[
-    "unavailable", "invalid_output", "daily_limit", "spending_limit"
+    "unavailable",
+    "invalid_output",
+    "daily_limit",
+    "spending_limit",
+    "spending_held",
+    "unconfirmed_charges",
 ]
 
 MAX_DESCRIPTION_CHARACTERS = 16_384

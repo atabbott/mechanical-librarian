@@ -3296,6 +3296,7 @@ def _compose_cover_considerations(
         clock=lambda: int(time.time()),
         policy=policy,
         reviewer_dispatch=reviewer_access.dispatch_cover_observation,
+        owner_dispatch=partial(reviewer_access.dispatch_cover_observation, owner=True),
         reviewer_identity=reviewer_access.current_cover_observation_identity,
         reviewer_revision_current=reviewer_access.revision_is_current,
         bind_policy=repository.bind_current_cover_authority,

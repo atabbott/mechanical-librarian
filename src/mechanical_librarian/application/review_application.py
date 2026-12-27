@@ -2950,6 +2950,7 @@ def prepare_cover_consideration(
                 review_case_id,
                 report_document,
                 reask_failed=reask_failed or retry,
+                owner=retry,
             )
         )
         return (

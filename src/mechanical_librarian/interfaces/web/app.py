@@ -1034,7 +1034,9 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     # service did not confirm, are never a provider's (#2773, ADR-0120).
     reviewer_failure_code: (
         OpenRouterPublicFailure
-        | Literal["daily_limit", "spending_limit", "unconfirmed_charges"]
+        | Literal[
+            "daily_limit", "spending_limit", "spending_held", "unconfirmed_charges"
+        ]
         | None
     ) = None
     reviewer_status: Literal["completed", "failed", "unavailable"]
@@ -1063,6 +1065,8 @@ class _DescriptionAdviceResponse(_ClosedModel):
             "invalid_output",
             "daily_limit",
             "spending_limit",
+            "spending_held",
+            "unconfirmed_charges",
             "interrupted",
         ]
         | None

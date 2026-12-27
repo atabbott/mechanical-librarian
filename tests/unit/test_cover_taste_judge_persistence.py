@@ -159,6 +159,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         self.counted.append(sent is not None)
         if self.unsent is not None:

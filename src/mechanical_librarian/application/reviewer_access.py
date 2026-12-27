@@ -145,9 +145,11 @@ ReviewerAccessFailure = Literal[
     # A question refused unsent at its task's daily limit (#2773).
     "daily_limit",
     # A service paused after 3 questions in a row whose cost it did not
-    # confirm, and a question refused unsent at the monthly limit (ADR-0120).
+    # confirm, a question refused unsent at the monthly limit, and one held
+    # while a monthly limit is set and no read may ask (ADR-0120).
     "unconfirmed_charges",
     "spending_limit",
+    "spending_held",
 ]
 
 
@@ -190,10 +192,12 @@ class ReviewerHold:
 # The tasks whose requests are counted toward a daily limit just before each
 # is sent (#2773, ADR-0120): every reviewer task.
 LimitedTask = ReviewerTask
-# Why a question is refused unsent as it would be sent: its task's daily
-# limit, the pause of its service while the check is not due (#2279), or the
-# monthly limit (ADR-0120).
+# Why a question is refused unsent as it would be sent: held while a monthly
+# limit is set and no read may ask, its task's daily limit, the pause of its
+# service while the check is not due (#2279), or the monthly limit
+# (ADR-0120).
 QuestionRefusal = Literal[
+    "spending_held",
     "daily_limit",
     "quota_exhausted",
     "spend_limit_reached",
@@ -320,6 +324,7 @@ class ReviewerAccessRepository(Protocol):
         worst_case: int | None,
         *,
         early: bool,
+        exempt: bool = False,
     ) -> OpenedQuestion | QuestionRefusal: ...
 
     def settle_question(
@@ -341,6 +346,8 @@ class ReviewerAccessRepository(Protocol):
     def set_spending_limit(
         self, limit: int | None, expected_revision: int, now: int
     ) -> SpendingLimit: ...
+
+    def spending_held(self, task: LimitedTask) -> bool: ...
 
     def spending_used_up(self, now: int) -> bool: ...
 
@@ -475,10 +482,15 @@ class _QuestionCharge:
     def __init__(
         self,
         identity: tuple[int, str, str, bytes],
-        opening: Callable[[int | None], OpenedQuestion | QuestionRefusal],
+        opening: Callable[[int | None, bool], OpenedQuestion | QuestionRefusal],
         closing: Callable[[int, int | None, bool, str | None], None],
+        *,
+        exempt: bool,
     ) -> None:
         self._identity = identity
+        # Not held by a monthly limit: the owner's own question, a taste
+        # build or a judgement the application cleared (ADR-0120 S11).
+        self.exempt = exempt
         self._opening = opening
         self._closing = closing
         self._charge_id: int | None = None
@@ -494,7 +506,7 @@ class _QuestionCharge:
             )
         self._opened = True
         try:
-            opened = self._opening(worst_case)
+            opened = self._opening(worst_case, self.exempt)
         except Exception:
             raise ReviewerAccessApplicationError(
                 "reviewer_access_invalid", self._identity
@@ -551,9 +563,13 @@ class TasteQuestion:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
+        """The judgement; the owner's own Try again is never held by a
+        monthly limit (ADR-0120 S11)."""
         client = cast("TasteJudgeClient", self._client)
         self._charge.question = _admitted_digest("cover_taste_judge", request)
+        self._charge.exempt = self._charge.exempt or owner
         return cast(
             "TasteJudgeReply",
             self._settled(
@@ -1264,18 +1280,26 @@ class ReviewerAccessOperations:
     ) -> tuple[str, bytes, TasteQuestion]:
         """One question for one taste build, opened at the current access
         revision. The owner's Try again is let through a pause at once: no
-        other question may be left to end it (#2817)."""
-        _engine, model, profile, question = self._open_taste("cover_taste_build", owner)
+        other question may be left to end it (#2817). A build is never held,
+        only limited (ADR-0120 decision 16)."""
+        _engine, model, profile, question = self._open_taste(
+            "cover_taste_build", owner, exempt=True
+        )
         return model, profile, question
 
-    def open_taste_judge(self) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
-        """One question for one taste judgement, with the engine it runs on."""
-        return self._open_taste("cover_taste_judge")
+    def open_taste_judge(
+        self, *, cleared: bool = False
+    ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
+        """One question for one taste judgement, with the engine it runs on;
+        not held when the application ``cleared`` it (ADR-0120 S11)."""
+        return self._open_taste("cover_taste_judge", exempt=cleared)
 
     def _open_taste(
         self,
         task: Literal["cover_taste_build", "cover_taste_judge"],
         early: bool = False,
+        *,
+        exempt: bool,
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
@@ -1321,7 +1345,7 @@ class ReviewerAccessOperations:
             profile,
             TasteQuestion(
                 client,
-                self._charge(task, identity, early),
+                self._charge(task, identity, early, exempt=exempt),
                 lambda charge, ask: self._settled(identity, charge, ask),
             ),
         )
@@ -1671,18 +1695,24 @@ class ReviewerAccessOperations:
         self._notify_changed()
         return self._view(document=document, configured=configured, committed=True)
 
-    def dispatch_cover_observation(self) -> ReviewerDispatch:
-        return self._dispatch_cover_observation()
+    def dispatch_cover_observation(self, *, owner: bool = False) -> ReviewerDispatch:
+        """The cover question; the owner's own Retry is never held, only
+        limited (ADR-0120 decision 16)."""
+        return self._dispatch_cover_observation(owner=owner)
 
     def _dispatch_cover_observation(
         self,
         task: ReviewerTask = "cover_observation",
         expected: tuple[int, str, str, bytes] | None = None,
+        *,
+        owner: bool = False,
     ) -> ReviewerDispatch:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
         if lab is not None:
-            return self._lab_dispatch(document.revision, keys, lab, task, expected)
+            return self._lab_dispatch(
+                document.revision, keys, lab, task, expected, owner=owner
+            )
         selection = _openrouter(getattr(document, task))
         key = keys.get("openrouter")
         if selection is None:
@@ -1707,7 +1737,7 @@ class ReviewerAccessOperations:
         self._admit("openrouter", identity)
         try:
             dispatch = self._openrouter_dispatch(
-                document.revision, key, selection.model, task
+                document.revision, key, selection.model, task, owner=owner
             )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable", identity) from None
@@ -1721,9 +1751,12 @@ class ReviewerAccessOperations:
         selection: LabTaskSelection,
         task: ReviewerTask,
         expected: tuple[int, str, str, bytes] | None,
+        *,
+        owner: bool,
     ) -> ReviewerDispatch:
         """One lab request for the task, on the family's pinned model, with
-        the mapping and key from the caller's one snapshot."""
+        the mapping and key from the caller's one snapshot; the owner's own
+        question is never held."""
         model = family_entry(selection.family).model
         profile = lab_profile(selection.engine, model, task)
         identity = (revision, selection.engine, model, profile)
@@ -1777,6 +1810,7 @@ class ReviewerAccessOperations:
                             sent=sent,
                         )
                     ),
+                    exempt=owner,
                 )
             finally:
                 client.close()
@@ -1793,11 +1827,17 @@ class ReviewerAccessOperations:
         )
 
     def dispatch_description_rewrite(
-        self, expected: tuple[int, str, str, bytes] | None = None
+        self,
+        expected: tuple[int, str, str, bytes] | None = None,
+        *,
+        owner: bool = False,
     ) -> ReviewerDispatch:
         """The description question, refused unless it is still asked of
-        ``expected``, the identity its request was prepared for."""
-        return self._dispatch_cover_observation("description_rewrite", expected)
+        ``expected``, the identity its request was prepared for; the owner's
+        own Retry is never held, only limited (ADR-0120 decision 16)."""
+        return self._dispatch_cover_observation(
+            "description_rewrite", expected, owner=owner
+        )
 
     def current_description_rewrite_identity(
         self,
@@ -1899,13 +1939,17 @@ class ReviewerAccessOperations:
         task: LimitedTask,
         identity: tuple[int, str, str, bytes],
         early: bool = False,
+        *,
+        exempt: bool = False,
     ) -> _QuestionCharge:
         """The question's charge: opened in one ledger transaction with its
         daily count and its paused service's check, on this clock; closed
         best effort, since the answer's outcome stands (ADR-0120)."""
         revision, engine, model = identity[0], identity[1], identity[2]
 
-        def opening(worst_case: int | None) -> OpenedQuestion | QuestionRefusal:
+        def opening(
+            worst_case: int | None, exempt: bool
+        ) -> OpenedQuestion | QuestionRefusal:
             return cast(
                 "OpenedQuestion | QuestionRefusal",
                 self._serialized(
@@ -1918,6 +1962,7 @@ class ReviewerAccessOperations:
                         self._daily_requests[task],
                         worst_case,
                         early=early,
+                        exempt=exempt,
                     )
                 ),
             )
@@ -1935,7 +1980,7 @@ class ReviewerAccessOperations:
                 else (lambda: self._repository.release_question(charge_id))
             )
 
-        return _QuestionCharge(identity, opening, closing)
+        return _QuestionCharge(identity, opening, closing, exempt=exempt)
 
     def _answer(
         self,
@@ -1943,13 +1988,20 @@ class ReviewerAccessOperations:
         identity: tuple[int, str, str, bytes],
         question: str,
         ask: Callable[[QuestionCharge], str],
+        *,
+        exempt: bool,
     ) -> str:
-        """One question's answer. At its task's daily limit, or with the
-        monthly limit already used up, it is refused before any lookup; its
-        charge counts it just before it is sent (#2773, ADR-0120)."""
+        """One question's answer. Held while a monthly limit is set and no
+        read may ask, unless ``exempt``; at its task's daily limit, or with
+        the monthly limit already used up, it is refused before any lookup;
+        its charge counts it just before it is sent (#2773, ADR-0120)."""
         now = int(self._clock())
         try:
-            capped = cast(
+            held = not exempt and cast(
+                "bool",
+                self._serialized(lambda: self._repository.spending_held(task)),
+            )
+            capped = not held and cast(
                 "bool",
                 self._serialized(
                     lambda: self._repository.at_limit(
@@ -1965,11 +2017,13 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError(
                 "reviewer_access_invalid", identity
             ) from None
+        if held:
+            raise ReviewerAccessApplicationError("spending_held", identity)
         if capped:
             raise ReviewerAccessApplicationError("daily_limit", identity)
         if used_up:
             raise ReviewerAccessApplicationError("spending_limit", identity)
-        charge = self._charge(task, identity)
+        charge = self._charge(task, identity, exempt=exempt)
         charge.question = question
         return self._settled(identity, charge, lambda: ask(charge))
 
@@ -2200,6 +2254,8 @@ class ReviewerAccessOperations:
         key: str,
         model: str,
         task: ReviewerTask = "cover_observation",
+        *,
+        owner: bool = False,
     ) -> ReviewerDispatch:
         client = self._openrouter_factory(key, model)
         identity = (
@@ -2254,6 +2310,7 @@ class ReviewerAccessOperations:
                             sent=sent,
                         )
                     ),
+                    exempt=owner,
                 )
             finally:
                 client.close()

@@ -5434,6 +5434,7 @@
                 "enum": [
                   "daily_limit",
                   "spending_limit",
+                  "spending_held",
                   "unconfirmed_charges"
                 ],
                 "type": "string"
@@ -7318,6 +7319,8 @@
                   "invalid_output",
                   "daily_limit",
                   "spending_limit",
+                  "spending_held",
+                  "unconfirmed_charges",
                   "interrupted"
                 ],
                 "type": "string"
