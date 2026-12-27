@@ -544,6 +544,28 @@ def test_the_flat_grey_regression_holds_through_the_decoder() -> None:
     assert flat(11) == flat(12)
 
 
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ([(319 - x) * 255 // 319 for x in range(320)], "f" * 16),
+        ([x * 255 // 319 for x in range(320)], "0" * 16),
+        ([128] * 320, "0" * 16),
+    ],
+    ids=["falling", "rising", "flat"],
+)
+def test_the_difference_hash_sets_a_bit_where_the_left_sample_is_brighter(
+    row: list[int], expected: str
+) -> None:
+    """#2534: the near-duplicate study measured the same-art dHash bound with
+    the product's own definition, a bit where a sample is brighter than its
+    right neighbour, not imagehash's, which is the opposite."""
+    from mechanical_librarian.adapters.cover_measures import difference_hash
+
+    image = Image.new("L", (320, 480))
+    image.putdata(row * 480)
+    assert difference_hash(image) == expected
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_the_perceptual_hash_matches_imagehash_on_ordinary_images(seed: int) -> None:
     """The stabilised transform keeps imagehash's bits, which the study used."""

@@ -15,7 +15,10 @@ import struct
 from PIL import Image, ImageChops
 
 # A 64-bit difference hash: eight rows of nine grayscale samples, compared left
-# to right, gives eight bits a row.
+# to right, gives eight bits a row. A bit is set where a sample is brighter
+# than the one to its right: the near-duplicate study's definition, which its
+# dHash bound was measured with. imagehash's dhash sets the opposite bits, and
+# the two measure different distances where samples tie.
 _HASH_WIDTH = 9
 _HASH_HEIGHT = 8
 # The same-art measures (#1363, ADR-0093) are read from the 320x480 preview,

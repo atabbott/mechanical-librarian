@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.workflows import step_commands, workflow_steps
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "public-gate.yml"
 FRONTEND_LICENCES = ROOT / "frontend" / "scripts" / "check-licenses.mjs"
@@ -52,61 +54,6 @@ SETUP_COMMANDS = frozenset(
 )
 
 
-def workflow_steps(source: str) -> tuple[tuple[str, str], ...]:
-    """Pair each `- name:` step with its own body, stopping at the next job.
-
-    A step's body ends at the next step or at the next top-level job key, so a
-    step never inherits the following job's header and cannot be credited with
-    a command it does not run.
-    """
-
-    steps: list[tuple[str, list[str]]] = []
-    collecting = False
-    for line in source.splitlines():
-        stripped = line.strip()
-        indent = len(line) - len(line.lstrip())
-        if stripped and indent <= 2 and not stripped.startswith("- "):
-            collecting = False
-            continue
-        if stripped.startswith("- name: "):
-            steps.append((stripped.removeprefix("- name: "), []))
-            collecting = True
-            continue
-        if collecting:
-            steps[-1][1].append(line)
-    return tuple((name, "\n".join(body)) for name, body in steps)
-
-
-def step_commands(body: str) -> tuple[str, ...]:
-    """Every shell command one step runs, honouring the YAML block style.
-
-    The style decides what a command is, so it cannot be guessed. A literal
-    `|` block runs one command per line, while a folded `>` or `>-` block is a
-    single command spread over several lines -- reading a folded block by line
-    would report `python3` as a command of its own and demand a table row for
-    it.
-    """
-
-    lines = body.splitlines()
-    for position, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped.startswith("run:"):
-            continue
-        inline = stripped.removeprefix("run:").strip()
-        indent = len(line) - len(line.lstrip())
-        block: list[str] = []
-        for following in lines[position + 1 :]:
-            if not following.strip():
-                continue
-            if len(following) - len(following.lstrip()) <= indent:
-                break
-            block.append(following.strip())
-        if inline not in {"|", "|-", "|+", ">", ">-", ">+"}:
-            return (inline,)
-        return (" ".join(block),) if inline.startswith(">") else tuple(block)
-    return ()
-
-
 EXACT_SHA = "${{ github.event.pull_request.head.sha || github.sha }}"
 
 
@@ -114,7 +61,12 @@ def test_qualifies_pull_request_heads_and_merged_main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "pull_request:" in workflow
     assert "types: [opened, synchronize, reopened]" in workflow
-    assert "  push:\n    branches: [main]\n" in workflow
+    # The filter belongs to `push`: only its own comments may stand between.
+    assert re.search(
+        r'\n  push:\n(?:    #[^\n]*\n)*    branches: \[main, "release/\*\*"\]\n',
+        workflow,
+    )
+    assert workflow.count("branches:") == 1
     assert "ready_for_review" not in workflow
 
 
@@ -284,7 +236,13 @@ def test_the_documented_check_set_matches_the_gate_workflow() -> None:
     directory = ROOT / ".github" / "workflows"
     assert sorted(
         path.name for path in directory.iterdir() if path.suffix in {".yml", ".yaml"}
-    ) == ["public-gate.yml", "scheduled-audit.yml"]
+    ) == ["public-gate.yml", "release.yml", "scheduled-audit.yml"]
+    # The release workflow builds releases and gates nothing: no pull request
+    # or branch push starts it (its own contract is
+    # `test_release_workflow_contract.py`).
+    release = (directory / "release.yml").read_text(encoding="utf-8")
+    assert "pull_request" not in release
+    assert "branches:" not in release
     # The weekly audit reruns the gate's two dependency audits on `main` and
     # gates nothing: it is started by the clock or by hand, never by a pull
     # request or a push.
