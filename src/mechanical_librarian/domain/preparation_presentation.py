@@ -49,6 +49,8 @@ class PreparationTrigger(StrEnum):
     BOOK_LINKED = "book_linked"
     # A reviewer save made covers due to be compared again (#2289).
     REVIEWER_CHANGED = "reviewer_changed"
+    # A Settings save gave a library a metadata source (#1495).
+    SOURCE_ADDED = "source_added"
 
 
 TERMINAL_PREPARATION_STATES = frozenset(

@@ -13599,7 +13599,7 @@
             "items": {
               "$ref": "#/components/schemas/_PreparationTriggerRecord"
             },
-            "maxItems": 8,
+            "maxItems": 9,
             "minItems": 1,
             "title": "Triggers",
             "type": "array"
@@ -14114,7 +14114,8 @@
               "automatic_confirmed",
               "matching_changed",
               "book_linked",
-              "reviewer_changed"
+              "reviewer_changed",
+              "source_added"
             ],
             "title": "Trigger",
             "type": "string"

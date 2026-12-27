@@ -1,0 +1,280 @@
+"""A save that gives a library a metadata source scans the library (#1495).
+
+The save marks or asks for the scan in its own transaction, and the start or
+Resume after it runs the scan under the library's new producer. Most cases
+play one owner step on the preparation store model, which is the real
+pipeline, scheduler and Settings store over one file; the time never moves,
+so no poll can scan a library here. The case that reopens a scan during a
+pause uses one work prepared under Automatic.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from mechanical_librarian.adapters.persistence import owner_settings
+from mechanical_librarian.adapters.persistence.review_scans import (
+    request_source_scans,
+)
+from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
+from tests.support.preparation_store_model import (
+    SOURCE,
+    PreparationStoreModel,
+    Step,
+    _libraries,
+)
+from tests.support.prepared_library import (
+    PRODUCER,
+    Library,
+    changed_policy,
+    prepared,
+)
+
+NEW_PRODUCER = "e" * 64
+SECOND_SOURCE = "itunes_search"
+
+
+@pytest.fixture
+def model(tmp_path: Path) -> Iterator[PreparationStoreModel]:
+    """One library whose first scan has completed, with no source."""
+    value = PreparationStoreModel(tmp_path / "store.sqlite3")
+    value.healthy = True
+    try:
+        _work_through(value)
+        assert _scans(value) == {"ebooks": "completed"}
+        value.discoveries = 0
+        yield value
+    finally:
+        value.close()
+
+
+def _work_through(model: PreparationStoreModel) -> None:
+    for _ in range(64):
+        if not model._work(1):
+            return
+    raise AssertionError("preparation did not settle")
+
+
+def _scans(model: PreparationStoreModel) -> dict[str, str]:
+    """Each library's scan state; a scan open under an old producer says so."""
+    states = {}
+    for library, state, producer in model.root._connection.execute(
+        "SELECT library_name,state,producer_fingerprint FROM review_preparation_scans "
+        "ORDER BY requested_at,scan_id"
+    ):
+        current = state == "completed" or producer == model._producer(library)
+        states[library] = state if current else f"{state} (old producer)"
+    return states
+
+
+def _triggers(model: PreparationStoreModel) -> dict[str, int]:
+    shown = model.root.preparation_presentation(model.now)
+    assert shown is not None
+    return {str(record.trigger): record.accepted_count for record in shown.triggers}
+
+
+def _save(
+    model: PreparationStoreModel,
+    names: tuple[str, ...] = ("ebooks",),
+    sources: tuple[str, ...] = (SOURCE,),
+) -> None:
+    """Save these libraries, each with `sources`."""
+    model.sources += 1
+    libraries = _libraries(names, set())
+    for library in libraries:
+        library["provider_connections"] = sorted(sources)
+    model._save(
+        {
+            "providers": [
+                {"name": name, "adapter": name, "enabled": True}
+                for name in (SOURCE, SECOND_SOURCE)
+            ],
+            "libraries": libraries,
+        }
+    )
+
+
+def test_a_library_that_gains_a_source_is_scanned_at_once(
+    model: PreparationStoreModel,
+) -> None:
+    _save(model)
+
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"source_added": 1}
+    _work_through(model)
+    assert model.discoveries == 1
+
+
+def test_without_the_request_the_scan_stays_closed(
+    model: PreparationStoreModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: nothing else in a save or its start scans the library."""
+    monkeypatch.setattr(owner_settings, "request_source_scans", lambda *_args: None)
+
+    _save(model)
+
+    assert _scans(model) == {"ebooks": "completed"}
+
+
+def test_several_sources_gained_together_request_one_scan(
+    model: PreparationStoreModel,
+) -> None:
+    _save(model, sources=(SOURCE, SECOND_SOURCE))
+
+    assert _triggers(model) == {"source_added": 1}
+    _work_through(model)
+    assert model.discoveries == 1
+
+
+def test_a_source_added_while_paused_is_scanned_on_resume(
+    model: PreparationStoreModel,
+) -> None:
+    model.play(Step(0, "pause"))
+    _save(model)
+    _work_through(model)
+
+    assert _scans(model) == {"ebooks": "completed"}
+    assert model.discoveries == 0
+
+    model.play(Step(0, "resume"))
+
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"source_added": 1}
+    _work_through(model)
+    assert model.discoveries == 1
+    model.play(Step(0, "pause"))
+    model.play(Step(0, "resume"))
+    assert _scans(model) == {"ebooks": "completed"}
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_scan_under_way_starts_again_with_the_new_source(
+    model: PreparationStoreModel, paused: bool
+) -> None:
+    """Pause stops new scans, not one under way, so it needs no Resume."""
+    model.play(Step(0, "scan_now"))
+    model.play(Step(0, "work"))
+    if paused:
+        model.play(Step(0, "pause"))
+    assert _scans(model) == {"ebooks": "processing"}
+    model.discoveries = 0
+
+    _save(model)
+
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"manual_scan": 1, "source_added": 1}
+    _work_through(model)
+    assert _scans(model) == {"ebooks": "completed"}
+    assert model.discoveries == 1
+
+
+def test_a_scan_still_waiting_to_start_takes_the_new_source_in(
+    model: PreparationStoreModel,
+) -> None:
+    """The scan asked for already is the one that runs, and keeps its reason."""
+    model.play(Step(0, "scan_now"))
+
+    _save(model)
+
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"manual_scan": 1}
+    _work_through(model)
+    assert model.discoveries == 1
+
+
+def test_a_source_added_during_discovery_is_not_lost(
+    model: PreparationStoreModel,
+) -> None:
+    model.play(Step(0, "scan_now"))
+    model.play(Step(0, "work", 0, "save_sources", 0))
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"manual_scan": 1, "source_added": 1}
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_stop_between_the_save_and_its_start_keeps_the_request(
+    model: PreparationStoreModel, paused: bool
+) -> None:
+    if paused:
+        model.play(Step(0, "pause"))
+    document = OwnerSettingsDocument.model_validate(
+        {
+            **model.document.model_dump(),
+            "revision": model.document.revision + 1,
+            "libraries": _libraries(("ebooks",), {"ebooks"}),
+        }
+    )
+    model.root.owner_settings_store().write(
+        document, model.document.revision, (), accepted_at=model.now
+    )
+    model.document = document
+    model.sources += 1
+
+    model.play(Step(0, "restart"))
+    if paused:
+        assert _scans(model) == {"ebooks": "completed"}
+        model.play(Step(0, "resume"))
+
+    assert _scans(model) == {"ebooks": "queued"}
+    assert _triggers(model) == {"source_added": 1}
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_library_added_in_the_same_save_keeps_its_own_reason(
+    model: PreparationStoreModel, paused: bool
+) -> None:
+    if paused:
+        model.play(Step(0, "pause"))
+    _save(model, ("ebooks", "fiction"))
+    if paused:
+        model.play(Step(0, "resume"))
+
+    assert _scans(model) == {"ebooks": "queued", "fiction": "queued"}
+    assert _triggers(model) == {"library_added": 1, "source_added": 1}
+    _work_through(model)
+    assert model.discoveries == 2
+
+
+# --- A scan reopened during the pause ----------------------------------------
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> Iterator[Library]:
+    with prepared(tmp_path, automatic=True, library_model="publication") as value:
+        value.drain()
+        yield value
+
+
+def _scan(library: Library) -> tuple[str, str, int]:
+    (row,) = library.root._connection.execute(
+        "SELECT state,producer_fingerprint,rescan_requested "
+        "FROM review_preparation_scans"
+    )
+    return tuple(row)
+
+
+def test_a_marked_scan_reopened_while_paused_runs_under_the_new_producer(
+    library: Library,
+) -> None:
+    """A policy activated during the pause opens the finished scan again, under
+    the producer from before the save; Resume starts it afresh."""
+    root = library.root
+    root.set_review_pipeline_paused(True, 30)
+    with root._connection:
+        request_source_scans(root._connection, (("primary", "ebooks"),), 31)
+    changed_policy(library, 32)
+    assert _scan(library) == ("processing", PRODUCER, 1)
+
+    root.resume_review_pipeline((("primary", "ebooks", "lib-1", NEW_PRODUCER),), 40)
+
+    assert _scan(library) == ("queued", NEW_PRODUCER, 0)
+    assert root._connection.execute(
+        "SELECT DISTINCT stage,state,producer_fingerprint FROM review_preparation_work"
+    ).fetchall() == [("extraction", "queued", NEW_PRODUCER)]
+    assert root._connection.execute(
+        "SELECT accepted_count FROM review_preparation_presentation "
+        "WHERE row_id='trigger:source_added'"
+    ).fetchone() == (1,)

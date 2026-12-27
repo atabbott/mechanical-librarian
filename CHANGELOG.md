@@ -350,6 +350,10 @@ brackets are GitHub issues.
   preparation. A change closed because you withdrew your choice, or because its
   work was prepared again, no longer says only that a newer choice replaced it
   (#2260).
+- **Derived regeneration required.** Each metadata source lists its libraries
+  as tick boxes in Settings. A source added or turned back on is ticked for
+  every library it serves, and saving scans each library that gained one
+  (#1495).
 
 ## 0.39.0 — Owner trust (in progress)
 

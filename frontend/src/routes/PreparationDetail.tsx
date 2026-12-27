@@ -69,6 +69,7 @@ const preparationTriggerCopy: Record<
   matching_changed: 'Started when Book matching was saved',
   book_linked: 'Started when a book link changed',
   reviewer_changed: 'Started when the reviewer changed',
+  source_added: 'Started when a metadata source was added to a library',
 }
 // A request accepted once is just how the run began; a number there would be
 // noise on every ordinary run. Repeats are the case worth counting, so only
@@ -86,6 +87,7 @@ const preparationRepeatedTriggerCopy: Record<
   matching_changed: 'Book matching saved',
   book_linked: 'Book link changed',
   reviewer_changed: 'Reviewer changed',
+  source_added: 'Metadata source added to a library',
 }
 const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][number]) =>
   trigger.accepted_count > 1 && trigger.trigger !== 'initial_setup'
