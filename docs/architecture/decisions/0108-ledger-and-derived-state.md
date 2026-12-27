@@ -2193,6 +2193,23 @@ each copy's time and leaves the restore point's revision as it was, and one of
 a minute or less, a step back or a sleep does not; a set-aside folder named 40
 days ago but made today is kept until 30 days from today.
 
+## Amendment: a page while a start checks the database (#2852)
+
+- Status: accepted (2026-12-27, the owner's own answer), as drafted.
+
+This adds to the amendment on derived state the open refuses (#2462) and to
+upgrade on start. It changes no check and no refusal.
+
+While the server's open checks the application database, the container entry
+point answers on the review listener with one fixed page that says so. The
+check, its order and every refusal are unchanged, and until it passes nothing
+from the database is served, saved or sent. The page names no work, count or
+step, needs no sign-in, sets no cookie and may use only a small fixed share of
+one processor. The three health paths answer `503 checking`, and every API
+request answers 503 with the code `checking`. When the open passes, the server
+takes over the listener. When it refuses, the page stops and the start goes on
+as this record says.
+
 ## Amendment note: the ADR-0095 row edited in place (2026-11-26)
 
 This note records history and changes nothing. After the owner accepted this

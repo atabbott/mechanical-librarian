@@ -237,3 +237,14 @@ Decisions 1 to 4 stand as written.
 `tests/unit/test_cover_retention.py`: a cleanup out of attempts is not tried
 before a day has passed, is tried once a day after it, and is counted in
 the one incident while it waits.
+
+## Amendment: while a start checks the database (#2852)
+
+- Status: accepted (2026-12-27, the owner's own answer), as drafted.
+
+This adds to decision 2, beside "while not ready, exactly what `/health/ready`
+answers (`503 draining`)", for the page of
+[ADR-0108](0108-ledger-and-derived-state.md)'s amendment for #2852.
+
+While a start checks the database, both answer `503 checking`. Nothing waits on
+the owner then.

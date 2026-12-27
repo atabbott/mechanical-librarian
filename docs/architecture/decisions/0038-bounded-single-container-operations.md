@@ -43,3 +43,13 @@ product, extra process, second authoritative database, migration framework or
 general rollback surface is introduced. Liveness remains process-only;
 readiness and owner-authenticated status express recoverable degradation
 without making routine work an alert.
+
+## Amendment: liveness while a start checks the database (#2852)
+
+- Status: accepted (2026-12-27, the owner's own answer), as drafted.
+
+This amends "Liveness remains process-only" in Consequences, for the page of
+[ADR-0108](0108-ledger-and-derived-state.md)'s amendment for #2852.
+
+While a start checks the database, the liveness path answers `503 checking`:
+the process runs and the server does not answer yet.
