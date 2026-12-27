@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import httpx
@@ -40,6 +41,7 @@ from mechanical_librarian.domain.description_advice import (
     description_document,
 )
 from mechanical_librarian.domain.reviewer_access import ReviewerTask
+from tests.support.question_charges import RecordingCharge
 
 KEY = "synthetic-lab-key"
 # A reply whose kind is not "valid" is unusable in the named way.
@@ -91,6 +93,7 @@ def run_description(reviewer: LabReviewer, lab: LabCase) -> str:
         DESCRIPTION_INSTRUCTION.encode(),
         description_packet().encode(),
         DESCRIPTION_OUTPUT_SCHEMA.encode(),
+        charge=RecordingCharge(),
     )
 
 
@@ -375,11 +378,12 @@ def test_each_task_refuses_another_profile_before_any_request(lab: LabCase) -> N
                 DESCRIPTION_INSTRUCTION.encode(),
                 description_packet().encode(),
                 DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=RecordingCharge(),
             )
         with pytest.raises(OpenRouterReviewerError, match="^profile_mismatch$"):
-            reviewer.run_taste_build(other, _taste_request())
+            reviewer.run_taste_build(other, _taste_request(), charge=RecordingCharge())
         with pytest.raises(OpenRouterReviewerError, match="^profile_mismatch$"):
-            reviewer.run_taste_judge(other, judge_request())
+            reviewer.run_taste_judge(other, judge_request(), charge=RecordingCharge())
         with pytest.raises(OpenRouterReviewerError, match="^profile_mismatch$"):
             reviewer.run(
                 lab_profile(reviewer.engine, lab.model, "cover_taste_judge"),
@@ -387,11 +391,13 @@ def test_each_task_refuses_another_profile_before_any_request(lab: LabCase) -> N
                 b"",
                 b"",
                 (),
+                charge=RecordingCharge(),
             )
         with pytest.raises(OpenRouterReviewerError, match="^malformed_request$"):
             reviewer.run_taste_build(
                 lab_profile(reviewer.engine, lab.model, "cover_taste_build"),
                 object(),  # type: ignore[arg-type]
+                charge=RecordingCharge(),
             )
         with pytest.raises(OpenRouterReviewerError, match="^malformed_request$"):
             reviewer.run_description(
@@ -399,6 +405,7 @@ def test_each_task_refuses_another_profile_before_any_request(lab: LabCase) -> N
                 b"another instruction",
                 description_packet().encode(),
                 DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=RecordingCharge(),
             )
     finally:
         reviewer.close()
@@ -440,7 +447,10 @@ def test_cover_observation_sends_the_sealed_packet_and_its_pngs(lab: LabCase) ->
     profile = lab_profile(reviewer.engine, lab.model, "cover_observation")
     try:
         report = observe_cover_packet(
-            profile, packet.document.encode(), images, reviewer.run
+            profile,
+            packet.document.encode(),
+            images,
+            partial(reviewer.run, charge=RecordingCharge()),
         )
     finally:
         reviewer.close()
@@ -503,13 +513,13 @@ def test_taste_build_keeps_openrouters_charge_semantics(
     try:
         if answer in {"timeout", "not_json"}:
             with pytest.raises(TasteChargeUnknownError):
-                reviewer.run_taste_build(profile, request)
+                reviewer.run_taste_build(profile, request, charge=RecordingCharge())
             return
         if answer == "unsent":
             with pytest.raises(OpenRouterReviewerError, match="^unreachable$"):
-                reviewer.run_taste_build(profile, request)
+                reviewer.run_taste_build(profile, request, charge=RecordingCharge())
             return
-        reply = reviewer.run_taste_build(profile, request)
+        reply = reviewer.run_taste_build(profile, request, charge=RecordingCharge())
         assert reply.usage_reported is (answer != "no_usage")
         if answer in {"wrong_model", "duplicate", "not_object", "unusable"}:
             assert reply.result is None
@@ -552,7 +562,9 @@ def test_taste_judge_sends_thirteen_pngs_and_returns_the_text(
     )
     try:
         reply = reviewer.run_taste_judge(
-            lab_profile(reviewer.engine, lab.model, "cover_taste_judge"), request
+            lab_profile(reviewer.engine, lab.model, "cover_taste_judge"),
+            request,
+            charge=RecordingCharge(),
         )
     finally:
         reviewer.close()
@@ -623,10 +635,14 @@ def test_a_question_is_counted_once_when_it_is_sent(
                     description_packet().encode(),
                     DESCRIPTION_OUTPUT_SCHEMA.encode(),
                     sent=lambda: sent.append(1),
+                    charge=RecordingCharge(),
                 )
             else:
                 reviewer.run_taste_judge(
-                    profile, judge_request(), sent=lambda: sent.append(1)
+                    profile,
+                    judge_request(),
+                    sent=lambda: sent.append(1),
+                    charge=RecordingCharge(),
                 )
     finally:
         reviewer.close()
@@ -651,3 +667,67 @@ SHARED = (
     "test_taste_judge_sends_thirteen_pngs_and_returns_the_text",
     "test_a_question_is_counted_once_when_it_is_sent",
 )
+
+
+_DAMAGED_COUNTS: dict[str, object] = {
+    "negative": -1,
+    "boolean": True,
+    "string": "10",
+    "nan": float("nan"),
+    "infinity": float("inf"),
+    "fraction": 10.5,
+    "too_large": 100_000_001,
+}
+
+
+@pytest.mark.parametrize("count", ("reported", "missing", *_DAMAGED_COUNTS), ids=str)
+@pytest.mark.parametrize("kind", ("valid", "cut_off"))
+def test_a_replys_usage_settles_its_charge_once(
+    lab: LabCase, count: str, kind: str
+) -> None:
+    """The charge opens at the question's worst case before it is sent and
+    is settled once from the reply's usage, read before the answer: at the
+    table price when the counts are whole and in range, unconfirmed
+    otherwise, also for an answer a stop cut off (ADR-0120)."""
+    from mechanical_librarian.application.reviewer_model_families import model_entry
+    from mechanical_librarian.application.reviewer_spending import LabUsage, lab_cost
+
+    reply_kind = "valid" if kind == "valid" else lab.unusable[1]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = lab.reply(_DESCRIPTION, lab.model, reply_kind, count != "missing")
+        if count in _DAMAGED_COUNTS:
+            usage = body["usage"]
+            assert isinstance(usage, dict)
+            usage["input_tokens"] = _DAMAGED_COUNTS[count]
+        # NaN and Infinity as Python writes them, which JSON does not allow.
+        return httpx.Response(200, content=json.dumps(body).encode())
+
+    charge = RecordingCharge()
+    reviewer = build(lab, handler)
+    try:
+        with (
+            nullcontext()
+            if kind == "valid"
+            else pytest.raises(OpenRouterReviewerError, match="malformed_response")
+        ):
+            reviewer.run_description(
+                lab_profile(reviewer.engine, lab.model, "description_rewrite"),
+                DESCRIPTION_INSTRUCTION.encode(),
+                description_packet().encode(),
+                DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=charge,
+            )
+    finally:
+        reviewer.close()
+    [(opened, worst_case), (closed, cost)] = charge.calls
+    assert opened == "open" and closed == "settle"
+    entry = model_entry(reviewer.engine, lab.model)
+    assert entry is not None
+    expected = (
+        lab_cost(entry, LabUsage(10, 0, 0, 5, regional=False))
+        if count == "reported"
+        else None
+    )
+    assert cost == expected
+    assert worst_case is not None and worst_case >= (cost or 0) > -1

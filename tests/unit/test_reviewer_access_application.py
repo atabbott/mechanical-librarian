@@ -20,6 +20,7 @@ from mechanical_librarian.application.reviewer_access import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
@@ -28,6 +29,7 @@ from mechanical_librarian.domain.reviewer_access import (
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
+from tests.support.question_charges import charged
 from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
 
 # OpenAI's key mark, split so that no fixture reads as a real key.
@@ -1706,36 +1708,49 @@ class _Refusing(_Lab):
 
     refusal: list[OpenRouterFailure | None]
 
-    def _ask(self, kind: str, profile: bytes, sent: Callable[[], object] | None) -> str:
-        self.calls.append((kind, self.engine, profile.decode()))
-        # A refused question was still sent (#2189).
-        if sent is not None:
-            sent()
-        if self.refusal[0] is not None:
-            raise OpenRouterReviewerError(self.refusal[0])
-        return "{}"
+    def _ask(
+        self,
+        kind: str,
+        profile: bytes,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None,
+    ) -> str:
+        def ask() -> str:
+            self.calls.append((kind, self.engine, profile.decode()))
+            # A refused question was still sent (#2189).
+            if sent is not None:
+                sent()
+            if self.refusal[0] is not None:
+                raise OpenRouterReviewerError(self.refusal[0])
+            return "{}"
+
+        return charged(charge, ask)
 
     def run(
         self,
         profile: bytes,
         *_args: object,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        return self._ask("run", profile, sent)
+        return self._ask("run", profile, charge, sent)
 
     def run_description(
         self,
         profile: bytes,
         *_args: object,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        return self._ask("describe", profile, sent)
+        return self._ask("describe", profile, charge, sent)
 
-    def run_taste_build(self, *args: object) -> object:
-        return self._ask("taste", cast(bytes, args[0]), None)
+    def run_taste_build(self, *args: object, charge: QuestionCharge) -> object:
+        return self._ask("taste", cast(bytes, args[0]), charge, None)
 
-    def run_taste_judge(self, *args: object, sent: Any = None) -> object:
-        return self._ask("judge", cast(bytes, args[0]), sent)
+    def run_taste_judge(
+        self, *args: object, charge: QuestionCharge, sent: Any = None
+    ) -> object:
+        return self._ask("judge", cast(bytes, args[0]), charge, sent)
 
 
 class _CoverChecks(ReviewerAccessStore):
@@ -1814,16 +1829,25 @@ def _ask(operations: ReviewerAccessOperations, task: str = "cover") -> str:
 def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -> None:
     """S4: one refusal stops every question to that service; one check is let
     through when due, at most one at a time; a refusal of a question already
-    in flight changes nothing; opening taste work leaves the check untaken
-    until it is about to be sent; any answer ends the pause (#2279)."""
+    in flight changes nothing; opening taste work or a dispatch leaves the
+    check untaken until its question is about to be sent; any answer ends
+    the pause (#2279, ADR-0120)."""
     operations, calls, refusal, now = _paused_operations()
-    # Two questions are in flight when the service runs out.
+    # Two questions are in flight when the service runs out; a third,
+    # handed out before the pause, is refused unsent once it asks.
     first = operations.dispatch_cover_observation()
     second = operations.dispatch_description_rewrite()
+    late = operations.dispatch_cover_observation()
     refusal[0] = "quota_exhausted"
-    for dispatch in (first, second):
+
+    def first_refused() -> None:
         with pytest.raises(OpenRouterReviewerError, match="^quota_exhausted$"):
-            dispatch.runner(dispatch.profile, b"i", b"{}", b"{}", ())
+            first.runner(first.profile, b"i", b"{}", b"{}", ())
+
+    with pytest.raises(OpenRouterReviewerError, match="^quota_exhausted$"):
+        second.runner(second.profile, b"i", b"{}", b"{}", (), sent=first_refused)
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        late.runner(late.profile, b"i", b"{}", b"{}", ())
     pause = {
         "service": "anthropic",
         "reason": "quota_exhausted",
@@ -1843,20 +1867,30 @@ def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -
     operations.open_taste_judge()[3].close()
     sent_questions = [call for call in calls if call[0] in {"run", "describe"}]
     assert len(sent_questions) == 2
-    # When the check is due, taste work that is only opened leaves it to the
-    # next question, and is refused if it asks once that one has it.
+    # When the check is due, taste work that is only opened, and a dispatch,
+    # leave it to the first question sent.
     now[0] = 4_600
-    opened = operations.open_taste_build()[2]
+    _model, profile, opened = operations.open_taste_build()
     check = operations.dispatch_cover_observation()
-    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        opened.take_check()
-    opened.close()
-    # One question at a time: the next is refused while the check is out.
-    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        operations.dispatch_description_rewrite()
+    beside = operations.dispatch_description_rewrite()
+
+    def meanwhile() -> None:
+        # One question at a time: another asked while the check is out is
+        # refused unsent.
+        for asking in (
+            lambda: beside.runner(beside.profile, b"i", b"{}", b"{}", ()),
+            lambda: opened.run_taste_build(profile, cast("Any", None)),
+        ):
+            with pytest.raises(
+                ReviewerAccessApplicationError, match="^quota_exhausted$"
+            ):
+                asking()
+
     refusal[0] = "spend_limit_reached"
     with pytest.raises(OpenRouterReviewerError, match="^spend_limit_reached$"):
-        check.runner(check.profile, b"i", b"{}", b"{}", ())
+        check.runner(check.profile, b"i", b"{}", b"{}", (), sent=meanwhile)
+    opened.close()
+    assert len([call for call in calls if call[0] in {"run", "describe"}]) == 3
     assert operations.paused_services() == (
         {
             "service": "anthropic",
@@ -1885,7 +1919,6 @@ def _taste(operations: ReviewerAccessOperations, task: str) -> object:
         _model, profile, question = operations.open_taste_build()
     else:
         _engine, _name, profile, question = operations.open_taste_judge()
-    question.take_check()
     return (
         question.run_taste_build(profile, cast("Any", None))
         if task == "build"
@@ -1928,17 +1961,19 @@ def test_a_taste_credit_refusal_pauses_its_service_and_its_check_ends_it(
     # The due check is this question, once: a second one opened beside it is
     # refused unsent. Its refusal paces the pause on.
     now[0] = 4_600
-    beside = (
-        operations.open_taste_build()[2]
-        if task == "build"
-        else operations.open_taste_judge()[3]
-    )
+    if task == "build":
+        _model, profile, opened = operations.open_taste_build()
+    else:
+        _engine, _name, profile, opened = operations.open_taste_judge()
     refusal[0] = "spend_limit_reached"
     with pytest.raises(OpenRouterReviewerError, match="^spend_limit_reached$"):
         _taste(operations, task)
     assert holds() == [(engine, "spend_limit_reached", 2, 11_800)]
     with pytest.raises(ReviewerAccessApplicationError):
-        beside.take_check()
+        if task == "build":
+            opened.run_taste_build(profile, cast("Any", None))
+        else:
+            opened.run_taste_judge(profile, cast("Any", None))
     assert sent() == 3
     # Opened and never sent, it leaves the check for the next question.
     now[0] = 11_800
@@ -1963,7 +1998,6 @@ def test_an_owners_taste_build_goes_early_and_leaves_the_pace_alone() -> None:
 
     def build() -> object:
         _model, profile, question = operations.open_taste_build(owner=True)
-        question.take_check()
         return question.run_taste_build(profile, cast("Any", None))
 
     def holds() -> list[tuple[int, int]]:
@@ -1994,18 +2028,20 @@ def test_an_owners_taste_build_goes_early_and_leaves_the_pace_alone() -> None:
 def test_a_taste_question_reads_the_pause_when_it_asks() -> None:
     """A pause that began after a taste question was opened stops it, and one
     that ended since no longer does (#2817)."""
-    operations, _calls, refusal, now = _paused_operations()
-    opened = operations.open_taste_build()[2]
+    operations, calls, refusal, now = _paused_operations()
+    _model, profile, opened = operations.open_taste_build()
     refusal[0] = "quota_exhausted"
     with pytest.raises(OpenRouterReviewerError):
         _ask(operations)
     with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        opened.take_check()
+        opened.run_taste_build(profile, cast("Any", None))
+    # Only the cover question was sent.
+    assert [call[0] for call in calls if call[0] != "close"] == ["run"]
     now[0] = 4_600
-    opened = operations.open_taste_build()[2]
+    _model, profile, opened = operations.open_taste_build()
     refusal[0] = None
     assert _ask(operations) == "{}"
-    opened.take_check()
+    assert cast("object", opened.run_taste_build(profile, cast("Any", None))) == "{}"
 
 
 def test_a_taste_refusal_pauses_covers_and_descriptions_on_the_same_service() -> None:
@@ -2083,9 +2119,12 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
     and leaves the check for the next question, on a lab and on OpenRouter
     (#2279).
 
+    A question whose lookup fails before its charge opens leaves it too
+    (ADR-0120).
+
     Negative control: taking the check in `_admit`, before the question is
     built, the first refused question spends it and the next is refused."""
-    operations, _calls, refusal, now = _paused_operations()
+    operations, calls, refusal, now = _paused_operations()
     refusal[0] = "quota_exhausted"
     with pytest.raises(OpenRouterReviewerError):
         _ask(operations)
@@ -2099,6 +2138,20 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
     operations._lab_factory = cast("Any", unbuildable)
     with pytest.raises(ReviewerAccessApplicationError, match="^unreachable$"):
         operations.dispatch_cover_observation()
+
+    class _LookupFails(_Refusing):
+        def run(self, profile: bytes, *_args: object, **_keywords: object) -> str:
+            self.calls.append(("lookup", self.engine, profile.decode()))
+            raise OpenRouterReviewerError("unreachable")
+
+    def lookup_fails(engine: str, key: str, model: str) -> _Refusing:
+        client = _LookupFails(engine, key, model, calls)
+        client.refusal = refusal
+        return client
+
+    operations._lab_factory = cast("Any", lookup_fails)
+    with pytest.raises(OpenRouterReviewerError, match="^unreachable$"):
+        _ask(operations)
     operations._lab_factory = lab_factory
     store = operations._repository
     current = store.revision_is_current
@@ -2113,9 +2166,13 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
     assert operations.paused_services()[0]["next_check_at"] == 4_600
     # The check is still there for the next question, and taken by it alone.
     check = operations.dispatch_description_rewrite(identity)
-    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        operations.dispatch_cover_observation()
-    assert check.runner(check.profile, b"i", b"{}", b"{}", ()) == "{}"
+    beside = operations.dispatch_cover_observation()
+
+    def meanwhile() -> None:
+        with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+            beside.runner(beside.profile, b"i", b"{}", b"{}", ())
+
+    assert check.runner(check.profile, b"i", b"{}", b"{}", (), sent=meanwhile) == "{}"
     assert operations.paused_services() == ()
 
     # The same on OpenRouter, here asked for descriptions.
@@ -2136,17 +2193,15 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
     ]
     operations._openrouter_factory = lambda key, model: _OpenRouter(key, model, [])
     operations.dispatch_description_rewrite().close()
-    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        operations.dispatch_description_rewrite()
+    check = operations.dispatch_description_rewrite()
+    beside = operations.dispatch_description_rewrite()
+    assert check.runner(check.profile, b"i", b"{}", b"{}", (), sent=meanwhile) == "{}"
 
 
-@pytest.mark.parametrize("failing", ["revision_is_current", "at_limit", "claim_hold"])
-def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
-    failing: str,
-) -> None:
+def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed() -> None:
     """A built client is closed when the store fails while the question is
-    handed out, reading the access revision or taking the due check, and
-    the store's failure is what the caller sees (#2279).
+    handed out, reading the access revision, and the store's failure is
+    what the caller sees (#2279).
 
     Negative control: without closing on the store's failure, no close is
     recorded."""
@@ -2161,7 +2216,7 @@ def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
     def fault(*_args: object) -> bool:
         raise ReviewerAccessStoreError("reviewer access is unavailable")
 
-    setattr(operations._repository, failing, fault)
+    cast("Any", operations._repository).revision_is_current = fault
     with pytest.raises(ReviewerAccessStoreError):
         operations.dispatch_cover_observation()
     assert [call[:2] for call in calls] == [("close", "anthropic")]
@@ -2209,19 +2264,30 @@ def _limited_operations(
             self,
             profile: bytes,
             *args: object,
+            charge: QuestionCharge,
             sent: Callable[[], object] | None = None,
         ) -> str:
-            self._seen("cover_observation")
-            return super().run(profile, *args, sent=sent)
+            # As it is sent, after its charge opened.
+            return super().run(
+                profile,
+                *args,
+                charge=charge,
+                sent=lambda: self._seen("cover_observation"),
+            )
 
         def run_description(
             self,
             profile: bytes,
             *args: object,
+            charge: QuestionCharge,
             sent: Callable[[], object] | None = None,
         ) -> str:
-            self._seen("description_rewrite")
-            return super().run_description(profile, *args, sent=sent)
+            return super().run_description(
+                profile,
+                *args,
+                charge=charge,
+                sent=lambda: self._seen("description_rewrite"),
+            )
 
     operations = ReviewerAccessOperations(
         ReviewerAccessStore(connection),
@@ -2388,10 +2454,10 @@ def test_a_count_the_store_cannot_keep_refuses_the_question_unsent(
     unavailable, nothing sent and its client closed."""
     operations, calls, _now, _seen = _limited_operations(tmp_path)
 
-    def fault(*_args: object) -> bool:
+    def fault(*_args: object, **_keywords: object) -> bool:
         raise ReviewerAccessStoreError("reviewer access is unavailable")
 
-    cast("Any", operations._repository).count_request = fault
+    cast("Any", operations._repository).open_question = fault
     with pytest.raises(
         ReviewerAccessApplicationError, match="^reviewer_access_invalid$"
     ):
@@ -2431,7 +2497,7 @@ def test_a_paused_services_check_at_the_limit_is_refused_without_taking_it() -> 
     store._connection.execute("UPDATE reviewer_task_requests SET requests=5000")
     calls.clear()
     with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
-        operations.dispatch_cover_observation()
+        _ask(operations)
     assert [call[:2] for call in calls] == [("close", "anthropic")]
     # No failed cover is due before the next UTC midnight, so that is the
     # earliest the check can go out, and the pause says so; negative control

@@ -5,6 +5,7 @@ reply against the full schema."""
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import pytest
 
@@ -161,6 +162,7 @@ def test_admission_still_refuses_what_a_rendered_schema_admits() -> None:
     )
     from tests.support.cover_packet_cases import _packet_case
     from tests.support.cover_taste import judge_request
+    from tests.support.question_charges import RecordingCharge
 
     # A description past 16,384 characters (maxLength dropped for both labs).
     with pytest.raises(ValueError):
@@ -221,7 +223,7 @@ def test_admission_still_refuses_what_a_rendered_schema_admits() -> None:
                 lab_profile("anthropic", "claude-haiku-5-5", "cover_observation"),
                 packet.document.encode(),
                 images,
-                reviewer.run,
+                partial(reviewer.run, charge=RecordingCharge()),
             )
     finally:
         reviewer.close()

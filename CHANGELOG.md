@@ -389,6 +389,12 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- **Ledger migration.** The app records what each reviewer question costs, as
+  one total for each month, task, service and model: the tokens a lab reports
+  at its listed prices, or the cost OpenRouter reports. A question whose reply
+  says no cost, or that a stop cut off, counts at the most it could cost.
+  OpenAI requests name the standard tier, and OpenRouter requests carry a
+  price ceiling. Nothing is limited yet (#2278).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up

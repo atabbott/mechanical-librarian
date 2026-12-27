@@ -49,6 +49,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
 )
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.metadata_report import (
@@ -885,6 +886,7 @@ class OwnerExternalActors:
                 schema: bytes,
                 images: tuple[tuple[str, str, bytes], ...],
                 *,
+                charge: QuestionCharge,
                 sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
@@ -896,6 +898,7 @@ class OwnerExternalActors:
                 packet: bytes,
                 schema: bytes,
                 *,
+                charge: QuestionCharge,
                 sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")

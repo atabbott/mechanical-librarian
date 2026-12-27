@@ -386,6 +386,20 @@ def _settings_admit_a_browser_address(_connection: sqlite3.Connection) -> None:
     """Change nothing; format 12 only admits an optional settings key."""
 
 
+# --- Format 12 -> 13: what each reviewer question costs (ADR-0120, #2278) --
+# The open charges and the month's totals, frozen as format 13 creates them.
+# Both start empty: no earlier question was charged.
+V13_REVIEWER_OPEN_CHARGES_SQL = "CREATE TABLE reviewer_open_charges (charge_id INTEGER PRIMARY KEY, month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), task TEXT NOT NULL CHECK(task IN ('cover_observation','description_rewrite','cover_taste_build','cover_taste_judge')), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(typeof(model)='text' AND length(model) BETWEEN 1 AND 256), worst_case INTEGER CHECK(worst_case IS NULL OR (typeof(worst_case)='integer' AND worst_case>=0)), opened_at INTEGER NOT NULL CHECK(typeof(opened_at)='integer' AND opened_at>=0))"
+V13_REVIEWER_SPENDING_SQL = "CREATE TABLE reviewer_spending (month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), task TEXT NOT NULL CHECK(task IN ('cover_observation','description_rewrite','cover_taste_build','cover_taste_judge')), engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), model TEXT NOT NULL CHECK(typeof(model)='text' AND length(model) BETWEEN 1 AND 256), questions INTEGER NOT NULL CHECK(typeof(questions)='integer' AND questions>=1), reported INTEGER NOT NULL CHECK(typeof(reported)='integer' AND reported>=0), unconfirmed_questions INTEGER NOT NULL CHECK(typeof(unconfirmed_questions)='integer' AND unconfirmed_questions>=0), unconfirmed INTEGER NOT NULL CHECK(typeof(unconfirmed)='integer' AND unconfirmed>=0), unpriced_questions INTEGER NOT NULL CHECK(typeof(unpriced_questions)='integer' AND unpriced_questions>=0), PRIMARY KEY(month,task,engine,model), CHECK(unconfirmed_questions+unpriced_questions<=questions))"
+
+
+def _create_reviewer_spending(connection: sqlite3.Connection) -> None:
+    """Create the empty open-charge and monthly total tables; no row is
+    written."""
+    connection.execute(V13_REVIEWER_OPEN_CHARGES_SQL)
+    connection.execute(V13_REVIEWER_SPENDING_SQL)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -424,6 +438,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     10: _V1_CONSENT_ENVELOPE,
     11: _V1_CONSENT_ENVELOPE,
     12: _V1_CONSENT_ENVELOPE,
+    13: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -523,6 +538,13 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         created=frozenset({("table", "reviewer_task_requests")}),
     ),
     LedgerMigration(11, _settings_admit_a_browser_address),
+    LedgerMigration(
+        12,
+        _create_reviewer_spending,
+        created=frozenset(
+            {("table", "reviewer_open_charges"), ("table", "reviewer_spending")}
+        ),
+    ),
 )
 
 

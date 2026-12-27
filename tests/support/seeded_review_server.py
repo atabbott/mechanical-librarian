@@ -100,6 +100,7 @@ from tests.support.proposal_evidence import (
 from tests.support.proposal_evidence import (
     bibliographic_source as _bibliographic_source,
 )
+from tests.support.question_charges import charged
 from tests.support.review_proxy import review_tls_proxy
 from tests.support.review_web_doubles import FakeActivityApplication, _seeded_projection
 from tests.unit.review_app_fixture import create_transport_test_app
@@ -1634,11 +1635,14 @@ def _server(
 
         class DescriptionOpenRouter(_OpenRouter):
             def run_description(
-                self, profile, instruction, packet, schema, *, sent=None
+                self, profile, instruction, packet, schema, *, charge, sent=None
             ):
-                if sent is not None:
-                    sent()
-                return description_runner(profile, instruction, packet, schema, ())
+                def ask():
+                    if sent is not None:
+                        sent()
+                    return description_runner(profile, instruction, packet, schema, ())
+
+                return charged(charge, ask)
 
             def probe_description(self):
                 from mechanical_librarian.application.reviewer_contracts import (
