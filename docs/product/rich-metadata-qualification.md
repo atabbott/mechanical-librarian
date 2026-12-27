@@ -28,13 +28,10 @@ history or network archive while it runs. Each record is there for the check
 that compares it with the digest in the code.
 
 Mechanical Librarian rejects a stored decision that carries any digest other
-than the current one. Automatic decisions are rebuilt by preparation, so
-upgrading across a change to a record's digest needs a regeneration. The
-container runs one when it starts if the release also has a new derived-state
-version ([upgrades](../operations/upgrades.md#upgrading)). A changed digest
-alone starts one only when the server refuses the database for it ([working
-data the server
-refuses](../operations/upgrades.md#working-data-the-server-refuses)).
+than the current one. Automatic decisions are rebuilt by preparation, so a
+release that changes a record's digest also has a new derived-state version,
+and the container regenerates them when it starts
+([upgrades](../operations/upgrades.md#upgrading)).
 
 ### Ebook rich-metadata results
 
@@ -95,7 +92,8 @@ a record's digest is taken over what it permits, not over the code.
   the same proof of behaviour, security and build as any other change.
 
 When the digest must change, update the record and its digest in the code
-together, then run:
+together. Give the change a new `DERIVED_VERSION`, which
+`tests/architecture/test_derived_version.py` asks for. Then run:
 
 ```sh
 uv run python scripts/verify_qualification_records.py

@@ -8,7 +8,9 @@ declared it. A change that moves the digest fails here until it takes a new
 required** entry, so a start of the new build asks the owner to run
 `regenerate-derived`. The digest also covers the media-health kinds that a few
 fixed reports state, because a start compares each stored report's kinds with
-the rule's own (#1343). A change of meaning that moves no digest is a manual
+the rule's own (#1343), and the digest of every qualification record, because
+an automatic decision that carries another one is no longer readable as
+authority and only a regeneration replaces it (#2706). A change of meaning that moves no digest is a manual
 revision: a new version whose digest is unchanged. Review catches one that
 forgets it; no test can.
 
@@ -36,7 +38,11 @@ import sqlite3
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
-from mechanical_librarian.domain import audio_health
+from mechanical_librarian.domain import (
+    audio_health,
+    automatic_decision,
+    cover_qualification_policy,
+)
 from mechanical_librarian.domain.audio_inspection import AudioChapter
 from tests.architecture.test_document_versions import PINS
 from tests.architecture.test_ledger_pin import declares, ledger_digest
@@ -204,8 +210,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # The title half of a split is held beside a stored subtitle that says
     # something else (#2838; shadow decision policy v37).
     63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
-    # Media health compares a recording with every edition (#1343).
-    64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
+    # Media health compares a recording with every edition (#1343). Pinned again
+    # when the digest began to cover the qualification records (#2706), which
+    # had not changed since before version 1.
+    64: ("99dd5205c1b564f2e586ce7a12d79f58823edfd46f0ab1deb2e4c8da1e41803e", 1343),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -214,6 +222,15 @@ INDEX_PINNED: dict[int, tuple[str, int]] = {
 
 _DOMAIN = "mechanical_librarian.domain."
 _APPLICATION = "mechanical_librarian.application."
+
+# Each module that holds the digest of a qualification record (ADR-0087).
+_QUALIFICATION_MODULES = (
+    "audiobook_decision_qualification",
+    "automatic_decision",
+    "contributor_display_qualification",
+    "cover_qualification_policy",
+    "rich_metadata_qualification",
+)
 # What decides a derived row: derived documents and evaluation constants.
 DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
@@ -320,6 +337,21 @@ def _value(module: str, constant: str) -> str:
     return str(getattr(current, "value", current))
 
 
+def _qualification_records() -> list[list[str]]:
+    """Every record digest a stored automatic decision is checked against, by
+    name: a new record in one of these modules is covered without being listed
+    here. One that does not exist yet is `None`, and joins when it is made."""
+    records: dict[str, str] = {}
+    for module in _QUALIFICATION_MODULES:
+        names = vars(importlib.import_module(_DOMAIN + module))
+        records.update(
+            (name, str(value))
+            for name, value in names.items()
+            if name.endswith("_SHA256")
+        )
+    return sorted([name, value] for name, value in records.items())
+
+
 def _media_health() -> list[list[str]]:
     """The kinds each fixed report states, at both sides of each rule's bound.
 
@@ -392,6 +424,7 @@ def derived_digest() -> str:
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
         "media_health": _media_health(),
+        "qualification": _qualification_records(),
     }
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -472,6 +505,47 @@ def test_the_pin_moves_with_a_media_health_rule(
 ) -> None:
     before = derived_digest()
     monkeypatch.setattr(importlib.import_module(_DOMAIN + module), constant, changed)
+    assert derived_digest() != before
+
+
+def test_every_digest_an_automatic_decision_carries_is_a_covered_record() -> None:
+    covered = {digest for _, digest in _qualification_records()}
+    assert {
+        automatic_decision.qualification_manifest_sha256(*identity.split(":", 1))
+        for identity in automatic_decision.QUALIFIED_POLICY_OPTIONS
+    } <= covered
+    # The one cover record; an audiobook cover carries the audiobook record.
+    assert (
+        cover_qualification_policy.COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256
+        in covered
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "constant"),
+    (
+        ("automatic_decision", "F19A_QUALIFICATION_MANIFEST_SHA256"),
+        ("rich_metadata_qualification", "F20_QUALIFICATION_CANDIDATE_SHA256"),
+        ("contributor_display_qualification", "F38_QUALIFICATION_MANIFEST_SHA256"),
+        ("audiobook_decision_qualification", "F46_QUALIFICATION_MANIFEST_SHA256"),
+        (
+            "cover_qualification_policy",
+            "COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256",
+        ),
+        ("cover_qualification_policy", "TASTE_REPLACEMENT_QUALIFICATION_SHA256"),
+    ),
+)
+def test_the_pin_moves_with_a_qualification_record(
+    monkeypatch: pytest.MonkeyPatch, module: str, constant: str
+) -> None:
+    """A changed record leaves stored decisions no page can read, so the
+    release that changes it regenerates them (#2706)."""
+    before = derived_digest()
+    # A module that imports the constant holds its own copy of it.
+    for holder in _QUALIFICATION_MODULES:
+        loaded = importlib.import_module(_DOMAIN + holder)
+        if constant in vars(loaded):
+            monkeypatch.setattr(loaded, constant, "f" * 64)
     assert derived_digest() != before
 
 
