@@ -2525,6 +2525,7 @@ _ExcludedFileKind: TypeAlias = Literal[
     "format_not_prepared",
     "files_not_located",
     "ebook_shape_not_prepared",
+    "several_ebook_files",
     "title_unreadable",
 ]
 _FileHealthKind: TypeAlias = Literal[

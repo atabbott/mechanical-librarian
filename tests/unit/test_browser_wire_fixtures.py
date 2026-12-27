@@ -99,6 +99,7 @@ from tests.support.file_health_library import (
     catalogued,
     ebook_file,
     over_512,
+    several_epubs,
 )
 from tests.support.identifier_import_site import identifier_web
 from tests.support.kindle_fixtures import KindleBook, kindle_report
@@ -843,6 +844,7 @@ def test_library_file_health(tmp_path: Path) -> None:
             ),
             catalogued("ebooks", "pdf", "Synthetic pdf work", ebook_file("pdf")),
             catalogued("ebooks", "locked", "Synthetic locked work", ebook_file("epub")),
+            several_epubs("ebooks", "folder", "Synthetic folder work"),
         )
         library.fail("ebooks", "locked", "unsupported_media", "encrypted")
         with _signed_in(
