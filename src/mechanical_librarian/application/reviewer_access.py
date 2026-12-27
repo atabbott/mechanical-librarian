@@ -7,6 +7,7 @@ import hashlib
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.resources import files
 from threading import RLock
 from typing import (
@@ -52,6 +53,17 @@ from mechanical_librarian.application.reviewer_model_families import (
     UnknownImageTokens,
     family_entry,
     model_families,
+)
+from mechanical_librarian.application.reviewer_spending_estimates import (
+    ModelPrices,
+    Waiting,
+    catalogue,
+    estimate,
+    fits,
+    lab_prices,
+    per_question,
+    questions_per_work,
+    stand_in,
 )
 from mechanical_librarian.domain.reviewer_access import (
     _OPENROUTER_MODEL_ID,
@@ -247,6 +259,53 @@ class SpendingMonth:
     unpriced: frozenset[tuple[LimitedTask, ReviewerEngine, str]]
 
 
+# A question's task, service and model, as the month's totals and the
+# largest worst case are kept (ADR-0120).
+type SpendingKey = tuple[LimitedTask, ReviewerEngine, str]
+# How a weighing settles the group: it waits, everything goes out, or all
+# but what a release without a press leaves out (ADR-0120 S9).
+type SpendingRelease = Literal["none", "all", "fitting"]
+
+
+@dataclass(frozen=True, slots=True)
+class SpendingGroup:
+    """The questions held for a read's end or left out at the monthly
+    limit, as one background wake finds them (ADR-0120 S8 and S9).
+
+    ``members`` and ``excluded`` count covers and descriptions: those a
+    release without a press asks, and those it leaves out, refused at the
+    limit since the last such release. ``evaluated`` is the month, limit
+    revision and limit last weighed; ``ended`` whether a read ended at this
+    wake; ``answer`` the owner's answer while it is valid, and ``pressed``
+    whether it was the press. ``settled`` holds each task, service and
+    model's counted amount and priced questions over every month, and
+    ``bounds`` each largest worst case opened, for the estimate."""
+
+    limit: SpendingLimit
+    month: str
+    used: int
+    evaluated: tuple[str, int, int | None] | None
+    ended: bool
+    busy: bool
+    asking: bool
+    members: tuple[int, int]
+    excluded: tuple[int, int]
+    held: int
+    reached: bool
+    answer: Literal["ask", "without"] | None
+    pressed: bool
+    works: int
+    last_read: tuple[int, int] | None
+    settled: dict[SpendingKey, tuple[int, int]]
+    bounds: dict[SpendingKey, int | None]
+
+    @property
+    def token(self) -> tuple[object, ...]:
+        """What a release re-reads in its own transaction: it releases only
+        while the limit, the month and the group are as they were weighed."""
+        return (self.limit.revision, self.month, self.members, self.excluded)
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDailyLimit:
     """A limited task's day that refused a request: how many it sent, and
@@ -353,7 +412,18 @@ class ReviewerAccessRepository(Protocol):
 
     def spending_month(self, now: int) -> SpendingMonth: ...
 
-    def resume_after_spending(self, now: int) -> bool: ...
+    # Asking first (ADR-0120 S8 and S9), derived beside the ledger answer.
+    def spending_wake(self, now: int) -> SpendingGroup | None: ...
+
+    def spending_group(self, now: int) -> SpendingGroup: ...
+
+    def settle_spending_group(
+        self, now: int, token: tuple[object, ...], release: SpendingRelease
+    ) -> bool | None: ...
+
+    def press_spending(self, expected_revision: int, now: int) -> SpendingMonth: ...
+
+    def answer_spending(self, answer: Literal["ask", "without"], now: int) -> None: ...
 
 
 class OpenRouterClient(Protocol):
@@ -650,6 +720,12 @@ def _cost_evidence() -> ReviewerCostView:
     return ReviewerCostView(models=evidence.models)
 
 
+@lru_cache(maxsize=1)
+def _evidence() -> tuple[ReviewerCostEstimate, ...]:
+    """The release's measured rows, read once for the estimates."""
+    return _cost_evidence().models
+
+
 class ReviewerAccessView(_Closed):
     schema_version: ReviewerAccessViewSchemaVersion = REVIEWER_ACCESS_VIEW_SCHEMA
     cost_evidence: ReviewerCostView = Field(default_factory=_cost_evidence)
@@ -777,6 +853,43 @@ class SpendingReadView(_Closed):
     cost: _Amount
 
 
+class SpendingWaitingView(_Closed):
+    """The questions that wait for the press or a changed limit (ADR-0120
+    decision 13): covers and descriptions, the cover suggestions due that
+    were not cleared, whether all were left out at the limit rather than
+    held for a read's end, their estimate and whether it fits, and the
+    owner's answer 'without' while it holds them."""
+
+    cover_observation: _Amount
+    description_rewrite: _Amount
+    cover_taste_judge: _Amount
+    at_limit: StrictBool
+    estimate: _Amount | None
+    fits: StrictBool
+    answer: Literal["without"] | None
+
+
+class SpendingEstimateView(_Closed):
+    """A model's rough number at a click (decision 12): the works, the
+    questions they need, one question's estimate and the whole."""
+
+    task: Literal["cover_observation", "description_rewrite"]
+    engine: ReviewerEngine
+    model: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+    works: _Amount
+    questions: _Amount
+    per_question: _Amount | None
+    estimate: _Amount | None
+
+
+class SpendingTasteView(_Closed):
+    """One taste profile build's estimate, the suggestions due and theirs."""
+
+    build: _Amount | None
+    suggestions_due: _Amount
+    suggestions: _Amount | None
+
+
 class ReviewerSpendingView(_Closed):
     """The reviewer's month in nanodollars and its limit in whole dollars,
     read with the owner session only (ADR-0120)."""
@@ -793,6 +906,9 @@ class ReviewerSpendingView(_Closed):
     unpriced_tasks: list[ReviewerTask]
     reached: SpendingReachedView | None
     read: SpendingReadView | None
+    waiting: SpendingWaitingView | None
+    estimates: list[SpendingEstimateView] = Field(max_length=32)
+    taste: SpendingTasteView
 
 
 def _next_month(now: int) -> int:
@@ -805,7 +921,12 @@ def _next_month(now: int) -> int:
 
 
 def _spending_view(
-    month: SpendingMonth, now: int, document: ReviewerAccessDocument
+    month: SpendingMonth,
+    now: int,
+    document: ReviewerAccessDocument,
+    asking: tuple[
+        SpendingWaitingView | None, list[SpendingEstimateView], SpendingTasteView
+    ],
 ) -> ReviewerSpendingView:
     limit = month.limit.limit
     # Its last lookup listed no usable price, or the catalogue prices saved
@@ -848,7 +969,98 @@ def _spending_view(
             if month.read is None
             else SpendingReadView(questions=month.read[0], cost=month.read[1])
         ),
+        waiting=asking[0],
+        estimates=asking[1],
+        taste=asking[2],
     )
+
+
+def _task_model(
+    document: ReviewerAccessDocument, task: ReviewerTask
+) -> tuple[ReviewerEngine, str, ModelPrices | None] | None:
+    """The service, model and prices a task is asked on, if it is set."""
+    lab = _lab(getattr(document, task))
+    if lab is not None:
+        model = family_entry(lab.family).model
+        return lab.engine, model, lab_prices(lab.engine, model)
+    selection = _openrouter(getattr(document, task))
+    if selection is None:
+        return None
+    saved = getattr(document, _METADATA[task])
+    return (
+        "openrouter",
+        selection.model,
+        None
+        if saved is None
+        else catalogue(saved.prompt_price, saved.completion_price),
+    )
+
+
+def _waiting(
+    group: SpendingGroup,
+    document: ReviewerAccessDocument,
+    counts: dict[ReviewerTask, int],
+) -> list[Waiting]:
+    """Each task's waiting questions with its estimate and dearest question:
+    the largest worst case opened on its model, else the stand-in; none for
+    a task that is not set (ADR-0120 S12)."""
+    waiting = []
+    for task, questions in counts.items():
+        chosen = _task_model(document, task)
+        if chosen is None:
+            waiting.append(Waiting(questions, None, None))
+            continue
+        engine, model, prices = chosen
+        key = (task, engine, model)
+        waiting.append(
+            Waiting(
+                questions,
+                per_question(task, prices, group.settled.get(key), _evidence()),
+                group.bounds[key]
+                if key in group.bounds
+                else stand_in(task, engine, model, prices),
+            )
+        )
+    return waiting
+
+
+def _weigh(
+    group: SpendingGroup, document: ReviewerAccessDocument, weighed: object
+) -> SpendingRelease | None:
+    """How an idle wake settles the group (ADR-0120 S9), None when it is as
+    last weighed and nothing is written: at a read's end, at a new month or
+    another limit, or when the group changed since the last weighing."""
+    current = (group.month, group.limit.revision)
+    changed = group.evaluated is None or group.evaluated[:2] != current
+    if not (group.ended or changed or group.token != weighed):
+        return None
+    if not (any(group.members) or any(group.excluded)):
+        return "none" if changed else None
+    if group.limit.limit is None:
+        return "all"
+    wait: SpendingRelease | None = "none" if changed else None
+    if not any(group.members) and not (group.answer == "ask" and group.pressed):
+        # Only questions refused since the last release wait: not that way.
+        return wait
+    if (
+        group.evaluated is not None
+        and group.evaluated[0] == group.month
+        and group.evaluated[1] != group.limit.revision
+        and (group.evaluated[2] is None or group.limit.limit <= group.evaluated[2])
+    ):
+        # A lowered, repeated or newly set limit releases nothing.
+        return wait
+    left = group.limit.limit * 1_000_000_000 - group.used
+    # The limit is reached, or used up, this month (decision 2): no churn.
+    if group.reached or left <= 0 or group.answer == "without":
+        return wait
+    if group.answer == "ask" and group.pressed:
+        return "all"
+    counts: dict[ReviewerTask, int] = {
+        "cover_observation": group.members[0],
+        "description_rewrite": group.members[1],
+    }
+    return "fitting" if fits(_waiting(group, document, counts), left) else wait
 
 
 OpenRouterFactory = Callable[[str, str], OpenRouterClient]
@@ -906,6 +1118,11 @@ class ReviewerAccessOperations:
             "cover_taste_build": taste_daily_requests,
             "cover_taste_judge": judge_daily_requests,
         }
+        # The group's token when last weighed, and the cover suggestions
+        # due that last waited (ADR-0120 S8 and decision 16): in memory, so
+        # the first idle wake after a start weighs once.
+        self._weighed: object = None
+        self._suggestions_due = 0
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
@@ -2180,33 +2397,113 @@ class ReviewerAccessOperations:
     def spending(self) -> ReviewerSpendingView:
         """The month's figures and where the limit stands, on this clock."""
         now = int(self._clock())
-        document, _engines = cast(
+        return self._spending_view(
+            now,
+            lambda: self._repository.spending_month(now),
+        )
+
+    def _spending_view(
+        self, now: int, month: Callable[[], SpendingMonth]
+    ) -> ReviewerSpendingView:
+        """The view over ``month``, read after the access document, with
+        what waits and the estimates (ADR-0120 decisions 11 to 13)."""
+        document, engines = cast(
             "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
             self._serialized(self._repository.read),
         )
+        figures = cast("SpendingMonth", self._serialized(month))
+        group = cast(
+            "SpendingGroup",
+            self._serialized(lambda: self._repository.spending_group(now)),
+        )
         return _spending_view(
-            cast(
-                "SpendingMonth",
-                self._serialized(lambda: self._repository.spending_month(now)),
+            figures, now, document, self._asking(group, document, engines)
+        )
+
+    def _asking(
+        self,
+        group: SpendingGroup,
+        document: ReviewerAccessDocument,
+        engines: frozenset[ReviewerEngine],
+    ) -> tuple[
+        SpendingWaitingView | None, list[SpendingEstimateView], SpendingTasteView
+    ]:
+        due = self._suggestions_due
+        counts: dict[ReviewerTask, int] = {
+            "cover_observation": group.members[0],
+            "description_rewrite": group.members[1],
+            "cover_taste_judge": due,
+        }
+        waiting_questions = _waiting(group, document, counts)
+        left = (
+            None
+            if group.limit.limit is None
+            else max(group.limit.limit * 1_000_000_000 - group.used, 0)
+        )
+        waiting = (
+            None
+            if left is None or not sum(counts.values())
+            else SpendingWaitingView(
+                cover_observation=counts["cover_observation"],
+                description_rewrite=counts["description_rewrite"],
+                cover_taste_judge=due,
+                at_limit=not group.held,
+                estimate=estimate(waiting_questions),
+                fits=fits(waiting_questions, left),
+                answer="without" if group.answer == "without" else None,
+            )
+        )
+        ratio = questions_per_work(group.last_read)
+        questions = int(-(-group.works * ratio // 1))
+        rows = []
+        for task in ("cover_observation", "description_rewrite"):
+            chosen: list[tuple[ReviewerEngine, str, ModelPrices | None]] = [
+                (entry.engine, entry.model, lab_prices(entry.engine, entry.model))
+                for entry in model_families().families
+                if entry.engine in engines
+            ]
+            selection = _task_model(document, task)
+            if selection is not None and selection[0] == "openrouter":
+                chosen.append(selection)
+            for service, model, prices in chosen:
+                each = per_question(
+                    task, prices, group.settled.get((task, service, model)), _evidence()
+                )
+                rows.append(
+                    SpendingEstimateView(
+                        task=task,
+                        engine=service,
+                        model=model,
+                        works=group.works,
+                        questions=questions,
+                        per_question=each,
+                        estimate=None if each is None else each * questions,
+                    )
+                )
+        build, judge = (
+            _waiting(group, document, {task: 1})[0].per_question
+            for task in ("cover_taste_build", "cover_taste_judge")
+        )
+        return (
+            waiting,
+            rows,
+            SpendingTasteView(
+                build=build,
+                suggestions_due=due,
+                suggestions=None if judge is None else judge * due,
             ),
-            now,
-            document,
         )
 
     def set_monthly_limit(
         self, limit: int | None, expected_revision: int
     ) -> ReviewerSpendingView:
         """Set, change or remove the limit, refused on a moved revision. It
-        changes nothing else; a limit raised or removed asks again at once
-        what was left out at the old one, best effort, as the next wake
-        does (decisions 1 and 15). Once saved, the answer is the month as
-        it committed, or as that release left it."""
+        changes nothing else; the group is weighed at once under the new
+        limit, best effort, as the next wake does (decisions 1 and 15).
+        Once saved, the answer is the month as it committed, or as that
+        weighing left it."""
         now = int(self._clock())
-        document, _engines = cast(
-            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
-            self._serialized(self._repository.read),
-        )
-        month = cast(
+        saved = cast(
             "SpendingMonth",
             self._serialized(
                 lambda: self._repository.set_spending_limit(
@@ -2214,20 +2511,104 @@ class ReviewerAccessOperations:
                 )
             ),
         )
-        if self._best_effort(lambda: self._repository.resume_after_spending(now)):
-            month = (
-                self._best_effort(lambda: self._repository.spending_month(now)) or month
+
+        def month() -> SpendingMonth:
+            if self._best_effort(self.resume_after_spending):
+                return (
+                    self._best_effort(lambda: self._repository.spending_month(now))
+                    or saved
+                )
+            return saved
+
+        return self._spending_view(now, month)
+
+    def ask_until_the_limit(self, expected_revision: int) -> ReviewerSpendingView:
+        """The owner's press: every waiting question goes out, until the
+        limit, refused on a moved limit revision (ADR-0120 decision 13)."""
+        now = int(self._clock())
+        pressed = cast(
+            "SpendingMonth",
+            self._serialized(
+                lambda: self._repository.press_spending(expected_revision, now)
+            ),
+        )
+        self._notify_changed()
+        return self._spending_view(now, lambda: pressed)
+
+    def answer_spending(self, answer: Literal["ask", "without"] | None) -> None:
+        """The owner's answer at a click, once its work is queued: 'ask'
+        lets the read ask, 'without' holds its questions until the month or
+        the limit changes; none leaves it a read nobody confirmed."""
+        if answer is not None:
+            now = int(self._clock())
+            self._serialized(lambda: self._repository.answer_spending(answer, now))
+
+    def suggestions_cleared(self, due: int) -> bool:
+        """Whether the cover suggestions due may be asked at this wake: no
+        limit, an open window, the press, or their estimate fits; else they
+        wait and join the questions waiting (ADR-0120 decision 16)."""
+        now = int(self._clock())
+        document, _engines = cast(
+            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+            self._serialized(self._repository.read),
+        )
+        group = cast(
+            "SpendingGroup",
+            self._serialized(lambda: self._repository.spending_group(now)),
+        )
+        limit = group.limit.limit
+        cleared = (
+            limit is None
+            or group.asking
+            or (group.answer == "ask" and group.pressed)
+            or (
+                not group.reached
+                and group.answer != "without"
+                and fits(
+                    _waiting(group, document, {"cover_taste_judge": due}),
+                    limit * 1_000_000_000 - group.used,
+                )
             )
-        return _spending_view(month, now, document)
+        )
+        self._suggestions_due = 0 if cleared else due
+        return cleared
 
     def resume_after_spending(self) -> bool:
-        """At a new month, or after the limit was raised or removed, ask
-        again what was left out at the limit; whether anything was."""
+        """At each background wake: where a read begins or ends, and the
+        group weighed when it ended, the month or the limit moved, or it
+        changed since it was last weighed; whether it was released."""
         now = int(self._clock())
-        return cast(
-            "bool",
-            self._serialized(lambda: self._repository.resume_after_spending(now)),
+        group = cast(
+            "SpendingGroup | None",
+            self._serialized(lambda: self._repository.spending_wake(now)),
         )
+        if group is None:
+            return False
+        document, _engines = cast(
+            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+            self._serialized(self._repository.read),
+        )
+        release = _weigh(group, document, self._weighed)
+        if release is None:
+            return False
+        released = cast(
+            "bool | None",
+            self._serialized(
+                lambda: self._repository.settle_spending_group(
+                    now, group.token, release
+                )
+            ),
+        )
+        if released is None:
+            # The group moved since this wake read it: the next re-weighs.
+            return False
+        # Weighed again only once the group moves after this settling.
+        settled = cast(
+            "SpendingGroup",
+            self._serialized(lambda: self._repository.spending_group(now)),
+        )
+        self._weighed = settled.token
+        return released
 
     def revision_is_current(self, revision: int) -> bool:
         return cast(
@@ -2364,9 +2745,10 @@ def resuming_after_reviewer_limits(
 ) -> Callable[[int, Callable[[], object]], bool]:
     """Preparation's background wake, first asking once more the
     descriptions a passed day's limit left without advice (#2773), then
-    what the monthly limit left out once a month starts or the limit is
-    raised or removed (ADR-0120). Each resume is retried at the next wake
-    when it fails, and never holds up the work after it."""
+    where a read begins or ends and the questions the monthly limit held or
+    left out, weighed as asking first says (ADR-0120 S8 and S9). Each
+    resume is retried at the next wake when it fails, and never holds up
+    the work after it."""
 
     def resuming(now: int, changed: Callable[[], object] = lambda: None) -> bool:
         try:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import calendar
 import sqlite3
 import time
 from collections.abc import Collection
 from threading import RLock
-from typing import cast
+from typing import Literal, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
@@ -19,7 +20,7 @@ from mechanical_librarian.adapters.persistence.regeneration_notice import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     paused_service_next_check,
     release_spending_covers,
-    spending_left_out_covers,
+    spending_cover_members,
 )
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
@@ -30,8 +31,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessRepositoryError,
     ReviewerDailyLimit,
     ReviewerHold,
+    SpendingGroup,
     SpendingLimit,
     SpendingMonth,
+    SpendingRelease,
 )
 from mechanical_librarian.application.reviewer_spending import (
     MAX_QUESTION_COST,
@@ -923,7 +926,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         reached_at, too_large, questions, cost = (
             (None, None, 0, 0) if state is None else state
         )
-        left_out = spending_left_out_covers(self._connection) + int(
+        left_out = spending_cover_members(self._connection, None)[1] + int(
             self._paused(
                 "SELECT count(*) FROM current_description_advice p "
                 "JOIN description_advice_attempts a "
@@ -932,6 +935,25 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 (),
             ).fetchone()[0]
         )
+        if (
+            reached_at is None
+            and left_out
+            and limit.limit is not None
+            and self._used(month) >= limit.limit * _NANO
+        ):
+            # Refused as already used up, before any lookup (decision 2):
+            # the limit stopped questions at the first left out this month.
+            reached_at = self._paused(
+                "SELECT MIN(at) FROM (SELECT c.occurred_at at FROM "
+                "current_cover_considerations p JOIN cover_considerations c "
+                "ON c.consideration_id=p.consideration_id WHERE json_extract("
+                "c.document,'$.reviewer_failure.code')='spending_limit' UNION ALL "
+                "SELECT a.updated_at FROM current_description_advice p JOIN "
+                "description_advice_attempts a ON a.attempt_id=p.attempt_id "
+                "WHERE a.state='failed' AND a.failure='spending_limit') "
+                "WHERE at>=?",
+                (calendar.timegm(time.strptime(month, "%Y-%m")),),
+            ).fetchone()[0]
         busy = bool(self._paused(_BUSY_SQL, ()).fetchone()[0])
         return SpendingMonth(
             limit,
@@ -953,74 +975,316 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             ),
         )
 
-    def resume_after_spending(self, now: int) -> bool:
-        """At each background wake: a read that begins starts its count and
-        cost again; and when the month or the limit revision moved since the
-        questions left out at the limit were last weighed, a new month, or a
-        limit raised or removed, asks each of them once more in one
-        transaction. A lowered or newly set limit asks none. Whether any
-        was asked (ADR-0120)."""
+    def spending_wake(self, now: int) -> SpendingGroup | None:
+        """At each background wake (ADR-0120 S8): a read begins when
+        preparation turns busy, and starts its count again; it ends when
+        preparation turns idle, which closes the window and records the
+        read's questions and works. An idle wake also closes a window opened
+        while idle. The group as an idle wake finds it, None while a read
+        goes on. With nothing changed nothing is written."""
 
-        def resume() -> bool:
-            transaction = self._transaction("resume_after_spending")
+        def wake() -> SpendingGroup | None:
+            transaction = self._transaction("spending_wake")
             try:
                 transaction.begin()
-                self._state()
-                busy, was_busy, month, revision, earlier = self._paused(
-                    "SELECT (" + _BUSY_SQL + "),busy,evaluated_month,"
-                    "evaluated_revision,evaluated_limit FROM reviewer_spending_state",
+                row = self._paused(
+                    "SELECT (" + _BUSY_SQL + "),busy,asking FROM "
+                    "(SELECT 1) LEFT JOIN reviewer_spending_state",
                     (),
                 ).fetchone()
+                busy, was_busy, asking = bool(row[0]), bool(row[1]), bool(row[2])
+                ended = was_busy and not busy
                 if busy and not was_busy:
+                    self._mark_busy(True)
+                elif ended:
+                    held = (
+                        self._paused(
+                            "SELECT count(*) FROM current_description_advice p "
+                            "JOIN description_advice_attempts a "
+                            "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
+                            "AND a.failure='spending_held'",
+                            (),
+                        ).fetchone()[0]
+                        + spending_cover_members(self._connection, None)[0]
+                    )
                     self._paused(
-                        "UPDATE reviewer_spending_state SET read_questions=0,"
-                        "read_cost=0",
+                        "UPDATE reviewer_spending_state SET busy=0,asking=0,"
+                        "asking_since=NULL,last_read_questions=read_questions+?,"
+                        "last_read_works=?",
+                        (held, self._works()),
+                    )
+                elif not busy and asking:
+                    self._paused(
+                        "UPDATE reviewer_spending_state SET asking=0,asking_since=NULL",
                         (),
                     )
-                self._paused(
-                    "UPDATE reviewer_spending_state SET busy=?", (int(bool(busy)),)
-                )
-                limit = self._limit()
-                released = month is not None and (
-                    month != _month(now)
-                    or (
-                        revision != limit.revision
-                        and (
-                            limit.limit is None
-                            or (earlier is not None and limit.limit > earlier)
-                        )
-                    )
-                )
-                if released:
-                    release_spending_covers(self._connection, now)
-                    retry_description_preparations(
-                        self._connection,
-                        now,
-                        [
-                            case_id
-                            for (case_id,) in self._paused(
-                                "SELECT p.review_case_id FROM "
-                                "current_description_advice p "
-                                "JOIN description_advice_attempts a "
-                                "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
-                                "AND a.failure='spending_limit' "
-                                "ORDER BY p.review_case_id",
-                                (),
-                            )
-                        ],
-                    )
-                self._paused(
-                    "UPDATE reviewer_spending_state SET evaluated_month=?,"
-                    "evaluated_revision=?,evaluated_limit=?",
-                    (_month(now), limit.revision, limit.limit),
-                )
+                group = None if busy else self._group(now, ended)
                 transaction.commit()
-                return released
+                return group
             except BaseException:
                 transaction.rollback()
                 raise
 
-        return self._serialized(resume)
+        return self._serialized(wake)
+
+    def spending_group(self, now: int) -> SpendingGroup:
+        """The group as it stands, read only."""
+        return self._serialized(lambda: self._group(now, False))
+
+    def settle_spending_group(
+        self, now: int, token: tuple[object, ...], release: SpendingRelease
+    ) -> bool | None:
+        """Settle the group as the application weighed it: record the month
+        and limit it was weighed under, and release it, everything or all
+        but what a release without a press leaves out, in one transaction;
+        nothing at all once the limit, the month or the group moved since
+        (``token``). Whether it released; None when it moved (ADR-0120 S9)."""
+
+        def settle() -> bool | None:
+            transaction = self._transaction("settle_spending_group")
+            try:
+                transaction.begin()
+                group = self._group(now, False)
+                if group.token != token:
+                    transaction.rollback()
+                    return None
+                if release != "none":
+                    self._release(now, group, everything=release == "all")
+                self._evaluated(group)
+                transaction.commit()
+                return release != "none"
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(settle)
+
+    def press_spending(self, expected_revision: int, now: int) -> SpendingMonth:
+        """The owner's press, Ask until the limit: answer 'ask' for this
+        month and limit, and release the whole group under it, refused when
+        ``expected_revision`` is no longer the limit's (ADR-0120 S9)."""
+
+        def press() -> SpendingMonth:
+            transaction = self._transaction("press_spending")
+            try:
+                transaction.begin()
+                limit = self._limit()
+                if limit.revision != expected_revision:
+                    raise ReviewerAccessStoreError("reviewer spending limit is stale")
+                self._answer("ask", now, pressed=True)
+                group = self._group(now, False)
+                self._release(now, group, everything=True, pressed=True)
+                self._evaluated(group)
+                month = self._spending_month(now)
+                transaction.commit()
+                return month
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(press)
+
+    def answer_spending(self, answer: Literal["ask", "without"], now: int) -> None:
+        """The owner's answer at a click that starts paid work, kept for this
+        month and limit while a limit is set; 'ask' opens the window once
+        the click's work is queued (ADR-0120 decision 12)."""
+
+        def write() -> None:
+            transaction = self._transaction("answer_spending")
+            try:
+                transaction.begin()
+                self._answer(answer, now, pressed=False)
+                if answer == "ask":
+                    self._window(now)
+                transaction.commit()
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        self._serialized(write)
+
+    def _answer(
+        self, answer: Literal["ask", "without"], now: int, *, pressed: bool
+    ) -> None:
+        self._paused(
+            "UPDATE reviewer_spending_limit SET answer=?,answer_month=?,"
+            "answer_revision=revision,answered_at=?,pressed=? "
+            "WHERE singleton=1 AND limit_dollars IS NOT NULL",
+            (answer, _month(now), now, int(pressed)),
+        )
+
+    def _window(self, now: int) -> None:
+        """Open the window a read asks under, and keep whether preparation
+        is busy as it opens: one opened while idle closes at the next wake."""
+        self._state()
+        self._paused(
+            "UPDATE reviewer_spending_state SET asking=1,asking_since=?", (now,)
+        )
+        self._mark_busy(bool(self._paused(_BUSY_SQL, ()).fetchone()[0]))
+
+    def _mark_busy(self, busy: bool) -> None:
+        """Keep whether preparation is busy; a read that begins starts its
+        count and cost again."""
+        self._state()
+        if busy:
+            self._paused(
+                "UPDATE reviewer_spending_state SET busy=1,read_questions=0,"
+                "read_cost=0 WHERE busy=0",
+                (),
+            )
+        else:
+            self._paused("UPDATE reviewer_spending_state SET busy=0", ())
+
+    def _release(
+        self,
+        now: int,
+        group: SpendingGroup,
+        *,
+        everything: bool,
+        pressed: bool = False,
+    ) -> None:
+        """Ask the group again under an open window, and keep a release
+        without a press while a limit is set."""
+        released = (
+            None if everything else self._released_at(group.month, group.limit.revision)
+        )
+        release_spending_covers(self._connection, now, released)
+        retry_description_preparations(
+            self._connection,
+            now,
+            [
+                case_id
+                for (case_id,) in self._paused(
+                    "SELECT p.review_case_id FROM current_description_advice p "
+                    "JOIN description_advice_attempts a "
+                    "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
+                    "AND a.failure IN ('spending_held','spending_limit') "
+                    "AND NOT COALESCE(a.failure='spending_limit' "
+                    "AND a.updated_at>=?,0) ORDER BY p.review_case_id",
+                    (released,),
+                )
+            ],
+        )
+        self._window(now)
+        if not pressed and group.limit.limit is not None:
+            self._paused(
+                "UPDATE reviewer_spending_state SET released_at=?,"
+                "released_month=?,released_revision=?",
+                (now, group.month, group.limit.revision),
+            )
+
+    def _evaluated(self, group: SpendingGroup) -> None:
+        current = (group.month, group.limit.revision, group.limit.limit)
+        if group.evaluated != current:
+            self._state()
+            self._paused(
+                "UPDATE reviewer_spending_state SET evaluated_month=?,"
+                "evaluated_revision=?,evaluated_limit=?",
+                current,
+            )
+
+    def _released_at(self, month: str, revision: int) -> int | None:
+        """The last release without a press under this month and limit."""
+        row = self._paused(
+            "SELECT released_at FROM reviewer_spending_state WHERE "
+            "released_month=? AND released_revision=?",
+            (month, revision),
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def _works(self) -> int:
+        """The works of each library's latest scan, as Settings names them."""
+        return int(
+            self._paused(
+                "SELECT COALESCE(SUM(s.total),0) FROM review_preparation_scans s "
+                "WHERE s.scan_id=(SELECT latest.scan_id FROM "
+                "review_preparation_scans latest WHERE "
+                "latest.connection_name=s.connection_name AND "
+                "latest.library_name=s.library_name ORDER BY "
+                "latest.requested_at DESC,latest.scan_id DESC LIMIT 1)",
+                (),
+            ).fetchone()[0]
+        )
+
+    def _group(self, now: int, ended: bool) -> SpendingGroup:
+        limit = self._limit()
+        month = _month(now)
+        state = self._paused(
+            "SELECT evaluated_month,evaluated_revision,evaluated_limit,"
+            "reached_month IS :month AND reached_revision IS :revision,busy,"
+            "asking,last_read_questions,last_read_works FROM reviewer_spending_state",
+            {"month": month, "revision": limit.revision},
+        ).fetchone()
+        (
+            evaluated_month,
+            evaluated_revision,
+            evaluated_limit,
+            reached,
+            busy,
+            asking,
+            read_questions,
+            read_works,
+        ) = (None, 0, None, 0, 0, 0, 0, None) if state is None else state
+        answer = self._paused(
+            "SELECT answer,pressed FROM reviewer_spending_limit WHERE "
+            "singleton=1 AND answer_month=? AND answer_revision=revision",
+            (month,),
+        ).fetchone()
+        released = self._released_at(month, limit.revision)
+        cover_held, cover_limited, cover_excluded = spending_cover_members(
+            self._connection, released
+        )
+        descriptions = dict.fromkeys(
+            (("spending_held", 0), ("spending_limit", 0), ("spending_limit", 1)), 0
+        )
+        for failure, late, count in self._paused(
+            "SELECT a.failure,COALESCE(a.updated_at>=?,0),count(*) "
+            "FROM current_description_advice p JOIN description_advice_attempts a "
+            "ON a.attempt_id=p.attempt_id WHERE a.state='failed' AND a.failure "
+            "IN ('spending_held','spending_limit') GROUP BY 1,2",
+            (released,),
+        ):
+            descriptions[(failure, late if failure == "spending_limit" else 0)] += count
+        description_excluded = descriptions[("spending_limit", 1)]
+        return SpendingGroup(
+            limit,
+            month,
+            self._used(month),
+            None
+            if evaluated_month is None
+            else (str(evaluated_month), int(evaluated_revision), evaluated_limit),
+            ended,
+            bool(busy),
+            bool(asking),
+            (
+                cover_held + cover_limited - cover_excluded,
+                descriptions[("spending_held", 0)]
+                + descriptions[("spending_limit", 0)],
+            ),
+            (cover_excluded, description_excluded),
+            cover_held + descriptions[("spending_held", 0)],
+            bool(reached),
+            None if answer is None else answer[0],
+            answer is not None and bool(answer[1]),
+            self._works(),
+            None if read_works is None else (int(read_questions), int(read_works)),
+            {
+                (task, engine, model): (int(amount), int(questions))
+                for task, engine, model, amount, questions in self._paused(
+                    "SELECT task,engine,model,SUM(reported+unconfirmed),"
+                    "SUM(questions-unpriced_questions) FROM reviewer_spending "
+                    "GROUP BY task,engine,model",
+                    (),
+                )
+            },
+            {
+                (task, engine, model): worst_case
+                for task, engine, model, worst_case in self._paused(
+                    "SELECT task,engine,model,worst_case FROM reviewer_question_bounds",
+                    (),
+                )
+            },
+        )
 
     def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:
         """Each limited task that refused a request on the UTC day of

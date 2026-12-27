@@ -956,33 +956,56 @@ def make_failed_cover_answers_due(
     )
 
 
-def release_spending_covers(connection: sqlite3.Connection, updated_at: int) -> None:
-    """Ask again, as a new month starts or the monthly limit is raised or
-    removed, each current cover left out at the limit that the owner has not
-    decided, whatever its pace, as Scan now does (ADR-0120)."""
+# A current cover left out at the monthly limit or held for its read's end
+# that the owner has not decided: a member of the group asking first weighs
+# (ADR-0120 S9).
+_SPENDING_MEMBER_SQL = _FAILED_ANSWER_SQL + " AND " + _SPENDING_FAILURE_SQL
+# A member refused at the limit since the last release without a press,
+# `:released`: it does not go out that way again (decision 15).
+_SPENDING_EXCLUDED_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code')"
+    "='spending_limit' AND consideration.occurred_at>=:released"
+)
+
+
+def release_spending_covers(
+    connection: sqlite3.Connection, updated_at: int, released_at: int | None
+) -> None:
+    """Ask again each cover of the group, whatever its pace, as Scan now
+    does; but, after a release without a press at ``released_at``, none
+    refused at the limit since then (ADR-0120 S9)."""
     _ask_failed_again(
         connection,
-        _FAILED_ANSWER_SQL
-        + " AND json_extract(consideration.document,'$.reviewer_failure.code')"
-        "='spending_limit'",
-        {},
+        _SPENDING_MEMBER_SQL
+        + ("" if released_at is None else " AND NOT (" + _SPENDING_EXCLUDED_SQL + ")"),
+        {"released": released_at},
         updated_at,
     )
 
 
-def spending_left_out_covers(connection: sqlite3.Connection) -> int:
-    """How many current covers the owner has not decided wait, left out at
-    the monthly limit (ADR-0120)."""
-    return int(
-        connection.execute(
-            "SELECT count(*) FROM current_cover_considerations pointer "
-            "JOIN cover_considerations consideration "
-            "ON consideration.consideration_id=pointer.consideration_id WHERE "
-            + _FAILED_ANSWER_SQL
-            + " AND json_extract(consideration.document,'$.reviewer_failure.code')"
-            "='spending_limit'"
-        ).fetchone()[0]
-    )
+def spending_cover_members(
+    connection: sqlite3.Connection, released_at: int | None
+) -> tuple[int, int, int]:
+    """The group's covers whose work a release reaches: how many were held,
+    how many left out at the limit, and how many of those a release without
+    a press leaves out (ADR-0120 S9). One read, at each idle wake."""
+    held, limited, excluded = connection.execute(
+        "SELECT COALESCE(SUM(code='spending_held'),0),"
+        "COALESCE(SUM(code='spending_limit'),0),COALESCE(SUM(excluded),0) FROM ("
+        "SELECT DISTINCT w.work_id,"
+        "json_extract(consideration.document,'$.reviewer_failure.code') code,"
+        "COALESCE("
+        + _SPENDING_EXCLUDED_SQL
+        + ",0) excluded "
+        + _CURRENT_COVER_WORK_SQL
+        + "WHERE "
+        + _COVER_COMPARISON_WORK_CONDITION_SQL
+        + "AND "
+        + _SPENDING_MEMBER_SQL
+        + ")",
+        {"released": released_at},
+    ).fetchone()
+    return int(held), int(limited), int(excluded)
 
 
 def _ask_failed_again(

@@ -2266,6 +2266,15 @@ def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed() -> None:
 _DAY = 86_400
 
 
+def _let_ask(connection: sqlite3.Connection) -> None:
+    """A read the owner let ask, so a monthly limit limits and holds nothing
+    (ADR-0120 S8); a wake while preparation is idle closes it again."""
+    connection.execute(
+        "INSERT INTO reviewer_spending_state(singleton,asking,asking_since) "
+        "VALUES(1,1,0) ON CONFLICT(singleton) DO UPDATE SET asking=1,asking_since=0"
+    )
+
+
 def _limited_operations(
     path: Any, *, cover: int = 2, description: int = 1
 ) -> tuple[
@@ -2282,12 +2291,7 @@ def _limited_operations(
     database = path / "access.sqlite"
     connection = sqlite3.connect(database, isolation_level=None)
     _create_schema(connection)
-    # A read the owner let ask, so a monthly limit limits and holds nothing
-    # (ADR-0120 S8).
-    connection.execute(
-        "INSERT INTO reviewer_spending_state(singleton,asking,asking_since) "
-        "VALUES(1,1,0)"
-    )
+    _let_ask(connection)
     calls: list[tuple[str, str, str]] = []
     seen: list[tuple[str, int]] = []
     now = [3 * _DAY + 100]
@@ -2653,6 +2657,7 @@ def test_a_used_up_monthly_limit_refuses_before_any_lookup(
     monkeypatch.setattr(_Lab, "run", looked_up)
     assert _ask(operations) == "{}"
     operations.set_monthly_limit(1, 0)
+    _let_ask(cast("Any", operations._repository)._connection)
     _spend(operations, now[0], _DOLLAR)
     calls.clear()
     before = (_requests(operations), _rows(operations, _OPEN_CHARGES))
@@ -2814,6 +2819,7 @@ def test_the_spending_view_says_the_month_and_where_the_limit_stands(
     assert not isinstance(left, str)
     store.settle_question(left.charge_id, None)
     view = operations.set_monthly_limit(1, 0)
+    _let_ask(store._connection)
     assert (view.used, view.left) == (630_000_000, 370_000_000)
     assert (view.unconfirmed.questions, view.unconfirmed.amount) == (1, 330_000_000)
     assert (view.unpriced_questions, view.unpriced_tasks) == (1, ["cover_observation"])

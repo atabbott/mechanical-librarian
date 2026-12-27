@@ -3,11 +3,13 @@
 Two synthetic works go through the real composed preparation, as in
 `test_reviewer_daily_limits`, with every question priced: its worst case is
 $0.45 and its answer reports $0.45 ($0.05 for a taste verdict), under a $1
-limit. The first two cover and description questions fit; the next does not, so the limit is reached in the middle of
-the read: the rest are left out unsent, and both books finish without that
-advice. Nothing more is asked that month at the same limit; after the month
-ends, or once the limit is raised, each question left out is asked once
-more, and no more (validation 8).
+limit. The first read is one nobody confirmed, so it asks nothing and holds
+each question for its end (decision 13); their estimate fits, so the wake
+after it releases them without a press, and the next read asks until the
+limit: one cover and one description question fit beside the taste judge's
+two verdicts, and the rest are left out unsent. Nothing more is asked that
+month at the same limit; after the month ends, or once the limit is raised,
+each question left out is asked once more, and no more (validation 8).
 
 One clock: preparation, reviewer access, the cover comparisons and the
 description attempts all read `time.time`, which the test moves.
@@ -138,10 +140,14 @@ def _left_out(volume: _Limited) -> list[tuple[object, ...]]:
 
 
 def _reach_the_limit(volume: _Limited) -> int:
-    """Set a $1 limit and read: two questions are sent, the other two left
-    out at the limit, and both books finish; the time the limit was reached."""
+    """Set a $1 limit and read twice: the first read holds every question,
+    the second asks what fits, two, and leaves the other two out at the
+    limit, and both books finish; the time the limit was reached."""
     view = _operations(volume, lambda access: access.set_monthly_limit(1, 0))
-    assert (view.limit, view.used, view.reached) == (1, 0, None)
+    assert (view.limit, view.used, view.reached, view.waiting) == (1, 0, None, None)
+    assert sum(_read(volume).values()) == 0
+    held = [code for row in _left_out(volume) for code in row[1:]]
+    assert held == ["spending_held"] * 4
     assert sum(_read(volume).values()) == 2
     assert _settled(volume) == [
         ("item-1", "complete", "complete"),
@@ -149,13 +155,17 @@ def _reach_the_limit(volume: _Limited) -> int:
     ]
     left = [code for row in _left_out(volume) for code in row[1:]]
     assert sorted(left, key=str) == [None, None, "spending_limit", "spending_limit"]
+    # The release asked the descriptions again with a scan of their own,
+    # which reads them once more and asks nothing.
+    assert _read(volume) == {"cover_observation": 0, "description_rewrite": 0}
     view = _operations(volume, lambda access: access.spending())
-    # The judge's two verdicts, asked by the background lane, fill the rest.
+    # The judge's two verdicts, asked under the first release, fill the rest.
     assert (view.used, view.left) == (2 * _QUESTION + 2 * _JUDGEMENT, 0)
     assert view.reached is not None
     assert (view.reached.left_out, view.reached.resumes_at) == (2, _NEXT_MONTH)
-    # The read has ended, so no read figure is shown.
-    assert view.read is None
+    # The read has ended, so no read figure is shown; what was left out at
+    # the limit waits for a new month or a higher limit, not the press.
+    assert (view.read, view.waiting) == (None, None)
     reached_at = view.reached.at
     assert reached_at is not None
     # Nothing more is asked that month at the same limit, days later too.
