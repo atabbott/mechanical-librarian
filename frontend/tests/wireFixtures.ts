@@ -4,6 +4,11 @@
 // from its own base rather than a partial literal.
 
 import attentionCapture from './wire/get-attention.200.json'
+import genreSearchCapture from './wire/get-library-genres-search.200.json'
+import genreUnknownCapture from './wire/get-library-genres-unknown.200.json'
+import genreWorksCapture from './wire/get-library-genres-works.200.json'
+import genreListCapture from './wire/get-library-genres.200.json'
+import genreChangeCapture from './wire/post-library-genres-changes.200.json'
 import policyStateCapture from './wire/get-metadata-policy-state.200.json'
 import policyPreviewCapture from './wire/post-metadata-policy-preview.200.json'
 
@@ -547,5 +552,36 @@ export const policyProfile = (overrides: Overrides = {}) => ({
 // `POST /api/v1/metadata-policy/preview` 200.
 export const policyPreview = (overrides: Overrides = {}) => ({
   ...structuredClone(policyPreviewCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres` 200: one library's list, with its unknown names
+// (#1347).
+export const genreList = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreListCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/unknown` 200.
+export const genreUnknown = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreUnknownCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/search` 200.
+export const genreSearch = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreSearchCapture.body),
+  ...overrides,
+})
+
+// `GET /api/v1/library/genres/works` 200.
+export const genreWorks = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreWorksCapture.body),
+  ...overrides,
+})
+
+// `POST /api/v1/library/genres/changes` 200.
+export const genreChange = (overrides: Overrides = {}) => ({
+  ...structuredClone(genreChangeCapture.body),
   ...overrides,
 })

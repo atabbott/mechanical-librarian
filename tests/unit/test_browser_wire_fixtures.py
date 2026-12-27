@@ -66,6 +66,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceSettings,
 )
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -99,6 +100,8 @@ from tests.support.file_health_library import (
     ebook_file,
     over_512,
 )
+from tests.support.genre_list_store import LIBRARY as GENRE_LIBRARY
+from tests.support.genre_list_store import genre_store, name_token
 from tests.support.identifier_import_site import identifier_web
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
@@ -923,6 +926,84 @@ def test_library_names(tmp_path: Path) -> None:
     _expect_wire("get-library-names", summary, {})
     _expect_wire("get-library-names-groups", groups, {})
     _expect_wire("get-library-names-works", works, {})
+
+
+def _genre_settings() -> OwnerSettingsOperations:
+    """One ebook library, shown under its own name."""
+    return OwnerSettingsOperations(
+        FileOwnerSettingsRepository(
+            OwnerSettingsDocument.model_validate(
+                {
+                    "schema_version": OWNER_SETTINGS_SCHEMA,
+                    "revision": 1,
+                    "connections": [
+                        {
+                            "name": "primary",
+                            "endpoint": "https://library.example.invalid",
+                        }
+                    ],
+                    "libraries": [
+                        {
+                            "name": GENRE_LIBRARY,
+                            "connection": "primary",
+                            "library_id": "library-1",
+                            "media_kind": "ebook",
+                            "display_name": "Synthetic Shelf",
+                        }
+                    ],
+                }
+            )
+        )
+    )
+
+
+def test_genre_list(tmp_path: Path) -> None:
+    """#1347: a library's list, its unknown names, a search, one name's works,
+    and a change that maps the unknown name to a genre."""
+    unknown = "Synthetic Weird Tales"
+    repository, _ = genre_store(
+        tmp_path / "store",
+        (
+            ((unknown, "Fantasy"), (unknown,)),
+            ((unknown,), None),
+            (("Fantasy",), ("Horror",)),
+        ),
+        cross_thread=True,
+    )
+    try:
+        with _signed_in(tmp_path, repository, settings=_genre_settings()) as live:
+            summary = live.call("GET", "/api/v1/library/genres")
+            names = live.call(
+                "GET", f"/api/v1/library/genres/unknown?library={GENRE_LIBRARY}"
+            )
+            search = live.call(
+                "GET", f"/api/v1/library/genres/search?library={GENRE_LIBRARY}&q=weird"
+            )
+            works = live.call(
+                "GET",
+                f"/api/v1/library/genres/works?library={GENRE_LIBRARY}"
+                f"&name={name_token(unknown)}",
+            )
+            change = live.call(
+                "POST",
+                "/api/v1/library/genres/changes",
+                {
+                    "library": GENRE_LIBRARY,
+                    "revision": 0,
+                    "change": "map_name",
+                    "name_token": name_token(unknown),
+                    "genres": [genre_id_for_starter("Horror")],
+                    "replace": False,
+                },
+                **{"Idempotency-Key": "genre-wire-change-0001"},
+            )
+    finally:
+        repository.close()
+    _expect_wire("get-library-genres", summary, {})
+    _expect_wire("get-library-genres-unknown", names, {})
+    _expect_wire("get-library-genres-search", search, {})
+    _expect_wire("get-library-genres-works", works, {})
+    _expect_wire("post-library-genres-changes", change, {})
 
 
 def test_identifier_import(tmp_path: Path) -> None:
