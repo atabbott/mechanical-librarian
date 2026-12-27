@@ -16534,7 +16534,7 @@ it('shows a carried description choice on a case no advice attempt ran on', asyn
   expect(choice).toBeDisabled()
   expect(choice).toHaveTextContent('Description adviser · Earlier choice')
   expect(choice).toHaveAccessibleDescription(/Your choice/u)
-  expect(choice).toHaveAccessibleDescription(/Activity shows whether the library was changed\./u)
+  expect(choice).toHaveAccessibleDescription(/Activity shows whether your library was changed\./u)
   expect(screen.queryByRole('button', { name: 'Retry description advice' })).toBeNull()
   expect(document.querySelector('.description-advice-preparation')).toBeNull()
 })
