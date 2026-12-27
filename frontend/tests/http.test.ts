@@ -920,6 +920,13 @@ describe('ReviewApiClient', () => {
     await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
+    // Nor while its service is paused for unconfirmed charges (ADR-0120).
+    expect(
+      (await retryCover(payload('unavailable', 'unconfirmed_charges'))).reviewerFailureCode,
+    ).toBe('unconfirmed_charges')
+    await expect(retryCover(payload('failed', 'unconfirmed_charges'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
   })
   it('preserves present and null series sequences and refuses an absent one', async () => {
     const detail = (

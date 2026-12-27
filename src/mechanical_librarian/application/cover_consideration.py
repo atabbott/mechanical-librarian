@@ -2363,8 +2363,9 @@ class CoverConsiderationService:
             "reviewer_status": value["reviewer_status"],
             "reviewer_engine": value["reviewer_engine"],
             # A question refused unsent while its service was paused for
-            # credit, or at its daily or monthly limit, is unavailable, and
-            # says why (#2279, #2773, ADR-0120).
+            # credit or for charges it did not confirm, or at its daily or
+            # monthly limit, is unavailable, and says why (#2279, #2773,
+            # ADR-0120).
             "reviewer_failure_code": (
                 failure_code
                 if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
@@ -2377,7 +2378,8 @@ class CoverConsiderationService:
                         value["reviewer_status"] == "unavailable"
                         and (
                             failure_code in CREDIT_REFUSALS
-                            or failure_code in {"daily_limit", "spending_limit"}
+                            or failure_code
+                            in {"daily_limit", "spending_limit", "unconfirmed_charges"}
                         )
                     )
                 )

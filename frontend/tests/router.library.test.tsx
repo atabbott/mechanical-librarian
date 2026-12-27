@@ -7289,6 +7289,8 @@ describe('Library route', () => {
     ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
     // Not sent at the cover daily limit (#2773).
     ['cover daily limit', null, 'unavailable', 'daily_limit'],
+    // Not sent while its service was paused for unconfirmed charges (ADR-0120).
+    ['reviewer paused for unconfirmed charges', null, 'unavailable', 'unconfirmed_charges'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7421,6 +7423,8 @@ describe('Library route', () => {
             /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
           daily_limit:
             /^Mechanical Librarian reached its daily limit of cover comparisons\. This comparison is asked for again when the limit resets\.$/u,
+          unconfirmed_charges:
+            /^Mechanical Librarian paused OpenRouter, which did not confirm what its answers cost\. This comparison waits until the service is asked again\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.
@@ -7433,7 +7437,8 @@ describe('Library route', () => {
           if (
             reviewerFailureCode === 'quota_exhausted' ||
             reviewerFailureCode === 'spend_limit_reached' ||
-            reviewerFailureCode === 'daily_limit'
+            reviewerFailureCode === 'daily_limit' ||
+            reviewerFailureCode === 'unconfirmed_charges'
           )
             expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
           else
@@ -8520,6 +8525,7 @@ describe('Library route', () => {
   it.each([
     ['unavailable', 'quota_exhausted', false],
     ['unavailable', 'daily_limit', false],
+    ['unavailable', 'unconfirmed_charges', false],
     ['failed', 'spend_limit_reached', false],
     ['failed', 'timed_out', true],
     ['failed', 'request_refused', true],

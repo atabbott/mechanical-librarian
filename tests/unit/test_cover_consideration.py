@@ -3537,17 +3537,27 @@ def test_a_larger_copy_of_an_unconfirmed_current_cover_is_not_offered(
         ("quota_exhausted", "quota_exhausted"),
         ("spend_limit_reached", "spend_limit_reached"),
         ("daily_limit", "daily_limit"),
+        ("unconfirmed_charges", "unconfirmed_charges"),
+        ("spending_limit", "spending_limit"),
         ("not_configured", None),
         ("credential_unavailable", None),
     ),
-    ids=("out-of-credit", "spending-limit", "daily-limit", "not-configured", "no-key"),
+    ids=(
+        "out-of-credit",
+        "spending-limit",
+        "daily-limit",
+        "unconfirmed",
+        "monthly-limit",
+        "not-configured",
+        "no-key",
+    ),
 )
 def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     case: _Case, code: str, exposed: str | None
 ) -> None:
     """A question the paused service was never sent is unavailable, and only
-    a credit refusal names its code; a stored code that is no string reads
-    as none (#2279)."""
+    a credit refusal, a pause for unconfirmed charges or a limit names its
+    code; a stored code that is no string reads as none (#2279, ADR-0120)."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessApplicationError,
     )

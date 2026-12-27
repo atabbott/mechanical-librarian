@@ -5433,7 +5433,8 @@
               {
                 "enum": [
                   "daily_limit",
-                  "spending_limit"
+                  "spending_limit",
+                  "unconfirmed_charges"
                 ],
                 "type": "string"
               },

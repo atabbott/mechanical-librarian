@@ -1030,10 +1030,12 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    # The daily and monthly limits' refusals are never a provider's (#2773,
-    # ADR-0120).
+    # The daily and monthly limits' refusals, and a pause for charges the
+    # service did not confirm, are never a provider's (#2773, ADR-0120).
     reviewer_failure_code: (
-        OpenRouterPublicFailure | Literal["daily_limit", "spending_limit"] | None
+        OpenRouterPublicFailure
+        | Literal["daily_limit", "spending_limit", "unconfirmed_charges"]
+        | None
     ) = None
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
