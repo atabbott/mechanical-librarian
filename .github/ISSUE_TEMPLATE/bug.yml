@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Thanks for reporting a problem. Mechanical Librarian is pre-release, so
-        please say which commit or image you ran. Do not include credentials,
+        please say which version or commit you ran. Do not include credentials,
         private URLs, book contents, personal library exports, or unredacted
         logs.
 
@@ -23,9 +23,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Commit or image
-      description: The commit you built (`git rev-parse --short HEAD`) or the image digest.
-      placeholder: 71ff3a9c or sha256:...
+      label: Version or commit
+      description: The line at the foot of Settings names it. If Settings does not open, give the commit you built (`git rev-parse --short HEAD`) or the image digest.
+      placeholder: Version 1.0.0, commit 71ff3a9c or sha256:...
     validations:
       required: true
 

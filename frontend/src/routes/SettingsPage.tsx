@@ -25,6 +25,7 @@ import { RestorePointOffer } from '../components/RestorePointOffer'
 import type { ReplacedSecret } from '../components/RestorePointOffer'
 import { RestorePointSettings } from '../components/RestorePointSettings'
 import type { RestorePointState } from '../components/RestorePointSettings'
+import { RunningBuild } from '../components/RunningBuild'
 import { ReviewerAccessPanel } from '../components/ReviewerAccessPanel'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { ReloadApplication, StaleBuildRead } from '../components/StaleBuildRead'
@@ -1322,6 +1323,7 @@ const SettingsEditor = ({
           </div>
         </div>
       </div>
+      <RunningBuild running={view.running} />
       {!locked &&
       (changed || errors.length > 0 || (status !== 'idle' && !settled) || mutation.isPending) ? (
         <FinishTray
