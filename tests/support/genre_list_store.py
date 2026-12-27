@@ -12,9 +12,15 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.domain.genre_list import genre_name_digest, genre_name_key
-from mechanical_librarian.domain.metadata_report import FileFacts, MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    FileFacts,
+    LocalClaim,
+    MetadataReport,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support import genre_reports
+from tests.support.review_cases import _report
 
 LIBRARY = "ebooks"
 SCAN = "review_scan_" + "e" * 64
@@ -42,33 +48,69 @@ def genre_work_report(
     )
 
 
+def local_genre_report(index: int, names: tuple[str, ...]) -> MetadataReport:
+    """Work `item-<index>` with no source and nothing to ask, whose own file
+    names `names` as genres: a work a newly mapped name can make worth asking
+    about."""
+    base = _report(
+        actionable=False,
+        item=f"item-{index}",
+        content_digest=f"{index % 10}",
+        file_identity=f"{(index + 5) % 10}",
+    )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=tuple(
+            LocalClaim.create(
+                kind=ClaimKind.GENRE,
+                observed=name,
+                canonical=name,
+                excerpt=name,
+                applicability="not_applicable",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                basis="package_metadata",
+            )
+            for name in names
+        ),
+        local_reasons=base.local_reasons,
+        providers=(),
+    )
+
+
 def genre_store(
-    root: Path, works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...]
-) -> tuple[SQLiteMetadataReportRepository, list[tuple[MetadataReport, str]]]:
-    """A store whose works each finished preparing with their current case."""
+    root: Path,
+    works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...],
+    extra: tuple[MetadataReport, ...] = (),
+) -> tuple[SQLiteMetadataReportRepository, list[tuple[MetadataReport, str | None]]]:
+    """A store whose works each finished preparing: with their current case,
+    or, where nothing was worth asking, with none (its case id is None)."""
     root.mkdir(mode=0o700)
     repository = open_repository(root / "application.sqlite3")
     published = []
-    for index, (offered, held) in enumerate(works):
-        report = genre_work_report(index, offered, held)
+    reports = (
+        *(
+            genre_work_report(index, offered, held)
+            for index, (offered, held) in enumerate(works)
+        ),
+        *extra,
+    )
+    for report in reports:
         repository.publish(report, lambda: True)
         proposal = evaluate_report(report)
         repository.publish_proposal(proposal)
         case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-        published.append((report, case_id))
+        published.append((report, case_id, proposal.proposal_set_id))
     connection = repository._connection
     connection.execute(
         "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
         "library_id,producer_fingerprint,state,requested_at,updated_at,"
         "catalogue_generation,catalogue_fingerprint,qualification_epoch,total) "
         "VALUES(?,'primary',?,'library-id',?,'completed',0,0,1,?,0,?)",
-        (SCAN, LIBRARY, "c" * 64, "d" * 64, len(works)),
+        (SCAN, LIBRARY, "c" * 64, "d" * 64, len(reports)),
     )
-    for index, (report, case_id) in enumerate(published):
-        proposal_id = connection.execute(
-            "SELECT proposal_set_id FROM review_cases WHERE review_case_id=?",
-            (case_id,),
-        ).fetchone()[0]
+    for index, (report, case_id, proposal_id) in enumerate(published):
         connection.execute(
             "INSERT INTO review_preparation_work(work_id,scan_id,ordinal,"
             "connection_name,library_name,library_id,item_id,file_identity,"
@@ -76,7 +118,7 @@ def genre_store(
             "catalogue_generation,catalogue_fingerprint,stage,state,report_id,"
             "proposal_set_id,review_case_id,outcome,updated_at) "
             "VALUES(?,?,?,'primary',?,'library-id',?,?,1,?,?,1,?,'complete',"
-            "'complete',?,?,?,'case',1)",
+            "'complete',?,?,?,?,1)",
             (
                 f"review_work_{index:064x}",
                 SCAN,
@@ -90,7 +132,8 @@ def genre_store(
                 report.report_id,
                 proposal_id,
                 case_id,
+                "no_case" if case_id is None else "case",
             ),
         )
     connection.commit()
-    return repository, published
+    return repository, [(report, case_id) for report, case_id, _ in published]
