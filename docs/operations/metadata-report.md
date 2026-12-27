@@ -588,15 +588,14 @@ boundary is in [security](../architecture/security.md#parsers-and-hostile-input)
 
 At a wider Book matching level a review case keeps its live proposals, its
 live decision set and every automatic decision as at `identifier`, except an
-empty automatic description or genre list the level fills (`level_fills`). Beside them, from the same
-stored report, a level set is derived in which the level's admissions count as
+empty automatic description or genre list the level fills (`level_fills`). Beside them, a level set
+is derived from the same stored report, in which the level's admissions count as
 describing the work for the title, subtitle, authors, description, genres,
 tags, series and cover.
-Narrators, dates, publisher, identifiers, language and the explicit flag
-never read the level.
+Narrators, dates, publisher, identifiers, language and explicit never read it.
 
 Where a field is left to the owner and the level would offer other
-alternatives, review shows them under the live proposal, each naming its rule
+alternatives, review shows them under the live proposal, each with its rule
 (`work_identity:<level>`). Title, subtitle and series are offered together or
 not at all. Where the level would have decided a field the live set leaves to
 the owner, a would-admit note records the rule and the alternative beside the
@@ -612,7 +611,7 @@ proposing it again when its filled fields change. Until then owner choices on
 it are refused, and its owner work-scope, automatic description and automatic
 genre effects wait. A choice whose field offer changed gets a valueless
 `matching_changed` decision, so the field asks again. A case whose check fails
-is counted on Policy; saving again, or in file mode a restart, retries it
+is counted on Policy; saving again, or restarting in file mode, retries it
 ([configuration](../reference/configuration.md#book-matching)).
 
 ## After the report

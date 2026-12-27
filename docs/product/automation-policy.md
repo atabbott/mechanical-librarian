@@ -235,7 +235,7 @@ Spoken credits join once the planned
 [opening-audio evidence](opening-audio-evidence.md) exists. Evidence also
 includes the library's current values, catalogue records for the same work or
 edition, and another format of the same owned item. An embedded value is not
-automatically true, and a catalogue value may not apply to this edition.
+automatically true, and a catalogue value does not always apply to this edition.
 
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
@@ -531,8 +531,7 @@ marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
 dropped, even the only one. When several remain, the fixed order
 Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined. An unavailable
-source changes nothing.
+outside that order, Automatic abstains. Text is never combined.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
