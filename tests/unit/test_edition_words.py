@@ -309,6 +309,63 @@ def test_a_dramatised_book_is_filled_from_its_own_listing(
     assert (decision.written().get("publisher") == publisher) is written
 
 
+@pytest.mark.parametrize("genre", ("Radio Drama", "Drama"))
+@pytest.mark.parametrize("minutes", (None, 500))
+def test_a_dramatised_listing_no_running_time_confirms_is_not_another_version(
+    minutes: int | None, genre: str
+) -> None:
+    """The report keeps such a listing without its publisher (#2787)."""
+
+    def listed(narrator: str, length: int | None) -> tuple[Record, ...]:
+        return (
+            Record(
+                1,
+                "Twenty-One Lanterns",
+                subtitle="A Radio Drama",
+                authors=("Ada Example",),
+                narrators=(narrator,),
+                publisher="GraphicAudio",
+                asin="B000000001",
+                minutes=length,
+            ),
+        )
+
+    decision = decide(
+        Book(
+            "audiobook",
+            (
+                ("title", "Twenty-One Lanterns"),
+                ("authors", ("Ada Example",)),
+                ("genres", (genre,)),
+            ),
+            (
+                ("title", "Twenty-One Lanterns", None),
+                ("creator", "Ada Example", "author"),
+                ("duration", "36000.000", None),
+            ),
+            (
+                Connection("audible_catalog", "audible_catalog", listed("Ben", 600)),
+                Connection("audnexus", "audnexus", listed("Ben", minutes)),
+            ),
+        )
+    )
+    (kept,) = (
+        candidate
+        for provider in decision.report.providers
+        if provider.provider == "audnexus"
+        for candidate in provider.candidates
+    )
+    assert ClaimKind.PUBLISHER not in {claim.kind for claim in kept.claims}
+    assert "recording_dramatization_conflict" != recording_variant_conflict(
+        kept, decision.report.local_claims, "Twenty-One Lanterns"
+    )
+    # The cut still meets a title's own label.
+    assert (
+        recording_variant_conflict(kept, (), "Twenty-One Lanterns (Abridged)")
+        == "recording_variant_conflict"
+    )
+
+
 def _decided(title: str, cut: str) -> dict[str, object]:
     record = Record(
         1,

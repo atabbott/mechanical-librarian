@@ -4071,6 +4071,44 @@ def _states_dramatisation(candidate: ProviderCandidate) -> bool:
     )
 
 
+def dramatised_cut_evidence(
+    candidate: ProviderCandidate,
+) -> tuple[ProviderEvidence, ...]:
+    """A product's evidence, once its publisher and subtitle are not kept.
+
+    They may be all that says a product listed as unabridged is a
+    dramatisation. Its cut then stays as Audible's is kept, compared with a
+    title's own label and never with a dramatised recording (#2787).
+    """
+    stated = [
+        value
+        for value in candidate.evidence
+        if value.kind is ProviderEvidenceKind.RECORDING_CUT
+        or value.kind is ProviderEvidenceKind.EDITION_STATEMENT
+        and _stated_format(value.value) in RECORDING_CUTS
+    ]
+    # One recording states one cut; a source that states more keeps them all.
+    if len(stated) != 1 or not _states_dramatisation(candidate):
+        return candidate.evidence
+    cut = replace(
+        stated[0],
+        kind=ProviderEvidenceKind.RECORDING_CUT,
+        value=_stated_format(stated[0].value),
+    )
+    return canonical_provider_evidence(
+        [cut if value is stated[0] else value for value in candidate.evidence]
+    )
+
+
+def _stated_format(statement: str) -> str:
+    """An edition statement as compared: folded, and in English (#2784).
+
+    An invisible spelling mark never hides an edition word (ADR-0018).
+    """
+    folded = without_spelling_marks(statement).strip().casefold()
+    return edition_kind(folded) or folded
+
+
 def recording_variant_conflict(
     candidate: ProviderCandidate,
     local_claims: tuple[LocalClaim, ...],
@@ -4135,14 +4173,11 @@ def recording_variant_conflict(
         )
     ):
         return "recording_language_outside_library"
-    # An invisible spelling mark never hides an edition word (ADR-0018).
     formats = [
-        without_spelling_marks(e.value).strip().casefold()
+        _stated_format(e.value)
         for e in candidate.evidence
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
-    # A statement in another language counts as the English one (#2784).
-    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }

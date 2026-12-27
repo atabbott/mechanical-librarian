@@ -2498,8 +2498,8 @@ brackets are GitHub issues.
   refused them. The listing must say that it is a dramatisation, in its
   publisher, title or subtitle (#2787).
 - **Derived regeneration required.** A title that sources spell with different
-  capitals is offered as most of them spell it, and never all in capitals while
-  one spells it otherwise. Before, one source's "SALT ROADS" was offered and
+  capitals is offered as most of them spell it. One of several words is not
+  offered all in capitals while a source spells it otherwise. Before, one source's "SALT ROADS" was offered and
   could be written over "Salt Roads" from three others (#2728).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
@@ -2633,13 +2633,11 @@ brackets are GitHub issues.
   recording ran more than 90 seconds longer or shorter than your files, and
   Audible then had no record of it, the link said it needed replacing. It now
   says the running time does not match (#2349).
-- A source that fails is no longer recorded as having no match. An answer from
-  Audible or iTunes with no list of results, and one from Google Books to your
-  own search that does not say how many it found, now counts as unreadable. An
-  Inventaire search that finds the book but fails to read who wrote it ends with
-  that failure, so it is tried again under the usual rules instead of at the
-  next scheduled search. A search that finds nothing still says "no match"
-  (#2585).
+- A source that fails is no longer recorded as having no match. An Audible or
+  iTunes answer with no list of results, and one from Google Books to your own
+  search that gives no count, now counts as unreadable. An Inventaire search
+  that finds the book but gets no answer when it reads the author ends with that
+  failure, and is tried again as other unanswered searches are (#2585).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

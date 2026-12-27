@@ -353,11 +353,11 @@ limit. Report construction drops them first, last provider and record first,
 then an audio section's byte-order-mark readings. One-file audiobooks shed
 last-read facts, sidecars' first, unrecorded, before and after providers. A set
 the closed comparison would admit is kept only as a count. The provider stays
-`no_match`. Only the level seam and the [level
-derivation](#book-matching-levels-for-other-fields) decide with them, and a
-provider whose set lost any record admits none of it. The records go with their
-report and never reach a support bundle or a diagnostic. Readback refuses a
-record set admission would admit and any count the lanes do not account for.
+`no_match`, and live proposals ignore them. Only the [level
+derivation](#book-matching-levels-for-other-fields) and its seam use them, and
+a provider whose set lost any record admits none of it. The records go with
+their report and never reach a support bundle or a diagnostic. Readback refuses
+a record set admission would admit and any count the lanes contradict.
 
 ### Recording admission
 

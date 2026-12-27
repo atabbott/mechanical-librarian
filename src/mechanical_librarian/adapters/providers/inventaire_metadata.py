@@ -5,7 +5,9 @@ from __future__ import annotations
 import random
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import replace
+from itertools import combinations
 from typing import Any, Callable
 
 import httpx
@@ -92,7 +94,6 @@ from mechanical_librarian.domain.metadata_report import (
     isbn_family,
     normalize_date_value,
     provider_candidate_work_identity_contradiction,
-    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -455,6 +456,7 @@ class InventaireMetadataProvider(SchemaRejections):
                     WorkDispatchLineage.from_query(narrowed),
                     deadline=deadline,
                     query_retry=True,
+                    narrowed=True,
                 )
             if last.status is not ProviderStatus.NO_MATCH:
                 return last
@@ -539,6 +541,7 @@ class InventaireMetadataProvider(SchemaRejections):
         *,
         deadline: float | None,
         query_retry: bool,
+        narrowed: bool = False,
     ) -> ProviderObservation:
         try:
             payload = self._request(
@@ -589,13 +592,11 @@ class InventaireMetadataProvider(SchemaRejections):
             RecursionError,
         ):
             return self._result(lookup, ProviderStatus.MALFORMED)
-        return self._unless_names_unread(
-            lookup,
-            self._candidates_result(lookup, candidates, dispatch_lineage=lineage),
-            works,
-            labels,
-            lineage,
-        )
+        answer = self._candidates_result(lookup, candidates, dispatch_lineage=lineage)
+        if answer.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED and not narrowed:
+            # The narrower search that follows reads the names again.
+            return answer
+        return self._unless_names_unread(lookup, answer, works, labels, lineage)
 
     def _edition_candidates(
         self,
@@ -680,13 +681,9 @@ class InventaireMetadataProvider(SchemaRejections):
         if failure is None or matches(answer):
             return answer
         named = (
-            _work_candidate(
-                self._name,
-                work,
-                lookup.local_claims,
-                _named_as_the_book(work, labels, lookup.authors),
-            )
+            _work_candidate(self._name, work, lookup.local_claims, named_labels)
             for work in works
+            for named_labels in _named_as_the_book(work, labels, lookup.authors)
         )
         if any(
             matches(self._candidates_result(lookup, (value,), dispatch_lineage=lineage))
@@ -1550,13 +1547,19 @@ def _work_candidate(
 
 def _named_as_the_book(
     work: dict[str, Any], labels: dict[str, str], authors: tuple[str, ...]
-) -> dict[str, str]:
-    """The labels, with the book's other authors for the work's nameless ones."""
-    credited = _claim_strings(work, "wdt:P50")
-    read = {title_key(labels[uri]) for uri in credited if uri in labels}
-    rest = [value for value in authors if title_key(value) not in read]
-    nameless = [uri for uri in dict.fromkeys(credited) if uri not in labels]
-    return labels | dict(zip(nameless, rest, strict=False))
+) -> Iterator[dict[str, str]]:
+    """The labels, with some of the book's authors for the work's nameless ones.
+
+    Which of them were read is left to the comparison, which also matches a
+    name spelled with other accents.
+    """
+    nameless = [
+        uri
+        for uri in dict.fromkeys(_claim_strings(work, "wdt:P50"))
+        if uri not in labels
+    ]
+    for names in combinations(authors, len(nameless)):
+        yield labels | dict(zip(nameless, names, strict=True))
 
 
 def _normalized_isbn(value: str) -> str | None:
