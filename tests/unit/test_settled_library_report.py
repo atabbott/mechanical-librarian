@@ -1721,7 +1721,9 @@ def test_a_cover_choice_whose_case_has_ended_is_retired_by_the_scheduler(
         repository.close()
 
 
-@pytest.mark.parametrize("state", ("complete", "failed"))
+@pytest.mark.parametrize(
+    "state", ("complete", "failed"), ids=("finished", "failed-for-the-owner")
+)
 def test_a_work_a_cover_write_marked_will_be_prepared_again(
     tmp_path: Path, state: str
 ) -> None:
