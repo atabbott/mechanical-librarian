@@ -672,7 +672,37 @@ _CANARY = "private provider canary"
             "request_refused",
         ),
         (401, {"error": {"message": _CANARY}}, "invalid_key"),
-        (403, {"error": {"message": _CANARY}}, "invalid_key"),
+        # A 403 accepted the key and blocked this request, whatever it says
+        # (#2800): moderation, a guardrail, a region, or nothing at all.
+        (403, {"error": {"message": _CANARY}}, "request_refused"),
+        (403, b"", "request_refused"),
+        (
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "message": _CANARY,
+                    "metadata": {
+                        "reasons": [_CANARY],
+                        "flagged_input": _CANARY,
+                        "provider_name": _CANARY,
+                        "model_slug": _CANARY,
+                    },
+                }
+            },
+            "request_refused",
+        ),
+        (
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "message": _CANARY,
+                    "metadata": {"error_type": "permission_denied"},
+                }
+            },
+            "request_refused",
+        ),
         # A spent budget is a 403 that names it; any other 403 is not one.
         *(
             (
@@ -690,8 +720,8 @@ _CANARY = "private provider canary"
                 ("openrouter_guardrail_budget", "spend_limit_reached"),
                 ("openrouter_workspace_budget", "spend_limit_reached"),
                 ("openrouter_key_limit", "spend_limit_reached"),
-                (_CANARY, "invalid_key"),
-                (None, "invalid_key"),
+                (_CANARY, "request_refused"),
+                (None, "request_refused"),
             )
         ),
         (429, {"error": {"message": _CANARY}}, "rate_limited"),

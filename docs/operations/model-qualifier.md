@@ -287,7 +287,7 @@ The failures line uses these codes:
 | `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
 | `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
 | `transport`, `unreachable`, `timed_out` | For an OpenRouter request: the connection failed, OpenRouter answered with a redirect, a server error or a reply that broke the protocol, or the answer did not arrive in time. Try again later. |
-| `request_refused` | OpenRouter refused the request for a reason the app does not recognise (such as a 400). Try again later. |
+| `request_refused` | OpenRouter accepted the key but refused the request: it was blocked (moderation, one of your guardrails, or your region), or the app does not recognise the reason (such as a 400). Try again later. |
 | `request_refused` or `transport` from a local server | The server did not accept the request. A request longer than the server's context fails this way. Start the server with a larger `-c`. |
 | `unreachable` from a local server | The server did not answer. Start it again. |
 | `timed_out` from a local server | The answer did not arrive within `--local-deadline-seconds`. Pass a larger value. |

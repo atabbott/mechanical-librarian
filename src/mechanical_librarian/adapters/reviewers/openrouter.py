@@ -512,10 +512,14 @@ def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:
         metadata = {}
     if status_code in {402, 403}:
         # Which limit the request reached (#2279). A 402 that names none is the
-        # account's credit; such a 403 is not about money.
+        # account's credit. Such a 403 blocked this request (moderation, a
+        # guardrail or a region) and accepted the key: a bad key is a 401
+        # (#2800).
         source = metadata.get("limit_source")
         limit = _LIMIT_SOURCES.get(source) if type(source) is str else None
-        return "quota_exhausted" if limit is None and status_code == 402 else limit
+        if limit is not None:
+            return limit
+        return "quota_exhausted" if status_code == 402 else "request_refused"
     message = None if error is None else error.get("message")
     if type(message) is not str:
         return None
