@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import signal
 import stat
 import sys
 import time
@@ -40,6 +39,7 @@ from mechanical_librarian.bootstrap.composition import (
     serve_upgrade_waiting,
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
+from mechanical_librarian.infrastructure.container_stop import ending_on_stop
 from mechanical_librarian.infrastructure.first_boot import (
     FirstBootError,
     VolumeUnrecognised,
@@ -73,17 +73,13 @@ class _VolumeUnusable(RuntimeError):
     """/data is missing, not a folder, owned by another user or read-only."""
 
 
-def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
-    """Turn Uvicorn's post-shutdown SIGTERM replay into a clean container exit."""
-    raise SystemExit(0)
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     # The argument vector is parsed before anything under /data is touched.
     retire_pending = parse_container_arguments(sys.argv[1:] if argv is None else argv)
     try:
         if retire_pending is None:
-            _serve()
+            with ending_on_stop():
+                _serve()
             return
         _data_volume()
         outcome = regenerate_derived(
@@ -119,7 +115,6 @@ def _data_volume() -> None:
 
 
 def _serve() -> None:
-    signal.signal(signal.SIGTERM, _exit_on_container_stop)
     sample_process_clock()
     _data_volume()
     store = SQLiteRegenerationStore(DATABASE, lambda: int(time.time()))

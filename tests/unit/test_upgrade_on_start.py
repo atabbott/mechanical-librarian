@@ -10,6 +10,7 @@ them.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import hashlib
@@ -1821,7 +1822,7 @@ def _container(path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(container, "run_review_server", run_review_server)
     monkeypatch.setattr(container, "serve_upgrade_waiting", serve_upgrade_waiting)
-    monkeypatch.setattr(container.signal, "signal", lambda *_a: None)
+    monkeypatch.setattr(container, "ending_on_stop", contextlib.nullcontext)
     return served
 
 

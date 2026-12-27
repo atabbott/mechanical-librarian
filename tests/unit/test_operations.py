@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -155,7 +156,9 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
             patch.object(container, "DATABASE", root / "application.sqlite3"),
             patch.object(container, "CATALOGUE", root / "catalogue.sqlite3"),
             patch.object(container, "ARTIFACTS", root / "artifacts"),
-            patch.object(container.signal, "signal") as install_signal,
+            patch.object(
+                container, "ending_on_stop", side_effect=contextlib.nullcontext
+            ) as ending_on_stop,
             patch.object(
                 container,
                 "run_review_server",
@@ -187,12 +190,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 8443,
                 first_boot_mode=FirstBootMode.RESUME_SETUP,
             )
-            assert all(
-                installed.args
-                == (container.signal.SIGTERM, container._exit_on_container_stop)
-                for installed in install_signal.call_args_list
-            )
-            assert install_signal.call_count == 2
+            assert ending_on_stop.call_count == 2
         assert root.stat().st_mode & 0o777 == 0o700
 
 
@@ -347,7 +345,7 @@ def test_the_start_matrix(
 
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server", side_effect=server) as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
     ):
@@ -439,7 +437,7 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
 
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server", side_effect=server) as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
     ):
@@ -472,7 +470,7 @@ def test_a_clean_rebuild_whose_kept_cover_store_is_set_aside_starts_setup(
 
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server") as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
     ):
@@ -504,7 +502,7 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
     calls.select_first_boot_mode.return_value = FirstBootMode.FILE
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "upgrade_on_start", calls.upgrade_on_start),
         patch.object(container, "set_aside_stores", calls.set_aside_stores),
         patch.object(container, "select_first_boot_mode", calls.select_first_boot_mode),
@@ -553,7 +551,7 @@ def test_container_file_mode_prints_one_refusal_line_and_exits_1(
     (root / "config.json").write_text("{}", encoding="utf-8")
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server", side_effect=refusal()),
         pytest.raises(SystemExit) as raised,
     ):
@@ -596,7 +594,7 @@ def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothin
     before = sorted(os.listdir(root)), database.read_bytes(), catalogue.read_bytes()
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server") as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
         pytest.raises(SystemExit) as raised,
@@ -621,7 +619,7 @@ def test_container_start_on_an_unreadable_configuration_file_prints_one_line(
     (root / "config.json").chmod(0o600)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         pytest.raises(SystemExit) as raised,
     ):
         container.main([])
@@ -636,7 +634,7 @@ def test_container_start_without_readable_setup_settings_prints_one_line(
     root.mkdir(mode=0o700)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(
             container,
             "run_review_server",
@@ -676,7 +674,7 @@ def test_container_start_on_refused_setup_variables_prints_their_line(
     root.mkdir(mode=0o700)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         pytest.raises(SystemExit) as raised,
     ):
         container.main([])
@@ -704,7 +702,7 @@ def test_container_start_on_an_unrecognised_volume_prints_one_line(
         (root / "reviewer").mkdir(mode=0o755)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server") as serve,
         pytest.raises(SystemExit) as raised,
     ):
@@ -729,7 +727,7 @@ def test_container_keeps_the_cause_when_checking_the_volume_fails(
     (root / "application.sqlite3").write_bytes(b"")
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "upgrade_on_start", return_value=None),
         patch.object(container, "set_aside_stores", return_value=None),
         patch.object(container, "open_repository", side_effect=error),
@@ -774,7 +772,7 @@ def test_a_volume_with_a_database_is_never_told_to_be_emptied(
     repository.setup_state_store.return_value.read.side_effect = error
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "upgrade_on_start", return_value=None),
         patch.object(container, "set_aside_stores", return_value=None),
         patch.object(container, "open_repository", return_value=repository),
@@ -797,7 +795,7 @@ def test_a_reviewer_folder_beside_a_database_is_not_an_unrecognised_volume(
     (root / "reviewer").mkdir(mode=0o755)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "upgrade_on_start", return_value=None),
         patch.object(container, "set_aside_stores", return_value=None),
         patch.object(container, "run_review_server") as serve,
@@ -823,7 +821,7 @@ def test_container_on_an_unusable_data_volume_prints_one_line(
         root.write_bytes(b"")
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server") as serve,
         pytest.raises(SystemExit) as raised,
     ):
@@ -843,7 +841,7 @@ def test_container_on_a_read_only_data_volume_prints_the_same_line(
     root.mkdir(mode=0o700)
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(
             container.os, "chmod", side_effect=OSError(errno.EROFS, "read-only")
         ),
@@ -863,7 +861,7 @@ def test_container_lets_another_configuration_failure_propagate(
     (root / "config.json").write_text("{}", encoding="utf-8")
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(
             container,
             "run_review_server",
@@ -880,7 +878,7 @@ def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:
     (root / "config.json").write_text("{}", encoding="utf-8")
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(
             container,
             "run_review_server",
@@ -889,12 +887,6 @@ def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:
         pytest.raises(MetadataReportError),
     ):
         container.main([])
-
-
-def test_container_stop_handler_exits_successfully() -> None:
-    with pytest.raises(SystemExit) as raised:
-        container._exit_on_container_stop(container.signal.SIGTERM, None)
-    assert raised.value.code == 0
 
 
 def test_image_and_compose_health_checks_allow_a_long_start_alike() -> None:
@@ -2022,7 +2014,7 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
         patch.object(container, "DATABASE", tmp_path / "application.sqlite3"),
         patch.object(container, "CATALOGUE", tmp_path / "catalogue.sqlite3"),
         patch.object(container, "ARTIFACTS", tmp_path / "artifacts"),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server") as serve,
     ):
         for _ in range(2):
@@ -2118,7 +2110,7 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
 
     with (
         _patched_volume(root),
-        patch.object(container.signal, "signal"),
+        patch.object(container, "ending_on_stop", contextlib.nullcontext),
         patch.object(container, "run_review_server", side_effect=server) as serve,
         patch.object(container, "serve_upgrade_waiting", side_effect=page),
     ):

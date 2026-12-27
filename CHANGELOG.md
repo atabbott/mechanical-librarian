@@ -1900,6 +1900,9 @@ brackets are GitHub issues.
   right, instead of advising to restore the backup again. The log reason is
   `no_access`, and `regenerate-derived` has the same line. A `/data` mounted
   read-only stops with one line instead of a traceback (#2285).
+- Stopping the container while it starts always stops it, with exit status 0.
+  A stop at some moments of a start was lost, so the server ran on until Docker
+  killed it, or ended the container with exit status 1 (#2860).
 - A newer build tries that rebuild once more also when it has the same
   version number as the build before it, as every build has until 1.0.0. If
   this build already rebuilt the database, a start on a full volume says at
