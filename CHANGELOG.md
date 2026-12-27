@@ -815,6 +815,11 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- A work whose folder holds several ebooks of one format is no longer decided
+  or written as one book: it leaves Works in the next scan and File health says
+  why. File health also counts the book files on each media mount and lists
+  those Audiobookshelf has not added. No file is opened. The catalogue starts
+  fresh and the next scan fills it (#1344).
 - **Derived regeneration required.** File health lists an audiobook at least
   10 minutes and 10% shorter, or longer, than every edition compared. A work's
   Media health leaves both out until a check on a real library passes. "Shorter
