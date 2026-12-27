@@ -29,8 +29,8 @@ ledger than a build's is refused. A report of another version is counted under
 `not_replayed`, and never upgraded, so a build with another report version
 compares nothing.
 
-Take the copy once the library is prepared. A reading still waiting for
-preparation is not read, and `not_prepared` counts those.
+Take the copy once the library is prepared. A reading whose preparation has not
+finished is not read, and `not_prepared` counts those.
 
 ## What a build does
 

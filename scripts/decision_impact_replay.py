@@ -215,11 +215,17 @@ _WORKS_SQL: Final = (
     "LEFT JOIN metadata_reports cr ON cr.report_id=rc.report_id "
     "WHERE c.outcome<>?1 ORDER BY c.package_position"
 )
-# Current readings no finished package holds: still waiting for preparation.
+# Current readings whose preparation did not finish. A book that left the
+# library keeps its reading, but neither its package nor its work.
 _WAITING_SQL: Final = (
     "SELECT count(*) FROM current_metadata_report_lineages reading "
     "WHERE NOT EXISTS (SELECT 1 FROM current_review_packages c "
-    "WHERE c.report_id=reading.report_id AND c.outcome<>'report_only')"
+    "WHERE c.report_id=reading.report_id AND c.outcome<>'report_only') "
+    "AND (EXISTS (SELECT 1 FROM current_review_packages c "
+    "WHERE c.report_id=reading.report_id) "
+    "OR EXISTS (SELECT 1 FROM review_preparation_work w "
+    "WHERE (w.connection_name,w.library_name,w.item_id)="
+    "(reading.connection_name,reading.library_name,reading.item_id)))"
 )
 _ATTENTION_SQL: Final = (
     "SELECT connection_name,library_name,item_id,destination "
@@ -957,8 +963,8 @@ def markdown(document: Json) -> str:
                 "stored state matched",
             ),
         ),
-        f"{document['builds'][0]['not_prepared']} current readings in the copy were "
-        "still waiting for preparation, and are not read.",
+        f"{document['builds'][0]['not_prepared']} current readings in the copy had "
+        "not finished preparation, and are not read.",
         "",
     ]
     for number, step in enumerate(document["steps"], 1):

@@ -183,6 +183,16 @@ def test_the_owners_answers_and_pins_are_carried_into_the_replay(
     assert emission["not_prepared"] == 1
 
 
+def test_a_book_that_left_the_library_is_not_waiting_for_preparation(
+    tmp_path: Path, store: Path
+) -> None:
+    # The scan that confirms a removal deletes the package and keeps the reading.
+    with closing(open_repository(store)) as repository, repository._connection as open_:
+        open_.execute("DELETE FROM current_review_packages WHERE item_id='b'")
+    emission = _emit(store, tmp_path)
+    assert (emission["read"], emission["not_prepared"]) == (2, 1)
+
+
 def test_an_answered_field_that_asks_again_is_counted_apart(
     tmp_path: Path, store: Path
 ) -> None:
