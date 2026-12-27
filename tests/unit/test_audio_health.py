@@ -1669,6 +1669,11 @@ _BOOK_AND_NUMBER = "titled only by the book’s title and a number"
             "all with the same title",
             id="case",
         ),
+        pytest.param(
+            ("Ember Tide Protocol", None, None),
+            "only one title among them",
+            id="book-title-and-none",
+        ),
         pytest.param((None, None), "none with a title", id="untitled"),
         pytest.param(("-", "..."), "none with a title", id="marks-only"),
     ),

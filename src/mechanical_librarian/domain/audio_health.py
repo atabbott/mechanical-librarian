@@ -940,16 +940,19 @@ def _positional_form(
     present = [words for words in read if words]
     if not present:
         return "none with a title"
-    if len(present) == len(titles) and len(set(present)) == 1:
+    one = len(set(present)) == 1
+    if one and len(present) == len(titles):
         return "all with the same title"
     used = {word for words in present for word in words if not _numbers(word)}
     if not used:
-        return "titled only by number"
-    if used <= _POSITION_WORDS:
-        return "titled only by a word such as “Chapter” and a number"
-    if used <= _POSITION_WORDS | frozenset(_title_words(work_title())):
-        return "titled only by the book’s title and a number"
-    return None
+        form = "titled only by number"
+    elif used <= _POSITION_WORDS:
+        form = "titled only by a word such as “Chapter” and a number"
+    elif used <= _POSITION_WORDS | frozenset(_title_words(work_title())):
+        form = "titled only by the book’s title and a number"
+    else:
+        return None
+    return "only one title among them" if one else form
 
 
 def _title_words(title: str) -> Iterator[str]:
