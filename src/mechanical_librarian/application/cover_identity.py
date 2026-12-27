@@ -51,7 +51,6 @@ from mechanical_librarian.domain.proposal_set import (
     LevelAdmissionRecord,
     candidate_title_and_creator_evidence,
     level_contradiction,
-    owner_link_reached,
     provider_candidate_bound_identifiers,
     provider_candidate_level_admission,
     provider_candidate_represents_target_recording,
@@ -67,12 +66,6 @@ _OUTCOMES = frozenset(
         "verified_manifestation_match",
         "verified_work_match",
         "title_creator_work_match",
-        # A cover whose every record only the owner's link or its anchor kept
-        # (#1477, S26): the linked record's own, then one that matches only the
-        # linked record's title and creators. Neither verifies, so no switch or
-        # automatic cover mode binds it.
-        "owner_link_match",
-        "owner_link_anchor_match",
         "plausible_match",
         "unknown",
         "conflict",
@@ -472,20 +465,6 @@ def _classify_sources(
                 )
     if not matches:
         return "unknown", ["unbound_provider_identity"], []
-    # A cover whose every record only the owner's link or its anchor kept is
-    # shadow-first (#1477, S26): it never verifies, so no switch or automatic
-    # cover mode can bind it until the link rules qualify. A record the link
-    # lane itself kept is the linked book's; one only the anchor reached
-    # shares its title and creators and needs the unverified confirmation.
-    reached = {owner_link_reached(report, match[1], match[2]) for match in matches}
-    if None not in reached:
-        return (
-            "owner_link_match"
-            if "owner_link" in reached
-            else "owner_link_anchor_match",
-            ["owner_link_unqualified"],
-            [],
-        )
     if all(_listed(match[0]) for match in matches):
         return _classify_listed_edition(report, matches, level)
     evidence: list[str] = []

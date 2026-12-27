@@ -1056,7 +1056,6 @@ __all__ = [
     "owner_band_recordings",
     "provider_claim_edition_asins",
     "provider_claim_runtime_seconds",
-    "recording_identity_decides",
     "recording_runtime_refused",
     "loose_band_near_miss",
     "loose_band_survivors",
@@ -1499,18 +1498,6 @@ def admitted_audiobook_identity(report: MetadataReport) -> bool:
     if type(report) is not MetadataReport:
         raise CorroborationValueError("provider observation is invalid")
     return _source_admitted_identity(report) or bool(owner_band_recordings(report))
-
-
-def recording_identity_decides(report: MetadataReport) -> bool:
-    """Whether the admitted recording may decide anything automatically.
-
-    A recording only the owner's band keeps offers its values and decides
-    none: beside one, no value of the report is automatic, whichever source
-    or file it came from (#2220, ADR-0104).
-    """
-    if type(report) is not MetadataReport:
-        raise CorroborationValueError("provider observation is invalid")
-    return _source_admitted_identity(report) and not owner_band_recordings(report)
 
 
 def candidate_narrator_disjoint(

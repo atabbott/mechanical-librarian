@@ -103,10 +103,6 @@ POLICY_SCHEMA_VERSION: Final[CoverPolicySchemaVersion] = "cover-policy-v2"
 _IDENTITY_OUTCOMES = frozenset(
     {
         "conflict",
-        # Rows only, never elected: the owner-link outcomes are shadow-first
-        # (#1477, S26).
-        "owner_link_anchor_match",
-        "owner_link_match",
         "plausible_match",
         "title_creator_work_match",
         "unknown",

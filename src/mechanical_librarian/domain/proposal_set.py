@@ -27,10 +27,8 @@ from typing import (
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
-    asin_lane_admission_basis_replays,
     candidate_edition_asin,
     carried_asin_precedence,
-    owner_band_recordings,
     recording_runtime_refused,
     target_current_asin,
     unconfirmed_audio_editions,
@@ -93,7 +91,6 @@ from mechanical_librarian.domain.metadata_report import (
     IdentifierRelation,
     LocalClaim,
     MetadataReport,
-    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidenceKind,
@@ -127,7 +124,6 @@ from mechanical_librarian.domain.metadata_report import (
     manifestation_publication_contradicted,
     normalize_date_value,
     normalize_title,
-    owner_link_admission,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
@@ -2706,13 +2702,6 @@ def _observations(
                 continue
             if (provider.provider, candidate.identity) in withheld:
                 continue
-            # An identifier is never proposed from a record only the owner's
-            # link or its anchor kept (#1477, S25): the link names the work,
-            # and identifiers keep their own rules.
-            if destination in _IDENTIFIER_DESTINATIONS and (
-                owner_link_reached(report, provider, candidate) is not None
-            ):
-                continue
             # Sibling ASINs of one recording are one edition (#1316).
             edition_asin = (
                 candidate_edition_asin(provider, candidate, current_asin, carried_asin)
@@ -4707,22 +4696,16 @@ def _asserted_lane_narrators(
     )
 
 
-_REPORT_CONTEXT: Final = object()
-
-
 def provider_candidate_represents_target_work(
     report: MetadataReport,
     provider: ProviderObservation,
     candidate: ProviderCandidate,
-    *,
-    context: object = _REPORT_CONTEXT,
 ) -> bool:
     """Prove one retained candidate describes the target work through its lane.
 
     The title and creators compared with are the report's own
-    (`report_work_identity_context`) unless `context` names others, which
-    `owner_link_reached` uses to ask whether the target's own values would
-    also have held (#1477).
+    (`report_work_identity_context`), the linked record's where the owner's
+    link gives an anchor (#1477).
     """
     if not provider_supplies_field_evidence(report, provider):
         return False
@@ -4748,11 +4731,7 @@ def provider_candidate_represents_target_work(
         )
     ):
         return True
-    work = (
-        report_work_identity_context(report)
-        if context is _REPORT_CONTEXT
-        else cast("tuple[str, tuple[str, ...]] | None", context)
-    )
+    work = report_work_identity_context(report)
     if (
         work is not None
         and report.audio is not None
@@ -7929,18 +7908,14 @@ def file_stated_isbn_witness(
             )
             if verdict is WorkIdentityContradiction.EXPLICIT:
                 return None
-            if (
-                verdict is WorkIdentityContradiction.NOT_CONTRADICTED
-                and owner_link_reached(report, provider, candidate) is None
-                and any(
-                    claim.scope is ClaimScope.EDITION
-                    and (bound := evidence.get(claim.reference)) is not None
-                    and bound.relation
-                    in {IdentifierRelation.ACCEPTED, IdentifierRelation.ASSOCIATED}
-                    and bound.provider == provider.provider
-                    and bound.candidate_identity == candidate.identity
-                    for claim in claims
-                )
+            if verdict is WorkIdentityContradiction.NOT_CONTRADICTED and any(
+                claim.scope is ClaimScope.EDITION
+                and (bound := evidence.get(claim.reference)) is not None
+                and bound.relation
+                in {IdentifierRelation.ACCEPTED, IdentifierRelation.ASSOCIATED}
+                and bound.provider == provider.provider
+                and bound.candidate_identity == candidate.identity
+                for claim in claims
             ):
                 witnesses.add(provider.provider)
     if witnesses:
@@ -8940,91 +8915,3 @@ __all__ = [
     "work_route_cover_offered",
     "work_route_cover_sources",
 ]
-
-
-def owner_link_reached(
-    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
-) -> str | None:
-    """Whether a record reached the report only through the owner's link.
-
-    `owner_link_admission` names the records only the link's lanes kept: the
-    link lane, the anchored WORK lane and the ASIN lanes it fed. A record
-    another lane kept is reached through the link too when that lane's own
-    admission, or the record's work representation, holds against the
-    anchor but not against the target's own title and creators (#1477, S26),
-    and so is one only the owner's running-time band keeps (#2220).
-    Such evidence is shadow-first: it reaches review, never an automatic
-    decision or an identifier proposal.
-    """
-    if (provider.provider, candidate.identity) in owner_band_recordings(report):
-        return "owner_link"
-    admission = owner_link_admission(report, provider.provider, candidate.identity)
-    if admission is not None:
-        return admission
-    facts = report.owner_link
-    if facts is None or not facts.stands or facts.anchor is None:
-        return None
-    target = target_work_identity_context(report.target)
-    if target == facts.anchor:
-        return None
-    if _asin_admission_needs_anchor(report, provider, candidate, target):
-        return "owner_link_anchor"
-    if provider_candidate_represents_target_work(
-        report, provider, candidate
-    ) and not provider_candidate_represents_target_work(
-        report, provider, candidate, context=target
-    ):
-        return "owner_link_anchor"
-    return None
-
-
-def _asin_admission_needs_anchor(
-    report: MetadataReport,
-    provider: ProviderObservation,
-    candidate: ProviderCandidate,
-    target: tuple[str, tuple[str, ...]] | None,
-) -> bool:
-    """Whether every lane that kept a recording kept it only on the anchor."""
-    holders = tuple(
-        (lane, member)
-        for lane in provider.lanes
-        for member in lane.candidates
-        if member.edition_identity == candidate.identity
-    )
-    if not holders or any(
-        lane.kind is not ProviderQueryKind.ASIN or member.admission_basis is None
-        for lane, member in holders
-    ):
-        return False
-    link_claim = cast("OwnerLinkFacts", report.owner_link).lookup.claim
-    return not any(
-        asin_lane_admission_basis_replays(
-            cast("str", member.admission_basis),
-            lane,
-            candidate,
-            target=report.target,
-            local_claims=report.local_claims,
-            audio=report.audio,
-            providers=report.providers,
-            companion=report.companion,
-            library_languages=report.library_languages,
-            work=target,
-            owner_link_asin=(
-                link_claim.canonical
-                if link_claim is not None
-                and link_claim.kind is ClaimKind.ASIN
-                and link_claim.reference in lane.input_references
-                else None
-            ),
-        )
-        for lane, member in holders
-    )
-
-
-def owner_link_records(report: MetadataReport) -> bool:
-    """Whether any record the report holds reached it only through its link."""
-    return report.owner_link is not None and any(
-        owner_link_reached(report, provider, candidate) is not None
-        for provider in report.providers
-        for candidate in provider.candidates
-    )

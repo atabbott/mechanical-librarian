@@ -797,9 +797,6 @@ class _CoverIdentity(_ClosedModel):
         "verified_manifestation_match",
         "verified_work_match",
         "title_creator_work_match",
-        # Only the owner's link or its anchor reached it (#1477, S26).
-        "owner_link_match",
-        "owner_link_anchor_match",
         "plausible_match",
         "unknown",
         "conflict",
@@ -853,8 +850,6 @@ class _CoverCandidate(_ClosedModel):
         Literal[
             "matched_book",
             "title_and_author",
-            "linked_book",
-            "linked_title_and_author",
         ]
         | None
     )
@@ -4161,15 +4156,6 @@ class _PreviewFieldOutcomeResponse(_ClosedModel):
     qualification_candidate_id: str
     reason_code: str
     rule_id: str
-
-    @model_validator(mode="before")
-    @classmethod
-    def _without_would_admit(cls, value: object) -> object:
-        # The note is kept for qualifying the owner-link rules, and no page
-        # shows it (ADR-0092, ADR-0104).
-        if isinstance(value, dict):
-            return {key: item for key, item in value.items() if key != "would_admit"}
-        return value
 
 
 class _PreviewOutcomeSetResponse(_StoredDocumentCopy):

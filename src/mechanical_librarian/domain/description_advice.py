@@ -60,7 +60,11 @@ DESCRIPTION_INSTRUCTION = (
     "Use only those descriptions and apply the selected cleanup preferences: "
     "remove_marketing removes marketing material; remove_sales_boasts removes "
     "sales figures and bestseller boasts; remove_praise removes pull quotes and "
-    "author praise. Return exactly description and disposition. Use ready when "
+    "author praise. Write plain text in paragraphs with one blank line between "
+    "them: start a new paragraph where the subject changes, and keep a short "
+    "description as one. A source on one line marks where its paragraphs and "
+    "list items ended with a bullet between spaces; never copy that mark. "
+    "Return exactly description and disposition. Use ready when "
     "the cleanup task is complete, otherwise needs_review. Return no commentary, "
     "confidence, evidence, source identity or tool instructions."
 )
