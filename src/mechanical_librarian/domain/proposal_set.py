@@ -1092,6 +1092,9 @@ class ProposalSet:
     # only for the title decision (#2722, #2729). Owner surfaces read
     # `results`, where the field is `policy_ignored` and offers nothing.
     policy_withheld: tuple[ProposalResult, ...] = ()
+    # The empty fields taken from the owner's wider Book matching level, named
+    # only when there are some (ADR-0096, #2899).
+    level_fills: LevelFills | None = None
     # The set's canonical text, when `create` has just written it to name it.
     written: InitVar[str | None] = None
 
@@ -1111,6 +1114,10 @@ class ProposalSet:
             or type(self.results) is not tuple
             or tuple(value.destination for value in self.results)
             != tuple(TargetDestination)
+            or (
+                self.level_fills is not None
+                and type(self.level_fills) is not LevelFills
+            )
             or type(self.bibliographic_combinations) is not tuple
             or len(self.bibliographic_combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS
             or any(
@@ -1211,6 +1218,7 @@ class ProposalSet:
         media_kind: str = "ebook",
         derived_epoch: int = 0,
         policy_withheld: tuple[ProposalResult, ...] = (),
+        level_fills: LevelFills | None = None,
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1230,6 +1238,7 @@ class ProposalSet:
                 media_kind,
                 derived_epoch,
                 policy_withheld,
+                level_fills,
             )
         )
         return cls(
@@ -1242,6 +1251,7 @@ class ProposalSet:
             media_kind,
             derived_epoch=derived_epoch,
             policy_withheld=policy_withheld,
+            level_fills=level_fills,
             written=written,
         )
 
@@ -1254,7 +1264,11 @@ class ProposalSet:
 
     def results_set_id(self) -> str:
         """The id a set of these results alone would have."""
-        if not self.bibliographic_combinations and not self.policy_withheld:
+        if (
+            not self.bibliographic_combinations
+            and not self.policy_withheld
+            and self.level_fills is None
+        ):
             # It is these results alone, and its id was checked against them.
             return self.proposal_set_id
         return proposal_set_content_address(
@@ -1283,6 +1297,7 @@ class ProposalSet:
             self.media_kind,
             self.derived_epoch,
             self.policy_withheld,
+            self.level_fills,
         )
 
     def to_json(self) -> str:
@@ -1318,6 +1333,51 @@ class ProposalSet:
         if value.proposal_set_id != _proposal_set_id(serialized.encode("utf-8")):
             raise ProposalValueError("proposal document is not canonical")
         return value
+
+
+@dataclass(frozen=True, slots=True)
+class LevelFills:
+    """The empty fields a live set takes from a wider Book matching level.
+
+    The owner chose the level, so an empty description or genre list that only
+    the level's admissions fill is decided from them (ADR-0096, #2899). Every
+    other result of the set is the ``identifier`` one.
+    """
+
+    level: WorkIdentityLevel
+    destinations: tuple[TargetDestination, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.level) is not WorkIdentityLevel
+            or self.level is WorkIdentityLevel.IDENTIFIER
+            or type(self.destinations) is not tuple
+            or not self.destinations
+            or self.destinations
+            != tuple(
+                value for value in LEVEL_FILL_DESTINATIONS if value in self.destinations
+            )
+        ):
+            raise ProposalValueError("proposal level fills are invalid")
+
+    @classmethod
+    def from_data(cls, raw: object) -> Self:
+        stored = _object(raw, {"destinations", "work_identity_level"})
+        try:
+            return cls(
+                WorkIdentityLevel(stored["work_identity_level"]),
+                tuple(
+                    TargetDestination(value) for value in _list(stored["destinations"])
+                ),
+            )
+        except ValueError as error:
+            raise ProposalValueError("proposal level fills are invalid") from error
+
+    def to_data(self) -> dict[str, object]:
+        return {
+            "destinations": [value.value for value in self.destinations],
+            "work_identity_level": self.level.value,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -1365,6 +1425,12 @@ def ignored_policy_targets(
 # An ignored subtitle or series is cut down only after the title combinations
 # are formed, so the title is decided as with that field on Ask me (#2722).
 _WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
+# The only fields a live set may take from a wider Book matching level, and only
+# while they are empty (ADR-0096, #2899).
+LEVEL_FILL_DESTINATIONS: Final = (
+    TargetDestination.DESCRIPTION,
+    TargetDestination.GENRES,
+)
 
 
 def _policy_ignored(result: ProposalResult) -> bool:
@@ -1985,6 +2051,7 @@ def evaluate_report(
     *,
     work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
     derived_epoch: int = 0,
+    level_fills: LevelFills | None = None,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
@@ -1994,8 +2061,23 @@ def evaluate_report(
     At ``identifier`` this is the live derivation, whatever level is
     configured. A wider ``work_identity_level`` derives the level set (#1355,
     S10): the level's admissions count as representing the work for S7's
-    destinations only, and nothing else differs.
+    destinations only, and nothing else differs. ``level_fills`` replays a live
+    set that takes empty fields from that level (#2899).
     """
+    if level_fills is not None:
+        if work_identity_level is not WorkIdentityLevel.IDENTIFIER:
+            raise ProposalValueError("proposal level fills are invalid")
+        live, level_set = (
+            evaluate_report(
+                report,
+                resolved_policy_id,
+                policy_destinations,
+                work_identity_level=value,
+                derived_epoch=derived_epoch,
+            )
+            for value in (work_identity_level, level_fills.level)
+        )
+        return with_level_fills(live, level_set, level_fills)
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
     level = level_evidence(report, work_identity_level)
@@ -2255,6 +2337,36 @@ def _written_form_drops_volume(
         and type(selected) is str
         and leaves_only_the_series(current, selected, _stated_series_names(report))
     )
+
+
+def with_level_fills(
+    live: ProposalSet, level_set: ProposalSet, fills: LevelFills
+) -> ProposalSet:
+    """The live set with its filled fields' results from the level's set."""
+    return ProposalSet.create(
+        report_id=live.report_id,
+        target_fingerprint=live.target_fingerprint,
+        results=tuple(
+            wider if value.destination in fills.destinations else value
+            for value, wider in zip(live.results, level_set.results, strict=True)
+        ),
+        resolved_policy_id=live.resolved_policy_id,
+        bibliographic_combinations=live.bibliographic_combinations,
+        media_kind=live.media_kind,
+        derived_epoch=live.derived_epoch,
+        policy_withheld=live.policy_withheld,
+        level_fills=fills,
+    )
+
+
+def level_fill_evidence(
+    report: MetadataReport, proposal: ProposalSet, destination: TargetDestination
+) -> LevelEvidence | None:
+    """The level evidence behind one result of a live set, if it has any."""
+    fills = proposal.level_fills
+    if fills is None or destination not in fills.destinations:
+        return None
+    return level_evidence(report, fills.level)
 
 
 def _isbn_result(
@@ -9576,9 +9688,11 @@ def _proposal_data(
     media_kind: str,
     derived_epoch: int,
     policy_withheld: tuple[ProposalResult, ...] = (),
+    level_fills: LevelFills | None = None,
 ) -> dict[str, object]:
     return {
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
+        **({} if level_fills is None else {"level_fills": level_fills.to_data()}),
         "media_kind": media_kind,
         **(
             {"policy_withheld": [value.to_data() for value in policy_withheld]}
@@ -9618,6 +9732,10 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         keys.add("policy_withheld")
         if not _list(raw["policy_withheld"]):
             raise ProposalValueError("proposal document is invalid")
+    fills = None
+    if type(raw) is dict and "level_fills" in raw:
+        keys.add("level_fills")
+        fills = LevelFills.from_data(raw["level_fills"])
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -9645,6 +9763,7 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         policy_withheld=tuple(
             _result_from_data(value) for value in _list(root.get("policy_withheld", []))
         ),
+        level_fills=fills,
     )
     if (
         root["schema_version"] != proposal_set.schema_version
@@ -9818,7 +9937,9 @@ __all__ = [
     "malformed_identifier",
     "admitted_source_records",
     "LEVEL_READ_DESTINATIONS",
+    "LEVEL_FILL_DESTINATIONS",
     "LevelEvidence",
+    "LevelFills",
     "LevelAdmissionRecord",
     "LevelIdentityInputs",
     "candidate_title_and_creator_evidence",
@@ -9827,6 +9948,8 @@ __all__ = [
     "provider_candidate_bound_identifiers",
     "provider_candidate_level_admission",
     "level_evidence",
+    "level_fill_evidence",
+    "with_level_fills",
     "proposal_alternative_from_data",
     "DECORATION_EQUIVALENCE_DECORATED_CONSENSUS_REASON",
     "DECORATION_EQUIVALENCE_PROVIDER_DISSENT_REASON",

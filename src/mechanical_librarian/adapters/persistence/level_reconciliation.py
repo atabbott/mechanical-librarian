@@ -19,7 +19,9 @@ closes, in the transaction that moves the marker. Nothing else is decided.
 ``current_level_offer`` are the one reader of stored level offers (amendment
 2): retained-decision validation, the decision command and the review API's
 composition. The level storage is read by no automatic decision, consent,
-planning or field-effect write path; only the gate reads the markers.
+planning or field-effect write path; only the gate reads the markers. An empty
+description or genre list the level fills is part of the live set itself
+(``live_proposal_now``, #2899), never read from that storage.
 """
 
 from __future__ import annotations
@@ -32,8 +34,8 @@ from dataclasses import replace
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.level_live_set import target_level
 from mechanical_librarian.adapters.persistence.level_sql import (
-    _TARGET_LEVEL_SQL,
     _reconciled_level_sql,
     _unreconciled_case_sql,
 )
@@ -361,15 +363,6 @@ def _ask_changed_fields(
         revoke(standing.decision_id, occurred_at)
 
 
-def target_level(connection: sqlite3.Connection) -> WorkIdentityLevel:
-    """The configured level every case is reconciled to (amendment 5)."""
-    row = connection.execute("SELECT " + _TARGET_LEVEL_SQL).fetchone()
-    try:
-        return WorkIdentityLevel(row[0])
-    except (TypeError, ValueError) as error:
-        raise MetadataReportError("work identity level is invalid") from error
-
-
 def reconciled_level(
     connection: sqlite3.Connection, review_case_id: str
 ) -> WorkIdentityLevel:
@@ -602,5 +595,4 @@ __all__ = [
     "reconciled_level",
     "stored_level_offer_documents",
     "stored_level_offers",
-    "target_level",
 ]

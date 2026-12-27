@@ -56,6 +56,7 @@ from mechanical_librarian.domain.proposal_set import (
     MAX_PROPOSAL_BYTES,
     MEDIA_KINDS,
     PROPOSAL_SCHEMA,
+    LevelFills,
     _result_from_data,
     proposal_set_content_address,
 )
@@ -132,6 +133,10 @@ def _valid_proposal(value: object) -> bool:
         if type(value["policy_withheld"]) is not list or not value["policy_withheld"]:
             return False
         value = {key: item for key, item in value.items() if key != "policy_withheld"}
+    # So are the empty fields taken from a wider Book matching level (#2899).
+    if type(value) is dict and "level_fills" in value:
+        LevelFills.from_data(value["level_fills"])
+        value = {key: item for key, item in value.items() if key != "level_fills"}
     return _PROPOSAL_AT_EPOCH_0(value) or _PROPOSAL_AT_LATER_EPOCH(value)
 
 

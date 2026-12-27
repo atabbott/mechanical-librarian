@@ -46,6 +46,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     canonical_target_fields,
     level_evidence,
+    level_fill_evidence,
     malformed_identifier,
     select_language_representation,
     strip_series_names,
@@ -915,7 +916,14 @@ def _rich_routing(
                 or (
                     rich_category == "genres"
                     and _unaccepted_recording_genres(
-                        report, proposal, options["genres"], rich["genres"], level
+                        report,
+                        proposal,
+                        options["genres"],
+                        rich["genres"],
+                        level
+                        or level_fill_evidence(
+                            report, proposal, TargetDestination.GENRES
+                        ),
                     )
                 )
                 else None,

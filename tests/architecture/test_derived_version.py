@@ -247,6 +247,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # ebook ISBN the file states is written without its own record, and an
     # unaccepted recording's format-only genres take the one offered list (#2898).
     72: ("2799a250c377156ffda2b221ebcd9ddd939d88d3d4324cd858cf71ec1505db28", 2256),
+    # An empty description or genre list the Book matching level fills is decided
+    # by the live set, and a short catalogue note is never the description chosen
+    # (#2899; shadow decision policy v41).
+    73: ("931a5f14a23dab34ff0811695acd9c2565afe95f03877e1bbce77cb117463c30", 2899),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

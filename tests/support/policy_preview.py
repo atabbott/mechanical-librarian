@@ -16,6 +16,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 BUILTIN = MetadataPolicyProfile.builtin()
 
@@ -52,7 +53,12 @@ class _Capture:
             )
             captured.append(
                 PolicyPreviewLibraryCapture(
-                    library, resolved, len(pairs), pairs, self.covers
+                    library,
+                    resolved,
+                    len(pairs),
+                    pairs,
+                    WorkIdentityLevel.IDENTIFIER,
+                    self.covers,
                 )
             )
         return PolicyPreviewCapture(self.active, 2, tuple(captured))

@@ -32,6 +32,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     cut_off_synopsis,
     description_extends,
     marketing_copy,
+    catalogue_note,
     mostly_quoted_praise,
     one_text_form,
     plain_audiobook_synopsis,
@@ -87,6 +88,7 @@ from mechanical_librarian.domain.proposal_set import (
     case_series_names,
     canonical_target_fields,
     level_evidence,
+    level_fill_evidence,
     malformed_identifier,
     ordinary_provider_description_source_is_safe,
     provider_candidate_represents_target_series_work,
@@ -445,7 +447,8 @@ def compile_rich_metadata_preview(
     """Compile a no-effect preview from one exact, already-admitted pair.
 
     A wider ``work_identity_level`` projects a level set (#1355, S10): its
-    level admissions back their alternatives. The live projection passes none.
+    level admissions back their alternatives. The live projection passes none,
+    and reads a level only for the empty fields the set took from it (#2899).
     """
     if (
         type(policy) is not ResolvedMetadataPolicy
@@ -461,8 +464,12 @@ def compile_rich_metadata_preview(
     results = {result.destination: result for result in proposal.results}
     options = dict(policy.options)
     destinations = dict(policy.destinations)
-    level = level_evidence(report, work_identity_level)
-    retained_claims = _retained_claims(report, level)
+    set_level = level_evidence(report, work_identity_level)
+    levels = {
+        destination: set_level or level_fill_evidence(report, proposal, destination)
+        for destination in RICH_PREVIEW_DESTINATIONS.values()
+    }
+    set_claims = _retained_claims(report, set_level)
     previews = tuple(
         _project_at(
             field,
@@ -472,8 +479,10 @@ def compile_rich_metadata_preview(
             results[destination],
             proposal,
             report,
-            retained_claims,
-            level,
+            set_claims
+            if levels[destination] is set_level
+            else _retained_claims(report, levels[destination]),
+            levels[destination],
         )
         for field, destination in RICH_PREVIEW_DESTINATIONS.items()
     )
@@ -1688,6 +1697,7 @@ def _automatic_description_candidate(
             and candidate.value.value.strip()
             and not recognized_synopsis_placeholder(candidate.value.value)
             and not mostly_quoted_praise(candidate.value.value)
+            and not catalogue_note(candidate.value.value)
             and not candidate.value.value.rstrip().endswith(
                 DESCRIPTION_VISIBLE_CUTOFFS
             )
@@ -1702,6 +1712,7 @@ def _automatic_description_candidate(
             for candidate, references in candidates
             if _eligible_ebook_synopsis(candidate.value.value)
             and not mostly_quoted_praise(candidate.value.value)
+            and not catalogue_note(candidate.value.value)
         ]
         if not candidates:
             return None, (), "description_quality_floor_not_met"
@@ -1778,14 +1789,16 @@ def _automatic_description_candidate(
 
 
 def automatic_description_candidate(
-    report: MetadataReport, result: ProposalResult,
+    report: MetadataReport,
+    result: ProposalResult,
+    level: LevelEvidence | None = None,
 ) -> tuple[ProposalAlternative, tuple[str, ...]] | None:
     """Reconstruct synopsis selection and exact citations for persisted authority."""
     if result.destination is not TargetDestination.DESCRIPTION:
         return None
-    retained = _retained_claims(report)
+    retained = _retained_claims(report, level)
     candidate, references, _ = _automatic_description_candidate(
-        result, _automatic_work_evidence(report, result, retained), retained,
+        result, _automatic_work_evidence(report, result, retained, level), retained,
     )
     return (candidate, references) if candidate is not None else None
 
@@ -2315,7 +2328,7 @@ def project_audiobook_automatic_decision_value(
         projected = {"kind": "boolean", "value": True}
     elif field == "description_fill":
         value = candidate_value["value"]
-        if candidate_value["kind"] != "text" or not plain_audiobook_synopsis(value) or recognized_synopsis_placeholder(value) or mostly_quoted_praise(value):
+        if candidate_value["kind"] != "text" or not plain_audiobook_synopsis(value) or recognized_synopsis_placeholder(value) or mostly_quoted_praise(value) or catalogue_note(value):
             raise RichMetadataPreviewError("rich automatic projection is invalid")
         if current_value not in (None, "", value) and not (
             synopsis_missing(current_value, value)
