@@ -529,10 +529,9 @@ to this exact work. A local or embedded description can be inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even the only one. Of several, the fixed order
-Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined. An
-unavailable source keeps that order.
+dropped, even the only one. Of several, the fixed order Hardcover, Google
+Books, Open Library chooses, even when a source is unavailable. If one comes
+from a source outside that order, Automatic abstains. Text is never combined.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
@@ -692,7 +691,7 @@ switch.
 With wider Book matching, a cover from a source record with the book's title
 and author is labelled "Same title and author" for you to choose. Such a cover
 never takes part in an automatic choice, including the deterministic switches
-and fills, until the owner-run qualification in #1418 passes
+and fills, until #1418's owner-run qualification passes
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.
