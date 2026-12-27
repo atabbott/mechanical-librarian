@@ -19,8 +19,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, NamedTuple, cast
+from typing import NamedTuple, cast
 
 import pytest
 import scripts.cold_start_report as cold_start
@@ -39,6 +38,8 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _FAILED_ANSWER_DUE_SQL,
+    mark_preparation_work_fresh,
+    preparation_work_id,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_EFFECT_HELD_SQL,
@@ -48,6 +49,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_DEFERRED_SQL,
     _pin_fingerprint,
 )
+from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
@@ -57,7 +59,10 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.cover_retention import CoverRetention
-from mechanical_librarian.application.field_effects import CapabilityObservation
+from mechanical_librarian.application.field_effects import (
+    CapabilityObservation,
+    GuardedFieldApplication,
+)
 from mechanical_librarian.application.provider_recovery_runner import (
     ScopedProviderRecoveryRunner,
 )
@@ -1183,6 +1188,44 @@ def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
     }
 
 
+def _prepare_works(database: Path, state: str = "complete") -> None:
+    """Give each current package the work that prepared it, finished or, when
+    `failed`, stopped for the owner on its next reading."""
+    connection = sqlite3.connect(database)
+    with connection:
+        scan = _scan(connection, "completed")
+        for item, report_id, proposal_set_id, review_case_id in connection.execute(
+            "SELECT item_id,report_id,proposal_set_id,review_case_id "
+            "FROM current_review_packages"
+        ).fetchall():
+            if state == "failed":
+                _work(
+                    connection,
+                    scan,
+                    item,
+                    state,
+                    code="authentication",
+                    retry_at=None,
+                    count=1,
+                )
+            else:
+                _work(connection, scan, item, state, research=_GENERATED_AT * 10)
+                connection.execute(
+                    "UPDATE review_preparation_work SET outcome='case',report_id=?,"
+                    "proposal_set_id=?,review_case_id=? WHERE item_id=?",
+                    (report_id, proposal_set_id, review_case_id, item),
+                )
+            # The row discovery reads is the work's own, by its derived id,
+            # over the file its current report read.
+            connection.execute(
+                "UPDATE review_preparation_work SET work_id=?,file_identity="
+                "(SELECT file_identity FROM current_metadata_reports "
+                "WHERE item_id=?) WHERE item_id=?",
+                (preparation_work_id("primary", "ebooks", item), item, item),
+            )
+    connection.close()
+
+
 def _fail_cover_answers(
     database: Path, failures: int, *, review_case_id: str | None = None
 ) -> None:
@@ -1300,6 +1343,7 @@ def test_a_failed_cover_answer_is_retrying_until_its_sixth_failure(
     )
     repository.close()
     _fail_cover_answers(database, failures)
+    _prepare_works(database)
 
     report = _assemble(
         database, _recovery(tmp_path / "provider-recovery.sqlite"), generated_at=1500
@@ -1314,6 +1358,52 @@ def test_a_failed_cover_answer_is_retrying_until_its_sixth_failure(
         (not retrying,) * 2
     )
     assert flags["settled"] is False
+
+
+@pytest.mark.parametrize("failures", (1, 6), ids=("retrying", "waiting"))
+def test_a_failed_cover_answer_of_a_work_that_failed_is_not_counted(
+    tmp_path: Path, failures: int
+) -> None:
+    """Discovery reads a cover comparison only for a finished work. A work
+    whose next reading failed and waits for the owner keeps its case and the
+    failed answer, but nothing asks the answer again by itself, so only the
+    failed work is counted and the install is quiet.
+
+    Negative control: the same work finished counts its answer."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish_current_cover_consideration(
+        repository,
+        root=tmp_path,
+        connection="primary",
+        library="ebooks",
+        item="covered",
+        identity="4",
+    )
+    repository.close()
+    _fail_cover_answers(database, failures)
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+
+    def answers() -> tuple[object, object, object, object]:
+        quiescence = cast(
+            "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
+        )
+        return (
+            quiescence["will_run"]["cover_answers_retrying"],
+            quiescence["waiting_for_owner"]["cover_answers_waiting"],
+            quiescence["waiting_for_owner"]["failed_works"],
+            quiescence["quiescent"],
+        )
+
+    _prepare_works(database, "failed")
+    assert answers() == (0, 0, 1, True)
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute("DELETE FROM review_preparation_work")
+        connection.execute("DELETE FROM review_preparation_scans")
+    connection.close()
+    _prepare_works(database)
+    assert answers() == ((1, 0, 0, False) if failures == 1 else (0, 1, 0, True))
 
 
 def test_a_case_kept_for_a_recent_write_is_scheduled_to_retire(
@@ -1337,6 +1427,7 @@ def test_a_case_kept_for_a_recent_write_is_scheduled_to_retire(
         store.close()
     database = tmp_path / "owner.sqlite"
     _fail_cover_answers(database, 1, review_case_id=kept)
+    _prepare_works(database)
 
     report = _assemble(database, _recovery(tmp_path / "provider-recovery.sqlite"))
 
@@ -1351,56 +1442,73 @@ def test_a_case_kept_for_a_recent_write_is_scheduled_to_retire(
     assert cast("dict[str, object]", report["quiescence"])["quiescent"] is True
 
 
-def _cover_chosen_then_read_again(tmp_path: Path, *, fetching: bool) -> Path:
+class _CoverReferences(NamedTuple):
+    """The cover rules discovery reads from the composed cover service."""
+
+    policy: str
+    replay: str
+
+
+def _choose_cover(
+    repository: SQLiteMetadataReportRepository, root: Path
+) -> tuple[MetadataReport, str]:
+    """The owner chooses a cover on the work's case through the real command.
+    Returns the work's report and its case."""
+    first = _cover_report(
+        root, connection="primary", library="ebooks", item="covered", identity="4"
+    )
+    chosen_case = _admit_report(repository, first)
+    comparer = _compare_cover(repository, root, chosen_case, first)
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(chosen_case))["case"]
+    )
+    document = json.loads(
+        cast("str", repository.current_cover_consideration_document(chosen_case))
+    )
+    chosen = next(
+        candidate
+        for candidate in document["candidates"]
+        if candidate["selectable"] and not candidate["incumbent"]
+    )
+    # The live authority the comparison was made under and the owner's
+    # cover check, as the app binds them when it composes the service.
+    repository.bind_current_cover_authority(
+        document["policy_reference"], document["replay_reference"]
+    )
+    repository.bind_owner_cover_validation(comparer.require_owner_cover)
+    proposal = next(row for row in case.proposals if row["destination"] == "cover")
+    repository.record_human_decision(
+        HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="cover",
+            actor="owner",
+            outcome="accept",
+            selected_value={"kind": "cover", "value": chosen["artifact_id"]},
+            idempotency_key="synthetic-owner-cover-0001",
+            occurred_at=10,
+        ),
+        cover_consideration_id=document["consideration_id"],
+        cover_confirmation={
+            "expected_selection_id": None,
+            "confirm_unverified_match": True,
+        },
+    )
+    return first, chosen_case
+
+
+def _cover_chosen_then_read_again(
+    tmp_path: Path, *, fetching: bool
+) -> tuple[Path, _CoverReferences]:
     """The owner chooses a cover on the work's case through the real command;
     the work is read again into a new case, whose covers are compared while
-    a source is still answering when `fetching`. Discovery's own stage for
-    the unchanged work is then checked with no source answering, under the
-    live replay reference: projected again, or left complete. Returns the
-    database."""
+    a source is still answering when `fetching`. Returns the database and
+    the live cover rules."""
     database = tmp_path / "application.sqlite3"
     repository = open_repository(database)
     try:
-        names = {"connection": "primary", "library": "ebooks", "item": "covered"}
-        first = _cover_report(tmp_path, identity="4", **names)
-        chosen_case = _admit_report(repository, first)
-        comparer = _compare_cover(repository, tmp_path, chosen_case, first)
-        case = ReviewCase.create_from_data(
-            json.loads(repository.get_review_case(chosen_case))["case"]
-        )
-        document = json.loads(
-            cast("str", repository.current_cover_consideration_document(chosen_case))
-        )
-        chosen = next(
-            candidate
-            for candidate in document["candidates"]
-            if candidate["selectable"] and not candidate["incumbent"]
-        )
-        # The live authority the comparison was made under and the owner's
-        # cover check, as the app binds them when it composes the service.
-        repository.bind_current_cover_authority(
-            document["policy_reference"], document["replay_reference"]
-        )
-        repository.bind_owner_cover_validation(comparer.require_owner_cover)
-        proposal = next(row for row in case.proposals if row["destination"] == "cover")
-        repository.record_human_decision(
-            HumanDecision.create(
-                case,
-                proposal_id=str(proposal["proposal_id"]),
-                target_fingerprint=case.target_fingerprint,
-                destination="cover",
-                actor="owner",
-                outcome="accept",
-                selected_value={"kind": "cover", "value": chosen["artifact_id"]},
-                idempotency_key="synthetic-owner-cover-0001",
-                occurred_at=10,
-            ),
-            cover_consideration_id=document["consideration_id"],
-            cover_confirmation={
-                "expected_selection_id": None,
-                "confirm_unverified_match": True,
-            },
-        )
+        first, chosen_case = _choose_cover(repository, tmp_path)
         # The file was rewritten since: a new reading, a new case.
         later = _rewritten(first)
         later_case = _admit_report(repository, later, first)
@@ -1412,57 +1520,252 @@ def _cover_chosen_then_read_again(tmp_path: Path, *, fetching: bool) -> Path:
             "str", repository.current_cover_consideration_document(later_case)
         )
         assert json.loads(compared)["provider_fetching"] is fetching
-        # No source answers now: discovery's own stage for the unchanged work.
-        repository.bind_cover_consideration_currentness(lambda *_identity: False)
-        stage = cast("Any", repository)._review_preparation._settled_work_stage(
-            SimpleNamespace(connection="primary", library="ebooks"),
-            "covered",
-            (
-                evaluate_report(later).proposal_set_id,
-                later.report_id,
-                later_case,
-            ),
-            (
-                json.loads(compared)["policy_reference"],
-                service.replay_reference,
-                None,
-                None,
-            ),
-            100,
-        )
-        assert stage[:2] == (
-            ("projection", "queued") if fetching else ("complete",) * 2
+        references = _CoverReferences(
+            json.loads(compared)["policy_reference"], service.replay_reference
         )
     finally:
         repository.close()
-    return database
+    return database, references
 
 
-@pytest.mark.parametrize("fetching", (True, False), ids=("answering", "answered"))
+def _discovered(database: Path, references: _CoverReferences) -> tuple[str, str]:
+    """The stage and state discovery itself leaves the unchanged work in, the
+    app started again with no source answering."""
+    repository = open_repository(database)
+    try:
+        repository.bind_cover_consideration_currentness(lambda *_identity: False)
+        (file_identity,) = repository._connection.execute(
+            "SELECT file_identity FROM review_preparation_work"
+        ).fetchone()
+        entry = CatalogueEntry(
+            "primary",
+            "ebooks",
+            "library-a",
+            "covered",
+            0,
+            "Covered",
+            (),
+            True,
+            False,
+            "singular-supported",
+            file_identity,
+            "/synthetic.epub",
+            "epub",
+            "/media",
+            source_fingerprint=_hex("source"),
+        )
+        repository.request_review_scan(
+            "primary", "ebooks", "library-a", _hex("producer"), 300
+        )
+        discovery = repository.claim_review_pipeline_action(301)
+        assert discovery is not None
+        assert discovery.stage == "discovery"
+        repository.complete_review_discovery(
+            discovery,
+            2,
+            _hex("c"),
+            (entry,),
+            302,
+            cover_policy_reference=references.policy,
+            cover_replay_reference=references.replay,
+        )
+        return cast(
+            "tuple[str, str]",
+            repository._connection.execute(
+                "SELECT stage,state FROM review_preparation_work"
+            ).fetchone(),
+        )
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("fetching", "work", "counted", "discovered"),
+    (
+        (
+            True,
+            "complete",
+            ("will_run", "cover_checks_waiting_on_a_source"),
+            ("projection", "queued"),
+        ),
+        (False, "complete", None, ("complete", "complete")),
+        (
+            True,
+            "failed",
+            ("waiting_for_owner", "failed_works"),
+            ("extraction", "failed"),
+        ),
+    ),
+    ids=("answering", "answered", "answering-then-failed"),
+)
 def test_a_chosen_cover_whose_check_waited_on_a_source_will_be_compared_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetching: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fetching: bool,
+    work: str,
+    counted: tuple[str, str] | None,
+    discovered: tuple[str, str],
 ) -> None:
     """A chosen cover whose case was compared while a source was still
     answering owes the check its answer; once no source answers, the next
     discovery projects the work again and compares its cover once more
     (#2268), so it will run. A comparison made with no source answering ran
-    the check, and discovery leaves the work complete. The report agrees
-    with discovery's own stage of the same work.
+    the check, and discovery leaves the work complete. A work whose next
+    reading failed and waits for the owner is left as it is, so its cover
+    check is not counted to run (#2665). The report agrees with what
+    discovery itself does with the same work.
 
     Negative control: without the class (the report before #2268), nothing
     is counted to run while discovery would run the work again."""
-    database = _cover_chosen_then_read_again(tmp_path, fetching=fetching)
+    database, references = _cover_chosen_then_read_again(tmp_path, fetching=fetching)
+    _prepare_works(database, work)
     recovery = _recovery(tmp_path / "provider-recovery.sqlite")
 
-    def will_run() -> dict[str, object]:
+    def busy() -> dict[tuple[str, str], object]:
         quiescence = cast(
             "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
         )
-        return {key: value for key, value in quiescence["will_run"].items() if value}
+        return {
+            (block, key): value
+            for block in ("will_run", "waiting_for_owner")
+            for key, value in quiescence[block].items()
+            if value
+        }
 
-    assert will_run() == ({"cover_checks_waiting_on_a_source": 1} if fetching else {})
-    monkeypatch.setattr(settled, "_cover_check_rows", lambda _connection: [])
-    assert will_run() == {}
+    # Until the check carries the choice to the new case it stands on the
+    # replaced one, where the scheduler retires it (#2665).
+    replaced = {("will_run", "cover_decisions_to_retire"): 1} if fetching else {}
+    assert busy() == {**replaced, **({} if counted is None else {counted: 1})}
+    with monkeypatch.context() as patched:
+        patched.setattr(settled, "_cover_check_rows", lambda _connection: [])
+        assert busy() == {
+            **replaced,
+            **({counted: 1} if work == "failed" and counted else {}),
+        }
+    assert _discovered(database, references) == discovered
+
+
+def test_a_cover_choice_whose_case_has_ended_is_retired_by_the_scheduler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chosen cover whose work was read again with nothing left to ask no
+    longer has a current case. The scheduler retires it on its next walk,
+    without consent and also while writes are paused, so it will run (#2665);
+    then nothing is left of it.
+
+    A choice on a current case stays unresolved, though the retirement's own
+    read finds it too: whether it binds stands on the live cover rules and
+    the picture's file, which the copies do not hold.
+
+    Negative control: without the retirement's read the ended case's choice
+    counts as unresolved as well."""
+    database = tmp_path / "application.sqlite3"
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+    to_retire = {"will_run.cover_decisions_to_retire": 1}
+    unresolved = {"undetermined.writes_unresolved": 1}
+
+    def writes() -> dict[str, object]:
+        quiescence = cast(
+            "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
+        )
+        found = {
+            f"{block}.{key}": value
+            for block in ("will_run", "waiting_for_owner", "undetermined")
+            for key, value in quiescence[block].items()
+            if value and key != "writes_paused"
+        }
+        flags = cast("dict[str, object]", quiescence)
+        assert flags["quiescent"] is not bool(found)
+        return found
+
+    repository = open_repository(database)
+    try:
+        first, chosen_case = _choose_cover(repository, tmp_path)
+        (pending,) = repository.pending_field_effect_decision_documents(100)
+        choice = ContinuousGuardedApplication._decision(pending)
+        assert choice.review_case_id == chosen_case
+        assert repository._connection.execute(
+            settled._STALE_COVER_DECISION_SQL, (choice.decision_id,)
+        ).fetchone()
+        assert writes() == unresolved
+
+        quiet = _for_item(
+            _plain_report("Quiet copy", "9", "1", actionable=False), "covered", "4"
+        )
+        assert not _admit_report(repository, quiet, first)
+        assert repository.pending_field_effect_decision_documents(100) == (pending,)
+        assert writes() == to_retire
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                settled, "_STALE_COVER_DECISION_SQL", "SELECT 1 WHERE ? IS 0"
+            )
+            assert writes() == unresolved
+
+        repository.set_field_effect_paused(True, 400)
+        assert writes() == to_retire
+        # It retires the choice before it needs the library's own writer.
+        key = ("primary", "ebooks")
+        scheduler = ContinuousGuardedApplication(
+            repository,
+            {key: cast("GuardedFieldApplication", None)},
+            {key: FakeCapabilityObserver(CAPABILITY)},
+            PersistedFieldEffectAuthority(repository),
+            (key,),
+            lambda: 401,
+            lambda *_: None,
+        )
+        assert scheduler.schedule() == 0
+        assert repository.pending_field_effect_decision_documents(100) == ()
+        assert writes() == {}
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "state", ("complete", "failed"), ids=("finished", "failed-for-the-owner")
+)
+def test_a_work_a_cover_write_marked_will_be_prepared_again(
+    tmp_path: Path, state: str
+) -> None:
+    """A verified cover write marks its work, and an admitted book link its
+    own, for the next discovery to prepare afresh; neither asks for a scan.
+    The next one, the library poll's or a restart's, reads the work again,
+    also one whose failure waits for the owner, so the install is not quiet
+    (#2665).
+
+    Negative control: unmarked, discovery leaves the same work as it is, and
+    the install is quiet."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    report = _cover_report(
+        tmp_path, connection="primary", library="ebooks", item="covered", identity="4"
+    )
+    _admit_report(repository, report)
+    repository.close()
+    _prepare_works(database, state)
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+    references = _CoverReferences("policy", "replay")
+
+    def marked() -> tuple[object, object]:
+        quiescence = cast(
+            "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
+        )
+        return (
+            quiescence["will_run"]["works_marked_to_prepare_again"],
+            quiescence["quiescent"],
+        )
+
+    assert marked() == (0, True)
+    unread = ("complete" if state == "complete" else "extraction", state)
+    assert _discovered(database, references) == unread
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute("UPDATE review_preparation_scans SET state='completed'")
+        mark_preparation_work_fresh(connection, "primary", "ebooks", "covered")
+    connection.close()
+
+    assert marked() == (1, False)
+    assert _discovered(database, references) == ("extraction", "queued")
 
 
 # A7 (GitHub review 6499855447): the field-effect scheduler's own work.
@@ -1944,6 +2247,27 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
     return check
 
 
+# By state, the class its negative control takes out of the report's read, with
+# the class's own term, and where the write then counts.
+_WITHOUT_CLASS = {
+    "ready-safety-paused": (
+        settled._AUTOMATIC_READY_HELD_SQL,
+        "safety_held",
+        "undetermined.writes_deferred",
+    ),
+    "ready-safety-suspended": (
+        settled._AUTOMATIC_READY_HELD_SQL,
+        "safety_held",
+        "undetermined.writes_deferred",
+    ),
+    "reading-replaced": (
+        _FIELD_EFFECT_DEFERRED_SQL,
+        "deferred",
+        "will_run.writes_ready",
+    ),
+}
+
+
 @pytest.mark.parametrize(
     ("name", "key", "quiescent", "settled_flag"),
     (
@@ -2013,11 +2337,20 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
     ),
 )
 def test_each_write_is_classed_by_what_the_scheduler_does_with_it(
-    tmp_path: Path, name: str, key: str | None, quiescent: bool, settled_flag: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    key: str | None,
+    quiescent: bool,
+    settled_flag: bool,
 ) -> None:
     """A plan, a stopped write or a cleanup is counted where the scheduler's
     own reads put it: run by itself, held for the owner, or held by what a
-    copy does not show, which keeps the install from reading settled."""
+    copy does not show, which keeps the install from reading settled.
+
+    Negative controls, run here (`_WITHOUT_CLASS`): without the safety class a
+    ready plan Automatic's safety holds counts as deferred, and without the
+    deferral one whose reading was replaced counts as ready."""
     store, report, _ = title_store(tmp_path)
     try:
         store.publish(report)
@@ -2035,6 +2368,18 @@ def test_each_write_is_classed_by_what_the_scheduler_does_with_it(
             else None
         )
         assert flags["quiescent_apart_from_daily_retries"] is quiescent
+        if name in _WITHOUT_CLASS:
+            term, kind, counted = _WITHOUT_CLASS[name]
+            removed = f" WHEN {term} THEN '{kind}'"
+            assert settled._WRITE_PLANS_SQL.count(removed) == 1
+            with monkeypatch.context() as patched:
+                patched.setattr(
+                    settled,
+                    "_WRITE_PLANS_SQL",
+                    settled._WRITE_PLANS_SQL.replace(removed, ""),
+                )
+                without = _assemble(database, _recovery(tmp_path / "without.sqlite"))
+            assert _write_queue(without) == {counted: 1}
         check()
     finally:
         store.close()

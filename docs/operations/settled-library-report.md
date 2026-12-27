@@ -45,23 +45,28 @@ rebuild checks describes.
 
 `quiescence.quiescent` is true when nothing can still run by itself: every
 count under `will_run` is zero. Those are scans and works in flight, stale
-works, failed works waiting on their backoff, undelivered recovery handoffs,
-description and reviewer requests, failed cover answers the reviewer is asked
-again on their own schedule (`cover_answers_retrying`), chosen covers whose
-check waited on a comparison made while a source was still answering, which
-the next discovery compares again now that none is
-(`cover_checks_waiting_on_a_source`), connections waiting to be checked,
-and provider recovery jobs that can still run, including one that runs only
-if another job's try answers or fails. A finished work's scheduled search, a
-kept case's retirement and the library poll are left out; `scheduled` gives
-when the next of each is due. So is the scheduler's question about a refused
-field asked through a write that waits for the owner: it can lift the
-refusal but cannot write.
+works, failed works waiting on their backoff, works a written cover or a new
+book link marked for the next discovery to prepare again
+(`works_marked_to_prepare_again`), undelivered recovery handoffs, description
+and reviewer requests, failed cover answers the reviewer is asked again on
+their own schedule (`cover_answers_retrying`), chosen covers whose check
+waited on a comparison made while a source was still answering, which the next
+discovery compares again now that none is
+(`cover_checks_waiting_on_a_source`), connections waiting to be checked, and
+provider recovery jobs that can still run, including one that runs only if
+another job's try answers or fails. The two cover counts hold finished works
+only, because discovery reads no other work's cover. A finished work's
+scheduled search, a kept case's retirement and the library poll are left out;
+`scheduled` gives when the next of each is due. So is the scheduler's question
+about a refused field asked through a write that waits for the owner: it can
+lift the refusal but cannot write.
 
 Writes to the library count too, read through the write scheduler's own
-queries. Under `will_run`: a pending decision whose library and field have
-the owner's consent (`writes_pending`), a ready write (`writes_ready`), one
-the stop interrupted or that owes a read-back (`writes_interrupted`), a
+queries. Under `will_run`: a chosen cover whose case is no longer its work's
+current one, which the scheduler retires on its next pass
+(`cover_decisions_to_retire`), a pending decision whose library and field
+have the owner's consent (`writes_pending`), a ready write (`writes_ready`),
+one the stop interrupted or that owes a read-back (`writes_interrupted`), a
 stopped write that is tried again after its wait (`writes_retrying`), a
 cleanup a write owes that has attempts left (`write_cleanups`), and a
 cleanup tried again daily after its three attempts failed
@@ -85,35 +90,35 @@ refused field by itself.
 
 Under `waiting_for_owner`: a pending decision without consent
 (`writes_awaiting_permission`), a write held by paused writes
-(`writes_paused`), an automatic write held while Automatic is off, which
-only the owner's Turn on Automatic restores (`writes_automatic_off`), a
-ready or stopped automatic write held by Automatic's safety pause or a
-safety suspension of its field's lane, which only the owner's Resume
-automatic decisions or Recover lifts (`writes_automatic_safety`); a ready
-one waits unclaimed while other writes go out (#2338), and one that stopped
-for the owner (`writes_stopped`). While writes are paused, the
-automatic-off and safety holds count under
-`writes_paused`. A report-only
-install, one with no consent given, plans no write: its decisions wait for
-permission, so it can be quiet but not settled. A value the owner changed
-in Audiobookshelf after the product last set it adds no write: Automatic
-decides nothing for that field until the owner answers it, so it counts
-only as a question in `headline`, and the install can be settled with it
-asked ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
+(`writes_paused`), an automatic write held while Automatic is off, which only
+the owner's Turn on Automatic restores (`writes_automatic_off`), a ready or
+stopped automatic write held by Automatic's safety pause or a safety
+suspension of its field's lane, which only the owner's Resume automatic
+decisions or Recover lifts (`writes_automatic_safety`), and a write that
+stopped for the owner (`writes_stopped`). A ready write that Automatic's
+safety holds waits unclaimed while other writes go out (#2338). While writes
+are paused, the automatic-off and safety holds count under `writes_paused`. A
+report-only install, one with no consent given, plans no write: its decisions
+wait for permission, so it can be quiet but not settled. A value the owner
+changed in Audiobookshelf after the product last set it adds no write:
+Automatic decides nothing for that field until the owner answers it, so it
+counts only as a question in `headline`, and the install can be settled with
+it asked ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
 Amendment 7).
 
 Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
 write deferred until its work is read again, its work's new reading is
-admitted (an automatic write decided on the reading it replaced), its check
-or another write of its field ends, or its field's hold lifts
-(`writes_deferred`); a stopped
-write held by a lost connection, also one whose field the library
-refused, or by an unread book link (`writes_held`); a read-back waiting for its lost connection,
-which the scheduler asks about on every pass (`writes_waiting_for_target`);
-and a pending decision the scheduler cannot bind to its case or read
-(`writes_unresolved`). While any is counted, neither flag is true. A storage
-fault reading a decision stops the report, as it stops the scheduler.
+admitted (an automatic write decided on the reading it replaced), its check or
+another write of its field ends, or its field's hold lifts
+(`writes_deferred`); a stopped write held by a lost connection, also one whose
+field the library refused, or by an unread book link (`writes_held`); a
+read-back waiting for its lost connection, which the scheduler asks about on
+every pass (`writes_waiting_for_target`); and a pending decision the report
+cannot read or bind to its case (`writes_unresolved`), which includes a chosen
+cover waiting to be written: that also needs the live cover rules and the
+picture's file. While any is counted, neither flag is true. A storage fault
+reading a decision stops the report, as it stops the scheduler.
 
 A case kept for a recent write goes back to admission at the first discovery
 once the write is 30 days old, and admission retires it unless a pin on the

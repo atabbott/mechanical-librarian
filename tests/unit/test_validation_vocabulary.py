@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Literal
+from unicodedata import category
 
 import pytest
 
@@ -12,6 +13,7 @@ from mechanical_librarian.domain.validation import (
     bounded_utf8_text,
     closed_document,
     exact_type,
+    invisible_character,
     list_of,
     literal,
     non_negative_integer,
@@ -104,6 +106,22 @@ def test_shows_visible_character_refuses_text_that_shows_nothing(
 )
 def test_shows_visible_character_accepts_one_visible_character(value: str) -> None:
     assert shows_visible_character(value)
+
+
+def test_characters_unicode_reserves_as_invisible_are_invisible() -> None:
+    """The unassigned default-ignorable code points draw nothing either
+    (#2771); an unassigned one outside them, and signs beside them, do not
+    count."""
+    reserved = [
+        character
+        for character in map(
+            chr, (0x2065, *range(0xFFF0, 0xFFF9), *range(0xE0000, 0xE1000))
+        )
+        if category(character) == "Cn"
+    ]
+    assert len(reserved) == 3_769
+    assert all(map(invisible_character, reserved))
+    assert not any(map(invisible_character, "\u0378\ufffc\ufffd\U000e1000"))
 
 
 def test_nonempty_text_requires_exact_text_with_content() -> None:
