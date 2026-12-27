@@ -6,6 +6,7 @@ import html
 import json
 from importlib.resources import files
 
+from mechanical_librarian._version import guide_url
 from mechanical_librarian.application.configuration import (
     AUDIOBOOK_DISPATCH_ADAPTERS,
     EBOOK_DISPATCH_ADAPTERS,
@@ -161,7 +162,6 @@ const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unav
 const mountMissing=names=>[`Mechanical Librarian cannot see the ${names.length>1?'folders':'folder'} for ${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)}`:names[0]}. In compose.yaml, add ${names.length>1?'each':'it'} as a read-only volume with an `,' variable, then run this command and check again.'];
 const mountCommand='docker compose up -d';
 const mountRemedy={ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
-const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';
 const insecureTransport=()=>location.protocol!=='https:';
 let csrf=null;
 let state=null;
@@ -1122,6 +1122,10 @@ SETUP_JS = (
     + "const settingsLocalLibraryNameValid=value=>settingsTextValid(value,settingsVocabulary.local_library_name)&&new RegExp(settingsVocabulary.local_library_name.pattern,'u').test(value);"
     + "const settingsProviderKeyRequired=adapter=>settingsVocabulary.required_provider_keys.includes(adapter);"
     + "const settingsProviderKeyless=adapter=>settingsVocabulary.keyless_provider_adapters.includes(adapter);"
+    # The media mount guide, as the running version has it (#2904).
+    + "const mountGuide="
+    + json.dumps(guide_url("docs/operations/deployment.md#media-mounts"))
+    + ";"
     + _SETUP_JS_HEAD
     + SETUP_REVIEWER_JS
     + _SETUP_JS_TAIL
