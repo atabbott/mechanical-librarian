@@ -125,11 +125,13 @@ try:
     from scripts import qualifier_local as local
     from scripts import qualifier_pack as pack
     from scripts import qualifier_score as scoring
+    from scripts.uncounted_charge import UNCOUNTED
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import cover_observation_smoke as smoke  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import qualifier_local as local  # type: ignore[no-redef,import-not-found]  # reason: as above
     import qualifier_pack as pack  # type: ignore[no-redef,import-not-found]  # reason: as above
     import qualifier_score as scoring  # type: ignore[no-redef,import-not-found]  # reason: as above
+    from uncounted_charge import UNCOUNTED  # type: ignore[no-redef,import-not-found]  # reason: as above
 
 Role = Literal["candidate", "reference"]
 Kind = Literal["cover", "description", "build", "judge"]
@@ -1073,7 +1075,7 @@ def _run_cover(
     )
 
     def reviewer(*arguments: Any) -> str:
-        document = cast(str, adapter.run(*arguments))
+        document = cast(str, adapter.run(*arguments, charge=UNCOUNTED))
         guard(document)
         return document
 
@@ -1101,6 +1103,7 @@ def _run_description(
         product.instruction.encode("utf-8"),
         product.input_document.encode("utf-8"),
         product.output_schema.encode("utf-8"),
+        charge=UNCOUNTED,
     )
     guard(document)
     return admit_description_reply(product, document).model_dump()
@@ -1112,7 +1115,7 @@ def _run_build(
     assert request.build is not None
     built = build_input(plan.data, request.build)
     admitted = admit_taste_build_request(built.packet_document, built.images)
-    reply = adapter.run_taste_build(profile, admitted)
+    reply = adapter.run_taste_build(profile, admitted, charge=UNCOUNTED)
     if reply.result is None:
         raise ValueError("taste build reply has no result")
     guard(canonical_json(reply.result))
@@ -1159,7 +1162,7 @@ def _run_judge(
         images,
         nonce=_nonce(plan.data.digest, "judge", request.build, request.case),
     )
-    reply = adapter.run_taste_judge(profile, admitted)
+    reply = adapter.run_taste_judge(profile, admitted, charge=UNCOUNTED)
     guard(reply.text)
     verdict = admit_taste_verdict(admitted, reply.text)
     return {

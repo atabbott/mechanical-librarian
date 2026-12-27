@@ -38,7 +38,9 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.reviewer_contracts import (
     LAB_OUTPUT_TOKENS,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
+from mechanical_librarian.application.reviewer_spending import LabUsage
 from mechanical_librarian.domain.reviewer_access import ReviewerTask
 
 ENGINE = "llamacpp"
@@ -318,7 +320,7 @@ def _read_props(
         origin, {}, transport=transport, timeout_seconds=float(deadline_seconds)
     )
     try:
-        return http.json_request("GET", PROPS_PATH, _MAX_PROPS, http.deadline())
+        return http.json_request(PROPS_PATH, _MAX_PROPS, http.deadline())
     finally:
         http.close()
 
@@ -451,9 +453,7 @@ class LlamaCppReviewer(LabReviewer):
     def check(self) -> None:
         """Confirm the server and its files are still the plan's."""
         self._server.confirm(
-            self._http.json_request(
-                "GET", PROPS_PATH, _MAX_PROPS, self._http.deadline()
-            )
+            self._http.json_request(PROPS_PATH, _MAX_PROPS, self._http.deadline())
         )
 
     def _profile(self, profile: bytes, task: ReviewerTask) -> None:
@@ -504,6 +504,16 @@ class LlamaCppReviewer(LabReviewer):
         text = message.get("content") if type(message) is dict else None
         return text if type(text) is str else None
 
+    def worst_case(
+        self, text: str, images: Images, schema: object, output: int
+    ) -> int | None:
+        """A local server charges nothing, so no price applies."""
+        return None
+
+    @staticmethod
+    def usage(response: dict[str, object]) -> LabUsage | None:
+        return None
+
     def _taste(
         self,
         instruction: str,
@@ -513,6 +523,7 @@ class LlamaCppReviewer(LabReviewer):
         schema_name: str,
         output_schema: str,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """The lab's taste completion with the server's own deadline as its
@@ -521,20 +532,23 @@ class LlamaCppReviewer(LabReviewer):
         Nothing a local server answers is charged, so a lost or unreadable
         reply is the transport failure it is, never an unknown charge."""
         seconds = float(self._server.deadline_seconds)
-        response = self._http.json_request(
-            "POST",
+        body, worst_case = self._request(
+            instruction + "\nSealed packet:\n" + packet_document,
+            images,
+            task,
+            schema_name,
+            output_schema,
+        )
+        response = self._http.completion(
             self.completion_path,
             1_048_576,
             time.monotonic() + seconds,
-            json_body=self._request(
-                instruction + "\nSealed packet:\n" + packet_document,
-                images,
-                task,
-                schema_name,
-                output_schema,
-            ),
+            body,
+            worst_case=worst_case,
+            charge=charge,
+            usage=self._cost,
             phase_seconds=seconds,
-            on_sent=sent,
+            sent=sent,
         )
         return self._usable(response), type(response.get("usage")) is dict
 

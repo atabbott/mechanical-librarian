@@ -1,8 +1,9 @@
 """Run one requested taste profile build outside every write transaction.
 
 The preparation runner calls `wake` after each wake. A build is persisted as
-`requested` first, its request is counted in the transaction that starts it,
-and the model is called with no transaction open (#1372 S9, Q7).
+`requested` first and marked `running` by the transaction that starts it; its
+request is counted with its charge just before it is sent (ADR-0120), and the
+model is called with no transaction open (#1372 S9, Q7).
 """
 
 from __future__ import annotations
@@ -290,7 +291,7 @@ class CoverTasteBuildService:
             _end(repository, build_id, self._clock(), "unavailable")
             raise
         # What a lost write ends the build as: before `claim` nothing was sent
-        # or counted; after it, the request was counted and may be charged.
+        # or counted; after it, the request may be counted and charged.
         failure: TasteBuildFailure = "unavailable"
         stop_day = False
         try:
@@ -314,17 +315,7 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
-            now = self._clock()
-            try:
-                # One its own ceiling refuses below is never sent, so it
-                # leaves the paused service's check (#2817).
-                if repository.refusal(now, self._daily_limit) is None:
-                    client.take_check()
-            except ReviewerAccessApplicationError:
-                # Another question is the check, so nothing is counted or sent.
-                repository.fail(build_id, now, "unavailable")
-                return
-            if repository.claim(build_id, now, model, self._daily_limit):
+            if repository.claim(build_id, self._clock(), model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).
             failure = "unknown_charge"
@@ -335,6 +326,14 @@ class CoverTasteBuildService:
                 repository.fail(
                     build_id, self._clock(), "unknown_charge", stop_day=True
                 )
+                return
+            except ReviewerAccessApplicationError as error:
+                # Refused as its charge opened, so nothing was sent: at the
+                # ceiling, or while another question is its paused
+                # service's check (#2817).
+                failure = "ceiling" if error.code == "daily_limit" else "unavailable"
+                stop_day = False
+                repository.fail(build_id, self._clock(), failure)
                 return
             except Exception:  # noqa: BLE001 - every other outcome sent no profile
                 failure = "unavailable"

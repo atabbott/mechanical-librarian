@@ -2,7 +2,8 @@
 
 The preparation runner's background lane calls `CoverTasteBackground.wake`
 each second: the builder first, then at most one judgement. A judgement is
-counted before dispatch and the model is called with no transaction open;
+counted with its charge just before it is sent (ADR-0120) and the model is
+called with no transaction open;
 its verdict is stored append-only and shown nowhere yet (#1372 PR 4, J1-J7).
 """
 
@@ -395,8 +396,8 @@ class CoverTasteJudgeService:
             self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
             return
         judgement_id: str | None = None
-        # What a lost write ends the attempt as: after `claim` the request was
-        # counted and may be charged (S9).
+        # What a lost write ends the attempt as: after `claim` the request may
+        # be counted and charged (S9).
         failure: TasteJudgeFailure = "unavailable"
         stop_day = False
         try:
@@ -443,13 +444,6 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
-            try:
-                client.take_check()
-            except ReviewerAccessApplicationError:
-                # Another question is the paused service's check (#2817), so
-                # nothing is counted, sent or recorded.
-                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
-                return
             claimed = repository.claim(
                 due.consideration_id,
                 active.version,
@@ -474,6 +468,14 @@ class CoverTasteJudgeService:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
+                return
+            except ReviewerAccessApplicationError:
+                # Refused as its charge opened, so nothing was sent: the field
+                # stays due, asked again once the day or the pause allows it
+                # (#2817).
+                failure, stop_day = "unavailable", False
+                repository.defer(judgement_id, self._clock())
+                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
                 return
             except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False

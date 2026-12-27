@@ -2481,6 +2481,10 @@ def _compose_review_generation(
     )
     timing = StageTimer(timing_store)
     reviewer_access = _compose_reviewer_access(repository, review)
+    if startup:
+        # A charge still open was cut off by the last stop: it settles at its
+        # worst case before this process asks anything (ADR-0120).
+        repository.reviewer_access_store().settle_open_charges()
     pacers = _provider_pacers(configuration.providers)
     provider_recovery = SQLiteProviderRecoveryStore.open(
         private_root / "provider-recovery.sqlite"
