@@ -213,6 +213,13 @@ def test_the_longest_name_is_written_in_any_script(store: OwnerStore) -> None:
     assert store.target.read(written.plan).value == longest["value"]
 
 
+def test_a_list_longer_than_the_store_keeps_is_refused(store: OwnerStore) -> None:
+    names = [chr(65 + index) + "\u6e2f" * 511 for index in range(22)]
+    with pytest.raises(HumanDecisionError, match="^owner_value_invalid$"):
+        store.decide("owner_entered", _names(*names), destination="authors")
+    store.decide("owner_entered", _names(*names[:21]), destination="authors")
+
+
 def test_previous_names_are_offered_once_the_field_moved_on(store: OwnerStore) -> None:
     store.write(
         store.decide(
