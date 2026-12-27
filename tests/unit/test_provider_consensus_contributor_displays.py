@@ -195,6 +195,8 @@ def test_provider_display_disagreement_keeps_author_current() -> None:
 
 
 def test_one_provider_author_display_does_not_form_a_consensus() -> None:
+    """One display is no F38 consensus, and #2250 turns a name round only on
+    two sources."""
     result = _result(
         destination=TargetDestination.AUTHORS,
         local="Example, Ada",

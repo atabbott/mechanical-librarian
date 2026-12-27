@@ -5461,6 +5461,61 @@ describe('central response decoding (#1685)', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
+  // #2852: a start still checking its database answers in the server's place.
+  const checking = () => answering({ error: { code: 'checking' } }, 503)
+  it.each([
+    [
+      'a choice',
+      (client: ReviewApiClient) =>
+        client.recordDecision('case-1', {
+          destination: 'cover',
+          outcome: 'keep_current',
+          proposalId: 'proposal-1',
+          selectedValue: null,
+          targetFingerprint: 'fingerprint-1',
+          offerDigest: 'offer-digest',
+          idempotencyKey: 'key-1',
+        }),
+    ],
+    [
+      'a Settings save',
+      (client: ReviewApiClient) =>
+        client.writeSettings({} as Parameters<ReviewApiClient['writeSettings']>[0]),
+    ],
+    [
+      'a policy activation',
+      (client: ReviewApiClient) =>
+        client.activatePolicy({
+          policy_id: 'policy-1',
+          expected_active_policy_id: 'policy-2',
+          expected_active_generation: 1,
+        }),
+    ],
+  ] as const)('treats %s met by a start that is checking as a lost answer', async (_name, send) => {
+    const failure = await send(checking()).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(AmbiguousMutationError)
+    expect(uncertainWriteOutcome(failure)).toBe(true)
+  })
+
+  it('treats no other refusal, and nothing that writes nothing, as a lost answer', async () => {
+    for (const [client, send] of [
+      [checking(), (client: ReviewApiClient) => client.getPolicyState()],
+      [checking(), (client: ReviewApiClient) => client.previewPolicy(policyDraft)],
+      [
+        answering({ error: { code: 'unavailable' } }, 503),
+        (client: ReviewApiClient) => client.preparationAction('pause'),
+      ],
+      [
+        answering({ error: { code: 'checking' } }, 409),
+        (client: ReviewApiClient) => client.preparationAction('pause'),
+      ],
+    ] as const) {
+      const failure = await send(client).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(ApiError)
+      expect(failure).not.toBeInstanceOf(AmbiguousMutationError)
+    }
+  })
+
   it('reports a lost CSRF renewal on validate as a network failure', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

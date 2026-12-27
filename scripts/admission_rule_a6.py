@@ -103,13 +103,13 @@ _WORK = frozenset({"title", "authors"})
 _PUBLICATION = "publishedDate"
 _PRECISIONS = frozenset({"year", "month", "day"})
 _ENGINE = re.compile(r"^deterministic-shadow-decision-policy-v([1-9][0-9]{0,2})$")
-Table = Literal["v9", "v22", "v23", "v38", "v39"]
+Table = Literal["v9", "v22", "v23", "v38", "v40"]
 # v23 is v22 plus the degraded-candidate refusal, and v38 is v23 plus the
-# two-source fill of an empty language (#2251). v39 is v38 plus a replacement
+# two-source fill of an empty language (#2251). v40 is v38 plus a replacement
 # the proposal itself proved on two sources (#2256); everything else is shared.
-_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23", "v38", "v39"})
-_DEGRADED_TABLES: frozenset[str] = frozenset({"v23", "v38", "v39"})
-_TWO_SOURCE_LANGUAGE_TABLES: frozenset[str] = frozenset({"v38", "v39"})
+_V22_FAMILY: frozenset[str] = frozenset({"v22", "v23", "v38", "v40"})
+_DEGRADED_TABLES: frozenset[str] = frozenset({"v23", "v38", "v40"})
+_TWO_SOURCE_LANGUAGE_TABLES: frozenset[str] = frozenset({"v38", "v40"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,8 +518,11 @@ def table_for(version: str) -> Table | None:
     changes. v36 again refuses a chosen name list only (#2824),
     and v37 moves how a title and its subtitle are decided together (#2838).
     v38 lets two independent sources fill an empty language with no local
-    evidence (#2251), and the checkout's v39 lets them replace an ebook's
-    language that no source names (#2256); each is its own table.
+    evidence (#2251), which is its own table. v39 widens only
+    the title reason sets the clauses read (#2250), which the replay takes
+    from the engine itself, so it keeps that table. The checkout's v40 lets
+    the two sources replace an ebook's language that no source names (#2256),
+    which is its own table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -531,10 +534,10 @@ def table_for(version: str) -> Table | None:
         return "v22"
     if 23 <= number <= 37:
         return "v23"
-    if number == 38:
+    if number in {38, 39}:
         return "v38"
-    if number == 39:
-        return "v39"
+    if number == 40:
+        return "v40"
     return None
 
 
@@ -558,7 +561,7 @@ def source_language_fill(proposal: Proposal, candidate: Candidate) -> bool:
 
 
 def source_language_replacement(proposal: Proposal) -> bool:
-    """v39's exception to local support: the proposal states that its sources
+    """v40's exception to local support: the proposal states that its sources
     contradict the current language (#2256)."""
     return proposal.destination == "language" and proposal.reasons == (
         LANGUAGE_SOURCES_CONTRADICT_REASON,
@@ -630,7 +633,7 @@ def failing_checks(
                 table in _TWO_SOURCE_LANGUAGE_TABLES
                 and source_language_fill(proposal, candidate)
             )
-            and not (table == "v39" and source_language_replacement(proposal))
+            and not (table == "v40" and source_language_replacement(proposal))
             and candidate.local != (0 if proposal.consensus_title else 1)
         ):
             failing.add("support_local")
@@ -787,12 +790,12 @@ def relax(proposal: Proposal) -> tuple[str, Candidate | None]:
     candidates = [
         candidate
         for candidate in proposal.candidates
-        if candidate.action and evaluated(proposal, candidate, "v39", report_only)
+        if candidate.action and evaluated(proposal, candidate, "v40", report_only)
     ]
     failing = {
         candidate.candidate_id: tuple(
             check
-            for check in failing_checks(proposal, candidate, "v39", report_only)
+            for check in failing_checks(proposal, candidate, "v40", report_only)
             if check != "degraded"
         )
         for candidate in candidates

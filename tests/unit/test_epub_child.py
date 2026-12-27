@@ -90,6 +90,11 @@ from mechanical_librarian.domain.metadata_report import (
     comparison_links,
     default_target_fields,
 )
+from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
+    ProposalResult,
+    evaluate_report,
+)
 from tests.support.author_evidence import (
     AUTHOR_STATEMENTS,
     LEGITIMATE_AUTHOR_STATEMENTS,
@@ -110,6 +115,7 @@ from tests.support.epub_packages import (
     opening_resource_limit,
     opening_strict_xhtml,
 )
+from tests.support.evidence_led_titles import isbn_title_report
 
 
 def _opening_context(digest: str) -> dict[str, object]:
@@ -3953,3 +3959,61 @@ def test_a_title_read_without_its_soft_hyphens_agrees_with_a_source_stating_it(
     )
     (link,) = comparison_links(provider, (title,))
     assert link.outcome is Comparison.AGREEMENT
+
+
+# An opening-page front-matter heading is never a title (#2250, rule 1).
+
+
+def _opening_titles(inspection: EpubInspection) -> list[str | None]:
+    return [
+        fact.canonical_value
+        for fact in inspection.facts
+        if fact.basis == "opening_matter" and fact.field is EpubInspectionField.TITLE
+    ]
+
+
+def _title_page(heading: str) -> EpubInspection:
+    return _inspect_locally(
+        _front_epub(f'<section epub:type="titlepage"><h1>{heading}</h1></section>')
+    )
+
+
+@pytest.mark.parametrize("heading", ("Copyright", "Table of Contents."))
+def test_the_inspection_reads_no_title_from_a_front_matter_heading(
+    heading: str,
+) -> None:
+    assert _opening_titles(_title_page(heading)) == []
+
+
+def test_the_inspection_still_reads_a_real_heading() -> None:
+    assert _opening_titles(_title_page("Example Heading")) == ["Example Heading"]
+
+
+def _title_from_epub(heading: str) -> ProposalResult:
+    # The opening title the real inspection projects becomes the report's
+    # opening-matter title claim, as preparation reads it.
+    (content_title,) = _opening_titles(_title_page(heading)) or (None,)
+    proposal = evaluate_report(
+        isbn_title_report(
+            current="Example Title",
+            titles=("Example Title", "Example Title"),
+            content_title=content_title,
+        )
+    )
+    return next(r for r in proposal.results if r.destination.value == "title")
+
+
+def test_a_copyright_heading_no_longer_makes_the_title_ask() -> None:
+    result = _title_from_epub("Copyright")
+
+    assert result.outcome is ProposalOutcome.KEEP
+    assert [a.value.value for a in result.alternatives] == ["Example Title"]
+
+
+def test_a_real_heading_still_conflicts() -> None:
+    result = _title_from_epub("Example Heading")
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )

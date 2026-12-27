@@ -350,6 +350,12 @@ Ebook automatic title replacement has three qualified operations:
   already plain, it is kept and nothing is written
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
+The [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
+decide an ebook title these leave asking only over how it is written: it is
+kept, or takes the sources' agreed or tidied title. Without ISBN records only
+spelling or one decoration changes, and series text goes only when the book
+keeps the series. Edition names, the book's heading and audiobook titles stay.
+
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
 ([ADR-0079](../architecture/decisions/0079-supported-title-preservation-and-recovery.md)).
@@ -359,7 +365,8 @@ combination. Otherwise it stays your choice. When the current title and a
 different one each have enough support to be chosen, the title is your choice.
 
 When the ISBN and title explicitly conflict on something material, the title
-stays your choice even if a proposed value equals the current title. Automatic
+stays your choice even if a proposed value equals the current title, unless
+two or more sources state the current title and outnumber every other. Automatic
 records the conflict without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
@@ -380,6 +387,11 @@ written only when two independent sources agree on one exact form and the
 local form is the only dissent. Only the contributor-display qualification
 record qualifies it, and ordinary `contributor_names:canonical` gains nothing
 from that record.
+
+On both media, author lists that differ only in how names are written name
+the same people. The current spelling is kept, and only a `Last, First` name
+is turned round as two sources write it, accents kept
+([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
@@ -494,18 +506,16 @@ qualification never measured. Beside a different language, a value that only
 respells the current one is not offered. Region is not written, and script
 disagreements stay your choice. No language is inferred.
 
-An ebook's language that no source names is replaced. At least two independent
-sources, on records your book's own ISBN reached, must name one other language,
-and no source may name the current one or a third. Sources that repeat one
-record count once, and each must have this title and author. The
-file's own details stating the current language do not stop this, because
-Audiobookshelf read it there. Any other disagreement about the language, and
+An ebook's language is replaced when at least two independent sources, on
+records its own ISBN reached, name one other language, and no source names the
+current one or a third. Sources that repeat one record count once, and each
+must have this title and author. The file's own details do not stop this,
+because Audiobookshelf read the current language there. Any other disagreement about the language, and
 every one on an audiobook, needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 
-A current value of `und`, in any letter case, says the language is not known.
-It counts as an empty field and is never offered as a choice. An empty
-language is filled with the language the work's own file states. When the file
+A current value of `und`, in any letter case, counts as an empty field and is
+never offered as a choice. An empty language is filled with the language the work's own file states. When the file
 states none, or states `und`, the field is filled when at least two
 independent sources name one language and nothing names another. With one
 source alone, or two sources that repeat one record, the field still needs
@@ -576,9 +586,8 @@ evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 An empty ebook ISBN has a second rule. It takes the ISBN the file itself
-states when a source record for the same book states it too. The same holds
-when the file states it in both its package details and copyright page. The
-ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+states when a source record for the same book states it too, or when the file
+states it in both its package details and copyright page. The ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
 The file must never label it print, hardcover or paperback, or label it
 unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
 must not state it for another format, such as an audiobook or Kindle. The rule
@@ -588,7 +597,7 @@ a repeated digit or 123456789X. No source record carrying it may belong to
 another book, or go unchecked because this work lacks a title or a complete
 author list. The rule replaces a current ISBN only when that ISBN is not a
 valid one, and Automatic leaves that replacement to you. It never covers an
-audiobook or an ASIN. Automatic writes the fill like any other ISBN fill
+audiobook or an ASIN
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
@@ -626,7 +635,9 @@ Unreadable means Audiobookshelf had no image for the cover or the image could
 not be decoded. When Audiobookshelf did not return the cover this time, it is
 kept until the next scan. A title that names a different book from most covers
 holds the cover until the title is settled, and so does a current cover whose
-own source names a different book, until you choose. Size alone never replaces
+own source names a different book, until you choose. A title written
+differently from a source's, or one decoration away, is the same book
+([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)). Size alone never replaces
 a readable cover that has no fault. You can keep a current cover Mechanical
 Librarian could not read, whichever of these happened, and like any cover you
 kept it is never replaced automatically.

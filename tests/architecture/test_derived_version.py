@@ -235,11 +235,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # Media health states a long recording without chapters, and chapters
     # titled only by their position (#1521).
     69: ("39664172d63e64be501e396c0cf222acf95651d0b49d419699afe39873f16623", 1521),
+    # Titles, authors and covers that differ only in how they are written are
+    # decided as the same value (#2250; fixed-conservative-v64 and shadow
+    # decision policy v39).
+    70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
     # An ebook's language no source names is replaced by the one they all name
-    # (#2256; fixed-conservative-v64, shadow decision policy v39). An empty
+    # (#2256; fixed-conservative-v65, shadow decision policy v40). An empty
     # ebook ISBN the file states is written without its own record, and an
     # unaccepted recording's format-only genres take the one offered list (#2898).
-    70: ("c45b03c25d7fc32f2c9a7b8fd6309642f4c5acff63098444ef50e5f3742639dc", 2256),
+    71: ("a8b4e1d4b29bc58a69a5bb5bdbafe960832024e48d72c094f850e859e9904bf1", 2256),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

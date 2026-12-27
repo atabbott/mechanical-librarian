@@ -1305,6 +1305,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An ebook title that differs from its
+  sources only in how it is written, or by series text the book keeps, a
+  sales line or an ending such as "A Novel", is now kept or tidied without
+  asking. A title naming an edition still asks. Authors written differently,
+  such as `Last, First`, no longer ask, nor does a cover over such a title.
+  A "Copyright" or "Contents" heading is never read as the title (#2250).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.
@@ -2751,6 +2757,11 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- While a start checks the database, the browser shows a page that says so and
+  then opens Mechanical Librarian; before, the address did not answer. The
+  health endpoints answer `503 checking` meanwhile. An install set up in the
+  browser also starts sooner: each start checked its whole database twice, and
+  now checks it once (#2852).
 - After an upgrade, preparing the library again before the server starts is
   faster: it no longer reads every answer you gave once for each answer. On a
   synthetic library of 10,000 works with history it takes about 2 minutes of
@@ -2796,6 +2807,10 @@ brackets are GitHub issues.
   work and not yet written, now shows on the work's page as your choice even
   where no advice was prepared for that reading, as when the description
   adviser was removed since. It shows the text that will be written (#2172).
+- The container now gives memory the server has freed back to the system once
+  a minute. On a synthetic library of 1,500 books it held 194 MiB instead of
+  291 two minutes after a full re-read, and 262 instead of 312 ten minutes
+  after it. The re-read took about 4% longer (#2255).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
