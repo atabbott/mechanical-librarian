@@ -4209,6 +4209,14 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
             _IN_ENGLISH | {"file_language": "Synthetic tongue"},
             None,
         ),
+        # Nor a source language nobody can read.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language": "English", "source_language": "Synthetic tongue"},
+            None,
+        ),
         (
             ("Audiobook",),
             ("Fantasy",),

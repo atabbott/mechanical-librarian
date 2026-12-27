@@ -355,16 +355,20 @@ def _language_unreadable(value: str) -> bool:
     )
 
 
-def _stated_languages(
-    source: ProviderCandidate,
-) -> frozenset[tuple[str, str | None]]:
-    return _language_classes(
+def _source_language_values(source: ProviderCandidate) -> tuple[str, ...]:
+    return tuple(
         claim.value
         for claim in source.claims
         if claim.kind is ClaimKind.LANGUAGE
         and claim.state is FieldState.VALID
         and type(claim.value) is str
     )
+
+
+def _stated_languages(
+    source: ProviderCandidate,
+) -> frozenset[tuple[str, str | None]]:
+    return _language_classes(_source_language_values(source))
 
 
 def _source_language_differs(
@@ -553,8 +557,15 @@ def unaccepted_recording_genre_fill(
         if reference in retained
         and type(source := retained[reference].candidate) is ProviderCandidate
     )
-    # A file value nobody can read may name another language.
-    if any(map(_language_unreadable, _item_language_values(report))):
+    # A file or source value nobody can read may name another language.
+    if any(
+        _language_unreadable(value)
+        for values in (
+            _item_language_values(report),
+            *map(_source_language_values, sources),
+        )
+        for value in values
+    ):
         return None
     known = (
         _item_languages(report)
