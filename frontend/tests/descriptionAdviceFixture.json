@@ -261,14 +261,14 @@
               "observation": "ISBN: 9780306406157",
               "passage": null,
               "role": "local_presence",
-              "source": "Local library record"
+              "source": "Opening pages"
             },
             {
               "language": null,
               "observation": "ISBN: 0306406152",
               "passage": null,
               "role": "local_presence",
-              "source": "Local library record"
+              "source": "Opening pages"
             },
             {
               "language": null,
@@ -361,7 +361,7 @@
               "observation": "Your current value.",
               "passage": null,
               "role": "local_presence",
-              "source": "Local library record"
+              "source": "Audiobookshelf record"
             },
             {
               "language": null,
@@ -543,7 +543,7 @@
               "observation": "Your current value.",
               "passage": null,
               "role": "local_presence",
-              "source": "Local library record"
+              "source": "Audiobookshelf record"
             },
             {
               "language": null,
@@ -805,7 +805,7 @@
               "observation": "Your current value.",
               "passage": null,
               "role": "local_presence",
-              "source": "Local library record"
+              "source": "Audiobookshelf record"
             }
           ],
           "limitations": [],

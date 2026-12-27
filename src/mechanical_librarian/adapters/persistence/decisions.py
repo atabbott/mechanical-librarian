@@ -71,6 +71,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _episode_decision_sql,
     _pin_record_sql,
     _record_holds_sql,
+    carry_asked_again_sql,
     library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -334,7 +335,9 @@ def field_change_waiting_sql(case: str, destination: str) -> str:
     description stands, which a pin would drop unwritten. Where one stands,
     the record does not name it with no Resume open: Resume took it back or
     was asked of it, or another answer replaced it, so a pin there would
-    revive a write that is over (ADR-0085, Amendment 2; ADR-0108). It lives
+    revive a write that is over (ADR-0085, Amendment 2; ADR-0108). A chosen
+    description the question check asked again on its case plans nothing, so
+    it does not refuse the pin (#2873). It lives
     here rather than in `review_sql`, which imports nothing, because it reads
     the companion expression the schema indexes.
     """
@@ -354,7 +357,10 @@ def field_change_waiting_sql(case: str, destination: str) -> str:
         "advice ON advice.decision_id=chosen_advice.decision_id "
         f"WHERE chosen_advice.review_case_id={case} AND NOT "
         + settled_description_sql("advice.decision_id")
-        + "))) END)"
+        + " AND NOT EXISTS (SELECT 1 FROM owner_field_answers asked_record "
+        "WHERE asked_record.answer_id=advice.decision_id AND "
+        + carry_asked_again_sql("asked_record", case)
+        + ")))) END)"
     )
 
 

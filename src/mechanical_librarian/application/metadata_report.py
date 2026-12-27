@@ -3197,7 +3197,7 @@ class ReportRepository(Protocol):
         report: MetadataReport,
         currentness: Callable[[], bool],
         expected_current: str | None = None,
-        after_publication: Callable[[ReportRepository, MetadataReport], None]
+        after_publication: Callable[[ReportRepository, MetadataReport], bool | None]
         | None = None,
         *,
         expected_package: tuple[str | None, str, str | None, int | None, str]
@@ -4923,7 +4923,7 @@ class GenerateMetadataReport:
         cover_observer: CoverObserver | None = None,
         audio_inspector: AudioInspector | None = None,
         publication_authority_guard: Callable[[], None] | None = None,
-        publication_receipt: Callable[[ReportRepository, MetadataReport], None]
+        publication_receipt: Callable[[ReportRepository, MetadataReport], bool | None]
         | None = None,
         require_singular_target: bool = False,
         timing: StageTimer | None = None,
@@ -5574,20 +5574,26 @@ class GenerateMetadataReport:
                     audio_inspector=self._audio_inspector,
                 )
 
+            publication_receipt = self._publication_receipt
+            kept = False
+
+            def receipt(bound: ReportRepository, value: MetadataReport) -> bool:
+                nonlocal kept
+                assert publication_receipt is not None
+                kept = publication_receipt(bound, value) is True
+                return kept
+
             with self._timing.measure("persistence", "none"):
                 persisted = (
                     repository.publish(report, currentness, expected_current)
-                    if self._publication_receipt is None
+                    if publication_receipt is None
                     else repository.publish(
-                        report,
-                        currentness,
-                        expected_current,
-                        self._publication_receipt,
+                        report, currentness, expected_current, receipt
                     )
                 )
-                if (
-                    persisted != report.to_json()
-                    or repository.get(report.report_id) != persisted
+                # A reading that kept the item's current report stored none.
+                if persisted != report.to_json() or (
+                    not kept and repository.get(report.report_id) != persisted
                 ):
                     raise MetadataReportError("persisted report readback failed")
             return persisted

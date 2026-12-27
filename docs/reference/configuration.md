@@ -232,7 +232,7 @@ and the `review` section:
 
 ### Provider recovery generation
 
-`provider_recovery_generation` is the only way to wake provider recovery.
+`provider_recovery_generation` wakes provider recovery by hand.
 After fixing a provider credential, authorisation or configuration problem:
 
 - in store mode, press **Retry now** in the popover of the status icon in the

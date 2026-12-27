@@ -108,6 +108,11 @@ lookup, kept it unverified (`kept_unverified`) while a lookup failed,
   7 days when its slot falls first: those pairs are counted as
   `requested_refresh`. A recovery successor more than 7 days later is counted
   as a search. Check `pairing.removed` against what you expect.
+- **Searches that changed nothing are not seen.** Since #2684 a search that
+  keeps the current report stores none, so a pair is only a search that
+  changed something. On a database written since then the shares of
+  `replaced`, `listed_not_admitted` and `not_listed` read too high, and
+  `kept` too low. Use them only for searches stored before.
 - **Only stored reports are seen.** Reports are rebuilt by a regeneration,
   which the container runs when an upgrade needs it and which drops the
   earlier ones: copy the database before upgrading.
