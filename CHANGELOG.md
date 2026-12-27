@@ -1261,7 +1261,10 @@ brackets are GitHub issues.
   nothing no longer stops the fill. Empty genres now need a proving record.
   Four cases are left to you: one book's place in a series for a title naming
   more than one book, a sample or part of a book, a translation or adaptation,
-  and a series named after an author (#1311).
+  and a series named after an author. A record the book's own ISBN or ASIN
+  lookup found is not taken for another book, "Part 2" at position 2 of a
+  series is not a part, and a translation in the book's own language fills
+  (#1311).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

@@ -293,15 +293,20 @@ record giving the value proves it is about this book and none describes
 another work. The proof is the work match or, for a record from a lookup by
 the book's own ISBN, the series rule of
 [ADR-0070](../architecture/decisions/0070-isbn-backed-series-identity.md).
-A record that agrees but proves nothing neither helps nor blocks. A failed
-lookup the value depends on leaves the field to you, and so does:
+A record that agrees but proves nothing neither helps nor blocks. A record
+the book's own ISBN or ASIN lookup returned never counts as another work, even
+when its title or author is written differently. A failed lookup the value
+depends on leaves the field to you, and so does:
 
 - one book's place in a series for a title naming several books ("Books 1-3")
-- a book or record named as a prologue, excerpt, sample or part
-- a record naming a translator or adapter, or calling itself a translation or
-  adaptation, even on an edition its ISBN proves
+- a book or record named as a prologue, excerpt, sample or part, except a
+  record's own "Part 2" when it puts the book second in a series
+- a record naming an adapter or calling itself an adaptation
+- a translation, unless the book's language is known and the record states
+  that language
 - a record in a language other than the book's known one (an audiobook
-  description or genre list drops that record instead)
+  description or genre list drops that record instead). For a series, the
+  language a record states counts before the store it came from
 - a single series holding an author's name
 
 Fixed words in titles, subtitles, edition statements and contributor roles

@@ -461,7 +461,10 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
     )
     assert publication.alternatives == ()
     assert genre.outcome == "abstain"
-    assert genre.reason == "target_work_contradicted"
+    # #1311: both records came from the book's own ISBN lookup, so neither
+    # counts as contradicting it; neither proves it either, so the empty
+    # field is still left to you.
+    assert genre.reason == "target_work_applicability_unproved"
     assert genre.option == "fill_empty"
     assert genre.source_candidate_id is None
     assert genre.source_evidence_references == ()

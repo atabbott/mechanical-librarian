@@ -858,8 +858,11 @@ def test_exact_multi_isbn_work_keeps_all_automatic_work_fields() -> None:
         # uncontradicted record that does not prove the book no longer fills it.
         ("display_variant", "abstain", "target_work_applicability_unproved"),
         ("inverted", "projected", None),
-        ("malformed_display", "abstain", "target_work_contradicted"),
-        ("contradictory", "abstain", "target_work_contradicted"),
+        # #1311: the book's own ISBN lookup returned this record, so it no
+        # longer contradicts the book; it still proves nothing, so the field
+        # is still left to you.
+        ("malformed_display", "abstain", "target_work_applicability_unproved"),
+        ("contradictory", "abstain", "target_work_applicability_unproved"),
         ("unavailable", "abstain", "target_work_applicability_unproved"),
     ),
 )

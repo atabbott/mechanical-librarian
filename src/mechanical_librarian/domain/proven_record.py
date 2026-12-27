@@ -5,12 +5,15 @@ description adviser reads a source description, only when this module's one
 check passes for the provider records that state the value (ADR-0070,
 amendment 1). At least one of those records must be proven to be this book,
 and none may be contradicted; a record that can be neither proven nor
-contradicted, such as an Inventaire record, neither proves nor blocks. A failed
-lookup the value depends on still abstains. A record or title that names a
-part of a book, a translation or adaptation, or another language refuses, and
-so do two series shapes the evidence can already tell apart: one book's
-position offered for a title that names a collection, and a series that only
-groups an author's books.
+contradicted, such as an Inventaire record, neither proves nor blocks, and a
+record the book's own ISBN or ASIN lookup returned (`own_identifier_lookup`)
+is never contradicted. A failed lookup the value depends on still abstains. A
+record or title that names a part of a book, an adaptation, a translation the
+book's known language does not hold, or another language refuses, and so do
+two series shapes the evidence can already tell apart: one book's position
+offered for a title that names a collection, and a series that only groups an
+author's books. A record's own "Part N" at its own series position N is no
+part, and for a series a stated language outranks the record's store.
 
 The proof is `record_proves_book`. The title and creator comparison it rests
 on is the one place a later comparison rule (#2250) changes. A record that
@@ -28,14 +31,20 @@ from collections.abc import Iterable
 from typing import Final, Literal
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
+from mechanical_librarian.domain.audiobook_corroboration import (
+    provider_claim_edition_asins,
+)
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.metadata_report import (
+    ASSERTED_ASIN_BASES,
     AUDIOBOOK_MARKETPLACE_LANGUAGES,
     ClaimKind,
+    ClaimScope,
     FieldState,
     MetadataReport,
     ProviderCandidate,
     ProviderEvidenceKind,
+    ProviderLaneObservation,
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
@@ -43,9 +52,12 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkIdentityContradiction,
+    canonical_asin,
     comma_inverted_name,
+    discovery_lane_identity,
     echoed_target_values,
     field_evidence_providers,
+    isbn_family,
     provider_candidate_work_identity_contradiction,
     report_work_identity_context,
 )
@@ -95,13 +107,30 @@ _PART_OF_BOOK: Final = re.compile(
     rf"|part(?![-\u2010\u2011](?!{_NUMBER_WORD})[^\W\d_]))\b",
     re.IGNORECASE,
 )
-# The closed words a record's own title or subtitle names a translation or an
-# adaptation by. An abridgement is the same work and is not refused here.
-_TRANSLATION_OR_ADAPTATION: Final = re.compile(
-    r"\b(?:translat(?:ion|ions|ed|or|ors)|adapt(?:ation|ations|ed))\b",
+# "Part" and the number after it, read as `_PART_OF_BOOK` reads one: digits,
+# a number word or a roman numeral, after a space or a hyphen.
+_PART_NUMBER: Final = re.compile(
+    rf"part[\t\n\r\f\v \-\u2010\u2011]*([0-9]{{1,4}}\b|{_NUMBER_WORD})",
     re.IGNORECASE,
 )
-_TRANSLATION_OR_ADAPTATION_ROLES: Final = frozenset({"translator", "adapter"})
+_NUMBER_WORDS: Final = {
+    word: index
+    for words in (
+        (
+            "one two three four five six seven eight nine ten eleven twelve"
+            " thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+        ),
+        "first second third fourth fifth sixth seventh eighth ninth tenth",
+    )
+    for index, word in enumerate(words.split(), 1)
+}
+_ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+# The closed words a record's own title or subtitle names a translation or an
+# adaptation by. An abridgement is the same work and is not refused here.
+_TRANSLATION: Final = re.compile(r"\btranslat(?:ion|ions|ed|or|ors)\b", re.IGNORECASE)
+_ADAPTATION: Final = re.compile(r"\badapt(?:ation|ations|ed)\b", re.IGNORECASE)
+_TRANSLATION_ROLES: Final = frozenset({"translator"})
+_ADAPTATION_ROLES: Final = frozenset({"adapter"})
 # The closed words and book range a title names several books by: an
 # omnibus, a bundle or box set, a collection or anthology, a trilogy, "Books
 # 1-3". ADR-0096's collection words without "complete", which also reads
@@ -240,24 +269,22 @@ def source_language_differs(
     known: frozenset[tuple[str, str | None]],
     *,
     taxonomy: bool,
+    stated_decides: bool = False,
 ) -> bool:
     """Whether a record is in a language other than the book's (#1317).
 
     A stated language decides. A record resolved in a marketplace whose
     catalogue is in none of the book's languages also differs: always for a
     taxonomy or series label, which a store files in its own language, and
-    for a synopsis only when the record states no language.
+    for a synopsis only when the record states no language. With
+    ``stated_decides``, for a series name (#1311), a record that states one of
+    the book's languages is not overridden by its marketplace.
     """
-    stated = {
-        language
-        for claim in source.claims
-        if claim.kind is ClaimKind.LANGUAGE
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-        and (language := language_equivalence_class(claim.value)) is not None
-    }
+    stated = _stated_languages(source)
     if not stated <= known:
         return True
+    if stated_decides and stated:
+        return False
     return (taxonomy or not stated) and any(
         evidence.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
         and not any(
@@ -265,6 +292,125 @@ def source_language_differs(
             for base, _ in known
         )
         for evidence in source.evidence
+    )
+
+
+def _stated_languages(source: ProviderCandidate) -> set[tuple[str, str | None]]:
+    """The languages a record states, as equivalence classes."""
+    return {
+        language
+        for claim in source.claims
+        if claim.kind is ClaimKind.LANGUAGE
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+        and (language := language_equivalence_class(claim.value)) is not None
+    }
+
+
+def own_identifier_lookup(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the book's own ISBN or ASIN lookup returned this record (#1311).
+
+    A successful lane that returned it and whose inputs are only the book's
+    own identifiers: for an ISBN lane, every local ISBN claim of its matched
+    family, with every ISBN the record states for its edition in that family;
+    for an ASIN lane, ASIN claims read off the item itself (never the
+    target's assertion or a carried admission, ADR-0061), naming the one ASIN
+    the lane looked up and the record states for its edition. The lane's
+    identity is recomputed from those inputs, so a title search, a feed from
+    one, or the owner's link never counts. A record the owner's link reached
+    keeps that handling (#1477).
+    """
+    if (
+        candidate not in provider.candidates
+        or owner_link_reached(report, provider, candidate) is not None
+    ):
+        return False
+    return any(
+        lane.status is ProviderStatus.CANDIDATES
+        and bool(lane.input_references)
+        and any(
+            member.edition_identity == candidate.identity
+            and member.work_identity == candidate.work_identity
+            for member in lane.candidates
+        )
+        and (
+            _own_isbn_lane(report, lane, candidate)
+            if lane.kind is ProviderQueryKind.ISBN
+            else lane.kind is ProviderQueryKind.ASIN
+            and _own_asin_lane(report, lane, candidate)
+        )
+        for lane in provider.lanes
+    )
+
+
+def _own_isbn_lane(
+    report: MetadataReport, lane: ProviderLaneObservation, candidate: ProviderCandidate
+) -> bool:
+    family = lane.matched_family
+    if family is None:
+        return False
+    local = tuple(
+        claim
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.canonical is not None
+        and isbn_family(claim.canonical) == family
+    )
+    families = tuple(
+        isbn_family(claim.value)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.scope is ClaimScope.EDITION
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
+    return (
+        bool(local)
+        and lane.input_references == tuple(sorted(claim.reference for claim in local))
+        and lane.identity
+        == discovery_lane_identity(
+            {
+                "canonical_isbns": sorted(
+                    {claim.canonical for claim in local if claim.canonical is not None}
+                ),
+                "input_references": list(lane.input_references),
+                "kind": ProviderQueryKind.ISBN.value,
+                "matched_family": family,
+            }
+        )
+        and bool(families)
+        and all(value == family for value in families)
+    )
+
+
+def _own_asin_lane(
+    report: MetadataReport, lane: ProviderLaneObservation, candidate: ProviderCandidate
+) -> bool:
+    claims = {claim.reference: claim for claim in report.local_claims}
+    asins = {
+        canonical_asin(claim.canonical)
+        if (claim := claims.get(reference)) is not None
+        and claim.kind is ClaimKind.ASIN
+        and claim.basis not in ASSERTED_ASIN_BASES
+        else None
+        for reference in lane.input_references
+    }
+    if len(asins) != 1:
+        return False
+    asin = next(iter(asins))
+    return (
+        asin is not None
+        and asin in provider_claim_edition_asins(candidate.claims)
+        and lane.identity
+        == discovery_lane_identity(
+            {
+                "canonical_asin": asin,
+                "input_references": list(lane.input_references),
+                "kind": ProviderQueryKind.ASIN.value,
+            }
+        )
     )
 
 
@@ -294,22 +440,28 @@ def proven_record_refusal(
         prefix = "series_" if field == "series" else ""
         return f"{prefix}provider_failure_{failed.value}"
     context = report_work_identity_context(report)
+    # The book's own ISBN or ASIN lookup ties a record to it, so its title or
+    # creator spelling no longer contradicts the book (#1311).
     if context is not None and any(
-        (
+        not own_identifier_lookup(report, provider, candidate)
+        and (
             provider_candidate_work_identity_contradiction(candidate, *context)
             if level is None
             else level.contradiction(candidate, *context)
         )
         is WorkIdentityContradiction.EXPLICIT
-        for _, candidate in held
+        for provider, candidate in held
     ):
         return "target_work_contradicted"
-    if any(_translation_or_adaptation(candidate) for _, candidate in held):
-        return "source_translation_or_adaptation"
     known = item_languages(report)
+    if any(_translation_or_adaptation(candidate, known) for _, candidate in held):
+        return "source_translation_or_adaptation"
     if known and any(
         source_language_differs(
-            candidate, known, taxonomy=field in {"series", "genres"}
+            candidate,
+            known,
+            taxonomy=field in {"series", "genres"},
+            stated_decides=field == "series",
         )
         for _, candidate in held
     ):
@@ -414,38 +566,107 @@ def _record_texts(
 _TITLE_KINDS: Final = frozenset({ClaimKind.TITLE, ClaimKind.SUBTITLE})
 
 
-def _translation_or_adaptation(candidate: ProviderCandidate) -> bool:
-    return (
+def _translation_or_adaptation(
+    candidate: ProviderCandidate, known: frozenset[tuple[str, str | None]]
+) -> bool:
+    """Whether a record names an adaptation, or a translation the book is not.
+
+    An adaptation always refuses. A translation refuses unless the book's
+    language is known and the record states only languages among it: an
+    English edition of a translated novel is the English book (#1311).
+    """
+    titles = _record_texts(candidate, _TITLE_KINDS)
+    if any(
+        claim.kind is ClaimKind.CONTRIBUTOR and claim.role in _ADAPTATION_ROLES
+        for claim in candidate.claims
+    ) or any(_ADAPTATION.search(text) is not None for text in titles):
+        return True
+    translation = (
         any(
-            claim.kind is ClaimKind.CONTRIBUTOR
-            and claim.role in _TRANSLATION_OR_ADAPTATION_ROLES
+            claim.kind is ClaimKind.CONTRIBUTOR and claim.role in _TRANSLATION_ROLES
             for claim in candidate.claims
         )
         or any(
             evidence.kind is ProviderEvidenceKind.TRANSLATION_STATEMENT
             for evidence in candidate.evidence
         )
-        or any(
-            _TRANSLATION_OR_ADAPTATION.search(text) is not None
-            for text in _record_texts(candidate, _TITLE_KINDS)
-        )
+        or any(_TRANSLATION.search(text) is not None for text in titles)
     )
+    if not translation:
+        return False
+    stated = _stated_languages(candidate)
+    return not known or not stated or not stated <= known
 
 
 def _names_part_of_book(report: MetadataReport, records: tuple[Record, ...]) -> bool:
+    """Whether the book or a record names a part of a book.
+
+    A record's own "Part N" is not a part where that record places the book
+    at position N of a series it states (#1311): "Sand Part 2" is book 2.
+    """
     texts = [
         text
         for destination in (TargetDestination.TITLE, TargetDestination.SUBTITLE)
         if (text := _target_text(report, destination)) is not None
     ]
     for _, candidate in records:
-        texts.extend(_record_texts(candidate, _TITLE_KINDS))
+        positions = _series_positions(candidate)
+        if any(
+            _names_part(text, positions)
+            for text in _record_texts(candidate, _TITLE_KINDS)
+        ):
+            return True
         texts.extend(
             evidence.value
             for evidence in candidate.evidence
             if evidence.kind is ProviderEvidenceKind.EDITION_STATEMENT
         )
     return any(_PART_OF_BOOK.search(text) is not None for text in texts)
+
+
+def _names_part(text: str, positions: frozenset[float]) -> bool:
+    for match in _PART_OF_BOOK.finditer(text):
+        if match.group().casefold() != "part":
+            return True
+        number = _PART_NUMBER.match(text, match.start())
+        if number is None or _part_number(number.group(1)) not in positions:
+            return True
+    return False
+
+
+def _part_number(text: str) -> float | None:
+    """The number "Part" names: digits, a number word or a roman numeral."""
+    word = text.casefold()
+    if word.isdigit():
+        return float(word)
+    if word in _NUMBER_WORDS:
+        return float(_NUMBER_WORDS[word])
+    if not word or any(letter not in _ROMAN for letter in word):
+        return None
+    values = [_ROMAN[letter] for letter in word]
+    return float(
+        sum(
+            -value if index + 1 < len(values) and value < values[index + 1] else value
+            for index, value in enumerate(values)
+        )
+    )
+
+
+def _series_positions(candidate: ProviderCandidate) -> frozenset[float]:
+    """The one-book positions a record states, each right after its series name."""
+    ordered = sorted(candidate.claims, key=lambda claim: claim.raw_order)
+    return frozenset(
+        float(position)
+        for name, sequence in zip(ordered, ordered[1:], strict=False)
+        if name.kind is ClaimKind.SERIES
+        and name.state is FieldState.VALID
+        and name.value
+        and sequence.kind is ClaimKind.SERIES_SEQUENCE
+        and sequence.state is FieldState.VALID
+        and sequence.raw_order == name.raw_order + 1
+        and type(sequence.value) is str
+        and _ONE_POSITION.fullmatch(position := sequence.value.strip()) is not None
+    )
 
 
 def _words(text: str) -> list[str]:
@@ -495,6 +716,7 @@ __all__ = [
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",
+    "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",
     "record_proves_book",

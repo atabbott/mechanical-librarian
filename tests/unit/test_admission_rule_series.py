@@ -262,10 +262,11 @@ def test_the_series_child_flags_what_the_product_refuses(tmp_path: Path) -> None
     for name in ("unrelated", "untitled", "matching"):
         preview = _automatic_series_preview(reports[name], OPTION)
         assert (ordinals[name] in probe.w9) is (preview.reason in _W9_REASONS)
-    # #1311: another work's record is reported as contradicting the book, and
-    # accepting the identity match never lifts that; a record that neither
-    # proves nor contradicts it projects once the match accepts.
-    assert probe.w9 == {ordinals["unrelated"]: False, ordinals["untitled"]: True}
+    # #1311: a record the book's own ISBN lookup returned never contradicts
+    # it, even under another title, so like a record with no title it
+    # neither proves nor contradicts the book and projects once the match
+    # accepts.
+    assert probe.w9 == {ordinals["unrelated"]: True, ordinals["untitled"]: True}
     assert (probe.a8, probe.a9) == (frozenset(), frozenset())
     # The competing case runs the series check with no single value: replayed,
     # never reached.

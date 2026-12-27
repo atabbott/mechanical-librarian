@@ -87,7 +87,14 @@ a value cites may fill it automatically.
 
 1. At least one cited record proves the book, and no cited record contradicts
    it (`WorkIdentityContradiction.EXPLICIT`). A record that agrees but proves
-   nothing neither proves nor blocks.
+   nothing neither proves nor blocks. A record the book's own ISBN or ASIN
+   lookup returned never contradicts it (`own_identifier_lookup`): that lookup
+   ties it to the book, so a franchise name before the title, a surname-first
+   author or a library title such as "Culture Book 8" does not refuse it. The
+   lookup must be the book's own: an ISBN lane asked with the book's ISBNs of
+   one family, whose record states only ISBNs of that family, or an ASIN lane
+   asked with an ASIN read off the recording. A title search, a lookup fed by
+   one, the target's asserted ASIN and the owner's link do not count.
 2. A record proves the book by the strict target-work match or, when it came
    from a lookup by the book's own ISBN, by this ADR's series identity rule.
    Descriptions, genres and the description adviser's input use this proof
@@ -102,11 +109,16 @@ a value cites may fill it automatically.
    automatically.
 3. A failed lookup the value depends on abstains, as it did for series.
 4. Whatever the records prove, these refuse, in this order:
-   - a translation or an adaptation;
+   - an adaptation, or a translation unless the book's language is known and
+     the record states only languages among it;
    - a record in a language other than the book's known one (an audiobook
      description or genre list keeps #1317's gate, which leaves such a record
-     out);
-   - a prologue, excerpt, sample or part;
+     out). For a series, a language the record states decides, so a record
+     from Audible's French store that states English is not refused; genres
+     still read the store;
+   - a prologue, excerpt, sample or part, except that a record's own "Part N"
+     is not a part when that record places the book at position N of a series
+     ("Sand Part 2" at position 2 of Sand);
    - for a series, a title naming several books that is offered one book's
      position;
    - for a series, a single series whose name holds one of the book's or the
@@ -119,9 +131,11 @@ a value cites may fill it automatically.
 
 The refusals in item 4 are read from closed word lists and roles. A translator
 or adapter role counts at any scope, and so does a translation statement. That
-is wider than the work-identity veto, which reads WORK-scope roles only: an
-English edition of a translated novel that names its translator loses an empty
-fill. This is by choice, since it fails closed. "Part" heading a hyphenated
+is wider than the work-identity veto, which reads WORK-scope roles only. An
+English edition of a translated novel that names its translator fills an empty
+field when the book is known to be English and the record says it is English.
+When either language is unknown it still refuses, since that fails closed.
+The book's own title is read for "Part" as before. "Part" heading a hyphenated
 word ("Part-Time") is not a part, unless that word is a number word or a
 roman numeral ("Part-Two", "Part-II"). A case none of the lists names is not
 detected, and the PR says so.
@@ -138,7 +152,12 @@ acceptance and the sample before it merges, and derived state is regenerated
 More empty fields fill where one good record exists. Empty genres now need a
 proven record, which they did not before, and an unprovable record with a
 different genre list still makes the field ambiguous. A contradicting record
-is reported as `target_work_contradicted` before the missing proof. The new
+is reported as `target_work_contradicted` before the missing proof.
+
+The owner's replay of this rule on his library (2026-12-27) found every one of
+the 12 series it stopped filling correct. The four narrowings above (a
+record's own lookup, "Part N" at position N, a translation in the book's
+language and a series record's stated language) answer those refusals. The new
 reasons are `source_translation_or_adaptation`, `book_part_or_excerpt`,
 `series_position_in_collection` and `series_author_grouping`, and
 `provider_failure_isbn|work|asin` for descriptions and genres.

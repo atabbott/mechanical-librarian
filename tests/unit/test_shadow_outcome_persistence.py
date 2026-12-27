@@ -11023,7 +11023,8 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
                 ),
             ),
         )
-        report = _target_work_report((("catalogue", "hardcover", (candidate,), True),))
+        # Not from the book's own ISBN lookup, which never contradicts (#1311).
+        report = _target_work_report((("catalogue", "hardcover", (candidate,), False),))
         category, option, destination = "genres", "fill_empty", "genres"
     elif scenario == "unusable":
         report = MetadataReport.create(

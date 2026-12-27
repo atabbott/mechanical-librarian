@@ -35,6 +35,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderEvidence,
     ProviderEvidenceKind,
     ProviderObservation,
+    ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
     TargetFieldState,
@@ -51,6 +52,7 @@ from mechanical_librarian.domain.proven_record import (
     OWNER_LINK_ONLY,
     REFUSAL_PRECEDENCE,
     first_refusal,
+    own_identifier_lookup,
     proof_records,
     proven_record_refusal,
 )
@@ -77,6 +79,8 @@ from tests.support.proven_record_reports import (
     _candidate,
     _ebook,
     _linked,
+    _looked_up_ebook,
+    _own_asin_audiobook,
 )
 
 _FIELDS = ("series", "description_fill", "genres")
@@ -433,9 +437,11 @@ def test_an_audiobook_record_in_another_language_refuses_its_series_only() -> No
 def test_a_proven_record_naming_a_translation_still_refuses(shape: str) -> None:
     """Wider than the work-identity veto, which reads WORK-scope roles only.
 
-    An English edition of a translated novel, proven by its own ISBN, that
-    names its translator at edition scope or states what it translates
-    loses an empty fill. Kept on purpose: it fails closed (#1311).
+    An edition of a translated novel, proven by its own ISBN, that names
+    its translator at edition scope or states what it translates loses an
+    empty fill while the book's language is unknown: it fails closed
+    (#1311). `test_a_translation_in_the_books_language_fills` is the same
+    record once both languages are known and agree.
     """
     proven = _candidate("catalogue")
     if shape == "edition_translator":
@@ -471,6 +477,316 @@ def test_a_proven_record_naming_a_translation_still_refuses(shape: str) -> None:
     assert {field: value[:2] for field, value in fields.items()} == {
         field: ("abstain", "source_translation_or_adaptation") for field in _FIELDS
     }
+
+
+def _refusals(fields: dict[str, tuple[object, ...]], reason: str) -> bool:
+    return {field: value[:2] for field, value in fields.items()} == {
+        field: ("abstain", reason) for field in _FIELDS
+    }
+
+
+# --------------------------------------- amendment 1's narrowed refusals
+
+
+@pytest.mark.parametrize(
+    ("subtitle", "position"),
+    (
+        ("Slough House Part 3", "3"),
+        ("Slough House Part Three", "3"),
+        ("Slough House Part III", "3"),
+        ("Slough House Part-3", "3"),
+        ("Slough House Part 2.0", "2"),
+    ),
+    ids=("digit", "number_word", "roman", "hyphen", "decimal_position"),
+)
+def test_a_records_part_matching_its_own_series_position_fills(
+    subtitle: str, position: str
+) -> None:
+    """Hardcover's "Sand Part 2: Out of No Man's Land" is book 2 of Sand."""
+    report = _ebook(
+        _candidate("catalogue", subtitle=subtitle, series=("Slough House", position))
+    )
+
+    fields = _preview(report)
+
+    assert _filled(fields) == _ALL_FILLED
+    assert fields["series"][2] == ({"name": "Slough House", "sequence": position},)
+
+
+@pytest.mark.parametrize(
+    ("subtitle", "series"),
+    (
+        ("Slough House Part 2", ("Slough House", "3")),
+        ("Slough House Part Two", ("Slough House", "3")),
+        ("Slough House Part", ("Slough House", "3")),
+        ("Slough House Part 3: Prologue", ("Slough House", "3")),
+        ("Slough House Part 3: Sampler", ("Slough House", "3")),
+    ),
+    ids=("other_position", "other_number_word", "no_number", "prologue", "sampler"),
+)
+def test_a_records_part_without_its_series_position_still_refuses(
+    subtitle: str, series: tuple[str, str]
+) -> None:
+    report = _ebook(_candidate("catalogue", subtitle=subtitle, series=series))
+
+    assert _refusals(_preview(report), "book_part_or_excerpt")
+
+
+def test_a_records_part_with_no_series_still_refuses() -> None:
+    report = _ebook(
+        _candidate("catalogue", subtitle="Slough House Part 3", series=None)
+    )
+
+    fields = _preview(report)
+
+    assert fields["description_fill"][:2] == ("abstain", "book_part_or_excerpt")
+    assert fields["genres"][:2] == ("abstain", "book_part_or_excerpt")
+
+
+def test_the_books_own_part_title_still_refuses_beside_a_matching_position() -> None:
+    """Only a record's own title or subtitle is read against its series."""
+    title = "Real Tigers Part 3"
+    report = _ebook(_candidate("catalogue", title=title), title=title)
+
+    fields = _preview(report)
+
+    assert fields["series"][0] == "abstain"
+    assert fields["description_fill"][:2] == ("abstain", "book_part_or_excerpt")
+    assert fields["genres"][:2] == ("abstain", "book_part_or_excerpt")
+
+
+def test_a_part_title_the_books_own_isbn_lookup_returned_fills() -> None:
+    """The owner's case: "Sand Part 2: Out of No Man's Land" at position 2."""
+    report = _looked_up_ebook(
+        _candidate("lookup-0", title="Slough House Part 3: Real Tigers")
+    )
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+    refused = _looked_up_ebook(
+        _candidate("lookup-0", title="Slough House Part 2: Real Tigers")
+    )
+    assert _refusals(_preview(refused), "book_part_or_excerpt")
+
+
+@pytest.mark.parametrize(
+    "subtitle",
+    ("Slough House Part 3", "Slough House Part 2"),
+    ids=("matching_position", "other_position"),
+)
+def test_an_audiobook_part_reads_its_records_series_position(subtitle: str) -> None:
+    fields = _preview(_audiobook(product=_audio_product(subtitle=subtitle)))
+
+    if subtitle.endswith("3"):
+        assert _filled(fields) == _ALL_FILLED
+    else:
+        assert _refusals(fields, "book_part_or_excerpt")
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    (
+        {"title": "Slough House: Real Tigers"},
+        {"author": "M. Herron"},
+        {"title": "Slough House Book 3"},
+    ),
+    ids=("franchise_prefix", "dotted_initials", "series_book_title"),
+)
+def test_a_record_the_books_own_isbn_lookup_returned_never_contradicts(
+    lookup: dict[str, str],
+) -> None:
+    report = _looked_up_ebook(_candidate("lookup-0", **lookup))  # type: ignore[arg-type]
+    looked_up = next(
+        provider for provider in report.providers if provider.provider == "lookup-0"
+    )
+
+    assert own_identifier_lookup(report, looked_up, looked_up.candidates[0])
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    ({"title": "Slough House: Real Tigers"}, {"author": "M. Herron"}),
+    ids=("franchise_prefix", "dotted_initials"),
+)
+def test_the_same_record_no_identifier_lookup_returned_still_contradicts(
+    lookup: dict[str, str],
+) -> None:
+    """A title search keeps no record its title or creators contradict.
+
+    A report refuses a title-search lane holding one ("provider work identity
+    lineage is inconsistent"), so the record here is one no lane of the
+    book's returned, as an unlinked catalogue reports it.
+    """
+    report = _ebook(_candidate("catalogue"), _candidate("other-0", **lookup))  # type: ignore[arg-type]
+    other = next(
+        provider for provider in report.providers if provider.provider == "other-0"
+    )
+
+    assert not own_identifier_lookup(report, other, other.candidates[0])
+    assert _refusals(_preview(report), "target_work_contradicted")
+
+
+def test_a_series_book_title_against_the_books_own_asin_lookup_fills() -> None:
+    """The owner's case: "Culture Book 8" where Audible names the book."""
+    report = _own_asin_audiobook(target_title="Ember Tide Book 8")
+    product = report.providers[0]
+
+    assert own_identifier_lookup(report, product, product.candidates[0])
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+def test_an_asin_the_target_only_asserts_is_not_the_books_own_lookup() -> None:
+    """A target's ASIN names a product to look up and never settles identity."""
+    asserted = _own_asin_audiobook(asin_basis="target_metadata")
+    product = asserted.providers[0]
+
+    assert not own_identifier_lookup(asserted, product, product.candidates[0])
+
+
+def test_an_asin_lookup_a_title_search_fed_is_not_the_books_own_lookup() -> None:
+    report = _audiobook()
+    fed = next(
+        provider for provider in report.providers if provider.provider == "audnexus"
+    )
+
+    assert fed.lanes and all(lane.kind is ProviderQueryKind.ASIN for lane in fed.lanes)
+    assert not own_identifier_lookup(report, fed, fed.candidates[0])
+
+
+def test_a_record_only_the_link_reached_is_not_the_books_own_lookup() -> None:
+    report = _linked()
+
+    assert not any(
+        own_identifier_lookup(report, provider, candidate)
+        for provider in report.providers
+        if provider.provider == "open_library"
+        for candidate in provider.candidates
+    )
+
+
+@_MEDIA
+@pytest.mark.parametrize(
+    "shape",
+    ({"role": "translator"}, {"subtitle": "A Translation"}),
+    ids=("translator", "translation_subtitle"),
+)
+def test_a_translation_in_the_books_language_fills(
+    medium: str, shape: dict[str, str]
+) -> None:
+    """An English record of an English book that names its translator."""
+    report = _media(medium, _other(medium, language="en", **shape), language="en")
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    ("record", "book"),
+    ((None, "en"), ("fr", "en"), ("en", None)),
+    ids=("record_states_none", "record_in_another", "book_language_unknown"),
+)
+def test_a_translation_outside_the_books_language_still_refuses(
+    record: str | None, book: str | None
+) -> None:
+    report = _ebook(
+        _candidate("catalogue"),
+        _candidate("other-0", role="translator", language=record),
+        language=book,
+    )
+
+    assert _refusals(_preview(report), "source_translation_or_adaptation")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ("edition_translator", "translation_statement"),
+)
+def test_a_proven_translation_in_the_books_language_fills(shape: str) -> None:
+    proven = _candidate("catalogue", language="en")
+    if shape == "edition_translator":
+        proven = replace(
+            proven,
+            claims=(
+                *proven.claims,
+                _claim(
+                    "catalogue",
+                    "edition-1",
+                    ClaimKind.CONTRIBUTOR,
+                    "Other Person",
+                    scope=ClaimScope.EDITION,
+                    role="translator",
+                    order=40,
+                ),
+            ),
+        )
+    else:
+        proven = replace(
+            proven,
+            evidence=(
+                ProviderEvidence(
+                    ProviderEvidenceKind.TRANSLATION_STATEMENT,
+                    "Translated from the Swedish",
+                    ClaimScope.EDITION,
+                ),
+            ),
+        )
+
+    assert _filled(_preview(_ebook(proven, language="en"))) == _ALL_FILLED
+
+
+@_MEDIA
+@pytest.mark.parametrize(
+    "shape",
+    ({"role": "adapter"}, {"subtitle": "An Adaptation"}),
+    ids=("adapter", "adaptation_subtitle"),
+)
+def test_an_adaptation_in_the_books_language_still_refuses(
+    medium: str, shape: dict[str, str]
+) -> None:
+    report = _media(medium, _other(medium, language="en", **shape), language="en")
+
+    assert _refusals(_preview(report), "source_translation_or_adaptation")
+
+
+_FRENCH_STORE = (
+    ProviderEvidence(ProviderEvidenceKind.ASIN_MARKETPLACE, "fr", ClaimScope.EDITION),
+)
+
+
+def test_a_stated_language_outranks_the_store_for_a_series_only() -> None:
+    """Audible's French store lists an English recording as `english`."""
+    report = _audiobook(
+        _audio_record("other-0", language="english", evidence=_FRENCH_STORE),
+        language="eng",
+    )
+    other = next(
+        provider for provider in report.providers if provider.provider == "other-0"
+    )
+    record = ((other, other.candidates[0]),)
+
+    assert _filled(_preview(report)) == _ALL_FILLED
+    assert proven_record_refusal(report, record, "series") != (
+        "candidate_language_differs"
+    )
+    assert proven_record_refusal(report, record, "genres") == (
+        "candidate_language_differs"
+    )
+
+
+def test_a_french_store_record_stating_no_language_still_refuses_a_series() -> None:
+    report = _audiobook(
+        _audio_record("other-0", evidence=_FRENCH_STORE), language="eng"
+    )
+
+    assert _preview(report)["series"][:2] == ("abstain", "candidate_language_differs")
+
+
+def test_a_stated_language_outside_the_books_still_refuses_a_series() -> None:
+    report = _audiobook(
+        _audio_record("other-0", language="fr", evidence=_FRENCH_STORE),
+        language="eng",
+    )
+
+    assert _preview(report)["series"][:2] == ("abstain", "candidate_language_differs")
 
 
 @pytest.mark.parametrize(

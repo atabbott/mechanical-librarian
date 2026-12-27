@@ -20,6 +20,7 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FileFacts,
     LocalClaim,
     MetadataReport,
     OwnerLinkFacts,
@@ -38,7 +39,14 @@ from mechanical_librarian.domain.metadata_report import (
     TargetSeries,
     lane_dispatch_outcome,
 )
-from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
+from tests.support.audiobook_providers import audio_target
+from tests.support.audiobook_reports import (
+    audio_local_claims,
+    audiobook_candidate,
+    recorded_dispatch,
+    synthetic_audiobook_product_lookup_report,
+    target_admission_bases,
+)
 from tests.support.owner_links import (
     LINKED_AUTHOR,
     LINKED_TITLE,
@@ -282,6 +290,39 @@ def _ebook(
     )
 
 
+def _looked_up_ebook(*lookups: ProviderCandidate) -> MetadataReport:
+    """An ebook whose ISBN lane proves the catalogue record, beside lookups.
+
+    Each lookup is a record another provider (`lookup-<n>`) returned to the
+    book's own ISBN lookup. No title-search counterpart is built: a report
+    refuses a title-search lane holding a record its title or creators
+    contradict.
+    """
+    base = _ebook(_candidate("catalogue"))
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", _TITLE, (), fields=base.target.fields),
+        base.local_claims,
+    ).lanes[0]
+    assert lane.kind is ProviderQueryKind.ISBN
+    providers = [
+        *base.providers,
+        *(
+            provider_observation(
+                f"lookup-{index}",
+                (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (record,)),),
+                authority="google_books",
+            )
+            for index, record in enumerate(lookups)
+        ),
+    ]
+    return _report(
+        title=_TITLE,
+        fields=base.target.fields,
+        local_claims=base.local_claims,
+        providers=tuple(providers),
+    )
+
+
 def _audio_product(**overrides: object) -> dict[str, object]:
     product: dict[str, object] = {
         "asin": "B000000001",
@@ -375,6 +416,96 @@ def _audiobook(
         local_reasons=base.local_reasons,
         providers=tuple(sorted((*providers, *extra), key=lambda value: value.provider)),
         audio=base.audio,
+    )
+
+
+def _own_asin_audiobook(
+    *,
+    target_title: str = "Ember Tide Protocol",
+    record_title: str = "Ember Tide Protocol",
+    asin_basis: str = "embedded_tag",
+) -> MetadataReport:
+    """An audiobook whose ASIN lane looked up one ASIN and kept its recording.
+
+    ``asin_basis`` is where the ASIN came from: read off the recording
+    (``embedded_tag``) or the target's own assertion (``target_metadata``).
+    The record states the series, description and genres the ebook does.
+    """
+    from mechanical_librarian.application.metadata_report import (
+        audiobook_asin_feed_plan,
+        audiobook_discovery_plan,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        finalize_candidate_comparisons,
+    )
+    from tests.support.audiobook_providers import asserted_target
+    from tests.support.metadata_report_doubles import single_track_audio_facts
+
+    asin = "B0SYNE7P1K"
+    claims = (
+        *audio_local_claims("58244.201"),
+        LocalClaim.create(
+            kind=ClaimKind.ASIN,
+            observed=asin,
+            canonical=asin,
+            excerpt=asin,
+            applicability="not_applicable",
+            basis=asin_basis,
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            occurrence=3,
+        ),
+    )
+    target = (
+        asserted_target(asin, title=target_title)
+        if asin_basis == "target_metadata"
+        else audio_target(target_title)
+    )
+    plan = audiobook_discovery_plan(target, claims)
+    if asin_basis == "target_metadata":
+        feed = audiobook_asin_feed_plan(target, plan, ())
+        assert feed is not None
+        plan = feed
+    lane = next(value for value in plan.lanes if value.kind is ProviderQueryKind.ASIN)
+    base = audiobook_candidate(claims, series=_SERIES, title=record_title)
+    extra = tuple(
+        _claim(
+            "catalogue",
+            base.identity,
+            kind,
+            value,
+            scope=ClaimScope.WORK,
+            order=40 + index,
+        )
+        for index, (kind, value) in enumerate(
+            (
+                (ClaimKind.DESCRIPTION, _DESCRIPTION),
+                *((ClaimKind.GENRE, genre) for genre in _GENRES),
+            )
+        )
+    )
+    candidate = finalize_candidate_comparisons(
+        replace(base, claims=(*base.claims, *extra)), claims, "catalogue"
+    )
+    observation = provider_observation(
+        "catalogue",
+        (
+            ProviderLaneResult(
+                lane,
+                ProviderStatus.CANDIDATES,
+                (candidate,),
+                admission_bases=target_admission_bases((candidate,), "audnexus"),
+            ),
+        ),
+        authority="audnexus",
+    )
+    return MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", target.fields),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=(recorded_dispatch(observation),),
+        audio=single_track_audio_facts(),
     )
 
 

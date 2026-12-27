@@ -92,6 +92,7 @@ from mechanical_librarian.domain.proven_record import (
     failed_lookup_kind,
     first_refusal,
     item_languages,
+    own_identifier_lookup,
     proof_records,
     proven_record_refusal,
     record_proves_book,
@@ -244,9 +245,13 @@ def _automatic_genre_evidence(
     passes it may fill, and every list main keeps still competes, so a source
     that offers another list for this book still leaves the choice to you.
     """
-    kept = _uncontradicted_genre_evidence(report, result, retained_claims, level)
     if not _target_empty(report, TargetDestination.GENRES):
-        return kept
+        return _uncontradicted_genre_evidence(report, result, retained_claims, level)
+    # A record the book's own ISBN or ASIN lookup returned contradicts no
+    # empty field, so its list still competes (#1311).
+    kept = _uncontradicted_genre_evidence(
+        report, result, retained_claims, level, identifier_lookups=True
+    )
     filled = _fill_evidence(report, result, retained_claims, level, "genres")
     competing = tuple(
         alternative
@@ -272,8 +277,14 @@ def _uncontradicted_genre_evidence(
     result: ProposalResult,
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
+    *,
+    identifier_lookups: bool = False,
 ) -> _AutomaticWorkEvidence:
-    """Main's genre evidence: every list some record does not contradict."""
+    """Main's genre evidence: every list some record does not contradict.
+
+    With ``identifier_lookups``, for an empty field, a record the book's own
+    ISBN or ASIN lookup returned never contradicts (#1311).
+    """
     context = report_work_identity_context(report)
     alternatives: list[ProposalAlternative] = []
     references: dict[str, tuple[str, ...]] = {}
@@ -285,6 +296,12 @@ def _uncontradicted_genre_evidence(
             or type(retained.provider) is not ProviderObservation
             or type(retained.candidate) is not ProviderCandidate
             or context is None
+            or (
+                identifier_lookups
+                and own_identifier_lookup(
+                    report, retained.provider, retained.candidate
+                )
+            )
             or (
                 provider_candidate_work_identity_contradiction(
                     retained.candidate, *context
