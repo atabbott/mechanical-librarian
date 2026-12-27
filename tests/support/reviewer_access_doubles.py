@@ -9,7 +9,9 @@ from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccount
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
+from tests.support.question_charges import charged
 
 
 @dataclass
@@ -32,13 +34,18 @@ class _OpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args, sent=None):
+    def run(self, *_args, charge: QuestionCharge, sent=None):
         self.calls.append(("run", self.model))
         if self.fail:
+            # A failed lookup, before any question: no charge opens.
             raise RuntimeError("typed provider failure")
-        if sent is not None:
-            sent()
-        return "{}"
+
+        def ask() -> str:
+            if sent is not None:
+                sent()
+            return "{}"
+
+        return charged(charge, ask)
 
     def probe_description(self):
         from dataclasses import replace
@@ -51,14 +58,18 @@ class _OpenRouter:
             request_price="0",
         )
 
-    def run_description(self, profile, instruction, packet, schema, *, sent=None):
-        return self.run(profile, instruction, packet, schema, (), sent=sent)
+    def run_description(
+        self, profile, instruction, packet, schema, *, charge: QuestionCharge, sent=None
+    ):
+        return self.run(
+            profile, instruction, packet, schema, (), charge=charge, sent=sent
+        )
 
-    def run_taste_build(self, *_args):
+    def run_taste_build(self, *_args, charge: QuestionCharge):
         self.calls.append(("taste", self.model))
         raise RuntimeError("typed provider failure")
 
-    def run_taste_judge(self, *_args, sent=None):
+    def run_taste_judge(self, *_args, charge: QuestionCharge, sent=None):
         self.calls.append(("judge", self.model))
         raise RuntimeError("typed provider failure")
 
@@ -83,28 +94,34 @@ class _Lab:
         self,
         profile: bytes,
         *_args: object,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         self.calls.append(("run", self.engine, profile.decode()))
-        if sent is not None:
-            sent()
-        return "{}"
+        return charged(charge, lambda: self._sent(sent))
 
     def run_description(
         self,
         profile: bytes,
         *_args: object,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         self.calls.append(("describe", self.engine, profile.decode()))
+        return charged(charge, lambda: self._sent(sent))
+
+    @staticmethod
+    def _sent(sent: Callable[[], object] | None) -> str:
         if sent is not None:
             sent()
         return "{}"
 
-    def run_taste_build(self, *_args: object) -> object:
+    def run_taste_build(self, *_args: object, charge: QuestionCharge) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
-    def run_taste_judge(self, *_args: object, sent: object = None) -> object:
+    def run_taste_judge(
+        self, *_args: object, charge: QuestionCharge, sent: object = None
+    ) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
     def close(self) -> None:

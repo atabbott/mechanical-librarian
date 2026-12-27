@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import signal
 import sqlite3
+import subprocess
+import sys
 import threading
 from _thread import RLock
 from collections.abc import Iterator
@@ -17,6 +20,10 @@ from mechanical_librarian.adapters.persistence.reviewer_access import (
 )
 from mechanical_librarian.adapters.persistence.schema import _create_schema
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
+from mechanical_librarian.application.reviewer_access import (
+    OpenedQuestion,
+    QuestionRefusal,
+)
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
     OpenAITaskSelection,
@@ -719,6 +726,33 @@ def test_a_reviewer_request_is_counted_in_its_own_short_write() -> None:
     assert not connection.in_transaction
 
 
+def _ask(
+    store: ReviewerAccessStore,
+    now: int,
+    *,
+    task: str = "cover_observation",
+    engine: str = "openrouter",
+    revision: int = 2,
+    limit: int = 100,
+    worst_case: int | None = 1_000,
+    early: bool = False,
+) -> OpenedQuestion | QuestionRefusal:
+    return store.open_question(
+        cast("Any", task),
+        cast("Any", engine),
+        "example/vision",
+        revision,
+        now,
+        limit,
+        worst_case,
+        early=early,
+    )
+
+
+def _checked(answer: OpenedQuestion | QuestionRefusal) -> bool | str:
+    return answer.checked if isinstance(answer, OpenedQuestion) else answer
+
+
 def _holds(store: ReviewerAccessStore) -> list[tuple[str, str, int, int]]:
     return [
         (hold.engine, hold.reason, hold.refusals, hold.next_check_at)
@@ -749,12 +783,15 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
     # A refusal of a question already in flight changes nothing.
     store.record_refusal("openrouter", "spend_limit_reached", 2, 200, checked=False)
     assert _holds(store) == [("openrouter", "quota_exhausted", 1, 3_700)]
-    # Nothing goes through before the check is due, and one question at most.
-    assert store.claim_hold("openrouter", 2, 3_699) is False
-    assert store.claim_hold("anthropic", 2, 3_700) is False
-    assert store.claim_hold("openrouter", 1, 3_700) is False
-    assert store.claim_hold("openrouter", 2, 3_700) is True
-    assert store.claim_hold("openrouter", 2, 3_700) is False
+    # Nothing goes through before the check is due, and one question at most;
+    # another service, or an older revision, is not paused.
+    assert _checked(_ask(store, 3_699)) == "quota_exhausted"
+    assert _checked(_ask(store, 3_700, engine="anthropic")) is False
+    assert _checked(_ask(store, 3_700, revision=1)) is False
+    assert _checked(_ask(store, 3_700)) is True
+    assert _checked(_ask(store, 3_700)) == "quota_exhausted"
+    # An early owner build goes through without the check.
+    assert _checked(_ask(store, 3_700, early=True)) is False
     paces = []
     now = 3_700
     for _ in range(7):
@@ -766,7 +803,7 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
         repository.close()
         repository = open_repository(path, create=False)
         store = repository.reviewer_access_store()
-        assert store.claim_hold("openrouter", 2, now) is True
+        assert _checked(_ask(store, now)) is True
     assert paces == [7_200, 14_400, 28_800, 57_600, 86_400, 86_400, 86_400]
     assert refusals == 8
     # An answer at an older revision ends nothing.
@@ -774,7 +811,7 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
     assert len(store.holds()) == 1
     store.replace(_document(3), 2)
     assert store.holds() == ()
-    assert store.claim_hold("openrouter", 2, now + 86_400) is False
+    assert _checked(_ask(store, now + 86_400, revision=3)) is False
     # A refusal at the new revision starts a new pause from the first pace.
     store.record_refusal("openrouter", "quota_exhausted", 3, now, checked=True)
     assert _holds(store) == [("openrouter", "quota_exhausted", 1, now + 3_600)]
@@ -782,6 +819,21 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
     assert store.release_hold("openrouter", 3, now) is False
     assert store.holds() == ()
     repository.close()
+
+
+def _charges(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
+    return store._connection.execute(
+        "SELECT month,task,engine,model,worst_case,opened_at "
+        "FROM reviewer_open_charges ORDER BY charge_id"
+    ).fetchall()
+
+
+def _spending(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
+    return store._connection.execute(
+        "SELECT month,task,engine,questions,reported,unconfirmed_questions,"
+        "unconfirmed,unpriced_questions FROM reviewer_spending "
+        "ORDER BY month,task,engine"
+    ).fetchall()
 
 
 def _counts(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
@@ -796,7 +848,8 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
 ) -> None:
     """Each limited task counts per UTC day in the ledger beside the taste
     profile's, so a reopen keeps it; at the limit nothing is counted and the
-    first refusal's time is kept; reading the limit counts nothing (#2773)."""
+    first refusal's time is kept; reading the limit counts nothing (#2773).
+    A question is counted as its charge opens (ADR-0120)."""
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,
     )
@@ -805,16 +858,16 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
     repository = open_repository(path)
     store = repository.reviewer_access_store()
     day = 5 * 86_400
-    assert store.count_request("cover_observation", day + 10, 2) is True
+    assert _checked(_ask(store, day + 10, limit=2)) is False
     repository.close()
     repository = open_repository(path, create=False)
     store = repository.reviewer_access_store()
     assert store.at_limit("cover_observation", day + 20, 2) is False
-    assert store.count_request("cover_observation", day + 30, 2) is True
-    assert store.count_request("cover_observation", day + 40, 2) is False
+    assert _checked(_ask(store, day + 30, limit=2)) is False
+    assert _ask(store, day + 40, limit=2) == "daily_limit"
     assert store.at_limit("cover_observation", day + 50, 2) is True
-    assert store.count_request("description_rewrite", day + 60, 1) is True
-    assert store.count_request("cover_observation", day + 86_400, 2) is True
+    assert _checked(_ask(store, day + 60, task="description_rewrite", limit=1)) is False
+    assert _checked(_ask(store, day + 86_400, limit=2)) is False
     assert _counts(store) == [
         ("cover_observation", 5, 2, None, day + 40, None),
         ("cover_observation", 6, 1, None, None, None),
@@ -829,16 +882,19 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
 
 
 @pytest.mark.parametrize(
-    ("task", "now", "limit"),
+    ("task", "now", "limit", "worst_case"),
     [
-        ("cover_taste_judge", 1, 1),
-        ("cover_observation", -1, 1),
-        ("cover_observation", True, 1),
-        ("cover_observation", 1, 0),
+        ("cover_metadata", 1, 1, 1),
+        ("cover_observation", -1, 1, 1),
+        ("cover_observation", True, 1, 1),
+        ("cover_observation", 1, 0, 1),
+        ("cover_observation", 1, 1, -1),
+        ("cover_observation", 1, 1, True),
+        ("cover_observation", 1, 1, 1.5),
     ],
 )
-def test_a_count_outside_its_contract_is_refused(
-    tmp_path: Path, task: str, now: object, limit: int
+def test_a_question_outside_its_contract_is_refused(
+    tmp_path: Path, task: str, now: object, limit: int, worst_case: object
 ) -> None:
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,
@@ -847,8 +903,15 @@ def test_a_count_outside_its_contract_is_refused(
     repository = open_repository(tmp_path / "library.sqlite3")
     store = repository.reviewer_access_store()
     with pytest.raises(ReviewerAccessStoreError, match="invalid"):
-        store.count_request(cast("Any", task), cast("Any", now), limit)
+        _ask(
+            store,
+            cast("Any", now),
+            task=task,
+            limit=limit,
+            worst_case=cast("Any", worst_case),
+        )
     assert _counts(store) == []
+    assert _charges(store) == []
     repository.close()
 
 
@@ -865,11 +928,11 @@ def test_a_limited_description_day_is_resumed_once_after_its_midnight(
     repository = open_repository(tmp_path / "library.sqlite3")
     store = repository.reviewer_access_store()
     day = 5 * 86_400
-    store.count_request("description_rewrite", day, 1)
-    store.count_request("description_rewrite", day + 10, 1)
-    store.count_request("description_rewrite", day + 86_400, 9)
-    store.count_request("cover_observation", day, 1)
-    store.count_request("cover_observation", day + 10, 1)
+    _ask(store, day, task="description_rewrite", limit=1)
+    _ask(store, day + 10, task="description_rewrite", limit=1)
+    _ask(store, day + 86_400, task="description_rewrite", limit=9)
+    _ask(store, day, limit=1)
+    _ask(store, day + 10, limit=1)
     assert store.resume_limited_descriptions(day + 86_399) is False
     assert store.resume_limited_descriptions(day + 86_400) is True
     assert store.resume_limited_descriptions(day + 2 * 86_400) is False
@@ -877,5 +940,187 @@ def test_a_limited_description_day_is_resumed_once_after_its_midnight(
         ("cover_observation", 5, day + 10, None),
         ("description_rewrite", 5, day + 10, day + 86_400),
         ("description_rewrite", 6, None, None),
+    ]
+    repository.close()
+
+
+# --- What each question costs (ADR-0120) -------------------------------------
+
+
+_JANUARY_END = 1_769_903_999  # 2026-01-31T23:59:59Z
+
+
+def test_a_charge_settles_once_into_the_month_it_was_opened(tmp_path: Path) -> None:
+    """A reported cost is added as reported unless it is more than ten worst
+    cases; no cost adds the worst case as unconfirmed, or counts the
+    question as unpriced when it had none; a release adds nothing; a
+    charge already closed is left (ADR-0120)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+
+    def charge(worst_case: int | None, *, task: str = "cover_observation") -> int:
+        opened = _ask(store, _JANUARY_END, task=task, worst_case=worst_case)
+        assert isinstance(opened, OpenedQuestion)
+        return opened.charge_id
+
+    store.settle_question(charge(1_000), 400)
+    store.settle_question(charge(1_000), 10_000)
+    store.settle_question(charge(1_000), 10_001)
+    store.settle_question(charge(1_000), None)
+    store.settle_question(charge(None), None)
+    store.settle_question(charge(None), 250)
+    released = charge(1_000, task="cover_taste_judge")
+    store.release_question(released)
+    twice = charge(2_000, task="description_rewrite")
+    store.settle_question(twice, 700)
+    store.settle_question(twice, 900)
+    store.release_question(twice)
+    assert _charges(store) == []
+    assert _spending(store) == [
+        ("2026-01", "cover_observation", "openrouter", 6, 10_650, 2, 2_000, 1),
+        ("2026-01", "description_rewrite", "openrouter", 1, 700, 0, 0, 0),
+    ]
+    with pytest.raises(ReviewerAccessStoreError, match="invalid"):
+        store.settle_question(1, -1)
+    with pytest.raises(ReviewerAccessStoreError, match="invalid"):
+        store.settle_question(1, cast("Any", True))
+    repository.close()
+
+
+def test_a_refused_question_changes_no_count_check_or_charge(tmp_path: Path) -> None:
+    """At its daily limit, or while its paused service's check is not due,
+    a question is refused before any count, check or charge."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.replace(_document(2), 1, secret=("openrouter", "key-openrouter"))
+    day = 5 * 86_400
+    assert _checked(_ask(store, day, limit=1)) is False
+    store.record_refusal("openrouter", "quota_exhausted", 2, day, checked=False)
+    before = (_counts(store), _holds(store), _charges(store))
+    assert _ask(store, day + 1, limit=1) == "daily_limit"
+    assert _ask(store, day + 1, task="description_rewrite") == "quota_exhausted"
+    after = (_counts(store), _holds(store), _charges(store))
+    # Only the first refusal's time is kept beside the count.
+    assert [row[:4] for row in after[0]] == [row[:4] for row in before[0]]
+    assert after[1:] == before[1:]
+    repository.close()
+
+
+def test_racing_questions_open_no_more_than_the_daily_limit(tmp_path: Path) -> None:
+    """Questions racing on their own connections are counted and charged
+    in one transaction each, so no more than the limit open."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    open_repository(path).close()
+    contenders = 8
+    barrier = threading.Barrier(contenders)
+    answers: list[object] = []
+    lock = threading.Lock()
+
+    def contend() -> None:
+        # Each its own connection, as separate processes would have.
+        connection = sqlite3.connect(path, isolation_level=None, timeout=30)
+        try:
+            barrier.wait(10)
+            answer = _ask(ReviewerAccessStore(connection), 5 * 86_400, limit=3)
+            with lock:
+                answers.append(answer)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=contend) for _ in range(contenders)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert (
+        sorted(
+            "opened" if isinstance(answer, OpenedQuestion) else answer
+            for answer in answers
+        )
+        == ["daily_limit"] * 5 + ["opened"] * 3
+    )
+    repository = open_repository(path, create=False)
+    store = repository.reviewer_access_store()
+    assert [row[2] for row in _counts(store)] == [3]
+    assert len(_charges(store)) == 3
+    repository.close()
+
+
+_KILLED = """
+import os, signal, sys
+from pathlib import Path
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+repository = open_repository(Path(sys.argv[1]), create=False)
+store = repository.reviewer_access_store()
+if sys.argv[2] == "opening":
+    paused = store._paused
+    def killed(sql, parameters):
+        if sql.startswith("INSERT INTO reviewer_open_charges"):
+            os.kill(os.getpid(), signal.SIGKILL)
+        return paused(sql, parameters)
+    store._paused = killed
+store.open_question(
+    "cover_observation", "openrouter", "example/vision", 1, 1769903999, 9, 5000,
+    early=False,
+)
+# The question is in flight when the process is stopped.
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL")
+@pytest.mark.parametrize("stopped", ("opening", "asking"))
+def test_a_kill_leaves_the_month_at_or_above_what_was_spent(
+    tmp_path: Path, stopped: str
+) -> None:
+    """A process killed while it opens a charge leaves no count and no
+    charge; killed while the question is out, it leaves the charge open,
+    and the next start settles it at its worst case in the month it was
+    opened, never less than the question could have cost (ADR-0120)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    settled = _ask(store, _JANUARY_END, revision=1)
+    assert isinstance(settled, OpenedQuestion)
+    store.settle_question(settled.charge_id, 300)
+    repository.close()
+    child = subprocess.run(
+        [sys.executable, "-c", _KILLED, str(path), stopped],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    repository = open_repository(path, create=False, recover_stale_bindings=True)
+    store = repository.reviewer_access_store()
+    assert [row[2] for row in _counts(store)] == [1 if stopped == "opening" else 2]
+    assert len(_charges(store)) == (0 if stopped == "opening" else 1)
+    store.settle_open_charges()
+    store.settle_open_charges()
+    assert _charges(store) == []
+    assert _spending(store) == [
+        (
+            "2026-01",
+            "cover_observation",
+            "openrouter",
+            *((1, 300, 0, 0, 0) if stopped == "opening" else (2, 300, 1, 5_000, 0)),
+        )
     ]
     repository.close()

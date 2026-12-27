@@ -2022,8 +2022,9 @@ def test_the_frozen_ddl_of_format_12_is_this_builds() -> None:
         value for value in ledger_migrations.LEDGER_MIGRATIONS if value.source == 11
     )
     build = {name: sql for _, name, _, sql in schema.build_partition().ledger_objects}
-    assert ledger_migrations.V12_REVIEWER_OPEN_CHARGES_SQL == (
-        build["reviewer_open_charges"]
+    assert (
+        ledger_migrations.V12_REVIEWER_OPEN_CHARGES_SQL
+        == (build["reviewer_open_charges"])
     )
     assert ledger_migrations.V12_REVIEWER_SPENDING_SQL == build["reviewer_spending"]
     assert step.replaced == ()
