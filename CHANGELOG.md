@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** With Book matching set wider than
+  "Confirmed matches only", Automatic fills an empty description or empty
+  genres from a record with the book's title and author. A short note such as
+  "Originally published in 1937" is never the description it chooses, at any
+  setting (#2899).
 - **Derived regeneration required.** An ebook's language that no source names
   is replaced automatically when at least two independent sources, matched by
   the book's ISBN, name one other language and no source disagrees. A record
