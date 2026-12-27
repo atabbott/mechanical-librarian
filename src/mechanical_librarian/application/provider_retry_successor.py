@@ -380,7 +380,7 @@ class GenerateProviderRetrySuccessor:
                     scheduled_delay,
                     evidence=replace(evidence, outcome=failure),
                 )
-            replacement, reason = scope.rechecked(replacement)
+            replacement, retried = scope.rechecked(replacement)
             merged = scope.rejoined(self._merged(plan, original, selected, replacement))
             providers = tuple(
                 sorted(
@@ -392,7 +392,7 @@ class GenerateProviderRetrySuccessor:
                 )
             )
             _refuse_moved_companion_links(source, providers)
-            successor = _successor(source, providers, reason)
+            successor = _successor(source, providers, retried)
 
             def currentness() -> bool:
                 if not require_report_current(
@@ -419,7 +419,7 @@ class GenerateProviderRetrySuccessor:
                 # ordinary preparation runs the anchor (S22).
                 if owner_link_newly_admitted(source, report) or (
                     source.owner_link is not None
-                    and owner_link_anchor_moved(source.owner_link, providers, reason)
+                    and owner_link_anchor_moved(source.owner_link, providers, retried)
                 ):
                     self._owner_link_admitted(bound, report)
 
@@ -1073,8 +1073,8 @@ class _RetryScope:
 
     def rechecked(
         self, replacement: ProviderObservation
-    ) -> tuple[ProviderObservation, str | None]:
-        """A retried link lane, re-checked, and why its record failed."""
+    ) -> tuple[ProviderObservation, OwnerLinkFacts | None]:
+        """A retried link lane, re-checked, and what it alone read."""
         if self.link is None:
             return replacement, None
         phase = settle_owner_link(
@@ -1085,8 +1085,7 @@ class _RetryScope:
             work_title=self.work_title,
             others=self.providers,
         )
-        facts = cast("OwnerLinkFacts", phase.facts)
-        return phase.observations[0], facts.reason
+        return phase.observations[0], phase.facts
 
     def rejoined(self, merged: ProviderObservation) -> ProviderObservation:
         """The merged phase beside the other, link lanes first as prepared."""
@@ -1102,7 +1101,7 @@ class _RetryScope:
 def _successor(
     source: MetadataReport,
     providers: tuple[ProviderObservation, ...],
-    reason: str | None,
+    retried: OwnerLinkFacts | None,
 ) -> MetadataReport:
     """The successor report: the source with one provider's lanes replaced."""
     return MetadataReport.create(
@@ -1131,7 +1130,7 @@ def _successor(
             source.owner_link
             if source.owner_link is None
             or source.owner_link.outcome == "medium_changed"
-            else resettled_owner_link(source.owner_link, providers, reason)
+            else resettled_owner_link(source.owner_link, providers, retried)
         ),
         # The carried records travel unchanged: the record lanes replay
         # against them (#1353).

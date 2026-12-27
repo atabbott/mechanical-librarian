@@ -244,8 +244,13 @@ def test_the_build_restores_no_cache_and_builds_one_platform() -> None:
     assert re.findall(r"--platform (\S+)", SOURCE) == ["linux/amd64"]
     assert "--provenance=false" in image
     assert "--sbom=false" in image
+    assert '"${labels[@]}" ' in image
+    assert "SOURCE_DATE_EPOCH: " in image
+    assert image.count("rewrite-timestamp=true") == 2
     assert " --push" not in SOURCE
     assert " --load" not in SOURCE
+    # The archive's own digest is held against the one Buildx reported.
+    assert """test "$digest" = "$(jq -r '."containerimage.digest"'""" in build
 
 
 def test_no_build_metadata_travels_through_an_environment_variable() -> None:

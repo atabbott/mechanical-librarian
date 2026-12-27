@@ -35,16 +35,16 @@ from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web.app import _HistoryCoverItem
 from tests.integration import test_cover_choice_carry as covers
-from tests.integration.test_cover_rules_activation import (
-    _UNDECODABLE,
-    _keep_current,
-    _selections,
-)
 from tests.integration.test_earlier_cover_choice_route import (
     _assert_not_found,
     _client,
 )
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_rule_changes import (
+    _UNDECODABLE,
+    _keep_current,
+    _selections,
+)
 
 _ROUTE = "/api/v1/covers/history-choice"
 

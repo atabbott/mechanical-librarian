@@ -31,8 +31,7 @@ from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import LedgerMigrationRequired
 from tests.support.ledger_chain import chain, identity
-from tests.support.ledger_fixture import ledger_dump
-from tests.unit.test_ledger_fixture import _WRITTEN_BY_A_RUN, _copy
+from tests.support.ledger_fixture import _WRITTEN_BY_A_RUN, _copy, ledger_dump
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
 

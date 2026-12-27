@@ -43,13 +43,7 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.activity_seed import SEED_NOW
-from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
-from tests.support.field_effects import (  # noqa: F401
-    _EffectEnvironment,
-    effects,
-)
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
+from tests.support.activity_fact_witness import (  # noqa: F401
     _blob_write,
     _facts_path,
     _full_witness,
@@ -58,6 +52,12 @@ from tests.unit.test_activity_fact_witness import (  # noqa: F401
     _pages,
     _record_decision,
     ledger,
+)
+from tests.support.activity_seed import SEED_NOW
+from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
+from tests.support.field_effects import (  # noqa: F401
+    _EffectEnvironment,
+    effects,
 )
 from tests.unit.test_activity_reprojection import (
     test_an_invalid_isbn_outcome_refuses_only_the_reads_that_select_it as _isbn,

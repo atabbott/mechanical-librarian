@@ -55,17 +55,16 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_cover_rules_activation import (
+from tests.integration.test_cover_taste_automatic import _republished
+from tests.support import ledger_fixture
+from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _reprepare,
     _selections,
     _service,
 )
-from tests.integration.test_cover_taste_automatic import _republished
-from tests.integration.test_owner_field_record import _write_all, _writes
-from tests.support import ledger_fixture
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
@@ -76,6 +75,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.owner_field_writes import _write_all, _writes
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import (
     Library,
@@ -86,11 +86,11 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.support.regenerated_stores import _stage
 from tests.unit.test_metadata_policy_activation import (
     _current_case_with_completed_work,
     _draft,
 )
-from tests.unit.test_regenerate_derived import _stage
 
 
 def _store_mode() -> Any:

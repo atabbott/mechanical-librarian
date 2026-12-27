@@ -230,8 +230,11 @@ the current title's words without the label. Two different articles are two
 titles, and a bare form beside both joins neither, except that it still
 preserves a current title that is itself the form with an article. Titles
 and author names that differ only by a straight or curly apostrophe are the
-same, and the library's form is kept. Other spelling stays as it is when
-alternatives are formed. Every election below compares titles the same way.
+same, and the library's form is kept. Of spellings that differ only by small and
+capital letters, the alternative states the one that
+[Automatic policy](../product/automation-policy.md#title) names. Other spelling
+stays as it is when alternatives are formed. Every election below compares
+titles the same way.
 
 A title may be elected by any of these, each with its own reason:
 

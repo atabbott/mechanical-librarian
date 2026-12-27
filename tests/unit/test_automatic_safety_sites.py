@@ -83,15 +83,15 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
-from tests.support.description_advice import _prepared
-from tests.support.prepared_library import accept as _accept
-from tests.unit.test_cover_activation import (
+from tests.support.cover_pipeline import (
     _measured_record,
-    _pipeline_configuration,
-    _qualified_cover_report,
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
+from tests.support.cover_producers import _qualified_cover_report
+from tests.support.description_advice import _prepared
+from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.prepared_library import accept as _accept
 from tests.unit.test_description_advice_persistence import _publish_successor
 
 C = AutomaticCondition

@@ -80,6 +80,16 @@ from mechanical_librarian.infrastructure.settings_authority import (
     REVIEW_BOOTSTRAP_SCHEMA,
     ReviewBootstrap,
 )
+from tests.support.activity_fact_witness import (  # noqa: F401
+    _blob_write,
+    _facts_path,
+    _full_witness,
+    _Ledger,
+    _outcome,
+    _pages,
+    _record_decision,
+    ledger,
+)
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_retention import add_owner_retry_events
@@ -91,16 +101,6 @@ from tests.unit.test_activity_catch_up import (
     _bound,
     _page,
     _readiness,
-)
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
-    _blob_write,
-    _facts_path,
-    _full_witness,
-    _Ledger,
-    _outcome,
-    _pages,
-    _record_decision,
-    ledger,
 )
 from tests.unit.test_activity_reprojection import _early_pages
 

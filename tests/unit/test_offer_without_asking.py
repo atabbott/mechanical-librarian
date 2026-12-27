@@ -74,7 +74,10 @@ from tests.support.proposal_evidence import (
     _provider,
     _report,
 )
-from tests.unit.test_bibliographic_bundles import _bibliographic_report, _source
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 from tests.unit.test_single_source_choices import _with_publisher
 
 # #1310's sentence, verbatim: the one-source subtitle keeps it.
@@ -563,13 +566,8 @@ def test_an_abstention_no_rule_answers_keeps_the_field_asking(
     """A one-source subtitle that only the owner's link supports: Automatic
     abstains because it cannot qualify the link, a reason the subtitle's rule
     does not answer, so the rule is void and the field asks as before."""
-    from tests.integration.test_owner_link_close_recording import (
-        _LINK_ALONE,
-        _NAMED,
-        CLOSE,
-        _case,
-        _report,
-    )
+    from tests.integration.test_owner_link_close_recording import _LINK_ALONE
+    from tests.support.close_recordings import _NAMED, CLOSE, _case, _report
 
     report = _report(tmp_path / "report", CLOSE, current=_NAMED)
     _, outcomes, fields = _case(tmp_path / "case", report)

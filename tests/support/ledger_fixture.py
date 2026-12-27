@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import uuid
@@ -826,6 +827,46 @@ def write_fixture() -> None:
             connection.execute("VACUUM INTO ?", (str(FIXTURE),))
         finally:
             connection.close()
+
+
+# Ledger rows a regeneration without the flag writes (its record and every
+# current authority revoked); every other ledger row stays.
+_WRITTEN_BY_A_RUN = frozenset(
+    {"ledger_meta", "derived_regenerations", "field_effect_authorities"}
+)
+
+
+def _fixture(version: int) -> Path:
+    return FIXTURE.parent / f"v{version}.sqlite3"
+
+
+def _copy(root: Path, fixture: Path = FIXTURE) -> Path:
+    """A copy of a fixture in a private folder, as `/data` is."""
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    shutil.copyfile(fixture, path)
+    path.chmod(0o600)
+    return path
+
+
+def _not_byte_for_byte(path: Path) -> list[tuple[str, str]]:
+    """The column of each registered document in the store at ``path`` that
+    does not decode, or does not encode back to its stored bytes."""
+    failed: list[tuple[str, str]] = []
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        for (table, column), document in sorted(DOCUMENTS.items()):
+            for (stored,) in connection.execute(
+                f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL'
+            ):
+                try:
+                    if document.encode(document.decode(stored)) != stored:
+                        failed.append((table, column))
+                except ValueError:
+                    failed.append((table, column))
+    finally:
+        connection.close()
+    return failed
 
 
 if __name__ == "__main__":

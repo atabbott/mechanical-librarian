@@ -50,14 +50,14 @@ from tests.support.proposal_evidence import _claim as _proposal_claim
 from tests.support.proposal_evidence import _fields as _proposal_fields
 from tests.support.proposal_evidence import _provider as _proposal_provider
 from tests.support.proposal_evidence import _report as _proposal_report
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
+)
 from tests.support.review_cases import _admit, _at, _report
 from tests.unit import test_review_read_indexes as representative
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
 
 _LENSES = (
     "all",

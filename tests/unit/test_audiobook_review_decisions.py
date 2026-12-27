@@ -2172,7 +2172,9 @@ def test_audiosilo_complete_sets_survive_or_refuse_at_reopened_effect_boundary(
     )
     from mechanical_librarian.domain.metadata_policy import human_review_destinations
     from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
-    from tests.unit.test_shadow_outcome_persistence import _audiobook_preview
+    from tests.support.audiobook_reports import (
+        publish_audiobook_preview as _audiobook_preview,
+    )
 
     report = _audiosilo_consumer_report(malformed=malformed, populated=populated)
     path = tmp_path / "reports.sqlite"
@@ -2254,8 +2256,10 @@ def test_recording_work_subtitle_reaches_manual_sql_case_only(tmp_path, variant)
         AutomaticSafetyState,
     )
     from mechanical_librarian.domain.metadata_policy import human_review_destinations
+    from tests.support.audiobook_reports import (
+        publish_audiobook_preview as _audiobook_preview,
+    )
     from tests.unit.test_audnexus_provider import _json, _provider
-    from tests.unit.test_shadow_outcome_persistence import _audiobook_preview
 
     base = _audiosilo_consumer_report(populated=False)
     target = TargetSnapshot(
@@ -2359,7 +2363,9 @@ def test_audiosilo_single_series_fill_requires_actual_recording_admission(
         AutomaticDecision,
         AutomaticSafetyState,
     )
-    from tests.unit.test_shadow_outcome_persistence import _audiobook_preview
+    from tests.support.audiobook_reports import (
+        publish_audiobook_preview as _audiobook_preview,
+    )
 
     report = _audiosilo_consumer_report(
         runtime=runtime, populated=False, multiple_series=False

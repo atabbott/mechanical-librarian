@@ -59,6 +59,7 @@ from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_consideration_store import (
     InMemoryCoverConsiderationStore as _Store,
 )
+from tests.support.cover_producers import _preview
 from tests.unit.test_cover_identity_listed_edition import (
     _candidate,
     _claim,
@@ -68,7 +69,6 @@ from tests.unit.test_cover_identity_listed_edition import (
     _report,
     _target,
 )
-from tests.unit.test_cover_packets import _preview
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER
 _EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
@@ -533,10 +533,8 @@ def _reviewing_service(
     *,
     fetching: bool = False,
 ) -> CoverConsiderationService:
-    from tests.unit.test_cover_consideration import (
-        ReviewerDispatch,
-        _observer_result,
-    )
+    from mechanical_librarian.application.reviewer_contracts import ReviewerDispatch
+    from tests.support.cover_reviewer_results import _observer_result
 
     profile = b"openrouter-profile"
 
@@ -757,7 +755,7 @@ def _packet_case(
 
 
 def _sources_case(*sources: Any) -> Any:
-    from tests.unit.test_cover_packets import _report as _packet_report
+    from tests.support.cover_packet_cases import _report as _packet_report
 
     return lambda: _packet_case(
         _packet_report(tuple(sources)),
@@ -772,7 +770,7 @@ def _sources_case(*sources: Any) -> Any:
 
 
 def _typed_case(**values: Any) -> Any:
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     def build() -> Any:
         report, packet, images, payload = _typed_discovery_identity_case(**values)
@@ -788,7 +786,7 @@ def _isbn_lane_case(source: Any, index: int) -> Any:
 
 
 def _corpus_sources() -> dict[str, Any]:
-    from tests.unit.test_cover_packets import _source
+    from tests.support.cover_producers import _source
 
     return {
         "embedded": _source(3, _preview(3), embedded=True),

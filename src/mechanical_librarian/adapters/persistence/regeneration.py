@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from mechanical_librarian._version import __version__
 from mechanical_librarian.adapters.persistence import ledger_migrations
+from mechanical_librarian.adapters.persistence.activity_fact_file import build_digest
 from mechanical_librarian.adapters.persistence.binding import (
     DatabaseInUse,
     _connect_bound,
@@ -230,6 +231,47 @@ def _space(parent: int, database: int) -> tuple[int, int]:
 
 def _no_space(parent: int, database: int) -> InsufficientSpace:
     return InsufficientSpace(*_space(parent, database), backup_held(parent))
+
+
+def _denied(error: BaseException | None) -> bool:
+    """The system refused this process a file: EACCES, EPERM or EROFS, or
+    SQLite's own word for one, raised or behind the error that carries it."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {
+            errno.EACCES,
+            errno.EPERM,
+            errno.EROFS,
+        }:
+            return True
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None and code & 0xFF in {
+            sqlite3.SQLITE_PERM,
+            sqlite3.SQLITE_READONLY,
+        }:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _private_database(database: Path) -> bool:
+    """The database file is this user's with mode 0600, and the files a
+    stopped process left beside it are this user's too, as crash recovery
+    requires. True too where a file cannot be read or the database is none,
+    which is not a matter of its owner or mode."""
+    try:
+        for left in (
+            *database.parent.glob(f"{database.name}-*"),
+            *database.parent.glob(".metadata-report-binding-*"),
+        ):
+            if left.lstat().st_uid != os.geteuid():
+                return False
+        information = database.lstat()
+    except OSError:
+        return True
+    return not stat.S_ISREG(information.st_mode) or (
+        information.st_uid == os.geteuid()
+        and stat.S_IMODE(information.st_mode) == 0o600
+    )
 
 
 @contextmanager
@@ -464,9 +506,26 @@ class SQLiteRegenerationStore:
     def admit(
         self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
     ) -> SQLiteRegenerationSession:
+        """`_admit`, with a failure whose cause is the database's owner, mode
+        or read-only folder named `no_access`: a restored backup would meet
+        the same (#2285)."""
+        try:
+            return self._admit(refused=refused, checking=checking)
+        except (RegenerationRefusal, InsufficientSpace, PersistedStateRefusal):
+            raise
+        except (MetadataReportError, OSError) as error:
+            if _denied(error) or not _private_database(self._database):
+                raise RegenerationRefusal(Refusal.NO_ACCESS) from error
+            raise
+
+    def _admit(
+        self, *, refused: bool, checking: Callable[[], None]
+    ) -> SQLiteRegenerationSession:
         """With `refused`, the server's open refused this build's database:
         admission checks it as for a run that regenerates, and the run's
-        audit row says it was the start's own rebuild (#2462). `checking` is
+        audit row says it was the start's own rebuild (#2462); one this build
+        already rebuilt is admitted unchecked, for `rebuilt_at_start` to tell.
+        `checking` is
         called once admission knows a run is needed, before the reserve and
         the dry run, its long and memory-hungry part (#2574)."""
         path = self._database
@@ -559,8 +618,11 @@ class SQLiteRegenerationStore:
             held = None
             # A database of this build has nothing to regenerate: the run
             # writes nothing, so it needs neither the reserve nor the copy.
-            # One the open refused is regenerated, so it needs both.
-            if refused or not _up_to_date(connection):
+            # One the open refused is regenerated, so it needs both, unless
+            # this build's own rebuild left it: the start only waits (#2679).
+            if (refused and not _rebuilt_at_start(connection)) or not _up_to_date(
+                connection
+            ):
                 checking()
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
@@ -721,6 +783,22 @@ def _up_to_date(connection: sqlite3.Connection) -> bool:
         and objects == _expected_schema_objects()
         and browse_fact_identity_is_current(connection) is True
     )
+
+
+def _build_version() -> str:
+    """This build as its audit rows name it: the version, which every build
+    from `main` shares, and the digest of the build's own code (#2679)."""
+    return f"{__version__}+{build_digest().hex()}"
+
+
+def _rebuilt_at_start(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT regeneration.build_version,json_extract("
+        "regeneration.counts_document,'$.rebuilt_at_start') "
+        "FROM derived_regenerations regeneration JOIN ledger_meta meta "
+        "ON regeneration.derived_epoch_after=meta.derived_epoch"
+    ).fetchone()
+    return bool(row == (_build_version(), 1))
 
 
 def _indexes_only(connection: sqlite3.Connection) -> bool:
@@ -958,13 +1036,7 @@ class SQLiteRegenerationSession:
         whose open refused it: no regeneration ran since, so another would
         leave the same."""
         with self._named_failures():
-            row = self._connection.execute(
-                "SELECT regeneration.build_version,json_extract("
-                "regeneration.counts_document,'$.rebuilt_at_start') "
-                "FROM derived_regenerations regeneration JOIN ledger_meta meta "
-                "ON regeneration.derived_epoch_after=meta.derived_epoch"
-            ).fetchone()
-        return row is not None and row[0] == __version__ and row[1] == 1
+            return _rebuilt_at_start(self._connection)
 
     def free_space(self) -> tuple[int, int]:
         """Free space counts the held restore point admission found the run
@@ -1521,7 +1593,7 @@ class SQLiteRegenerationSession:
                 build.derived_schema_digest,
                 before[0],
                 LEDGER_FORMAT_VERSION,
-                __version__,
+                _build_version(),
                 self._started_at,
                 max(self._started_at, self._clock()),
                 self._backup_sha256,

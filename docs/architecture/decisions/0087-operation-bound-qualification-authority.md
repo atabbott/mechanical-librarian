@@ -162,10 +162,9 @@ and it still happened. So:
   it grants nothing. It does not decode the old digest in ADR-0108's sense:
   no permission set is looked up for it, and nothing keeps an old digest's
   meaning.
-- The work's review page and its History do not yet read such decisions.
-  They still parse every automatic decision as authority, so after an
-  upgrade rotates a prepared decision's manifest and the server restarts,
-  both answer that the review is unavailable for a work that has one. How a
-  decision that will never be written is shown there is not decided; a
-  follow-up issue tracks it. Until then this amendment covers Activity
+- The work's review page and its History read every automatic decision as
+  authority, so they cannot show a work that still has such a decision. No
+  release leaves one there: a release that changes a qualification record
+  takes a new `DERIVED_VERSION`, and its first start replaces every automatic
+  decision before the server opens (#2706). This amendment covers Activity
   alone.

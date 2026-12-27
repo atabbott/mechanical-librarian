@@ -22,12 +22,12 @@ from mechanical_librarian.application.review_pipeline import pipeline_scan_id
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
+from tests.support.owner_settings_stores import (
+    settings_with_libraries as _settings_with_libraries,
+)
 from tests.support.preparation_pipeline import PRODUCER, entry
 from tests.support.review_cases import _report
-from tests.unit.test_owner_settings_store import (
-    _seed_full_store,
-    _settings_with_libraries,
-)
 from tests.unit.test_preparation_presentation import _discovered_run
 from tests.unit.test_preparation_scan_takeover import (
     _change_matching,

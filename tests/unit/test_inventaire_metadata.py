@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+from unittest import mock
 
 import httpx
 import pytest
@@ -2097,6 +2098,179 @@ def test_a_failed_labels_read_does_not_stop_the_next_one() -> None:
         for claim in observation.candidates[0].claims
         if claim.kind is ClaimKind.SERIES
     ]
+
+
+_UNAVAILABLE = ProviderStatus.UNAVAILABLE
+_NO_MATCH = ProviderStatus.NO_MATCH
+
+
+@pytest.mark.parametrize(
+    ("work", "book_authors", "status", "expected"),
+    (
+        ({}, ("Ada Example",), 503, _UNAVAILABLE),
+        ({}, ("Ada Example",), 404, _NO_MATCH),
+        # Another title is another work, whoever wrote it.
+        ({"P1476": ["Other Book"]}, ("Ada Example",), 503, _NO_MATCH),
+        # So is one that credits more people than the book does, or fewer.
+        ({"P50": ["wd:Q42", "wd:Q43"]}, ("Ada Example",), 503, _NO_MATCH),
+        ({}, ("Ada Example", "Bo Sample"), 503, _NO_MATCH),
+        # Both of the book's authors, neither read.
+        (
+            {"P50": ["wd:Q42", "wd:Q43"]},
+            ("Ada Example", "Bo Sample"),
+            503,
+            _UNAVAILABLE,
+        ),
+        # No author stated is no author unread.
+        ({"P50": []}, ("Ada Example",), 503, _NO_MATCH),
+    ),
+    ids=(
+        "unread",
+        "not_held",
+        "another_title",
+        "one_too_many",
+        "one_too_few",
+        "two_unread",
+        "none_stated",
+    ),
+)
+def test_a_lookup_failed_only_where_the_unread_names_could_have_matched(
+    work: dict[str, list[str]],
+    book_authors: tuple[str, ...],
+    status: int,
+    expected: ProviderStatus,
+) -> None:
+    claims = {"P1476": ["Example Book"], "P50": ["wd:Q42"], "P179": ["wd:Q301"]} | work
+    catalogue = _catalogue(
+        _named("wd:Q100", "Example Book", **claims), results=[_work_row("wd:Q100")]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("attributes") == ["labels"]:
+            return httpx.Response(status, json={"status": status})
+        return catalogue(request)
+
+    lookup = _example_lookup(authors=book_authors)
+    observation = _provider(httpx.MockTransport(respond)).observe(lookup).observation
+
+    assert qualify_provider_observation(observation, lookup).status is expected
+
+
+def test_names_read_for_one_work_do_not_answer_for_the_unread_one() -> None:
+    """Eight authors are read, the ninth fails, and only it could match (#2585)."""
+    others = [f"wd:Q{number}" for number in range(41, 49)]
+    catalogue = _catalogue(
+        _named("wd:Q100", "Example Book", P50=others),
+        _named("wd:Q200", "Example Book", P50=["wd:Q50"]),
+        *(_named(uri, f"Author {uri[-2:]}") for uri in others),
+        _named("wd:Q50", "Ada Example"),
+        results=[_work_row("wd:Q100"), _work_row("wd:Q200")],
+    )
+
+    def status(failing: bool) -> ProviderStatus:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if failing and request.url.params.get_list("uris") == ["wd:Q50"]:
+                return httpx.Response(503, json={"status": 503})
+            return catalogue(request)
+
+        provider = _provider(httpx.MockTransport(respond))
+        lookup = _example_lookup()
+        return qualify_provider_observation(
+            provider.observe(lookup).observation, lookup
+        ).status
+
+    assert status(True) is _UNAVAILABLE
+    assert status(False) is ProviderStatus.CANDIDATES
+
+
+@pytest.mark.parametrize("read", ("Stanisław Lem", "Stanislaw Lem"))
+def test_an_unread_co_author_fails_the_lookup_however_the_other_is_spelled(
+    read: str,
+) -> None:
+    """The name that was read matches without its accents (#2585)."""
+    others = [f"wd:Q{number}" for number in range(50, 57)]
+    catalogue = _catalogue(
+        _named("wd:Q200", "Other Book", P50=[*others, "wd:Q42"]),
+        _named("wd:Q100", "Example Book", P50=["wd:Q42", "wd:Q43"]),
+        *(_named(uri, f"Author {uri[-2:]}") for uri in others),
+        _named("wd:Q42", read),
+        _named("wd:Q43", "Bo Sample"),
+        results=[_work_row("wd:Q200"), _work_row("wd:Q100")],
+    )
+
+    def status(failing: bool) -> ProviderStatus:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if failing and request.url.params.get_list("uris") == ["wd:Q43"]:
+                return httpx.Response(503, json={"status": 503})
+            return catalogue(request)
+
+        lookup = _example_lookup(authors=("Stanislaw Lem", "Bo Sample"))
+        observation = _provider(httpx.MockTransport(respond)).observe(lookup)
+        return qualify_provider_observation(observation.observation, lookup).status
+
+    assert status(True) is _UNAVAILABLE
+    assert status(False) is ProviderStatus.CANDIDATES
+
+
+def test_an_anthology_with_unread_names_is_not_tried_in_every_way() -> None:
+    """Twenty authors for eight credits would be 125,970 comparisons (#2585)."""
+    unread = [f"wd:Q{number}" for number in range(41, 49)]
+    catalogue = _catalogue(
+        _named("wd:Q100", "Example Book", P50=unread), results=[_work_row("wd:Q100")]
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("attributes") == ["labels"]:
+            return httpx.Response(503, json={"status": 503})
+        return catalogue(request)
+
+    lookup = _example_lookup(authors=tuple(f"Author {n}" for n in range(20)))
+    with mock.patch.object(
+        inventaire_metadata,
+        "qualify_provider_observation",
+        wraps=qualify_provider_observation,
+    ) as qualified:
+        observation = _provider(httpx.MockTransport(respond)).observe(lookup)
+
+    assert qualify_provider_observation(observation.observation, lookup).status is (
+        _NO_MATCH
+    )
+    assert qualified.call_count < 10
+
+
+@pytest.mark.parametrize("recovers", (True, False))
+def test_too_many_works_are_narrowed_before_unread_names_fail_the_lookup(
+    recovers: bool,
+) -> None:
+    """The narrower search reads the names again, so it decides (#2585)."""
+    works = ("wd:Q100", "wd:Q200", "wd:Q300")
+    catalogue = _catalogue(
+        *(
+            _named(uri, "Example Book", P50=[f"wd:Q4{number}"])
+            for number, uri in enumerate(works, 2)
+        ),
+        _named("wd:Q42", "Ada Example"),
+        _named("wd:Q43", "Zed Other"),
+        _named("wd:Q44", "Yan Other"),
+        results=[_work_row(uri) for uri in works],
+    )
+    searches = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
+        searches += "search" in request.url.params
+        names = request.url.params.get_list("attributes") == ["labels"]
+        if names and (searches == 1 or not recovers):
+            return httpx.Response(503, json={"status": 503})
+        return catalogue(request)
+
+    lookup = _example_lookup()
+    observation = _provider(httpx.MockTransport(respond)).observe(lookup).observation
+
+    assert searches == 2
+    assert qualify_provider_observation(observation, lookup).status is (
+        ProviderStatus.CANDIDATES if recovers else _UNAVAILABLE
+    )
 
 
 @pytest.mark.parametrize(

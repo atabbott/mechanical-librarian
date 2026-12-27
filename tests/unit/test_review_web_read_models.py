@@ -168,6 +168,11 @@ from tests.support.audiobook_reports import (
     numbered_audiobook_report,
     set_aside_sidecars,
 )
+from tests.support.cover_packet_cases import (
+    _report as _cover_report,
+)
+from tests.support.cover_producers import _preview as _cover_preview
+from tests.support.cover_producers import _source as _cover_source
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
 )
@@ -176,6 +181,12 @@ from tests.support.proposal_evidence import (
 )
 from tests.support.proposal_evidence import (
     _report as _proposal_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import (
+    bibliographic_source as _bibliographic_source,
 )
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import (
@@ -188,21 +199,6 @@ from tests.support.review_web_doubles import (
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _bibliographic_report,
-)
-from tests.unit.test_bibliographic_bundles import (
-    _source as _bibliographic_source,
-)
-from tests.unit.test_cover_packets import (
-    _preview as _cover_preview,
-)
-from tests.unit.test_cover_packets import (
-    _report as _cover_report,
-)
-from tests.unit.test_cover_packets import (
-    _source as _cover_source,
 )
 
 

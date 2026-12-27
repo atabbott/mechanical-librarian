@@ -257,8 +257,8 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
     }
     repository.close()
 
-    assert previewed["title"] == _same("WINTER'S LEDGER")
-    assert written == {"title": {"kind": "text", "value": "WINTER'S LEDGER"}}
+    assert previewed["title"] == _same("Winter’s Ledger")
+    assert written == {"title": {"kind": "text", "value": "Winter’s Ledger"}}
 
 
 @pytest.mark.parametrize("stored", (None, "Another Subtitle", "of Courage"))

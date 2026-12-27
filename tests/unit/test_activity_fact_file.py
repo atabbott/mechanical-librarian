@@ -42,6 +42,15 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.bootstrap.composition import (
     open_field_effect_activity_readers,
 )
+from tests.support.activity_fact_witness import (  # noqa: F401
+    QUERIES,
+    _facts_path,
+    _full_witness,
+    _Ledger,
+    _pages,
+    _record_decision,
+    ledger,
+)
 from tests.support.store_runtime import quiet_store_runtime
 from tests.unit.test_activity_background_projection import (
     _configuration,
@@ -52,15 +61,6 @@ from tests.unit.test_activity_fact_restart import (
     _assert_served_exactly,
     _generation,
     _previous,
-)
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
-    QUERIES,
-    _facts_path,
-    _full_witness,
-    _Ledger,
-    _pages,
-    _record_decision,
-    ledger,
 )
 
 

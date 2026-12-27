@@ -60,6 +60,9 @@ from tests.integration.test_book_matching_recheck import (
     _save,
     _work,
 )
+from tests.support.automatic_title import OWN
+from tests.support.automatic_title import title_store as _holds_store
+from tests.support.cover_producers import _source
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
 from tests.support.level_offers import (
@@ -84,9 +87,6 @@ from tests.support.prepared_library import applier as _applier
 from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
 from tests.unit import test_identity_refused_retention as retained
-from tests.unit.test_cover_packets import _source
-from tests.unit.test_owner_answer_holds import OWN
-from tests.unit.test_owner_answer_holds import _store as _holds_store
 from tests.unit.test_owner_pins import _ASKED_AGAIN, _read
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER

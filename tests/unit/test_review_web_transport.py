@@ -6029,7 +6029,8 @@ def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str)
 def test_pin_and_unpin_through_the_decision_route(tmp_path: Path) -> None:
     """Pin and unpin are owner decisions on the guarded route, and each store
     refusal is a conflict (#1346, AC1, AC12-AC14)."""
-    from tests.unit.test_owner_answer_holds import _queued, _store
+    from tests.support.automatic_title import queued_write as _queued
+    from tests.support.automatic_title import title_store as _store
 
     store, report, _ = _store(tmp_path)
     store.publish(report)

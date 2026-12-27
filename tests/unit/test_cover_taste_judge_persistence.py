@@ -1,7 +1,7 @@
 """Taste judgements: storage, the daily ceiling, charge, cadence and order
 (#1372 PR 4, J5-J7).
 
-Fields are prepared by the real producers (`tests/unit/test_cover_taste_judge.py`);
+Fields are prepared by the real producers (`tests/support/cover_taste_library.py`);
 the engine is a fake whose answers each test chooses.
 """
 
@@ -89,7 +89,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version
-from tests.unit.test_cover_taste_judge import WORKS, _library
+from tests.support.cover_taste_library import WORKS, _library
 from tests.unit.test_cover_taste_suggestions import (
     _choose,
     _judge,

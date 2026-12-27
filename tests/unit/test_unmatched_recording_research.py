@@ -65,13 +65,13 @@ from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
 from tests.support.close_recordings import _report as _linked_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
-from tests.support.review_cases import _report
-from tests.unit.test_review_pipeline import (
-    _PRODUCER,
-    _audio_entry,
-    _entry,
-    _install_settings_authority,
+from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
+from tests.support.preparation_pipeline import entry as _entry
+from tests.support.preparation_pipeline import (
+    install_settings_authority as _install_settings_authority,
 )
+from tests.support.review_cases import _report
+from tests.unit.test_review_pipeline import _audio_entry
 
 _WEEK = RESEARCH_INTERVAL_SECONDS
 _PERIOD = REFRESH_INTERVAL_SECONDS

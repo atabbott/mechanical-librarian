@@ -2,6 +2,9 @@
 
 from dataclasses import replace
 
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryJob,
+)
 from mechanical_librarian.application.metadata_report import (
     ProviderLaneResult,
     TargetSnapshot,
@@ -172,3 +175,24 @@ def publish_provider_failure_case(
     if project:
         repository.persist_shadow_outcome(case_id, 3)
     return case_id, report, policy, proposal
+
+
+def _job(member_id: str) -> ProviderRecoveryJob:
+    return ProviderRecoveryJob(
+        "google",
+        "google_books",
+        "books",
+        1,
+        member_id,
+        "primary",
+        "books",
+        member_id,
+        f"file-{member_id}",
+        f"report-{member_id}",
+        "proposal",
+        f"report-{member_id}",
+        "case",
+        1,
+        "admitted",
+        '["work"]',
+    )

@@ -93,6 +93,8 @@ _PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
     "pathlib": frozenset({"Path"}),
     "urllib.parse": frozenset({"parse_qsl"}),
     "collections.abc": frozenset({"Awaitable", "Callable"}),
+    # The user the page names as unable to use the database (#2285).
+    "os": frozenset({"geteuid"}),
     "mechanical_librarian.interfaces.web": frozenset({"review_frontend"}),
     "mechanical_librarian.interfaces.web.app": frozenset(
         {
