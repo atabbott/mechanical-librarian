@@ -328,6 +328,14 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- A choice being written to Audiobookshelf could come back in Attention as
+  asked again. If a library check read the work after the write had started
+  but before Audiobookshelf showed it, the check saw the old value, so the
+  field was asked again as "the value changed" with the old value shown as
+  current, until the work was next read. Your choice was still written
+  correctly and only once. Now a reading taken while the field's own write is
+  under way waits for the write's result, and once the write is confirmed your
+  choice stays settled and nothing is asked (#2695).
 - **Derived regeneration required.** A description you chose that was not yet
   written could be left waiting for good after a settings save, neither
   written nor asked. A reviewer save that leaves the description adviser as it

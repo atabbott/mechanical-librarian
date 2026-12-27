@@ -942,3 +942,35 @@ def test_a_put_off_choice_already_written_is_not_shown_as_waiting(
     )
     assert_record_recomputes(store.repository._connection)
     store.close()
+
+
+def test_a_reading_published_while_its_write_is_sent_asks_nothing(
+    tmp_path: Path,
+) -> None:
+    """#2695: a reading published while the owner's write is being sent (here
+    between its claim and its PATCH, by `before_apply`) saw
+    the value the write replaces. Once that write is verified, the check put
+    off there carries the choice as written instead of asking it again as a
+    changed value.
+
+    Negative control (main at 1cc238b): the retry records `target_changed`
+    and the title is asked again."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    published: list[str] = []
+    store.target.before_apply = lambda _: published.append(
+        store.publish(_publisher_changed(report)).review_case_id
+    )
+    written = store.service.apply(operation.plan.plan_id)
+    assert (written.state, written.failure) == ("verified", None)
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((case, outcome, _, carried_id),) = _outcomes(store)
+    assert (case, outcome) == (published[0], "carried")
+    field = _field(store, "title")
+    assert field["needs_attention"] is False
+    assert field["asked_again"] is None
+    assert cast("dict[str, Any]", field["human_decision"])["decision_id"] == carried_id
+    assert_record_recomputes(store.repository._connection)
+    store.close()

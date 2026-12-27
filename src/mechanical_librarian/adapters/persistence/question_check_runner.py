@@ -365,6 +365,7 @@ def _check_answer(
             offer_digest=cast("str | None", row[6]),
             seen_target_digest=cast("str | None", row[7]),
             unchanged_target=None if unchanged is None else unchanged[0],
+            read_during_write=existing == "deferred",
         )
         carry, authored = recorders
         question: DecisionQuestion | None = None
