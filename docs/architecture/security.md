@@ -101,7 +101,7 @@ media.
 
 ### Walking a mount
 
-The file count ([ADR-0118](decisions/0118-count-the-files-on-a-mount.md)) opens
+The file count ([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)) opens
 each folder below its parent's descriptor without following a link; a file only
 gets `lstat`. Names, depth and time are bounded. Nested mounts are walked too.
 Unreadable and control characters in names are replaced. The route needs a

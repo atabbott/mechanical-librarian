@@ -109,7 +109,7 @@ built again from the application database.
 on a media mount, its path, size and modification time, the device and inode
 numbers that let it know the file again, and when a walk first saw it; for each
 file listed to check, the title of the item that holds it
-([ADR-0118](decisions/0118-count-the-files-on-a-mount.md)). No file is opened.
+([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)). No file is opened.
 Paths name the owner's books, so the file is private like the reports. A path
 leaves it only in the answer to a signed-in request: no log line, error,
 diagnostic or support bundle holds one. A new walk replaces the last, and a

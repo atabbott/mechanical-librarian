@@ -792,4 +792,4 @@ library was last read. A `catalogue-v7` database is refused, and the container
 moves it aside as it starts. No kept fact joins the source fingerprint; an item
 of several books loses its file identity, as every item that is not prepared
 does. The files on each mount are kept in a store of their own
-([ADR-0118](0118-count-the-files-on-a-mount.md)).
+([ADR-0121](0121-count-the-files-on-a-mount.md)).

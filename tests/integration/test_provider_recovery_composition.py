@@ -2739,26 +2739,28 @@ def _ebook_source(
 
         def read_library(
             self, _connection: str, library: LibraryConfiguration, *_args, **_keywords
-        ) -> tuple[CatalogueEntry, ...]:
-            return tuple(
-                CatalogueEntry(
-                    "primary",
-                    library.name,
-                    library.library_id,
-                    item,
-                    1,
-                    f"Title {books[item][1]}",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    identities[item],
-                    f"/{item}.epub",
-                    "epub",
-                    "books",
+        ) -> LibraryRead:
+            return LibraryRead(
+                tuple(
+                    CatalogueEntry(
+                        "primary",
+                        library.name,
+                        library.library_id,
+                        item,
+                        1,
+                        f"Title {books[item][1]}",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        identities[item],
+                        f"/{item}.epub",
+                        "epub",
+                        "books",
+                    )
+                    for item in listed
+                    if books[item][0] == library.name
                 )
-                for item in listed
-                if books[item][0] == library.name
             )
 
     class Reader:

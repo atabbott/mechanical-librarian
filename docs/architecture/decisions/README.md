@@ -41,7 +41,7 @@ status line that says who accepted it and when.
 | [0028](0028-normalize-transient-reviewer-json-and-partition-combinations.md) | accepted | Normalise reviewer JSON and partition actions by combination |
 | [0029](0029-provider-independent-shadow-decision-preview.md) | accepted; amended by 0092 | Preview decisions deterministically without a provider |
 | [0030](0030-authenticated-review-web-boundary.md) | accepted; partly superseded by 0072; amended by 0085 | Use one authenticated review web boundary |
-| [0031](0031-persisted-review-preparation.md) | accepted; partly superseded by 0032; amended by 0105; #2013 amendment accepted 2026-12-07; #2198 amendment accepted 2026-12-14; #1953 amendment accepted 2026-12-24; #1344 amendment proposed | Persist progressive review preparation |
+| [0031](0031-persisted-review-preparation.md) | accepted; partly superseded by 0032; amended by 0105; #2013 amendment accepted 2026-12-07; #2198 amendment accepted 2026-12-14; #1953 amendment accepted 2026-12-24; #1344 amendment accepted 2026-12-27 | Persist progressive review preparation |
 | [0032](0032-continuous-review-reconciliation.md) | accepted; amendment accepted 2026-12-24 | Reconcile reviews continuously |
 | [0033](0033-versioned-policy-draft-preview.md) | accepted | Persist immutable policy drafts before activation |
 | [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24; amendment 3 accepted 2026-12-25 | Cut over metadata policy in one atomic generation |
@@ -128,4 +128,4 @@ status line that says who accepted it and when.
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
-| [0118](0118-count-the-files-on-a-mount.md) | proposed | Count the book files on a mount beside Audiobookshelf's lists |
+| [0121](0121-count-the-files-on-a-mount.md) | accepted 2026-12-27 | Count the book files on a mount beside Audiobookshelf's lists |

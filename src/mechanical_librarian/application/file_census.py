@@ -1,5 +1,5 @@
 """The book files on each media mount beside the ones Audiobookshelf has added
-(#1344, ADR-0118).
+(#1344, ADR-0121).
 
 One daemon thread per served generation walks each mount once a day, reading
 names, sizes and modification times and opening no file, and compares what it

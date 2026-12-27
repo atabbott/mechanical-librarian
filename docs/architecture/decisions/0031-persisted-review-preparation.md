@@ -7,7 +7,7 @@
 - Superseded by: ADR-0032 for the polling deferral and complete-baseline catalogue publication boundary
 - Amended by: [ADR-0105](0105-going-back-after-a-write.md) (accepted
   2026-12-07: the unchanged-work branch); the amendment for a work of several
-  books (#1344) is proposed
+  books (#1344) was accepted 2026-12-27
 
 ## Context
 
@@ -256,14 +256,14 @@ book's own work fails and completes only when that work completes; a scan that
 ends `completed_with_failures` still fails every open Resume on it. ADR-0108
 carries the matching amendment.
 
-## Amendment: a work of several books leaves its case at once (#1344, ADR-0118)
+## Amendment: a work of several books leaves its case at once (#1344, ADR-0121)
 
-Status: proposed (2026-12-27) (#1344)
+Status: accepted (2026-12-27, the owner's own answer) (#1344)
 
 An item that is not prepared keeps its case until a second completed scan
 reads it so again. An item excluded because Audiobookshelf lists several books
 in it (`several_ebook_files`,
-[ADR-0118](0118-count-the-files-on-a-mount.md)) does not wait: the scan that
+[ADR-0121](0121-count-the-files-on-a-mount.md)) does not wait: the scan that
 finds it retires its case in the transaction that takes in the library's
 items. The two-read rule guards against something missing from one answer.
 This is a list Audiobookshelf gave, and until the case is gone, answers and

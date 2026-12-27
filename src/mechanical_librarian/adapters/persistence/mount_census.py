@@ -1,5 +1,5 @@
 """The book files seen on each media mount, and which of them Audiobookshelf
-has not added, on their own private SQLite database (#1344, ADR-0118).
+has not added, on their own private SQLite database (#1344, ADR-0121).
 
 The file follows the private stores' rules (ADR-0101): an absent file is
 created owner-only with the exact schema, the exact current schema is

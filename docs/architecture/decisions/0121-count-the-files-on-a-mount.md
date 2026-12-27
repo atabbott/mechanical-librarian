@@ -1,6 +1,6 @@
-# ADR-0118: Count the book files on a mount beside Audiobookshelf's lists
+# ADR-0121: Count the book files on a mount beside Audiobookshelf's lists
 
-- Status: proposed
+- Status: accepted (2026-12-27, the owner's own answer)
 - Date: 2026-12-27
 - Owners: project maintainers
 - Issues: #1344

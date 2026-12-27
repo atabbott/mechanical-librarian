@@ -658,7 +658,7 @@ digest; and `cover_download_contents`, each picture's bytes once by SHA-256.
 
 `/data/private/mount-census.sqlite` holds each media mount's last walk and its
 comparison with Audiobookshelf's lists
-([ADR-0118](decisions/0118-count-the-files-on-a-mount.md),
+([ADR-0121](decisions/0121-count-the-files-on-a-mount.md),
 [Files on disk](../operations/catalogue.md#files-on-disk)). It is made
 after a scan, never while the server is composed. A walk saves 1,000 files a transaction; an unfinished one
 restarts.
