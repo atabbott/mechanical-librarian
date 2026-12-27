@@ -697,6 +697,8 @@ brackets are GitHub issues.
   after it waited too, until you decided that cover again or the book was read
   again. Activity also no longer says that writes are failing because of such
   a cover (#2862).
+- On Policy, a button pressed just as the page or a chapter opened could lose
+  keyboard focus to the chapter on a slow device. It now keeps it (#2922).
 
 ## 0.38.0 — Owner-directed matching
 
