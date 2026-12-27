@@ -490,14 +490,14 @@ def _regional(
         (None, ("en",), "projected", ("Fantasy",)),
         ("en", (), "projected", ("Fantasy",)),
         ("eng", ("fr",), "projected", ("Fantasy",)),
-        ("fr", ("en",), "projected", ("Fantastique",)),
+        ("fr", ("en",), "projected", ("Horror",)),
     ],
 )
 def test_a_genre_list_from_another_language_marketplace_is_withheld(
     local, library, outcome, desired
 ):
     report = _regional(
-        audiobook_genre_report(None, ("Fantasy",), ("Fantastique",)),
+        audiobook_genre_report(None, ("Fantasy",), ("Horror",)),
         {"B000000002": "fr"},
         local=local,
         library=library,
@@ -509,7 +509,7 @@ def test_a_genre_list_from_another_language_marketplace_is_withheld(
 
 def test_a_lone_foreign_genre_list_asks_and_says_why():
     report = _regional(
-        audiobook_genre_report(None, ("Fantastique",)),
+        audiobook_genre_report(None, ("Horror",)),
         {"B000000001": "fr", "B000000002": "fr"},
         library=("en",),
     )
@@ -518,7 +518,7 @@ def test_a_lone_foreign_genre_list_asks_and_says_why():
     assert [
         alternative.value.value
         for alternative in _result(proposal, TargetDestination.GENRES).alternatives
-    ] == [("Fantastique",)]
+    ] == [("Horror",)]
 
 
 @pytest.mark.parametrize(
@@ -580,7 +580,7 @@ def test_a_sidecar_language_withheld_as_an_echo_still_withholds_a_foreign_list()
     withholds, so the target's language stands in for it as the claim did.
     """
     base = _regional(
-        audiobook_genre_report(None, ("Fantasy",), ("Fantastique",)),
+        audiobook_genre_report(None, ("Fantasy",), ("Horror",)),
         {"B000000002": "fr"},
     )
     assert base.audio is not None
