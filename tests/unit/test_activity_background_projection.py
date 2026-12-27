@@ -87,6 +87,7 @@ from tests.support.activity_fact_witness import (  # noqa: F401
 from tests.support.activity_polls import (
     _bound,
     _configuration,
+    _early_pages,
     _page,
     _poll,
     _readiness,
@@ -99,7 +100,6 @@ from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.store_runtime import quiet_store_runtime
-from tests.unit.test_activity_reprojection import _early_pages
 
 
 def _reader(value: _Ledger) -> SQLiteMetadataReportRepository:

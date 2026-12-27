@@ -44,6 +44,7 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.readable_activity import failure_reason
 from tests.support.cover_retention import NEW, _automatic_cover
+from tests.support.cover_retention import _measured_record as _measured_record
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,

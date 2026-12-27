@@ -12,19 +12,13 @@ from datetime import UTC, datetime
 # en-GB writes September "Sept" where Python writes "Sep", so a day in
 # September moves 30 days on, into October.
 _TODAY = datetime.now(UTC)
-
-
 _DELETES_AT = calendar.timegm((_TODAY.year, _TODAY.month, _TODAY.day, 12, 0, 0)) + (
     40 * 86_400
 )
-
-
+if datetime.fromtimestamp(_DELETES_AT, UTC).month == 9:
+    _DELETES_AT += 30 * 86_400
 _TAKEN = _DELETES_AT - 30 * 86_400
-
-
 _DAY = datetime.fromtimestamp(_DELETES_AT, UTC)
-
-
 _KEPT_UNTIL = (
     f"{_DAY:%a} {_DAY.day} {_DAY:%b}"
     if _DAY.year == _TODAY.year

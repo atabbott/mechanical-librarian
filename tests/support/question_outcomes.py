@@ -1,4 +1,5 @@
-"""What the question check recorded for a field."""
+"""What the question check recorded for a field, and a report with another
+publisher for it to read."""
 
 from __future__ import annotations
 

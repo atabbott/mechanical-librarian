@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import time
+from functools import partial
 
 import pytest
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
 from mechanical_librarian.adapters.persistence import (
     activity_facts,
     field_effect_activity,
@@ -18,6 +22,9 @@ from mechanical_librarian.application.configuration import (
     LibraryConfiguration,
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
+)
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
 )
 from tests.support.activity_fact_witness import _outcome
 
@@ -87,3 +94,32 @@ def _settled(repository: SQLiteMetadataReportRepository, timeout: float = 30) ->
                 return True
         time.sleep(0.005)
     return False
+
+
+def _early_pages(repository: SQLiteMetadataReportRepository) -> list[object]:
+    """Application pages of a ledger recorded at the start of time."""
+    application = ContinuousGuardedApplication(
+        repository,
+        {},
+        {},
+        PersistedFieldEffectAuthority(repository),
+        (("primary", "ebooks"),),
+        lambda: 2000,
+        lambda *_: None,
+        activity_only=True,
+    )
+    pages = []
+    for search, event_type in ((None, "all"), (None, "metadata"), ("title", "all")):
+        pages.append(
+            _outcome(
+                partial(
+                    application.activity,
+                    search=search,
+                    event_type=event_type,
+                    range_days=90,
+                    page=1,
+                    page_size=100,
+                )
+            )
+        )
+    return pages

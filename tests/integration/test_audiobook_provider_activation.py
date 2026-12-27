@@ -724,9 +724,14 @@ def test_local_asin_chapter_runtime_fallback_reaches_an_owner_case(
             jitter=lambda: 0.0,
         )
     with (
-        patch(__name__ + "._audio_result", return_value=inspected),
-        patch(__name__ + "._CONTENT_DIGEST", inspected.content_digest),
-        patch(__name__ + "._snapshot", return_value=snapshot),
+        patch(
+            audiobook_preparation.__name__ + "._audio_result", return_value=inspected
+        ),
+        patch(
+            audiobook_preparation.__name__ + "._CONTENT_DIGEST",
+            inspected.content_digest,
+        ),
+        patch(audiobook_preparation.__name__ + "._snapshot", return_value=snapshot),
     ):
         serialized, repository = _run(tmp_path, providers)
     try:
@@ -1037,9 +1042,14 @@ def test_recording_collision_cannot_add_owner_choices(
             ),
         )
     with (
-        patch(__name__ + "._snapshot", return_value=snapshot),
-        patch(__name__ + "._audio_result", return_value=inspected),
-        patch(__name__ + "._CONTENT_DIGEST", inspected.content_digest),
+        patch(audiobook_preparation.__name__ + "._snapshot", return_value=snapshot),
+        patch(
+            audiobook_preparation.__name__ + "._audio_result", return_value=inspected
+        ),
+        patch(
+            audiobook_preparation.__name__ + "._CONTENT_DIGEST",
+            inspected.content_digest,
+        ),
     ):
         serialized, repository = _run(tmp_path, providers)
     try:
@@ -1428,9 +1438,14 @@ def _alternative_flow(
         ),
     }
     with (
-        patch(__name__ + "._audio_result", return_value=inspected),
-        patch(__name__ + "._CONTENT_DIGEST", inspected.content_digest),
-        patch(__name__ + "._snapshot", return_value=snapshot),
+        patch(
+            audiobook_preparation.__name__ + "._audio_result", return_value=inspected
+        ),
+        patch(
+            audiobook_preparation.__name__ + "._CONTENT_DIGEST",
+            inspected.content_digest,
+        ),
+        patch(audiobook_preparation.__name__ + "._snapshot", return_value=snapshot),
     ):
         serialized, repository = _run(root, providers)
     try:
@@ -1705,9 +1720,14 @@ def _hint_flow(
             ),
         )
     with (
-        patch(__name__ + "._audio_result", return_value=inspected),
-        patch(__name__ + "._CONTENT_DIGEST", inspected.content_digest),
-        patch(__name__ + "._snapshot", return_value=snapshot),
+        patch(
+            audiobook_preparation.__name__ + "._audio_result", return_value=inspected
+        ),
+        patch(
+            audiobook_preparation.__name__ + "._CONTENT_DIGEST",
+            inspected.content_digest,
+        ),
+        patch(audiobook_preparation.__name__ + "._snapshot", return_value=snapshot),
     ):
         serialized, repository = _run(root, providers)
     try:
@@ -2220,9 +2240,9 @@ def _ebook_flow(root: Path) -> tuple[MetadataReport, tuple[object, ...], list[st
     )
     with contextlib.ExitStack() as stack:
         for target, value in (
-            (__name__ + "._configuration", configuration),
-            (__name__ + "._catalogue_entry", entry),
-            (__name__ + "._snapshot", snapshot),
+            (audiobook_preparation.__name__ + "._configuration", configuration),
+            (audiobook_preparation.__name__ + "._catalogue_entry", entry),
+            (audiobook_preparation.__name__ + "._snapshot", snapshot),
         ):
             stack.enter_context(patch(target, return_value=value))
         for name, double in (
@@ -2523,8 +2543,8 @@ def _dispatch_flow(
     )
     with contextlib.ExitStack() as stack:
         for target, value in (
-            (__name__ + "._audio_result", inspected),
-            (__name__ + "._configuration", configuration),
+            (audiobook_preparation.__name__ + "._audio_result", inspected),
+            (audiobook_preparation.__name__ + "._configuration", configuration),
         ):
             stack.enter_context(patch(target, return_value=value))
         for name, double in (
@@ -2729,7 +2749,10 @@ def _catalogues_connected() -> Iterator[dict[str, int]]:
         ),
     )
     with (
-        patch(__name__ + "._configuration", return_value=configuration),
+        patch(
+            audiobook_preparation.__name__ + "._configuration",
+            return_value=configuration,
+        ),
         patch.object(composition, "hardcover_client", return_value=object()),
         patch.object(composition, "open_library_client", return_value=object()),
         patch.object(

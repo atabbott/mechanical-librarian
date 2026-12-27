@@ -22,7 +22,6 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -48,8 +47,6 @@ from tests.browser.text_size import set_root_text
 from tests.support.ports import ReservedPort
 from tests.support.restore_point_days import _DELETES_AT, _KEPT_UNTIL, _TAKEN
 
-if datetime.fromtimestamp(_DELETES_AT, UTC).month == 9:
-    _DELETES_AT += 30 * 86_400
 # Playwright's text match reads the day's no-break spaces as spaces.
 _DESCRIPTION = (
     f"A copy of the database from before an upgrade, kept until {_KEPT_UNTIL}."
