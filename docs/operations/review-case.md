@@ -434,6 +434,9 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   compared once more at the first library scan that finds no source
   answering for that work, which checks the choice then. A source waiting
   for its next retry after a failure is not answering.
+- A cover or field choice still waiting to be written when its work is
+  prepared again is not checked until that change ends. Meanwhile the new
+  case shows it as the owner's choice, as the earlier case did.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

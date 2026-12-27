@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.test_work_identity import _band_replay
+from tests.support.identity_bands import _band_replay
 
 
 @pytest.mark.parametrize(

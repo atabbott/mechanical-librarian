@@ -58,7 +58,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOMES
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
-from tests.integration import test_authored_description_carry as carry
+from tests.support import authored_descriptions as carry
 from tests.support import consent_upgrade, ledger_partition
 from tests.support.automatic_title import title_store as _store
 from tests.support.confirmed_reset import _confirmed_start, _store_mode
@@ -673,7 +673,7 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
 
     Negative control (main at 0879a32): the run deleted the pointer and the
     notice counted no cover at all."""
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
 
     with covers._upgraded(
         tmp_path,

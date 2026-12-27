@@ -244,6 +244,8 @@ type Phase = 'recording' | 'confirmed' | 'failed'
 interface Entry {
   command: DecisionCommand
   phase: Phase
+  // When confirmed, the time of the case read that confirmed it.
+  readAt?: number | undefined
 }
 // A command stays with the work it was made on: the owner may open another
 // before its answer arrives (#2527).
@@ -402,10 +404,17 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       entries.filter((entry) => !sameCommand(entry.command, command)),
     )
   }
-  const mark = (caseId: string, command: DecisionCommand, phase: Phase) =>
+  const mark = (caseId: string, command: DecisionCommand, phase: Phase) => {
+    const readAt =
+      phase === 'confirmed'
+        ? (queryClient.getQueryState(detailQuery(http, caseId).queryKey)?.dataUpdatedAt ?? 0)
+        : undefined
     changeEntries(caseId, (entries) =>
-      entries.map((entry) => (sameCommand(entry.command, command) ? { command, phase } : entry)),
+      entries.map((entry) =>
+        sameCommand(entry.command, command) ? { command, phase, readAt } : entry,
+      ),
     )
+  }
   // A refusal stops its case advancing any further on its own. Queued choices
   // are dropped rather than resent blindly, and the owner is left with one
   // focused action over an authoritative case.
@@ -629,7 +638,23 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     reconciliation.data && (detailState?.dataUpdatedAt ?? 0) <= reconciliation.data.detailUpdatedAt
       ? reconciliation.data
       : null
-  const entries = acknowledged[reviewCaseId] ?? []
+  // A confirmed choice stands until a later read of its case shows another
+  // answer, as one made in another tab does (#2680). Pending and failed
+  // commands stay: no read can answer for them.
+  const read = queryClient.getQueryData<CaseDetailView>(detailKey)
+  const superseded = (entry: Entry) => {
+    if (entry.phase !== 'confirmed' || ['pin', 'unpin'].includes(entry.command.outcome))
+      return false
+    if ((detailState?.dataUpdatedAt ?? 0) <= (entry.readAt ?? 0)) return false
+    const field = read?.fields.find((item) => item.destination === entry.command.destination)
+    // A read with no answer of its own leaves the choice as it was.
+    return (
+      field !== undefined &&
+      (field.humanDecision !== null || authoredOwnerRecorded(field)) &&
+      !choiceStands(entry.command, field)
+    )
+  }
+  const entries = (acknowledged[reviewCaseId] ?? []).filter((entry) => !superseded(entry))
   const failed = [...entries].reverse().find((entry) => entry.phase === 'failed') ?? null
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>

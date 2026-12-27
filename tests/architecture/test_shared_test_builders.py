@@ -24,8 +24,10 @@ TESTS = Path(__file__).parents[1]
 # 269 since the browser tests' cohort page got its own module (#1343), and 232
 # since modules import a helper that lives in tests/support from there, and 177
 # since nine families of helpers moved into tests/support, and 85 since 39 more
-# followed (#2470).
-REMAINING = 85
+# followed, and 27 since all but these did (#2470): families that an open pull
+# request edits, a test that a second module runs whole, and three guards in this
+# folder that read another guard's pinned table or digest, which stays with it.
+REMAINING = 27
 
 
 def imported_test_modules(source: str) -> set[str]:

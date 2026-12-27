@@ -40,8 +40,8 @@ from mechanical_librarian.domain.review_case import (
     _FrozenJsonDict,
     _FrozenJsonList,
 )
+from tests.support.decision_requests import _MUTATIONS, _PINNED, _decided, _outcome
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
-from tests.unit.test_decision_scope import _MUTATIONS, _PINNED, _decided, _outcome
 
 _REUSE: dict[str, DocumentReuse[Any]] = {
     reuse.kind: reuse

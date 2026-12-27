@@ -20,6 +20,8 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.genre_reports import genre_report
+from tests.support.owner_field_record import hold_token
 from tests.support.owner_values import OwnerStore, rewritten
 
 ORIGINAL = "Example Series 03 - Example Title"  # what the library holds
@@ -136,3 +138,10 @@ def automatic_writes_first(store: OwnerStore, report: MetadataReport) -> None:
     assert (first.plan.pre_value, first.plan.desired_value) == (ORIGINAL, SOURCES)
     store.publish(rewritten(report, title=SOURCES))  # the read-back
     assert queued_write(store) is None
+
+
+GENRES = genre_report(current=("Drama",), genres=("Fantasy",))
+
+
+def _hold(store: OwnerStore, destination: str = "title") -> str | None:
+    return hold_token(store.repository, store.case.review_case_id, destination)

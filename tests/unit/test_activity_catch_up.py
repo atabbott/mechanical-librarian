@@ -53,6 +53,7 @@ from tests.support.activity_fact_witness import (  # noqa: F401
     _record_decision,
     ledger,
 )
+from tests.support.activity_polls import _bound, _page, _readiness
 from tests.support.activity_seed import SEED_NOW
 from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
 from tests.support.field_effects import (  # noqa: F401
@@ -71,13 +72,6 @@ TOUCHED = (
     "SELECT updated_at FROM metadata_policy_transitions "
     "WHERE generation=(SELECT min(generation) FROM metadata_policy_transitions)"
 )
-
-
-def _bound(monkeypatch: pytest.MonkeyPatch, candidates: int) -> None:
-    # raising=False: the same test must fail, not error, before the bound exists.
-    monkeypatch.setattr(
-        activity_facts, "_PROJECT_CANDIDATES", candidates, raising=False
-    )
 
 
 def _borrower(value: _Ledger, *, ready: bool = False) -> SQLiteMetadataReportRepository:
@@ -108,14 +102,6 @@ def _backlog(value: _Ledger, start: int = 40, count: int = 12) -> None:
     """Commit owner choices whose candidates a ready borrower must catch up."""
     for index in range(start, start + count):
         _record_decision(value.root, index)
-
-
-def _page(repository: SQLiteMetadataReportRepository) -> object:
-    return _outcome(
-        lambda: repository.field_effect_activity_page(
-            search=None, event_type="all", occurred_after=0, page=1, page_size=25
-        )
-    )
 
 
 def _snapshot_page(repository: SQLiteMetadataReportRepository) -> object:
@@ -553,17 +539,6 @@ def test_a_nul_identity_releases_the_store(
         reader.close()
         canonical.close()
         store.close()
-
-
-def _readiness(repository: SQLiteMetadataReportRepository) -> object:
-    return _outcome(
-        lambda: repository.field_effect_permission_readiness_snapshot(
-            lambda ready: {
-                "backup_ready": ready,
-                "summary": repository.field_effect_activity_summary(),
-            }
-        )
-    )
 
 
 def test_readiness_runs_no_catch_up_between_its_check_and_its_snapshot(

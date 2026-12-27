@@ -5,6 +5,8 @@ builder by importing it from another module's tests. It lives here so a
 cohort can build a review case without importing a sibling cohort.
 `_at` moves a report to another library and item, and `_admit` publishes
 one and admits its review case, for tests that read Library across several.
+`_resolve_policies` settles every proposal's policy, and `_restamped` asks the
+same evidence at another time.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from mechanical_librarian.domain.metadata_report import (
@@ -27,6 +30,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     TargetFacts,
     default_target_fields,
+    provider_access_time,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 
@@ -196,3 +200,21 @@ def _resolve_policies(
             ),
         )
     connection.commit()
+
+
+def _restamped(report: MetadataReport, accessed: int) -> MetadataReport:
+    """The same evidence, asked live at another time: a new report id."""
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            replace(value, accessed_at=provider_access_time(accessed))
+            for value in report.providers
+        ),
+        cover_sources=report.cover_sources,
+        audio=report.audio,
+        companion=report.companion,
+        library_languages=report.library_languages,
+    )

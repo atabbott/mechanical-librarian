@@ -4472,8 +4472,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
     listed as shown, and after half an hour unused those works are no longer
     new while one that arrived unopened still is.
     """
+    from tests.support import library_progress as library_fixture
+    from tests.support import review_cases
     from tests.support.review_cases import _report as work_report
-    from tests.unit import test_library_progress as library_fixture
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -4519,9 +4520,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
         def arrive(title: str, item: str, digest: str, file: str) -> None:
             arrivals = open_repository(database)
             try:
-                library_fixture._admit(
+                review_cases._admit(
                     arrivals,
-                    library_fixture._at(
+                    review_cases._at(
                         work_report(title, digest, file, actionable=False),
                         "ebooks",
                         item,
@@ -8787,7 +8788,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
     without that header is the control: no guide, and the Attention queue's
     first row gives the address and focus the guide's last button must match.
     """
-    from tests.unit.test_setup_web import _ready_to_start
+    from tests.support.setup_pages import _ready_to_start
 
     setup, _state, start_headers, revision = _ready_to_start("direct")
     owed = setup.post(
@@ -13624,7 +13625,7 @@ _LONG_TITLE = "The Extraordinarily Long-Winded Chronicle of the Silent Orchard"
 
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
-    from tests.browser.test_live_updates_browser import _widen_text
+    from tests.support.widened_text import _widen_text
 
     with _owner_page(genre_fixture=("Fantasy",), genre_current=("Drama",)) as (
         page,

@@ -57,7 +57,9 @@
   (#2367, accepted 2026-12-24); [restore points and set-aside folders count
   from when they reached the
   volume](#amendment-restore-points-and-set-aside-folders-count-from-when-they-reached-the-volume-2769)
-  (#2769, accepted 2026-12-25)
+  (#2769, accepted 2026-12-25); [a chosen description is checked on its own
+  case](#amendment-a-chosen-description-is-checked-on-its-own-case-2175)
+  (#2175, accepted 2026-12-16 and 2026-12-24)
 
 ## Owner answers this record rests on
 
@@ -1643,6 +1645,49 @@ case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240).
    Covers does not show the cover as the owner's choice, since nothing will
    be written from it. It shows the work as for any other work with no
    comparison.
+
+## Amendment: a chosen description is checked on its own case (#2175)
+
+- Status: accepted (2026-12-16, the owner's own answer) for decisions 1 to 3:
+  "a pending owner description whose settings binding fails is asked again,
+  showing the earlier choice and keeping its text. It is not dropped."
+  Decision 4, the narrower rule for what a choice writes under, accepted
+  by the owner on 2026-12-24, with the automatic-application switch left
+  out for carried rows too.
+
+An owner's chosen description that could no longer write on the case it was
+chosen on stayed a change waiting: nothing wrote it and nothing asked it, and
+the writer refused it at every pass. This adds to "The question check", and
+to step 4's rule for what a chosen description writes under.
+
+1. **Its own case.** A chosen description not yet written is also checked on
+   the case and episode it was chosen on, or carried to, at each projection
+   of that case while it is the work's current one. While it may write its
+   text there it stands, and the check writes no row.
+2. **Asked again, not dropped.** Once it may not write, the case no longer
+   asks its question. Steps 0 to 2 apply as for any answer, and the outcome
+   is then `question_changed` (`asked_again` for one recorded without
+   halves). The field is asked in Attention. The row, its kept text, the
+   case's chosen advice and the record stay as they are, so the page shows
+   the earlier choice and the record keeps Automatic off the description
+   until the owner chooses again or uses Resume. It is no longer a change
+   waiting and plans nothing.
+3. **Provisional rows** are retried as any field's are, until the answer is
+   written or has its final outcome.
+4. **What a choice on its own case writes under.** A description the owner
+   chose on a case writes while it is the case's chosen advice, its case,
+   target and policy generation are current, its candidate still answers
+   the advice request its report asks under the current cleanup choices,
+   and the description reviewer, model and profile are the ones that wrote
+   it (ADR-0062). It no longer holds to the reviewer access revision or to
+   any description setting other than the cleanup choices, so a save for
+   another reviewer task or the automatic-application switch leaves it
+   writing. A changed cleanup choice, description reviewer
+   or profile asks it again by decision 2. A carried row still names no
+   reviewer, and of the description settings it now holds only to the
+   cleanup choices its offer was carried under, so the automatic-application
+   switch leaves it writing too. This narrows step 4's "the current
+   description settings" for a carried row.
 
 ## Amendment: the notice names its run and keeps every list (#2195, #2232)
 

@@ -25,8 +25,7 @@ from mechanical_librarian.adapters.persistence.question_check import (
     validate_carry_outcomes,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from tests.support.owner_field_record import retire_record_answer
-from tests.unit.test_owner_field_answers import (
+from tests.support.field_answer_events import (
     _CASE,
     _KEY,
     _OTHER_CASE,
@@ -35,6 +34,7 @@ from tests.unit.test_owner_field_answers import (
     _event,
     _id,
 )
+from tests.support.owner_field_record import retire_record_answer
 
 _FIELD = (*_KEY, "genres")
 
