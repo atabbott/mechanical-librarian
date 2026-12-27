@@ -131,6 +131,9 @@ from tests.support.cover_operations import (
     record_cover_operation,
     retained_source,
 )
+from tests.support.cover_packet_cases import (
+    _report as _cover_report,
+)
 from tests.support.cover_producers import _preview as _cover_preview
 from tests.support.cover_producers import _source as _cover_source
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
@@ -150,9 +153,6 @@ from tests.support.review_web_doubles import (
 )
 from tests.support.setup_server import real_setup_server
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_cover_packets import (
-    _report as _cover_report,
-)
 
 _PASSWORD = "synthetic browser password"
 _CLAIM_TOKEN = "synthetic-browser-claim-token-0123456789"

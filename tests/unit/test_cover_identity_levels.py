@@ -755,7 +755,7 @@ def _packet_case(
 
 
 def _sources_case(*sources: Any) -> Any:
-    from tests.unit.test_cover_packets import _report as _packet_report
+    from tests.support.cover_packet_cases import _report as _packet_report
 
     return lambda: _packet_case(
         _packet_report(tuple(sources)),
@@ -770,7 +770,7 @@ def _sources_case(*sources: Any) -> Any:
 
 
 def _typed_case(**values: Any) -> Any:
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     def build() -> Any:
         report, packet, images, payload = _typed_discovery_identity_case(**values)

@@ -89,6 +89,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.cover_packet_cases import _report
 from tests.support.cover_pipeline import (
     _measured_record,
     _run_qualified_cover_pipeline,
@@ -106,7 +107,6 @@ from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
 from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.support.preparation_pipeline import _pipeline_configuration
-from tests.unit.test_cover_packets import _report
 
 
 @pytest.mark.parametrize(

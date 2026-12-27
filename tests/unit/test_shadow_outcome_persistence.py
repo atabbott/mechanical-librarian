@@ -203,6 +203,9 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.cover_packet_cases import (
+    _report as _cover_report,
+)
 from tests.support.cover_pipeline import (
     _measured_record,
     _run_qualified_cover_pipeline,
@@ -255,9 +258,6 @@ from tests.support.provider_recovery_rail import (
 )
 from tests.support.review_cases import _report
 from tests.unit.test_cover_consideration import _audiobook_case
-from tests.unit.test_cover_packets import (
-    _report as _cover_report,
-)
 from tests.unit.test_provider_recovery import _job as _provider_recovery_job
 from tests.unit.test_series_work_applicability import _isbn_series_report
 

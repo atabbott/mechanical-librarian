@@ -65,6 +65,11 @@ from tests.support.audiobook_reports import asserted_asin_report
 from tests.support.cover_consideration_store import (
     InMemoryCoverConsiderationStore as _Store,
 )
+from tests.support.cover_packet_cases import (
+    _audiobook_cover_source,
+    _audiobook_report,
+    _report,
+)
 from tests.support.cover_producers import _preview, _source
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.hardcover_work_route import (
@@ -73,11 +78,6 @@ from tests.support.hardcover_work_route import (
     work_cover_source,
 )
 from tests.support.metadata_report_schemas import retained_report_as_current
-from tests.unit.test_cover_packets import (
-    _audiobook_cover_source,
-    _audiobook_report,
-    _report,
-)
 
 
 def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
@@ -2101,7 +2101,7 @@ def test_an_admitted_audible_cover_is_selectable_beside_the_incumbent() -> None:
 def test_manual_choice_preserves_typed_identity_and_refuses_creator_disagreement(
     provider_creators, eligible
 ):
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     report, _, _, payload = _typed_discovery_identity_case(
         local_creators=("Ada Author",), provider_creators=provider_creators
