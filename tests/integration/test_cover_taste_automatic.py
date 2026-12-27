@@ -78,16 +78,16 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_rules_activation import (
+from tests.support.audiobook_covers import (
+    SYNTHETIC_MEASURED_RECORD,
+    SYNTHETIC_TASTE_RECORD,
+)
+from tests.support.cover_rule_changes import (
     _planned,
     _prepared,
     _reprepare,
     _selections,
     _service,
-)
-from tests.support.audiobook_covers import (
-    SYNTHETIC_MEASURED_RECORD,
-    SYNTHETIC_TASTE_RECORD,
 )
 from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
 from tests.support.owner_field_record import (

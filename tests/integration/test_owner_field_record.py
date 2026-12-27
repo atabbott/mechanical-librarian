@@ -29,21 +29,21 @@ from mechanical_librarian.domain.human_decision import (
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_rules_activation import (
-    _planned as _cover_planned,
-)
-from tests.integration.test_cover_rules_activation import (
-    _prepared as _cover_prepared,
-)
-from tests.integration.test_cover_rules_activation import (
-    _reprepare,
-    _selections,
-    _service,
-)
 from tests.integration.test_cover_taste_automatic import _keep_cover
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.automatic_title import SOURCES
 from tests.support.automatic_title import title_store as _owner_store
+from tests.support.cover_rule_changes import (
+    _planned as _cover_planned,
+)
+from tests.support.cover_rule_changes import (
+    _prepared as _cover_prepared,
+)
+from tests.support.cover_rule_changes import (
+    _reprepare,
+    _selections,
+    _service,
+)
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import (
     assert_record_recomputes,

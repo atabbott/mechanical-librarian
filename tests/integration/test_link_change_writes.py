@@ -65,18 +65,18 @@ from tests.integration.test_cover_choice_carry import (
     _choose,
     _without,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.author_evidence import author_report
+from tests.support.automatic_decisions import _automatic_decisions
+from tests.support.cover_rule_changes import (
     _attention,
     _read_again,
     _selections,
     _service,
 )
-from tests.integration.test_cover_rules_activation import (
+from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
 )
-from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
-from tests.support.author_evidence import author_report
-from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.description_advice import (
     _prepared as _description_prepared,
 )
