@@ -311,13 +311,8 @@ class FileCensus:
             if not matched:
                 self._keep_state(store, mount, held, "folder_mismatch")
                 return
-            listed = any(
-                True
-                for library in mount.libraries
-                for _ in catalogue.item_files(*library)
-            )
-            walk = self._latest_walk(store, mount, listed)
-            if _unseen(walk.outcome, listed):
+            walk = self._latest_walk(catalogue, store, mount)
+            if _unseen(catalogue, mount, walk.outcome):
                 self._keep_state(store, mount, held, "unavailable")
                 return
             if held is not None and held.inputs == _inputs(walk, reads, held.recent):
@@ -375,18 +370,15 @@ class FileCensus:
             self._announce("library")
 
     def _latest_walk(
-        self, store: MountCensusStore, mount: CensusMount, listed: bool
+        self, catalogue: ItemLists, store: MountCensusStore, mount: CensusMount
     ) -> FinishedWalk:
         """The mount's last walk, or a new one when that one is old or was
         interrupted."""
         last = store.last_walk(mount.key)
         if last is not None and not store.walking(mount.key):
+            unseen = _unseen(catalogue, mount, last.outcome)
             age = self._now() - last.finished_at
-            if (
-                0
-                <= age
-                < (_RETRY_SECONDS if _unseen(last.outcome, listed) else _WALK_SECONDS)
-            ):
+            if 0 <= age < (_RETRY_SECONDS if unseen else _WALK_SECONDS):
                 return last
         walk_id = store.begin_walk(mount.key, self._now())
         if store.result(mount.key) is None:
@@ -556,11 +548,16 @@ class FileCensus:
         }
 
 
-def _unseen(walk: WalkOutcome, listed: bool) -> bool:
+def _unseen(catalogue: ItemLists, mount: CensusMount, walk: WalkOutcome) -> bool:
     """Whether the walk saw nothing of the library: it failed, or it found no
     book file where Audiobookshelf lists one, as below a volume that is not
     mounted."""
-    return walk.state == "failed" or (listed and not walk.files)
+    return walk.state == "failed" or (
+        not walk.files
+        and any(
+            True for library in mount.libraries for _ in catalogue.item_files(*library)
+        )
+    )
 
 
 def _inputs(
