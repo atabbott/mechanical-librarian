@@ -1441,6 +1441,46 @@ describe('Activity route', () => {
     expect(heading).toHaveFocus()
   })
 
+  it('gives focus to the page when resuming takes the whole status away (#2260)', async () => {
+    const user = userEvent.setup()
+    // The write card says what waits for permission, so paused preparation is
+    // all the status has to say.
+    const view = activity({
+      configured_libraries: ['fiction', 'history'].map((library) => ({
+        connection: 'primary',
+        library,
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+      })),
+      capabilities: ['fiction', 'history'].map((library) => ({
+        connection: 'primary',
+        library,
+        state: 'allowed',
+        destinations: [
+          { destination: 'title', state: 'allowed', consented: library === 'fiction', prepared: 1 },
+        ],
+      })),
+      consented_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      waiting: { ...activity().waiting, awaiting_permission: 1, awaiting_preparation: 1 },
+    })
+    const http: ReviewHttp = {
+      ...preparationHttp(1),
+      getActivity: vi.fn(async () => view),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(view)),
+      getActivityConsent: vi.fn(async () => consentOf(view)),
+    }
+    const running = { ...(await http.getPreparation()), paused: false }
+    renderRoute('/activity', http)
+
+    const resume = await screen.findByRole('button', { name: 'Resume preparation' })
+    expect(document.getElementById('activity-status-title')).toBeVisible()
+    vi.mocked(http.getPreparation).mockResolvedValue(running)
+    await user.click(resume)
+    await waitFor(() => expect(resume).not.toBeInTheDocument())
+    expect(document.getElementById('activity-status-title')).toBeNull()
+    expect(document.querySelector('[data-route-focus]')).toHaveFocus()
+  })
+
   it('drops a press in the masthead while Activity’s resume is under way (#2260)', async () => {
     const user = userEvent.setup()
     const http = preparationHttp(2)

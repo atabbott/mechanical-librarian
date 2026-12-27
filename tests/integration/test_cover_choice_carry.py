@@ -1549,6 +1549,11 @@ def test_a_cover_written_while_its_work_was_read_again_is_settled(
             if row["destination"] == "cover"
         )
         assert cover["human_decision"] is None
+        # The new case holds no decision row, yet the cover it shows is the one
+        # that was written (#2611).
+        assert cover["classification_reason"] == (
+            "Your choice was written and checked. It cannot be changed here."
+        )
 
 
 def test_a_cover_resume_under_way_puts_the_check_off(

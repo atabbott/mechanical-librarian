@@ -414,7 +414,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                         row
                         for row in self._connection.execute(
                             " UNION ALL ".join(
-                                f"SELECT current.selection_id,'{kind}',json_extract(selection.document,'$.candidate_artifact_id') FROM {kind}_cover_pointers current JOIN {kind}_cover_selections selection ON selection.selection_id=current.selection_id JOIN current_review_case_lineages lineage ON lineage.connection_name=current.connection_name AND lineage.library_name=current.library_name AND lineage.item_id=current.item_id WHERE lineage.review_case_id=?"
+                                f"SELECT current.selection_id,'{kind}',json_extract(selection.document,'$.candidate_artifact_id'),selection.decision_id FROM {kind}_cover_pointers current JOIN {kind}_cover_selections selection ON selection.selection_id=current.selection_id JOIN current_review_case_lineages lineage ON lineage.connection_name=current.connection_name AND lineage.library_name=current.library_name AND lineage.item_id=current.item_id WHERE lineage.review_case_id=?"
                                 for kind in ("owner", "automatic")
                             ),
                             (review_case_id, review_case_id),

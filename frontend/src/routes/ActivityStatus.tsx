@@ -39,12 +39,20 @@ export const writesFailingParagraph =
 
 // The heading above it says preparation is paused; the masthead's popover holds
 // the same command (#2260). Once preparation runs the button goes, and focus
-// moves to the heading that replaces it.
+// moves to the heading that replaces it, or to the page's where none does.
 function ResumePreparation() {
   const { http, queryClient } = useReviewContext()
   const action = usePreparationAction(http, queryClient)
   const button = useRef<HTMLButtonElement | null>(null)
-  const ref = useRetryButton(button, () => document.getElementById('activity-status-title'))
+  const ref = useRetryButton(button, () => {
+    // The whole status can go with the button. Its heading is still in the page
+    // here, so the page's own heading takes a dropped focus once it has gone.
+    queueMicrotask(() => {
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>('[data-route-focus]')?.focus({ preventScroll: true })
+    })
+    return document.getElementById('activity-status-title')
+  })
   return (
     <>
       <button
