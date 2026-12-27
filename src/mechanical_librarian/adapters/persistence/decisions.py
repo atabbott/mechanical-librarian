@@ -923,12 +923,13 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ):
                 raise HumanDecisionError("stale")
             # A genres question read under a list the owner has changed since
-            # is not answered until it is prepared again (#1347, ADR-0118).
+            # is not answered until it is prepared again (#1347, ADR-0118):
+            # told apart from `stale`, since the case itself still stands.
             if (
                 decision.destination == "genres"
                 and not self._review_case_genre_list_current(decision.review_case_id)
             ):
-                raise HumanDecisionError("stale")
+                raise HumanDecisionError("genre_list_changed")
             case = ReviewCase.create_from_data(case_envelope["case"])
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.

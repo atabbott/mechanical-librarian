@@ -253,7 +253,7 @@ def test_in_the_gap_the_old_case_reads_and_a_genres_answer_waits(
                     case, "genres", "accept", "genres-in-gap", _genre_values(old)[0]
                 )
             )
-        assert refused.value.code == "stale"
+        assert refused.value.code == "genre_list_changed"
         other = next(
             value["destination"]
             for value in case.proposals

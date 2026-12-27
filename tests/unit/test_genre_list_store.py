@@ -332,7 +332,7 @@ def test_a_genres_answer_on_a_stale_question_is_refused(tmp_path: Path) -> None:
             repository.record_human_decision(
                 _keep_genres(case, "genres-stale-answer-01")
             )
-        assert refused.value.code == "stale"
+        assert refused.value.code == "genre_list_changed"
         assert _decisions(repository, case_id) == 0
     finally:
         repository.close()
