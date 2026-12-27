@@ -61,6 +61,7 @@ from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.genre_lists import current_genre_list
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
@@ -3381,17 +3382,20 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         The report is evaluated as the proposal stage would evaluate it: under
         the library's bound policy, or, with none bound, under the built-in
-        policy without destinations, as `CreateProposalSet` does. The result is
-        addressed over the prior report, so only its content can differ. An
-        evaluation that cannot be made is a change.
+        policy without destinations, as `CreateProposalSet` does, and under the
+        library's current genre list (#1347). The result is addressed over the
+        prior report, so only its content can differ. An evaluation that cannot
+        be made is a change.
         """
         try:
             policy = self._current_resolved_metadata_policy(report.target.library)
+            _, genre_list = current_genre_list(self._connection, report.target.library)
             evaluated = evaluate_report(
                 report,
                 None if policy is None else policy.resolved_id,
                 None if policy is None else human_review_destinations(policy),
                 derived_epoch=derived_epoch(self._connection),
+                genre_list=genre_list.reader,
             )
         except Exception:
             # As the proposal stage does, any failure to read the policy or

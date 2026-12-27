@@ -10,6 +10,7 @@ from mechanical_librarian.application.metadata_report import (
     ProposalNotFoundError,
     ReportNotFoundError,
 )
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
@@ -63,6 +64,10 @@ class ProposalSetRepository(Protocol):
     def get_proposal_input(self, report_id: str) -> str: ...
 
     def derived_epoch(self) -> int: ...
+
+    def current_genre_list(self, library: str) -> tuple[int, GenreList]:
+        """The library's genre list revision and its reader (#1347)."""
+        ...
 
     def publish_proposal(self, proposal_set: ProposalSet) -> str: ...
 
@@ -141,6 +146,9 @@ class CreateProposalSet:
                 if type(policy) is str
                 else human_review_destinations(cast("ResolvedMetadataPolicy", policy)),
                 derived_epoch=self._repository.derived_epoch(),
+                genre_list=self._repository.current_genre_list(report.target.library)[
+                    1
+                ],
             )
         except ProposalSetError:
             raise

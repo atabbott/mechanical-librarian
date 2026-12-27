@@ -32,6 +32,7 @@ from dataclasses import replace
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.persistence.level_sql import (
     _TARGET_LEVEL_SQL,
     _reconciled_level_sql,
@@ -148,6 +149,10 @@ def _store_level(
     """Write the level set, notes and offer at ``level``; return the offer."""
     policy, generation = _decision_policy(connection, report, current_policy)
     try:
+        # The level set reads names as its live set did (#1347).
+        _, genre_list = proposal_genre_list(
+            connection, proposal.proposal_set_id, report.target.library
+        )
         derivation = derive_level(
             report,
             proposal,
@@ -156,6 +161,7 @@ def _store_level(
             generation,
             level,
             None if current_policy is None else human_review_destinations(policy),
+            genre_list=genre_list,
         )
     except (LevelProposalSetError, ReviewCaseValueError, ValueError) as error:
         raise MetadataReportError("level reconciliation failed") from error

@@ -60,6 +60,7 @@ from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
 from mechanical_librarian.adapters.persistence.file_health import read_file_health
+from mechanical_librarian.adapters.persistence.genre_lists import current_genre_list
 from mechanical_librarian.adapters.persistence.identifier_imports import (
     identifier_import_by_preview,
     identifier_import_by_request,
@@ -254,6 +255,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     FieldEffectPlan,
 )
+from mechanical_librarian.domain.genre_list import GenreList, GenreListError
 from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
@@ -650,6 +652,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._decisions = SQLiteDecisionRepository(
             connection,
             binding,
+            review_case_genre_list_current=(
+                lambda review_case_id: (
+                    self._review_cases.review_case_genre_list_current(review_case_id)
+                )
+            ),
             requeue_title_projections=(
                 lambda updated_at: self._review_preparation._requeue_title_projections(
                     updated_at
@@ -1982,6 +1989,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def derived_epoch(self) -> int:
         return self._proposal_sets.derived_epoch()
+
+    def current_genre_list(self, library: str) -> tuple[int, GenreList]:
+        """The library's genre list revision and its reader (#1347)."""
+        try:
+            revision, effective = current_genre_list(
+                self._connection, library, self._documents
+            )
+        except (sqlite3.Error, GenreListError) as error:
+            raise MetadataReportError("genre list is unavailable") from error
+        return revision, effective.reader
 
     def get_proposal(self, proposal_set_id: str) -> str:
         return self._proposal_sets.get_proposal(proposal_set_id)

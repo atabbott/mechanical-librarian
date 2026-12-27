@@ -15,6 +15,7 @@ from mechanical_librarian.application.proposal_sets import (
     ProposalRetainedDataError,
     ProposalSetError,
 )
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -77,6 +78,9 @@ class _Repository:
     def derived_epoch(self) -> int:
         self.events.append("derived_epoch")
         return 0
+
+    def current_genre_list(self, library: str) -> tuple[int, GenreList]:
+        return 0, starter_genre_list()
 
     def publish_proposal(self, proposal_set) -> str:
         self.events.append("publish")

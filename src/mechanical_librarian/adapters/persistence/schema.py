@@ -142,6 +142,7 @@ from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
 )
 from mechanical_librarian.domain.genre_list import (
+    GenreList,
     genre_name_digest,
     genre_name_key,
     report_genre_names,
@@ -538,19 +539,16 @@ def _name_form_digest(form: object) -> str:
 
 def _report_genre_names(fields: object, providers: object, claims: object) -> str:
     """A report's held and offered genre names as a JSON list of pairs."""
-    if any(
-        value is not None and type(value) is not str
-        for value in (fields, providers, claims)
-    ):
-        raise ValueError("review genre name input is invalid")
+    texts: list[str | None] = []
+    for value in (fields, providers, claims):
+        if value is not None and not isinstance(value, str):
+            raise ValueError("review genre name input is invalid")
+        texts.append(value)
     return json.dumps(
         [
             list(pair)
             for pair in report_genre_names(
-                *(
-                    None if value is None else json.loads(value)
-                    for value in (fields, providers, claims)
-                )
+                *(None if text is None else json.loads(text) for text in texts)
             )
         ]
     )
@@ -5401,8 +5399,12 @@ def _validated_report_row(
 
 
 def _validate_review_browse_row(
-    row: object, policy_destinations: dict[str, str] | None = None
+    row: object,
+    policy_destinations: dict[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> tuple[str, str]:
+    """A current case and its report, proved alike; ``genre_list`` is the
+    list the case's set was read under, the shipped one when None (#1347)."""
     if (
         type(row) not in {tuple, sqlite3.Row}
         or len(row) != 2  # type: ignore[arg-type]
@@ -5426,6 +5428,7 @@ def _validate_review_browse_row(
                 proposal.resolved_policy_id,
                 policy_destinations,
                 derived_epoch=proposal.derived_epoch,
+                genre_list=genre_list,
             ).results
         )
         != case.results

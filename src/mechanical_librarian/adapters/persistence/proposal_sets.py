@@ -2,7 +2,8 @@
 
 Owns the append-only `proposal_sets` table: one exact evaluated proposal per
 report, admitted only after a transaction-local recheck that the report is
-still current and the policy that produced it is still the active one.
+still current and the policy and genre list that produced it are still the
+library's.
 
 The policy read is injected rather than reached for, so this module owns its
 own table and depends on the metadata-policy aggregate through one narrow
@@ -15,6 +16,10 @@ import sqlite3
 from collections.abc import Callable
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_genre_list,
+    record_proposal_genre_list,
+)
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.schema import _validate_report_row
 from mechanical_librarian.adapters.persistence.transactions import (
@@ -112,6 +117,11 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             # A set of another epoch than the ledger's is refused, so no
             # earlier epoch's id is minted after a regeneration (ADR-0108).
             epoch = derived_epoch(self._connection)
+            # A set is published only as the library's current genre list
+            # reads it, and names the revision it was read under (#1347).
+            revision, genre_list = current_genre_list(
+                self._connection, report.target.library
+            )
             if (
                 proposal_set.derived_epoch != epoch
                 or report.report_id != proposal_set.report_id
@@ -128,8 +138,20 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                             current_policy.resolved_id,
                             human_review_destinations(current_policy),
                             derived_epoch=epoch,
+                            genre_list=genre_list.reader,
                         ).to_json()
                     )
+                )
+                or (
+                    not policy_is_bound
+                    and revision >= 1
+                    and proposal_set.to_json()
+                    != evaluate_report(
+                        report,
+                        proposal_set.resolved_policy_id,
+                        derived_epoch=epoch,
+                        genre_list=genre_list.reader,
+                    ).to_json()
                 )
             ):
                 raise MetadataReportError("proposal report or policy changed")
@@ -138,6 +160,12 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                     "INSERT INTO proposal_sets(proposal_set_id,report_id,policy_version,document) VALUES(?,?,?,?)",
                     values,
                 )
+            record_proposal_genre_list(
+                self._connection,
+                proposal_set.proposal_set_id,
+                report.target.library,
+                revision,
+            )
             if self._binding is not None:
                 self._binding.require_current()
             transaction.commit()

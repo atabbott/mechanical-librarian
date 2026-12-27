@@ -50,6 +50,10 @@ from collections.abc import Callable
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_genre_list,
+    proposal_genre_list,
+)
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
 )
@@ -574,6 +578,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                         total,
                         pairs,
                         tuple(self._preview_cover(report) for report, _ in pairs),
+                        current_genre_list(self._connection, library)[1].reader,
                     )
                 )
                 remaining -= len(pairs)
@@ -1490,7 +1495,13 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 report = MetadataReport.from_json(row[1])
                 proposal = ProposalSet.from_json(case.proposal_document)
                 case_document, report_document = _validate_review_browse_row(
-                    row[:2], self._policy_destinations_for(report, proposal)
+                    row[:2],
+                    self._policy_destinations_for(report, proposal),
+                    proposal_genre_list(
+                        self._connection,
+                        proposal.proposal_set_id,
+                        report.target.library,
+                    )[1],
                 )
                 case = ReviewCase.from_json(case_document)
                 report = MetadataReport.from_json(report_document)

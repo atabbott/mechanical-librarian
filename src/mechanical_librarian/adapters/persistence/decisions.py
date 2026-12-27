@@ -471,6 +471,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         get_review_case: Callable[[str], str],
         requeue_title_projections: Callable[[int], None],
         review_case_accepts_authority: Callable[[str], bool],
+        review_case_genre_list_current: Callable[[str], bool] = lambda _: True,
         record_cover_decision_outcome: Callable[..., None],
         revoke_field_effect_authority_in_transaction: Callable[..., int],
         validate_shadow_outcome_row: Callable[
@@ -489,6 +490,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         self._requeue_title_projections = requeue_title_projections
         self.get_review_case = get_review_case
         self._review_case_accepts_authority = review_case_accepts_authority
+        self._review_case_genre_list_current = review_case_genre_list_current
         self._record_cover_decision_outcome = record_cover_decision_outcome
         self._revoke_field_effect_authority_in_transaction = (
             revoke_field_effect_authority_in_transaction
@@ -912,6 +914,13 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 or case_envelope.get("current") is not True
                 or type(case_envelope.get("case")) is not dict
                 or not self._review_case_accepts_authority(decision.review_case_id)
+            ):
+                raise HumanDecisionError("stale")
+            # A genres question read under a list the owner has changed since
+            # is not answered until it is prepared again (#1347, ADR-0118).
+            if (
+                decision.destination == "genres"
+                and not self._review_case_genre_list_current(decision.review_case_id)
             ):
                 raise HumanDecisionError("stale")
             case = ReviewCase.create_from_data(case_envelope["case"])

@@ -29,6 +29,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256,
     cover_aware_qualified_policy_options,
 )
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyError,
@@ -279,6 +280,10 @@ class PolicyPreviewLibraryCapture:
     pairs: tuple[tuple[MetadataReport, ProposalSet], ...]
     # One per pair; none at all reads as no work having a comparison.
     covers: tuple[PolicyPreviewCover | None, ...] = ()
+    # The library's current genre list, read in the preview's snapshot; both
+    # policies read names through it, so the preview compares policies only.
+    # None is the shipped list (#1347).
+    genre_list: GenreList | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -901,12 +906,14 @@ def _library_impact(
                 active.resolved_id,
                 active_destinations,
                 derived_epoch=proposal.derived_epoch,
+                genre_list=captured.genre_list,
             ),
             evaluate_report(
                 report,
                 resolved.resolved_id,
                 resolved_destinations,
                 derived_epoch=proposal.derived_epoch,
+                genre_list=captured.genre_list,
             ),
         )
         for report, proposal in pairs

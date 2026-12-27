@@ -53,6 +53,7 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -100,6 +101,8 @@ from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.store_runtime import quiet_store_runtime
+
+_STARTER = starter_genre_list()
 
 
 def _reader(value: _Ledger) -> SQLiteMetadataReportRepository:
@@ -529,7 +532,15 @@ def test_review_documents_keep_their_own_bound_and_never_evict_reports(
     # An evaluation counts its held text against the review bound alone.
     policy = _case_for(stored, report).proposal_set.resolved_policy_id
     assert (
-        documents.evaluation(reports[0], report, policy, None, derived_epoch=0)
+        documents.evaluation(
+            reports[0],
+            report,
+            policy,
+            None,
+            derived_epoch=0,
+            genre_list_revision=0,
+            genre_list=_STARTER,
+        )
         == evaluate_report(report, policy, None, derived_epoch=0).to_json()
     )
     assert documents._reviewed.characters <= bound
@@ -582,7 +593,13 @@ def test_the_shared_store_answers_threads_as_fresh_parses_within_its_bounds(
                 epoch = (seed + step) % 2
                 assert (
                     documents.evaluation(
-                        text, reports[text], None, None, derived_epoch=epoch
+                        text,
+                        reports[text],
+                        None,
+                        None,
+                        derived_epoch=epoch,
+                        genre_list_revision=0,
+                        genre_list=_STARTER,
                     )
                     == evaluations[(text, epoch)]
                 )
@@ -638,19 +655,29 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
     for order in (destinations, dict(reversed(list(destinations.items())))):
         for _ in range(2):
             assert (
-                documents.evaluation(first, report, policy, order, derived_epoch=0)
+                documents.evaluation(
+                    first,
+                    report,
+                    policy,
+                    order,
+                    derived_epoch=0,
+                    genre_list_revision=0,
+                    genre_list=_STARTER,
+                )
                 == expected
             )
     # Identical inputs, in any key order, evaluate once.
     assert len(calls) == 1
     for changed in (
-        (second, other, policy, destinations, 0),
-        (first, report, None, destinations, 0),
-        (first, report, policy, None, 0),
-        (first, report, policy, ignored, 0),
-        (first, report, policy, destinations, 1),
+        (second, other, policy, destinations, 0, 0),
+        (first, report, None, destinations, 0, 0),
+        (first, report, policy, None, 0, 0),
+        (first, report, policy, ignored, 0, 0),
+        (first, report, policy, destinations, 1, 0),
+        # Another genre list revision never reads a held result (#1347).
+        (first, report, policy, destinations, 0, 1),
     ):
-        text, value, policy_id, policy_destinations, epoch = changed
+        text, value, policy_id, policy_destinations, epoch, revision = changed
         before = len(calls)
         assert documents.evaluation(
             text,
@@ -658,6 +685,8 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
             policy_id,
             policy_destinations,
             derived_epoch=epoch,
+            genre_list_revision=revision,
+            genre_list=_STARTER,
         ) == direct(value, policy_id, policy_destinations, epoch)
         assert len(calls) == before + 1
     # A non-dict mapping or bad values refuse as the direct call does, every
@@ -677,6 +706,8 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
                     policy,
                     refused,  # type: ignore[arg-type]
                     derived_epoch=0,
+                    genre_list_revision=0,
+                    genre_list=_STARTER,
                 )
             with pytest.raises(ProposalValueError) as canonical:
                 direct(report, policy, refused, 0)
@@ -687,7 +718,13 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
         before = len(calls)
         with pytest.raises(ProposalValueError):
             documents.evaluation(
-                first, report, policy, destinations, derived_epoch=True
+                first,
+                report,
+                policy,
+                destinations,
+                derived_epoch=True,
+                genre_list_revision=0,
+                genre_list=_STARTER,
             )
         assert len(calls) == before + 1
     assert len(documents._reviewed.entries) == held

@@ -12,7 +12,25 @@ list. Every list lookup goes through this module.
 
 from __future__ import annotations
 
-from typing import Final
+import json
+import sqlite3
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Final
+
+from mechanical_librarian.domain.genre_list import (
+    EffectiveGenreList,
+    GenreList,
+    GenreListChange,
+    apply_genre_list_changes,
+    starter_effective_list,
+)
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.activity_documents import (
+        ActivityDocuments,
+    )
 
 GENRE_LIST_CHANGES_SQL: Final = (
     "CREATE TABLE genre_list_changes ("
@@ -81,3 +99,133 @@ def report_genre_name_values_sql(source: str, document: str) -> str:
         + document
         + ",'$.local.claims'))) pair"
     )
+
+
+def genre_list_changes(
+    connection: sqlite3.Connection, library: str, revision: int | None = None
+) -> tuple[GenreListChange, ...]:
+    """A library's changes in revision order, up to `revision` when given."""
+    rows = connection.execute(
+        "SELECT change,name,name_key,genre_id,genres FROM genre_list_changes "
+        "WHERE library_name=? AND revision<=? ORDER BY revision",
+        (library, 20_000 if revision is None else revision),
+    ).fetchall()
+    return tuple(
+        GenreListChange(
+            change,
+            name,
+            name_key,
+            genre_id,
+            None if genres is None else tuple(json.loads(genres)),
+        )
+        for change, name, name_key, genre_id, genres in rows
+    )
+
+
+def genre_list_revision(connection: sqlite3.Connection, library: str) -> int:
+    """A library's current revision: its newest change's, or 0 with none."""
+    (revision,) = connection.execute(
+        "SELECT COALESCE(max(revision),0) FROM genre_list_changes WHERE library_name=?",
+        (library,),
+    ).fetchone()
+    return int(revision)
+
+
+def genre_list_at(
+    connection: sqlite3.Connection,
+    library: str,
+    revision: int,
+    documents: ActivityDocuments | None = None,
+) -> EffectiveGenreList:
+    """A library's list at one revision; revision 0 is the shipped list."""
+    if revision == 0:
+        return starter_effective_list()
+    # The newest row the revision reaches binds the memo to the rows read, so
+    # a store put back from a restore point never reads another store's list.
+    row = connection.execute(
+        "SELECT idempotency_digest FROM genre_list_changes "
+        "WHERE library_name=? AND revision=?",
+        (library, revision),
+    ).fetchone()
+    if row is None:
+        raise sqlite3.DatabaseError("genre list revision is missing")
+
+    def build() -> EffectiveGenreList:
+        changes = genre_list_changes(connection, library, revision)
+        if len(changes) != revision:
+            raise sqlite3.DatabaseError("genre list revisions are not continuous")
+        return apply_genre_list_changes(changes)
+
+    if documents is None:
+        return build()
+    return documents.genre_list((library, revision, row[0]), build)
+
+
+def current_genre_list(
+    connection: sqlite3.Connection,
+    library: str,
+    documents: ActivityDocuments | None = None,
+) -> tuple[int, EffectiveGenreList]:
+    revision = genre_list_revision(connection, library)
+    return revision, genre_list_at(connection, library, revision, documents)
+
+
+def proposal_genre_list(
+    connection: sqlite3.Connection,
+    proposal_set_id: str,
+    library: str,
+    documents: ActivityDocuments | None = None,
+) -> tuple[int, GenreList]:
+    """The list one stored set was read under: its side row's revision, or
+    the shipped list without one."""
+    row = connection.execute(
+        "SELECT library_name,revision FROM proposal_set_genre_lists "
+        "WHERE proposal_set_id=?",
+        (proposal_set_id,),
+    ).fetchone()
+    if row is None:
+        return 0, starter_effective_list().reader
+    if row[0] != library:
+        raise sqlite3.DatabaseError("proposal genre list library disagrees")
+    return int(row[1]), genre_list_at(
+        connection, library, int(row[1]), documents
+    ).reader
+
+
+def genre_list_current(
+    connection: sqlite3.Connection,
+    proposal: ProposalSet,
+    report: MetadataReport,
+    destinations: Mapping[str, str] | None,
+    documents: ActivityDocuments | None = None,
+) -> bool:
+    """Whether a stored set is what the library's current list reads: read
+    under the current revision, or evaluated alike under it."""
+    library = report.target.library
+    revision, _ = proposal_genre_list(
+        connection, proposal.proposal_set_id, library, documents
+    )
+    current, effective = current_genre_list(connection, library, documents)
+    return revision == current or (
+        evaluate_report(
+            report,
+            proposal.resolved_policy_id,
+            destinations,
+            derived_epoch=proposal.derived_epoch,
+            genre_list=effective.reader,
+        ).to_json()
+        == proposal.to_json()
+    )
+
+
+def record_proposal_genre_list(
+    connection: sqlite3.Connection, proposal_set_id: str, library: str, revision: int
+) -> None:
+    """Name the revision a published set was read under, once; revision 0
+    writes nothing."""
+    if revision >= 1:
+        connection.execute(
+            "INSERT OR IGNORE INTO proposal_set_genre_lists"
+            "(proposal_set_id,library_name,revision) VALUES(?,?,?)",
+            (proposal_set_id, library, revision),
+        )
