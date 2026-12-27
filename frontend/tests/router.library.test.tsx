@@ -5246,6 +5246,79 @@ describe('Library route', () => {
   )
 
   it.each([
+    { selected: ['Ghost Stories', 'Literature & Fiction'], stated: true },
+    { selected: ['Horror'], stated: false },
+  ])(
+    'states the genres Automatic chose when no card offers them ($stated)',
+    async ({ selected, stated }) => {
+      const base = detail.fields[0]
+      if (!base) throw new Error('workspace fixture requires a field')
+      const field = {
+        ...base,
+        destination: 'genres' as const,
+        notices: [],
+        currentValue: 'Not set',
+        currentRaw: null,
+        automaticDecision: {
+          candidate_id: 'source-named-genres',
+          decision_id: 'automatic-genres',
+          destination: 'genres' as const,
+          occurred_at: 1,
+          outcome: 'candidate' as const,
+          proposal_id: base.proposalId,
+          review_case_id: 'case-1',
+          selected_value: { kind: 'list' as const, value: selected },
+          target_fingerprint: base.targetFingerprint,
+        },
+        humanDecision: null,
+        decisionActions: ['keep_current', 'accept'] as const,
+        editable: true,
+        needsAttention: false,
+        navigationRole: 'resolved' as const,
+        proposedValues: [{ kind: 'list' as const, value: ['Horror'] }],
+        choiceContexts: [
+          {
+            alternativeId: 'listed-genres',
+            evidence: [
+              {
+                language: null,
+                observation: 'Genre: Ghost Stories',
+                role: 'external_corroboration' as const,
+                source: 'Hardcover',
+              },
+            ],
+            limitations: [],
+            rationale: 'Hardcover',
+            recommendation: 'no_recommendation' as const,
+            recommendationReason: '',
+            selection: 'proposed' as const,
+          },
+        ],
+      }
+      renderRoute('/library?lens=all&preview=case-1&field=genres', {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [field],
+        })),
+      })
+      const choices = await screen.findByRole('region', { name: 'Genres recorded choices' })
+      const card = within(choices).getByRole('radio', { name: /Horror$/ })
+      if (!stated) {
+        expect(card).toBeChecked()
+        expect(screen.queryByRole('region', { name: 'Genres recorded outcome' })).toBeNull()
+        return
+      }
+      const recorded = within(choices).getByRole('region', { name: 'Genres recorded outcome' })
+      expect(recorded).toHaveTextContent('Automatic')
+      expect(recorded).toHaveTextContent('Ghost Stories · Literature & Fiction')
+      // The card's evidence reads its own value, so it stays with the card.
+      expect(within(recorded).queryByRole('button', { name: 'Evidence' })).toBeNull()
+      expect(card).not.toBeChecked()
+    },
+  )
+
+  it.each([
     { automaticWithheldReason: null, automaticWithheldCondition: null },
     {
       automaticWithheldReason:

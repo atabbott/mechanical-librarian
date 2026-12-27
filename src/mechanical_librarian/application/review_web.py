@@ -4206,6 +4206,19 @@ def _lone_candidate_for_empty(field: Mapping[str, Any]) -> bool:
     )
 
 
+def _genres_read_as_one(field: Mapping[str, Any], destination: str) -> bool:
+    """Two sources' genres read through the genre list as one offered list.
+
+    Automatic still finds their own names in disagreement (ADR-0118, decision
+    10), yet no source's value is missing from the one list offered.
+    """
+    return destination == "genres" and any(
+        context["selection"] == "proposed"
+        and len({row["source"] for row in context["evidence"]}) > 1
+        for context in field.get("choice_contexts", ())
+    )
+
+
 # The comparison condition a withheld reason already states. Library leaves out
 # the notice with that code rather than comparing the two sentences, so either
 # can be reworded alone (#1519, #1802). A subtitle split's two refusals state
@@ -4297,7 +4310,10 @@ def _automatic_withheld(
     elif outcome.reason_code == "ambiguous_evidence" and _lone_candidate_for_empty(
         field
     ):
-        message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
+        if _genres_read_as_one(field, destination):
+            message = None
+        else:
+            message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
     elif outcome.reason_code == "evidence_sufficiency_manual" and (
         "competing_evidence" in field.get("notices", ())
     ):
