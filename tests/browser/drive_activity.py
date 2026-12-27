@@ -65,7 +65,10 @@ def main() -> None:
             react_asset_loader=ReactAssetLoader(Path(asset_dir)),
         )
         print(f"\n  Activity surface: {origin}/activity", flush=True)
-        print(f"  Owner password:   {_PASSWORD}", flush=True)
+        print(
+            "  Owner password:   _PASSWORD in tests/support/browser_session.py",
+            flush=True,
+        )
         print(
             "  The certificate is self-signed; accept the browser warning.\n",
             flush=True,
