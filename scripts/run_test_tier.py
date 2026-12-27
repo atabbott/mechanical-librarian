@@ -193,6 +193,7 @@ COHORTS = {
             ("tests/unit", "test_provider_recovery.py"),
             ("tests/unit", "test_provider_response_store.py"),
             ("tests/unit", "test_question_check_chain.py"),
+            ("tests/unit", "test_regenerate_derived.py"),
             ("tests/unit", "test_review_attention_facts.py"),
             ("tests/unit", "test_review_covers.py"),
             ("tests/unit", "test_review_pipeline.py"),
