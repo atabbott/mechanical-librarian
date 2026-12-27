@@ -64,7 +64,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetFieldState,
     TargetSeries,
-    _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -81,6 +80,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_lanes,
     plan_alternative_discovery_title,
     provider_candidate_exact_work_identity_admission,
+    provider_candidate_has_work_identity_veto,
     provider_candidate_identity_title_claims,
     recording_corroboration,
     recording_variant_conflict,
@@ -1919,7 +1919,7 @@ def listed_translation_admissible(
     local = local_claim_runtime_seconds(local_claims)
     return (
         any(claim.listed_credit is not None for claim in candidate.claims)
-        and not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        and not provider_candidate_has_work_identity_veto(candidate, lifted=True)
         and bool(creators)
         and all(
             claim.role == "author"

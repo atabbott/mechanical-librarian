@@ -46,13 +46,13 @@ _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343) and
 # fixed-conservative-v65 (#2787).
 _PROPOSAL_SET_ID = (
-    "proposal_set_7805f87021624e4401c763ce6c37e1819a8a1f3705f4f02e0aaffa6119476761"
+    "proposal_set_f16d40399f86e6afac65152d41785539f7555e2011575119f62bc0cdf1fc6821"
 )
 _REVIEW_CASE_ID = (
-    "review_case_069e8bdbfaa05b649e89c0e1075148ff67531504f8f9b53cdfd78e875fcd2f69"
+    "review_case_b28d8e5e267a80088158d80ba9f84ad2def9c3022f5ebcf187994d667d7392a5"
 )
 _FIRST_REVIEW_PROPOSAL_ID = (
-    "review_proposal_bb07e84708c69aa36f9727a759614c6217750ce75a32f422a2286ad3b8125c28"
+    "review_proposal_e299b71e1dc9c927e6c183839e2d7e531c5b0b529d4fc1c19cb4a11314ef8018"
 )
 _SRC = Path(__file__).parents[2] / "src" / "mechanical_librarian"
 # The calls that need no epoch: a title conflict reads only the results, which

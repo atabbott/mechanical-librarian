@@ -120,19 +120,27 @@ EDITION_LINK = OwnerLinkTarget(
 
 
 def _open_library(
-    queries: list[str], physical_format: str
+    queries: list[str],
+    physical_format: str,
+    *,
+    title: str = LINKED_TITLE,
+    description: str | None = None,
+    every_search: bool = False,
 ) -> OpenLibraryMetadataProvider:
+    """Open Library holding the linked edition, whose ISBN lookup alone finds
+    it unless `every_search` does."""
     documents: dict[str, object] = {
         "/books/OL9M.json": {
             "key": "/books/OL9M",
             "works": [{"key": "/works/OL5W"}],
             "isbn_13": [ISBN],
-            "title": LINKED_TITLE,
+            "title": title,
             "physical_format": physical_format,
         },
         "/works/OL5W.json": {
             "key": "/works/OL5W",
-            "title": LINKED_TITLE,
+            "title": title,
+            **({} if description is None else {"description": description}),
             "authors": [
                 {
                     "author": {"key": "/authors/OL7A"},
@@ -148,7 +156,7 @@ def _open_library(
             return _json(documents[request.url.path])
         query = request.url.params.get("q", "")
         queries.append(query)
-        if query != f"isbn:{ISBN}":
+        if query != f"isbn:{ISBN}" and not every_search:
             return _json({"numFound": 0, "docs": []})
         return _json(
             {

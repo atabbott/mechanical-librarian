@@ -106,7 +106,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkIdentityContradiction,
-    _provider_candidate_has_work_identity_veto,
     canonical_asin,
     canonical_json,
     carried_record_identity,
@@ -126,6 +125,7 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_title,
     owner_link_lanes,
     provider_candidate_exact_work_identity_admission,
+    provider_candidate_has_work_identity_veto,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
     provider_candidate_set_work_identity_admission,
@@ -4603,6 +4603,42 @@ def _link_backed_lookup_contains(
     )
 
 
+def _authorless_linked_edition(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether a record is the ebook edition the owner linked, with no author.
+
+    Open Library's ISBN lookup states no authors, so the linked edition fails
+    an exact title and author match that nothing in it contradicts. The
+    owner's choice stands for the authors (#2893). The title must still be the
+    anchor's where one was read, and the lookup must have kept one record.
+    """
+    link = report.owner_link
+    titles = _level_work_claims(candidate, ClaimKind.TITLE)
+    return (
+        link is not None
+        and report.audio is None
+        and owner_link_holds(report, provider.provider, candidate)
+        and all(
+            claim.state in {FieldState.ABSENT, FieldState.UNSUPPORTED}
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.CREATOR
+        )
+        and len(titles) == 1
+        and (link.anchor is None or title_key(link.anchor[0]) == title_key(titles[0]))
+        and not provider_candidate_has_work_identity_veto(candidate)
+        and all(
+            len(lane.candidates) == 1
+            for observation, lane in owner_link_lanes(report)
+            if observation is provider and lane.candidates
+        )
+        and not any(
+            item.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
+            for item in candidate.evidence
+        )
+    )
+
+
 def _isbn_family_claims(
     report: MetadataReport,
     family: str | None,
@@ -4759,6 +4795,8 @@ def provider_candidate_represents_target_work(
     ):
         return True
     work = report_work_identity_context(report)
+    if _authorless_linked_edition(report, provider, candidate):
+        return True
     if (
         work is not None
         and report.audio is not None
@@ -5386,9 +5424,9 @@ def provider_candidate_level_admission(
         vetoed = {
             _level_work_key(value)
             for value in members
-            if _provider_candidate_has_work_identity_veto(value, lifted=lifted)
+            if provider_candidate_has_work_identity_veto(value, lifted=lifted)
         }
-        if key in vetoed or _provider_candidate_has_work_identity_veto(
+        if key in vetoed or provider_candidate_has_work_identity_veto(
             candidate, lifted=lifted
         ):
             return LevelAdmissionRecord(None, "refused")

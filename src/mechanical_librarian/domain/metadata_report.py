@@ -5704,7 +5704,7 @@ def _provider_candidate_work_identity_claims(
             claim for claim in typed if claim.state is not FieldState.ABSENT
         )
         lifted = True
-    variant_excluded = _provider_candidate_has_work_identity_veto(
+    variant_excluded = provider_candidate_has_work_identity_veto(
         candidate, lifted=lifted
     )
     if (
@@ -5823,7 +5823,7 @@ def listed_translation_local_authors(
     )
 
 
-def _provider_candidate_has_work_identity_veto(
+def provider_candidate_has_work_identity_veto(
     candidate: ProviderCandidate, *, lifted: bool = False
 ) -> bool:
     """Whether a product names an abridged, adapted or translated work.
@@ -6117,7 +6117,7 @@ def _corroborated_set_admission(
     eligible = tuple(
         candidate
         for candidate in candidates
-        if not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        if not provider_candidate_has_work_identity_veto(candidate, lifted=True)
     )
 
     def admitted_by(
@@ -6126,7 +6126,7 @@ def _corroborated_set_admission(
         return tuple(
             candidate
             for candidate in candidates
-            if not _provider_candidate_has_work_identity_veto(
+            if not provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
             and (
@@ -6364,7 +6364,7 @@ def _provider_candidate_set_work_identity_admission(
             if candidate.work_identity == "unresolved"
             else candidate.work_identity
         )
-        if _provider_candidate_has_work_identity_veto(
+        if provider_candidate_has_work_identity_veto(
             candidate, lifted=audiobook and lifted(candidate)
         ):
             blocked_work_identities.add(work_identity)
@@ -8521,7 +8521,7 @@ def recording_association_references(
     # recording its own embedded ASIN names: that route compares no authors,
     # so a recording matched before the translator became one stays matched
     # (#1878, accepted 2026-12-24).
-    if item and not _provider_candidate_has_work_identity_veto(candidate, lifted=True):
+    if item and not provider_candidate_has_work_identity_veto(candidate, lifted=True):
         return tuple(sorted((*item, asins[0].reference)))
     context = target_work_identity_context(target)
     if context is None:
@@ -8529,7 +8529,7 @@ def recording_association_references(
     # A product read as its source listed it compares its listed translator
     # as one more author, as before (#1878).
     as_listed = listed_exact_reading_admission(candidate, *context).admitted
-    if _provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
+    if provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
         return ()
     admission = provider_candidate_set_exact_work_identity_admission(
         provider.candidates, *context, audiobook=audio is not None
@@ -11142,6 +11142,7 @@ __all__ = [
     "TargetField",
     "TargetFieldState",
     "TargetSeries",
+    "provider_candidate_has_work_identity_veto",
     "provider_candidate_work_identity_contradiction",
     "target_work_identity_context",
     "canonical_json",

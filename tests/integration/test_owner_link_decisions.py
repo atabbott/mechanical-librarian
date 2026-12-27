@@ -879,3 +879,55 @@ def test_an_ebooks_description_is_decided_on_what_the_link_reached(
     assert "description" in decided
     assert _DESCRIPTION in [value["value"] for value in field["proposed_values"]]
     assert field["automatic_withheld_reason"] is None
+
+
+@pytest.mark.parametrize(
+    ("title", "beside", "outcome"),
+    [
+        pytest.param(LINKED_TITLE, True, "candidate", id="anchor-beside"),
+        pytest.param(LINKED_TITLE, False, "candidate", id="no-anchor"),
+        pytest.param("Zed Book", True, "abstention", id="another-title"),
+        pytest.param(
+            f"{LINKED_TITLE} (Abridged)", False, "abstention", id="variant-title"
+        ),
+    ],
+)
+def test_a_linked_edition_with_no_author_still_describes_the_work(
+    tmp_path: Path, title: str, beside: bool, outcome: str
+) -> None:
+    """Open Library's ISBN lookup states no authors. Its title search states
+    them, and is refused beside the link's own reading of the same edition."""
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    google = ProviderBinding(
+        "google_books",
+        True,
+        lambda: prep._google([], lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR)),
+        authority="google_books",
+    )
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library(
+                    [],
+                    "eBook",
+                    title=title,
+                    description=_DESCRIPTION,
+                    every_search=True,
+                ),
+                authority="open_library",
+            ),
+            *((google,) if beside else ()),
+        ),
+    )
+    facts = report.owner_link
+    assert facts is not None and facts.outcome == "admitted"
+    assert (facts.anchor is not None) is beside
+    decision, decided, _ = _automatic_outcome(
+        tmp_path / "case", report, "description_fill", "description"
+    )
+    assert decision["disposition"] == outcome
+    assert ("description" in decided) is (outcome == "candidate")
