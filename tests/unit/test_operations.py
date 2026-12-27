@@ -9,7 +9,8 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
@@ -538,6 +539,97 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
         calls.select_first_boot_mode.assert_not_called()
 
 
+@pytest.mark.parametrize("ending", [None, SystemExit(0)], ids=["returns", "stopped"])
+def test_the_server_runs_inside_the_freed_memory_trim(
+    tmp_path: Path, ending: SystemExit | None
+) -> None:
+    """The trim starts before the server and stops after it, however it ends;
+    the upgrade waiting page runs without one (#2255)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    steps: list[str] = []
+
+    @contextmanager
+    def trimming() -> Iterator[None]:
+        steps.append("trim")
+        try:
+            yield
+        finally:
+            steps.append("stop")
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        steps.append("serve")
+        if ending is not None:
+            raise ending
+
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "select_first_boot_mode"),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "run_review_server", side_effect=server),
+        nullcontext() if ending is None else pytest.raises(SystemExit),
+    ):
+        container.main([])
+    assert steps == ["trim", "serve", "stop"]
+    steps.clear()
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=Waiting.IN_USE),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        container.main([])
+    page.assert_called_once()
+    assert steps == []
+
+
+def test_a_start_after_a_rebuild_has_its_own_trim(tmp_path: Path) -> None:
+    """The start whose open refuses the database ends its trim before the
+    rebuild; the start after the rebuild gets a new one (#2255)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    steps: list[str] = []
+
+    @contextmanager
+    def trimming() -> Iterator[None]:
+        steps.append("trim")
+        try:
+            yield
+        finally:
+            steps.append("stop")
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        steps.append("serve")
+        if steps.count("serve") == 1:
+            raise MetadataReportError("refused")
+
+    def rebuild(*_arguments: object, **_keywords: object) -> bool:
+        steps.append("rebuild")
+        return True
+
+    with (
+        _patched_volume(root),
+        patch("signal.signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "select_first_boot_mode"),
+        patch.object(
+            container.SQLiteRegenerationStore,
+            "open_refuses",
+            side_effect=[True, False],
+        ),
+        patch.object(container, "rebuild_refused_on_start", rebuild),
+        patch.object(container, "returning_freed_memory", trimming),
+        patch.object(container, "run_review_server", side_effect=server),
+    ):
+        container.main([])
+    assert steps == ["trim", "serve", "stop", "rebuild", "trim", "serve", "stop"]
+
+
 @pytest.mark.parametrize(
     "refusal",
     [LedgerRebuildRequired, LedgerFromNewerBuild],
@@ -936,6 +1028,8 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert "/opt/mechanical-librarian/lib" in dockerfile
     assert 'sysconfig.get_path("stdlib")' in dockerfile
     assert dockerfile.count("EXPOSE ") == 1
+    # The server process uses at most two glibc arenas (#2255).
+    assert "ENV MALLOC_ARENA_MAX=2\n" in dockerfile.rsplit("\nFROM ", 1)[1]
     assert "read_only: true" in compose
     assert "init: true" in compose
     assert "cap_drop:" in compose
