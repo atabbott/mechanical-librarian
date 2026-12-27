@@ -446,7 +446,9 @@ A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
 chooses inputs, changes policy or gets write authority; everything it reads
 is evidence, never instructions. A kept answer is admitted exactly as a live
-one ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
+one; a cover comparison's kept and new observations, one per picture, are
+admitted together as one answer
+([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads

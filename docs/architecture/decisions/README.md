@@ -122,7 +122,7 @@ status line that says who accepted it and when.
 | [0109](0109-direct-lab-reviewer-access.md) | accepted; two amendments accepted 2026-12-24; two accepted 2026-12-25 (#2279, #2773), the first changed 2026-12-27 (#2817) | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted; #2365 amendment accepted 2026-12-24 | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
-| [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
+| [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113; picture-by-picture amendment accepted 2026-12-27 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24 | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
