@@ -152,7 +152,8 @@ def test_a_combined_list_is_not_said_to_leave_a_source_out(
         case_id, _ = publish_genre_case(repository, report)
         field = _genres(repository, case_id)
     assert field["automatic_decision"] is None
-    assert len(field["proposed_values"]) == 1
+    proposed = field["proposed_values"]
+    assert isinstance(proposed, list) and len(proposed) == 1
     assert field["automatic_withheld_reason"] == withheld
 
 

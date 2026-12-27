@@ -254,6 +254,7 @@ def test_the_old_case_opens_stale_until_prepared_again(tmp_path: Path) -> None:
     )
     try:
         report, case_id = published[0]
+        assert case_id is not None
         old = evaluate_report(report)
         repository.record_genre_list_change(
             _change(0, "map_name", name="Werewolves", genres=(HORROR,)), "a" * 64, 10
@@ -321,6 +322,7 @@ def test_a_genres_answer_on_a_stale_question_is_refused(tmp_path: Path) -> None:
     )
     try:
         _, case_id = published[0]
+        assert case_id is not None
         case = _case(repository, case_id)
         repository.record_genre_list_change(
             _change(0, "map_name", name="Werewolves", genres=(HORROR,)), "a" * 64, 10
@@ -346,6 +348,7 @@ def test_a_restarted_work_read_alike_replays_its_case_and_answers(
     )
     try:
         report, case_id = published[0]
+        assert case_id is not None
         old = evaluate_report(report)
         repository.record_human_decision(
             _keep_genres(_case(repository, case_id), "genres-kept-answer-01")

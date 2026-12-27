@@ -81,7 +81,7 @@ def _live(tmp_path: Path) -> Iterator[_Live]:
         repository.close()
 
 
-def _post(live: _Live, body: object, key: str, **headers: str):  # type: ignore[no-untyped-def]
+def _post(live: _Live, body: object, key: str, **headers: str):
     return live.client.post(
         CHANGES,
         json=body,
@@ -117,19 +117,19 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
         _, _, _, page = live.call(
             "GET", f"/api/v1/library/genres/unknown?library={LIBRARY}"
         )
-        assert page["names"] == summary["unknown"]["names"]  # type: ignore[index]
+        assert page["names"] == summary["unknown"]["names"]
         _, _, _, found = live.call(
             "GET", f"/api/v1/library/genres/search?library={LIBRARY}&q=sentinelshelf"
         )
-        assert found["exact_token"] is None  # type: ignore[index]
-        assert [row["name"] for row in found["names"]] == [SENTINEL]  # type: ignore[index]
+        assert found["exact_token"] is None
+        assert [row["name"] for row in found["names"]] == [SENTINEL]
         _, _, _, works = live.call(
             "GET",
             f"/api/v1/library/genres/works?library={LIBRARY}"
             f"&name={name_token(SENTINEL)}",
         )
-        assert works["total"] == 1  # type: ignore[index]
-        assert works["works"][0]["item_id"] == "item-0"  # type: ignore[index]
+        assert works["total"] == 1
+        assert works["works"][0]["item_id"] == "item-0"
         # No token carries the name's text.
         for token in (unknown["token"],):
             assert SENTINEL.lower() not in token.lower()
@@ -234,7 +234,7 @@ def test_a_change_is_kept_replayed_and_refused_in_order(
             ), (key, response.text)
             assert SENTINEL not in response.text
         _, _, _, summary = live.call("GET", "/api/v1/library/genres")
-        assert summary["revision"] == 1  # type: ignore[index]
+        assert summary["revision"] == 1
     events = [
         json.loads(line)
         for line in capsys.readouterr().err.splitlines()

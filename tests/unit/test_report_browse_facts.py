@@ -1747,7 +1747,7 @@ class _Recording(Mapping[str, tuple[str, ...]]):
 
     def get(self, key: str, default: object = None) -> Any:
         self.looked_up.add(key)
-        return self._meanings.get(key, default)  # type: ignore[arg-type]
+        return self._meanings.get(key, default)
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._meanings)
