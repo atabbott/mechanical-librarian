@@ -19,7 +19,6 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
-    ClaimScope,
     FileFacts,
     MetadataReport,
     TargetDestination,
@@ -58,113 +57,15 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.proposal_evidence import (
-    _claim,
-    _fields,
-    _provider,
     _report,
     consensus_local_title,
     consensus_provider_title,
     retained_decoration_report,
 )
-
-
-def _bibliographic_report(
-    *,
-    current_title: str | None,
-    providers: tuple,
-    local_claims: tuple = (),
-):
-    return _report(
-        fields=_fields(
-            current_title,
-            subtitle=TargetField(
-                TargetDestination.SUBTITLE,
-                TargetFieldState.MISSING,
-            ),
-            series=TargetField(
-                TargetDestination.SERIES,
-                TargetFieldState.MISSING,
-            ),
-        ),
-        local_claims=local_claims,
-        providers=providers,
-    )
-
-
-def _source(
-    name: str,
-    candidate: str,
-    *,
-    titles: tuple[str, ...],
-    edition_title: str | None = None,
-    subtitle: str | None = None,
-    series: str | None = None,
-    sequence: str | None = None,
-):
-    claims = [
-        _claim(
-            name,
-            candidate,
-            ClaimKind.TITLE,
-            title,
-            scope=ClaimScope.WORK,
-            order=index,
-        )
-        for index, title in enumerate(titles)
-    ]
-    if edition_title is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.TITLE,
-                edition_title,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-            )
-        )
-    if subtitle is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SUBTITLE,
-                subtitle,
-                scope=ClaimScope.EDITION,
-                order=len(claims),
-                applicability="ebook",
-            )
-        )
-    if series is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES,
-                series,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    if sequence is not None:
-        claims.append(
-            _claim(
-                name,
-                candidate,
-                ClaimKind.SERIES_SEQUENCE,
-                sequence,
-                scope=ClaimScope.WORK,
-                order=len(claims),
-            )
-        )
-    return _provider(
-        name,
-        candidate,
-        tuple(claims),
-        authority=(
-            name if name in {"google_books", "hardcover", "open_library"} else None
-        ),
-    )
+from tests.support.proposal_evidence import (
+    bibliographic_report as _bibliographic_report,
+)
+from tests.support.proposal_evidence import bibliographic_source as _source
 
 
 def _selections(proposal) -> list[dict[str, object]]:
@@ -203,6 +104,24 @@ def test_title_to_subtitle_is_one_explicit_complete_combination() -> None:
     assert "candidate" == selections[1].kind.value
     assert "preserve_target" == selections[2].kind.value
     assert selections[2].target_field_fingerprint is not None
+
+
+def test_one_combination_names_every_source_that_states_it() -> None:
+    stated = {"titles": ("Secret History",), "subtitle": "A Mistborn Novella"}
+    combinations = [
+        evaluate_report(
+            _bibliographic_report(
+                current_title="Secret History: A Mistborn Novella",
+                providers=tuple(_source(name, "edition-1", **stated) for name in names),
+            )
+        ).bibliographic_combinations
+        for names in (("catalogue",), ("search",), ("catalogue", "search"))
+    ]
+    ((catalogue,), (search,), (both,)) = combinations
+
+    assert sorted(
+        (*catalogue.source_representations, *search.source_representations)
+    ) == list(both.source_representations)
 
 
 def test_title_to_series_does_not_duplicate_the_component() -> None:
@@ -369,6 +288,62 @@ def test_generic_subtitle_preservation_needs_a_kept_title() -> None:
     assert ("competing_evidence",) == results[TargetDestination.TITLE].reasons
     assert ("generic_provider_subtitle",) == results[TargetDestination.SUBTITLE].reasons
     assert () == proposal.bibliographic_combinations
+
+
+def test_a_series_fills_beside_no_title_at_all() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source(
+                    "hardcover",
+                    "edition-1",
+                    titles=(),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    series = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.SERIES
+    )
+    assert ProposalOutcome.PROPOSE_CHANGE is series.outcome
+    assert "no_safe_bibliographic_combination" not in series.reasons
+
+
+def test_a_source_without_the_article_pairs_its_series_with_the_article_form() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source("hardcover", "edition-1", titles=("The Plain Work",)),
+                _source(
+                    "open_library",
+                    "edition-2",
+                    titles=("Plain Work",),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    title = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.TITLE
+    )
+    (offered,) = title.alternatives
+    assert "The Plain Work" == offered.value.value
+    assert offered.alternative_id in {
+        selection["alternative_id"]
+        for selection in _selections(proposal)
+        if selection["destination"] == "title"
+    }
 
 
 def test_no_safe_combination_leaves_affected_results_unresolved() -> None:

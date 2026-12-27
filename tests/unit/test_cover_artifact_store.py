@@ -1,4 +1,7 @@
+import hashlib
+import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +32,49 @@ def test_require_artifact_needs_the_original_and_preview() -> None:
         (root / artifact.original_digest).unlink()
         with pytest.raises(MetadataReportError):
             store.require_artifact(artifact)
+
+
+@pytest.mark.parametrize("found", ["nothing", "a_link"])
+def test_a_read_that_opens_no_file_leaves_no_descriptor_open(found: str) -> None:
+    """An absent artifact, such as a retained original, is read on every put-back."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        store = CoverArtifactStore(root)
+        artifact = CoverArtifact.create(b"source", b"preview", "image/png", 1, 1)
+        if found == "a_link":
+            (root / artifact.original_digest).symlink_to(root / "elsewhere")
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(3):
+            with pytest.raises(MetadataReportError):
+                store.read_original_digest(artifact.original_digest)
+        assert before == len(os.listdir("/dev/fd"))
+
+
+def test_a_pipe_under_an_artifact_name_is_refused_without_waiting() -> None:
+    """Only a regular file is an artifact; a pipe has no writer to wait for."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        store = CoverArtifactStore(root)
+        digest = hashlib.sha256(b"source").hexdigest()
+        os.mkfifo(root / digest, 0o600)
+        refused: list[MetadataReportError] = []
+
+        def read() -> None:
+            try:
+                store.read_original_digest(digest)
+            except MetadataReportError as error:
+                refused.append(error)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        waiting = reader.is_alive()
+        if waiting:
+            # A writer that comes and goes ends the read this test left waiting.
+            os.close(os.open(root / digest, os.O_WRONLY | os.O_NONBLOCK))
+            reader.join()
+        assert not waiting
+        assert 1 == len(refused)
 
 
 def test_require_artifact_uses_the_cover_pipeline_bound() -> None:

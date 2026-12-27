@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     matching_check_given_up,
 )
 from mechanical_librarian.adapters.persistence.schema import (
+    _offer_rule,
     _offered_alternatives_sql,
     _review_case_field_fact_values_sql,
     refresh_offered_field_facts,
@@ -61,6 +62,17 @@ from tests.integration.test_book_matching_recheck import (
 )
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
+from tests.support.level_offers import (
+    LIVE_SYNOPSIS,
+    SYNOPSIS,
+    choose,
+    counts,
+    field_of,
+    level_description_report,
+    level_store,
+    offer_of,
+    owner_client,
+)
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -73,17 +85,6 @@ from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
 from tests.unit import test_identity_refused_retention as retained
 from tests.unit.test_cover_packets import _source
-from tests.unit.test_level_offer_binding import (
-    LIVE_SYNOPSIS,
-    SYNOPSIS,
-    choose,
-    counts,
-    field_of,
-    level_description_report,
-    level_store,
-    offer_of,
-    owner_client,
-)
 from tests.unit.test_owner_answer_holds import OWN
 from tests.unit.test_owner_answer_holds import _store as _holds_store
 from tests.unit.test_owner_pins import _ASKED_AGAIN, _read
@@ -1011,6 +1012,29 @@ def test_the_check_and_self_refresh_announce_the_case(
     assert matching_check_counts(library.root._connection, _WIDE.value) == (1, 0, 0)
 
 
+def test_a_removed_librarys_works_are_not_said_to_be_checked(
+    recheck_library: _Library,
+) -> None:
+    """Settings says "Works are being checked against the new setting." while
+    a configured library's work is checked; a removed library's case stays
+    in the store but no scan of it will check it, so it is not counted
+    (#2647)."""
+    library = recheck_library
+    connection = library.root._connection
+    _save(library, _WIDE.value, at=40)
+    pair = connection.execute(
+        "SELECT connection_name,library_name FROM current_review_case_lineages "
+        "WHERE review_case_id IS NOT NULL"
+    ).fetchone()
+    assert matching_check_counts(connection, _WIDE.value, (tuple(pair),)) == (1, 1, 0)
+    assert matching_check_counts(connection, _WIDE.value, ()) == (0, 0, 0)
+    assert matching_check_counts(connection, _WIDE.value, ((pair[0], "another"),)) == (
+        0,
+        0,
+        0,
+    )
+
+
 def test_a_refused_choice_requests_its_case_check_again(
     recheck_library: _Library,
 ) -> None:
@@ -1165,10 +1189,15 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
         "CREATE TABLE review_preparation_owner_control(singleton,work_identity_level);"
         "CREATE TABLE proposal_set_browse_facts(proposal_set_id,resolved_policy_id);"
         "CREATE TABLE metadata_policy_resolutions(resolved_policy_id,document);"
-        "CREATE TABLE review_cases(review_case_id,proposal_set_id,document);"
+        "CREATE TABLE review_cases(review_case_id,proposal_set_id,report_id,document);"
+        "CREATE TABLE metadata_reports(report_id,document);"
         "CREATE TABLE review_case_field_facts(review_case_id,destination,"
-        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions);"
+        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions,"
+        "offer_rule);"
     )
+    # A description is offered by no rule, but the SQL derives the offer
+    # rule for every field (#2252).
+    connection.create_function("ml_offer_rule", 5, _offer_rule)
     live = {
         "destination": "description",
         "outcome": "propose_change",
@@ -1176,15 +1205,23 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
         "alternatives": [{"assessment": "preserves_target", "correlations": []}],
     }
     connection.execute(
-        "INSERT INTO review_cases VALUES('case-1','proposal-1',?)",
-        (json.dumps({"results": [live]}),),
+        "INSERT INTO review_cases(review_case_id,proposal_set_id,document) "
+        "VALUES('case-1','proposal-1',?)",
+        (
+            json.dumps(
+                {
+                    "proposal_document": json.dumps({"media_kind": "ebook"}),
+                    "results": [live],
+                }
+            ),
+        ),
     )
     statement = (
         "SELECT "
         + _review_case_field_fact_values_sql("rc.document", offered=True)
         + " FROM review_cases rc,json_each(rc.document,'$.results') result"
     )
-    assert connection.execute(statement).fetchall() == [("description", 0, 0, 0)]
+    assert connection.execute(statement).fetchall() == [("description", 0, 0, 0, None)]
     connection.execute(
         "INSERT INTO review_case_level_reconciliation VALUES('case-1',?)",
         (_WIDE.value,),
@@ -1208,11 +1245,11 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
             ),
         ),
     )
-    assert connection.execute(statement).fetchall() == [("description", 0, 0, 1)]
+    assert connection.execute(statement).fetchall() == [("description", 0, 0, 1, None)]
     # The reconciliation's refresh writes those offered facts.
     refresh_offered_field_facts(connection, "case-1")
     assert connection.execute("SELECT * FROM review_case_field_facts").fetchall() == [
-        ("case-1", "description", 0, 0, 1)
+        ("case-1", "description", 0, 0, 1, None)
     ]
     connection.close()
 

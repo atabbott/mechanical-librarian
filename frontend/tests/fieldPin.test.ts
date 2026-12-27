@@ -297,7 +297,7 @@ describe('the sentence at the foot of the field', () => {
       quiet: true,
     })
     // Once the change is written, it waits only for the next scan to read it
-    // back, beside Applied and verified.
+    // back, beside Written and checked.
     expect(
       pinFoot({ ...waiting, writtenByCase: true, changeWritten: true }, { pinOnScreen: false })
         .sentence,

@@ -1,0 +1,263 @@
+"""Read the volume number a shorter title would drop from the current one.
+
+"Stone Saga, Book 2" goes on from "Stone Saga" with a volume number, so the
+shorter title may name only the series. "Stormfall (Stone Saga, Book 2)" goes
+on from "Stormfall" with a label, so the shorter title is the book's own.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Iterator
+from typing import Final
+
+from mechanical_librarian.domain.evidence_bounds import (
+    spelling_marks_as_spaces,
+    without_spelling_marks,
+)
+from mechanical_librarian.domain.work_identity import (
+    NUMBER_WORDS,
+    OTHER_LANGUAGE_VOLUME_WORDS,
+    _relation_tokens,
+)
+
+_LEADING_MARKS: Final = re.compile(r"\A[^\w#]+")
+# Text after a number that names the series the number belongs to: "of the
+# Stormfall Saga", "(Stone Saga)". After a colon, "in" and "der" open a name.
+_BELONGS_TO: Final = re.compile(
+    r"\s*(?:of|in|from|von|der|des|van|de|du|di|del|della)\b"
+)
+_SERIES_LABEL: Final = re.compile(rf"\W*[(\[【「『《〈«]|{_BELONGS_TO.pattern}")
+
+
+def _either(words: Iterable[str]) -> str:
+    return "|".join(sorted(map(re.escape, words), key=lambda word: (-len(word), word)))
+
+
+_WORD = rf"(?:{_either(OTHER_LANGUAGE_VOLUME_WORDS)})"
+_MARKER = rf"(?:(?:books?|bk|volumes?|vols?|parts?|no|nr|{_WORD})\b\.? ?#?|#)"
+_COUNT = r"[0-9]{1,3}(?:[.,][0-9]{1,2})?"
+_CJK_NUMBER = r"(?:[0-9]{1,3}|[一二三四五六七八九十百〇零两]{1,4})"
+_COUNT_WORD = _either(
+    NUMBER_WORDS
+    | {"eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen"}
+    | {"seventeen", "eighteen", "nineteen", "twenty"}
+)
+# One volume number at the start of a title's remaining text, in its comparison
+# form: "book 2", "book 2a", "book 2 of 3", "books 1-3", "#2", "band ii", "part two", "t. 2",
+# "2. kötet", "第2巻", "上", "2" or "ii". Four digits are a year.
+_VOLUME: Final = re.compile(
+    rf"(?:{_MARKER} ?(?:{_COUNT}[a-z]?|[ivxl]{{1,7}}|{_COUNT_WORD})(?!\w)"
+    rf"|[tv]\.? ?{_COUNT}[a-z]?(?!\w)"
+    rf"|{_COUNT}\.? {_WORD}(?!\w)"
+    rf"|(?:第|제) ?{_CJK_NUMBER} ?[巻卷部册冊集話话章篇權권부편]"
+    rf"|{_CJK_NUMBER} ?[巻卷册冊권]"
+    r"|[上中下][巻卷册冊]?(?!\w)"
+    rf"|{_COUNT}(?!\w)|[ivxl]{{1,7}}(?!\w))"
+    r"(?:(?: (?:of|von|van|de|di) |/| ?[-–&] ?)[0-9]{1,3}(?!\w))?"
+)
+# Closing words that only say a name is a series, in the languages of the volume
+# words and as `_loose` reads them.
+_SERIES_WORDS: Final = frozenset(
+    "series serie serien seria serija serijal serisi dizisi reihe reeks sarja "
+    "sorozat серия серии серія поредица σειρα סדרה הסדרה سلسلة السلسلة "
+    "cycle ciclo cyclus cyklus zyklus cykl ciklus цикл "
+    "trilogy trilogie trilogien trilogin trilogia trilogija trylogia uclemesi "
+    "трилогия τριλογια".split()
+)
+_SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
+# The number inside one, and the forms of a first volume's.
+_NUMBER: Final = re.compile(
+    rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
+    r"|[一二三四五六七八九十百〇零两]+|上"
+)
+_FIRST: Final = frozenset({"1", "i", "one", "一", "上"})
+
+
+def _comparable(title: str) -> str:
+    """A title in small letters with every digit written 0 to 9: NFKC turns "２"
+    and "Ⅱ" into "2" and "II", and the Arabic "٢" is a decimal digit too. A file
+    name's underscores are spaces."""
+    text = unicodedata.normalize("NFKC", title.replace("_", " ")).casefold()
+    return " ".join(
+        "".join(
+            str(unicodedata.decimal(character)) if character.isdecimal() else character
+            for character in text
+        ).split()
+    )
+
+
+def _letters(character: str) -> str:
+    """What one character adds to a name read loosely; a space parts words."""
+    if character == "&":
+        return " and "
+    if character in "'‘’`":
+        return ""
+    plain = "".join(
+        part
+        for part in unicodedata.normalize("NFKD", character)
+        if not unicodedata.combining(part)
+    )
+    return re.sub(r"[\W_]", " ", unicodedata.normalize("NFC", plain).casefold())
+
+
+def _rests_after(title: str, name: str) -> Iterator[str]:
+    """What a title in its comparison form says after a name it opens with as
+    whole words. The name is read loosely, so "stone-saga 2" opens with "Stone
+    Saga"; an article after it may belong to it or not."""
+    words = [
+        word
+        for word in "".join(map(_letters, _comparable(name))).split()
+        if word not in ("the", "a", "an")
+    ]
+    if not words:
+        return
+    letters = [_letters(character) for character in title]
+    # Where each loose letter's character ends in the title.
+    ends = [end for end, added in enumerate(letters, 1) for _ in added]
+    loose = "".join(letters)
+    article = r"(?:(?:the|a|an) +)*"
+    opened = re.match(
+        f" *{article}" + f" +{article}".join(map(re.escape, words)), loose
+    )
+    if opened is None:
+        return
+    with_article = re.compile(r"(?: +(?:the|a|an)(?!\w))+").match(loose, opened.end())
+    for found in (opened, with_article):
+        if found is None:
+            continue
+        end = ends[found.end() - 1]
+        if ends[found.end() : found.end() + 1] == [end]:
+            continue
+        while end < len(title) and unicodedata.category(title[end])[0] == "M":
+            end += 1
+        before, after = title[:end], title[end:]
+        # Japanese and Chinese write the number against the title, "塔の物語2";
+        # in other scripts a letter here continues the name's last word.
+        if not (
+            (after[:1].isalpha() and after[0].isascii())
+            or (before[-1].isdigit() and after[:1].isdigit())
+        ):
+            yield after
+
+
+def _volume_first(text: str) -> tuple[str, str] | None:
+    """The volume number a text starts with, and what follows it."""
+    text = _LEADING_MARKS.sub("", text, count=1)
+    volume = _VOLUME.match(text)
+    if volume is None:
+        return None
+    rest = text[volume.end() :]
+    return volume[0], rest if re.search(r"\w", rest) else ""
+
+
+def _is_first(volume: str) -> bool:
+    number = _NUMBER.search(volume)
+    return number is not None and number[0].lstrip("0") in _FIRST
+
+
+def leaves_only_the_series(
+    current: str, candidate: str, series_names: Iterable[str]
+) -> bool:
+    """Whether a shorter title takes the volume number off the current one and
+    keeps no name of the book's own (#2768).
+
+    Invisible spelling marks are read as absent, as in every other title
+    comparison (ADR-0018), and also as spaces, because a source may write a
+    space where the title has a joiner. Either reading is enough to ask.
+    """
+    names = tuple(series_names)
+    readings = (without_spelling_marks, spelling_marks_as_spaces)
+    return any(
+        _leaves_only_the_series(read(current), read(candidate), map(read, names))
+        for read in readings
+    )
+
+
+def _leaves_only_the_series(
+    current: str, candidate: str, series_names: Iterable[str]
+) -> bool:
+    """`leaves_only_the_series` for one reading of the invisible marks.
+
+    The current title must set a volume number beside the candidate. The
+    candidate is only the series when a series the evidence names holds it, or
+    when the title itself says so: "Stone Saga, Book 2 (Stone Saga)". A first
+    volume labelled so keeps its short title, because a series is often named
+    for its first book: "Stormfall: Book 1 of the Stormfall Saga". When nothing
+    names a series, a title that ends with the number is not reduced, because
+    nothing says the candidate is a book's own title.
+    """
+    title = _comparable(current)
+    names = tuple(series_names)
+    series = _series_name(candidate)
+    named = any(named_within(series, value) for value in names)
+    for after in _rests_after(title, candidate):
+        found = _volume_first(after)
+        # "Stone Saga Series, Book 2" says itself that "Stone Saga" is a series.
+        numbered = _after_series_word(after)
+        if numbered is not None and _volume_first(numbered) is not None:
+            return True
+        if found is None:
+            # "Stone Saga (Stone Saga, Book 2)"
+            for again in _rests_after(_LEADING_MARKS.sub("", after), candidate):
+                repeated = _volume_first(again)
+                if repeated is not None and not _is_first(repeated[0]):
+                    return True
+            continue
+        volume, rest = found
+        if named_within(series, rest):
+            return not (
+                _is_first(volume)
+                and _SERIES_LABEL.match(rest)
+                and series == _loose(candidate)
+            )
+        if named or not (names or rest):
+            return True
+    leading = _volume_first(title)
+    if leading is None:
+        return False
+    # "02 - Stone Saga", "Book 2 of Stone Saga" and "02 - Stone Saga Series"
+    _, rest = leading
+    belongs = _BELONGS_TO.match(rest)
+    name = _LEADING_MARKS.sub("", rest if belongs is None else rest[belongs.end() :])
+    return any(
+        named or belongs is not None or _after_series_word(after) is not None
+        for after in _rests_after(name, candidate)
+    )
+
+
+def _after_series_word(text: str) -> str | None:
+    """What follows a word such as "Series" that a text starts with."""
+    word = _SERIES_WORD.match(text)
+    if word is None or not (word[1] or _loose(word[2]) in _SERIES_WORDS):
+        return None
+    return text[word.end() :]
+
+
+def _loose(name: str) -> str:
+    """A name's words without case, accents, punctuation or an article."""
+    return unicodedata.normalize("NFC", " ".join(_relation_tokens(name)))
+
+
+def _series_name(name: str) -> str:
+    """A name without the word that only says it is a series: "Stone Saga" for
+    "Stone Saga Series"."""
+    words = _loose(name).split()
+    return " ".join(words[:-1] if words[1:] and words[-1] in _SERIES_WORDS else words)
+
+
+def named_within(name: str, text: str) -> bool:
+    """Whether a text holds a name as whole words, read loosely: "Turmsaga" in
+    "Die Turmsaga", never "Earth" in "Earthfall". Japanese and Chinese set no
+    space between words, and Korean joins particles to them, so there any place
+    counts."""
+    inner = _loose(name)
+    if not inner:
+        return False
+    start = "" if inner[0] >= "\u3040" else r"(?<!\w)"
+    end = "" if inner[-1] >= "\u3040" else r"(?!\w)"
+    return re.search(start + re.escape(inner) + end, _loose(text)) is not None
+
+
+__all__ = ["leaves_only_the_series"]

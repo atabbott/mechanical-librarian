@@ -27,8 +27,10 @@ from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
     MetadataDiscoveryPlan,
     MetadataLookup,
+    ProviderResult,
     owner_link_discovery_lane,
 )
+from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -112,6 +114,7 @@ def test_hardcover_reads_the_linked_book_by_id() -> None:
     assert [value.work_identity for value in observation.candidates] == [
         "hardcover-work-0000004321"
     ]
+    assert observation.diagnostics == ()
 
 
 @pytest.mark.parametrize(
@@ -129,6 +132,45 @@ def test_hardcover_missing_and_merged_books_find_nothing(
     observation = _hardcover(books)
     assert _lane_facts(observation) == (ProviderStatus.NO_MATCH, merged)
     assert observation.candidates == ()
+
+
+@pytest.mark.parametrize(
+    "books",
+    [
+        pytest.param([{"id": 99, "title": "Other"}], id="another_book"),
+        pytest.param(
+            [{"id": 4321, "title": "Linked Title"}, {"id": 99, "title": "Other"}],
+            id="another_book_beside_it",
+        ),
+    ],
+)
+def test_hardcover_answer_naming_another_book_is_unreadable_not_a_miss(
+    books: list[dict[str, object]],
+) -> None:
+    observation = _hardcover(books)
+    assert _lane_facts(observation) == (ProviderStatus.MALFORMED, False)
+    assert observation.candidates == ()
+    assert [value.category for value in observation.lanes[0].diagnostics] == [
+        FailureCategory.MALFORMED_RESPONSE
+    ]
+
+
+def test_hardcover_link_is_not_read_past_the_deadline() -> None:
+    observation = (
+        HardcoverMetadataProvider(
+            "hardcover",
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: pytest.fail("nothing is sent past the deadline")
+                )
+            ),
+            65_536,
+            clock=lambda: 10.0,
+        )
+        .observe(_plan(HARDCOVER), deadline=1.0)
+        .observation
+    )
+    assert _lane_facts(observation) == (ProviderStatus.INCOMPLETE, False)
 
 
 OPEN_LIBRARY = OwnerLinkLookup(
@@ -155,19 +197,19 @@ def _ol_edition() -> dict[str, object]:
 
 
 def _open_library(answers: dict[str, httpx.Response]) -> ProviderObservation:
+    return _open_library_result(answers).observation
+
+
+def _open_library_result(answers: dict[str, httpx.Response]) -> ProviderResult:
     def handler(request: httpx.Request) -> httpx.Response:
         return answers[request.url.path]
 
-    return (
-        OpenLibraryMetadataProvider(
-            "open_library",
-            httpx.Client(transport=httpx.MockTransport(handler)),
-            65_536,
-            pacer=OpenLibraryPacer(sleep=lambda _: None),
-        )
-        .observe(_plan(OPEN_LIBRARY))
-        .observation
-    )
+    return OpenLibraryMetadataProvider(
+        "open_library",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        65_536,
+        pacer=OpenLibraryPacer(sleep=lambda _: None),
+    ).observe(_plan(OPEN_LIBRARY))
 
 
 def test_open_library_reads_the_work_one_edition_and_its_authors() -> None:
@@ -217,6 +259,16 @@ def test_open_library_missing_and_merged_records_find_nothing(
     assert _lane_facts(observation) == (ProviderStatus.NO_MATCH, merged)
 
 
+def test_open_library_records_a_missing_record_as_an_answer_not_a_failure() -> None:
+    result = _open_library_result({"/works/OL5W.json": httpx.Response(404)})
+    assert result.evidence.attempt_records is not None
+    # `not_found` alone is read as a miss (#1308): any other word would be
+    # reported as a failed request.
+    assert [record.category for record in result.evidence.attempt_records] == [
+        "not_found"
+    ]
+
+
 def test_open_library_outage_is_a_failed_lane_not_a_miss() -> None:
     observation = _open_library({"/works/OL5W.json": httpx.Response(502)})
     status, _ = _lane_facts(observation)
@@ -226,11 +278,11 @@ def test_open_library_outage_is_a_failed_lane_not_a_miss() -> None:
 INVENTAIRE = OwnerLinkLookup("ebook", OwnerLinkScope.WORK, "inventaire", "wd:Q100")
 
 
-def _inventaire(answer: dict[str, object]) -> ProviderObservation:
+def _inventaire(answer: dict[str, object] | httpx.Response) -> ProviderObservation:
     def handler(request: httpx.Request) -> httpx.Response:
         uris = request.url.params.get_list("uris")
         if uris == ["wd:Q100"]:
-            return _json(answer)
+            return answer if isinstance(answer, httpx.Response) else _json(answer)
         assert uris == ["wd:Q42"]
         return _json(
             {
@@ -299,6 +351,21 @@ def test_inventaire_missing_and_merged_entities_find_nothing(
 ) -> None:
     observation = _inventaire(answer)
     assert _lane_facts(observation) == (ProviderStatus.NO_MATCH, merged)
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        pytest.param(httpx.Response(501), ProviderStatus.UNAVAILABLE, id="outage"),
+        pytest.param(
+            {"entities": [], "redirects": {}}, ProviderStatus.MALFORMED, id="unreadable"
+        ),
+    ],
+)
+def test_inventaire_a_failed_read_is_not_a_missing_entity(
+    answer: dict[str, object] | httpx.Response, status: ProviderStatus
+) -> None:
+    assert _lane_facts(_inventaire(answer)) == (status, False)
 
 
 def test_an_identifier_link_is_a_lane_input_only_on_its_own_lane() -> None:

@@ -3,7 +3,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 import tempfile
 import threading
 from collections.abc import Mapping
@@ -189,6 +191,60 @@ def test_job_rejects_noncanonical_dispatch_types_with_domain_error(
 ) -> None:
     with pytest.raises(ProviderRecoveryError, match="job is invalid"):
         replace(_job("member"), **{field: value})
+
+
+def test_a_writable_open_refuses_a_recovery_database_another_user_owns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "recovery.sqlite"
+        SQLiteProviderRecoveryStore.open(path).close()
+        path.chmod(0o666)
+        owner = os.geteuid()
+        monkeypatch.setattr(
+            "mechanical_librarian.adapters.persistence.provider_recovery.os.geteuid",
+            lambda: owner + 1,
+        )
+        with pytest.raises(ProviderRecoveryStoreError):
+            SQLiteProviderRecoveryStore.open(path)
+        assert 0o666 == stat.S_IMODE(path.stat().st_mode)
+
+
+def test_the_recovery_database_is_owner_only_whatever_the_umask() -> None:
+    previous = os.umask(0o022)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recovery.sqlite"
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            # A umask that takes owner bits off still leaves a usable 0600 file.
+            os.umask(0o400)
+            tight = Path(directory) / "tight.sqlite"
+            store = SQLiteProviderRecoveryStore.open(tight)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(tight.stat().st_mode)
+            os.umask(0o022)
+            # A database an earlier build left readable is made owner-only on
+            # open; a read-only open changes nothing.
+            path.chmod(0o644)
+            SQLiteProviderRecoveryStore.open(path, read_only=True).close()
+            assert 0o644 == stat.S_IMODE(path.stat().st_mode)
+            SQLiteProviderRecoveryStore.open(path).close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 0 == store.enqueue_jobs((_job("member"),), enqueued_at=4)
+            finally:
+                store.close()
+    finally:
+        os.umask(previous)
 
 
 def test_enqueue_enrolls_an_unseen_member_and_health_before_its_job() -> None:
@@ -4444,6 +4500,13 @@ def test_failed_rejects_a_retry_after_outside_the_permitted_range(value) -> None
         )
 
 
+def test_a_failed_check_waits_the_one_second_a_source_asked_for() -> None:
+    checked = ProviderRecovery("primary", "hardcover", "books", 1, "waiting", 1, 10)
+    assert replace(checked, attempt=2, next_eligible_at=11) == checked.after_failure(
+        failure="rate_limited", now=10, retry_after=1
+    )
+
+
 _EXHAUSTED_AT_LAST_STEP = ProviderRecovery(
     "primary", "hardcover", "books", 1, "exhausted", 5, None
 )
@@ -4962,8 +5025,16 @@ def test_expired_pacer_deferral_never_pulls_forward_an_earned_backoff() -> None:
         store.close()
 
 
-def test_a_503_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
-    """An unavailable source's longer wait is honoured as a 429's is (#2432)."""
+@pytest.mark.parametrize("failure", ("rate_limited", "transient"))
+def test_a_repeated_retry_after_never_reschedules_a_waiting_scope(
+    failure: str,
+) -> None:
+    """ADR-0053: repeated transient or rate-limited observations do not
+    reschedule a waiting scope, whatever wait they name (#2432).
+
+    The source's wait sets the scope's first wait; a later one, longer or
+    shorter, leaves it and its attempt unchanged and writes no event.
+    """
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
         identity = {
@@ -4972,52 +5043,28 @@ def test_a_503_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> 
             "scope": "books",
             "generation": 1,
         }
-        store.observe_failure(**identity, failure="transient", now=0, retry_after=60)
-        assert [("waiting", 1, 60)] == _health(store)
-        store.observe_failure(
-            **identity, failure="transient", now=10, retry_after=86_400
-        )
-        assert [("waiting", 1, 86_410)] == _health(store)
-        store.observe_failure(
-            **identity, failure="transient", now=20, retry_after=3_600
-        )
-        store.observe_failure(**identity, failure="transient", now=30)
-        assert [("waiting", 1, 86_410)] == _health(store)
-        store.close()
-
-
-def test_a_later_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
-    """A source that asks for longer than the scope's wait is honoured (#2432)."""
-    with tempfile.TemporaryDirectory() as directory:
-        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
-        identity = {
-            "connection": "inventaire",
-            "adapter": "inventaire",
-            "scope": "books",
-            "generation": 1,
-        }
-        store.observe_failure(**identity, failure="transient", now=0)
-        assert [("waiting", 1, 7_200)] == _health(store)
-        # A day's wait named later replaces the two-hour one, keeping the
-        # attempt the scope has earned.
-        store.observe_failure(
-            **identity, failure="rate_limited", now=100, retry_after=86_400
-        )
-        assert [("waiting", 1, 86_500)] == _health(store)
-        # A shorter one, or none, never brings the retry forward.
-        store.observe_failure(
-            **identity, failure="rate_limited", now=200, retry_after=3_600
-        )
-        store.observe_failure(**identity, failure="rate_limited", now=300)
-        store.observe_failure(**identity, failure="transient", now=400)
-        assert [("waiting", 1, 86_500)] == _health(store)
-        assert [(None, "transient"), (86_500, "rate_limited")] == [
-            (row[0] if row[1] == "rate_limited" else None, row[1])
-            for row in store._connection.execute(
-                "SELECT next_eligible_at,outcome FROM provider_recovery_events "
-                "ORDER BY sequence"
+        store.observe_failure(**identity, failure=failure, now=0, retry_after=3_600)
+        assert [("waiting", 1, 3_600)] == _health(store)
+        events = store._connection.execute(
+            "SELECT COUNT(*) FROM provider_recovery_events"
+        ).fetchone()
+        for now, retry_after in ((10, 86_400), (20, 60), (30, None)):
+            store.observe_failure(
+                **identity, failure=failure, now=now, retry_after=retry_after
             )
-        ]
+        store.observe_failure(
+            **identity,
+            failure="transient" if failure == "rate_limited" else "rate_limited",
+            now=40,
+            retry_after=86_400,
+        )
+        assert [("waiting", 1, 3_600)] == _health(store)
+        assert (
+            events
+            == store._connection.execute(
+                "SELECT COUNT(*) FROM provider_recovery_events"
+            ).fetchone()
+        )
         store.close()
 
 
@@ -5438,9 +5485,8 @@ def _store_over(
 
 # Pin the shared commit/rollback epilogue the helper's adopters reuse.
 #
-# Not every write path is one.  ``resume_fanout`` and ``enqueue_jobs`` keep
-# their epilogue longhand, for the reasons ``_rollback_on_failure`` records,
-# and neither is covered here.
+# Not every write path is one.  ``resume_fanout`` keeps its epilogue longhand,
+# for the reason ``_rollback_on_failure`` records, and is not covered here.
 def test_commit_failure_rolls_back_and_reports_persistence_unavailable() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store, proxy = _store_over(
@@ -5475,8 +5521,8 @@ def test_store_failure_rolls_back_and_keeps_its_own_identity() -> None:
 # ``_rollback_on_failure`` now takes the extra types explicitly, so there are
 # three distinct sets in the module and one test per set below.  Each drives
 # a real write path over the commit seam and asserts both halves: that the
-# named types are wrapped and rolled back, and that the types the set does
-# *not* name still escape untouched.  Without the negative half a widening
+# named types are wrapped, and that the types the set does *not* name escape
+# as they are; both are rolled back.  Without the negative half a widening
 # could re-scope the six narrow sites and every assertion would still pass.
 def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
     """``_rollback_on_failure()`` — the six sites #662 consolidated."""
@@ -5488,7 +5534,8 @@ def test_narrow_set_lets_a_domain_failure_escape_unwrapped() -> None:
         )
         with pytest.raises(ProviderRecoveryError):
             store.reconcile_generation(generation=2, now=10)
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5535,7 +5582,8 @@ def test_domain_set_lets_an_attribute_error_escape_unwrapped() -> None:
                 failure="transient",
                 now=10,
             )
-        assert "ROLLBACK" not in proxy.statements
+        assert "ROLLBACK" in proxy.statements
+        assert not proxy.in_transaction
         store.close()
 
 
@@ -5599,6 +5647,8 @@ def test_every_call_site_names_the_set_it_wrapped_before() -> None:
         "complete_job": [["ProviderRecoveryError"]],
         "complete_stale_job": [[]],
         "release_target_hold": [[]],
+        # Adopted with the rollback of every failure (#2594).
+        "enqueue_jobs": [[]],
         # The ten this change adopted.
         "complete_missing_jobs": [["ProviderRecoveryError"]],
         "_complete": [["ProviderRecoveryError"]],

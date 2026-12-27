@@ -156,6 +156,17 @@ name writes the name, and one without writes its recased tag. A library's own
 language list still accepts only canonical tags. Proposal policy
 `fixed-conservative-v52` and derived version 17 carry the change.
 
+## Amendment: a language's own name is read (#2784)
+
+- Status: accepted (2026-12-25, by the owner)
+
+A language's name in the language itself, such as "Deutsch", "Français" or
+"日本語", is read as that language in any letter case. The list is closed: the
+languages books are most often sold in, in `domain/language_names.py`. It names
+"简体中文" and "繁體中文" as Chinese with their script. These names are only read.
+The value written is still the display name, so "Deutsch" becomes "German" as
+`de` does. A tag is still read before a name.
+
 ## Alternatives considered
 
 ### Preserve one alternative per representation

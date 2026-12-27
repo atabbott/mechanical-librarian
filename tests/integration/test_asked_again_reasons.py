@@ -19,7 +19,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     record_asked_again_sql,
 )
 from mechanical_librarian.application.review_web import (
-    BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
 from mechanical_librarian.domain.human_decision import (
@@ -32,6 +31,7 @@ from tests.integration.test_question_check_placement import (
     _publisher_changed,
     _record,
 )
+from tests.support.automatic_title import attention_item as _attention
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
@@ -81,21 +81,6 @@ def _field(store: OwnerStore, destination: str) -> dict[str, Any]:
     )
 
 
-def _attention(store: OwnerStore, destination: str) -> dict[str, Any] | None:
-    page = BrowseReviewLibrary(store.repository).attention(
-        search=None, limit=50, cursor=None
-    )
-    return next(
-        (
-            item
-            for item in cast(list[dict[str, Any]], page["items"])
-            if item["review_case_id"] == store.case.review_case_id
-            and item["destination"] == destination
-        ),
-        None,
-    )
-
-
 def _agrees(
     store: OwnerStore,
     reason: str,
@@ -122,7 +107,7 @@ def _agrees(
         field["classification_cause"],
         field["classification_reason"],
         field["needs_attention"],
-    ) == ("needs_attention", "asked_again", "This field needs your review.", True)
+    ) == ("needs_attention", "asked_again", "This field needs your choice.", True)
     # The case page's carries the earlier cover's picture, none for a field
     # that is not a cover (#2154, Q2 B).
     assert field["asked_again"] == {**expected, "picture_url": None}

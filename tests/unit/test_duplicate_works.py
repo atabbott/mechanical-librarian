@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import random
+import tracemalloc
+import unicodedata
 from dataclasses import replace
 from typing import Any
 
@@ -72,6 +74,25 @@ def test_a_nested_author_list_joins_only_at_any_author() -> None:
     assert _items(EXACT, *copies) == []
 
 
+def test_a_nested_author_list_joins_across_spaced_initials() -> None:
+    copies = (
+        _copy("a", authors=("J. R. Example", "Zoe")),
+        _copy("b", authors=("J.R. Example", "Yan", "Zoe")),
+    )
+    assert _items(ANY, *copies) == [["a", "b"]]
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    (
+        pytest.param("Ada’s Journey", "ada's journey", id="curly_and_straight"),
+        pytest.param("The Dogs’ Home", "THE DOGS’ HOME", id="unpaired_curly"),
+    ),
+)
+def test_a_title_joins_across_case_and_apostrophe_style(left: str, right: str) -> None:
+    assert _items(ANY, _copy("a", title=left), _copy("b", title=right)) == [["a", "b"]]
+
+
 def test_overlapping_author_lists_never_join() -> None:
     copies = (
         _copy("a", authors=("Frank Herbert", "Brian Herbert")),
@@ -107,6 +128,34 @@ def test_a_variant_marked_title_joins_only_byte_for_byte() -> None:
 
 def test_an_omnibus_beside_one_of_its_volumes_is_not_a_group() -> None:
     assert _items(ANY, _copy("a", title="Dune: The Trilogy"), _copy("b")) == []
+
+
+def test_a_volume_naming_its_series_position_joins_its_plain_title() -> None:
+    """#2545: "Trilogy" and "Books" name the series, not a collection."""
+    for decorated in ("Dune (Dune Trilogy, #1)", "Dune (The Books of Dune, #1)"):
+        copies = (
+            _copy("a", title=decorated),
+            _copy("b"),
+            _copy("c", title=f"{decorated} (Unabridged)"),
+        )
+        assert _items(ANY, *copies[:2]) == [["a", "b"]]
+        assert _items(ANY, copies[0], copies[2]) == [["a", "c"]]
+
+
+def test_one_title_stored_in_two_unicode_forms_is_one_group() -> None:
+    """#2543: the apostrophe folds after a letter whose marks stand alone."""
+    for letter in ("\u00e9", "\u304c", "\u095c"):
+        composed = f"Her{letter}\u2019s Journey"
+        titles = (
+            composed,
+            unicodedata.normalize("NFD", composed),
+            f"Her{letter}'s Journey",
+        )
+        copies = tuple(
+            _copy(item, title=title) for item, title in zip("abc", titles, strict=True)
+        )
+        for level in (EXACT, ANY):
+            assert _items(level, *copies) == [["a", "b", "c"]]
 
 
 def test_an_ebook_and_its_audiobook_are_a_pair_never_a_group() -> None:
@@ -151,7 +200,17 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             id="same_isbn",
         ),
         pytest.param(
-            ({"asin": "b00abc"}, {"asin": "B00ABC"}),
+            ({"isbn": "0-306-40615-2"}, {"isbn": "9780306406157"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_isbn_in_ten_and_thirteen",
+        ),
+        pytest.param(
+            ({"isbn": "978 0 306 40615 7"}, {"isbn": "9780306406157"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_isbn_spaced",
+        ),
+        pytest.param(
+            ({"asin": "b00abc1234"}, {"asin": "B00ABC1234"}),
             DuplicateTier.SAME_EDITION,
             id="same_asin",
         ),
@@ -180,6 +239,22 @@ def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
             ({"isbn": "9780306406157"}, {"isbn": "9780441013593"}),
             DuplicateTier.SAME_WORK,
             id="two_isbns",
+        ),
+        # A current value that is not an ISBN or ASIN names no edition (#2429).
+        pytest.param(
+            ({"isbn": "12345"}, {"isbn": "12345"}),
+            DuplicateTier.SAME_WORK,
+            id="same_malformed_isbn",
+        ),
+        pytest.param(
+            ({"isbn": "1234567890128"}, {"isbn": "1234567890128"}),
+            DuplicateTier.SAME_WORK,
+            id="same_ean",
+        ),
+        pytest.param(
+            ({"asin": "B00-BAD"}, {"asin": "B00-BAD"}),
+            DuplicateTier.SAME_WORK,
+            id="same_malformed_asin",
         ),
     ),
 )
@@ -270,6 +345,15 @@ def test_a_pair_names_a_read_copy_of_a_group_with_none_recommended() -> None:
     assert (pair.ebook.identity[2], pair.ebook.format) == ("b", "epub")
 
 
+def test_a_pair_names_the_first_copy_of_a_group_never_read() -> None:
+    finding = find_duplicates(
+        (_copy("a", format="azw3", read=False), _copy("b", read=False), _audio("c")),
+        ANY,
+    )
+    (pair,) = finding.pairs
+    assert (pair.ebook.identity[2], pair.ebook.format) == ("a", "azw3")
+
+
 def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> None:
     digest: dict[str, Any] = {"content_digest": "d"}
     assert _decision(
@@ -285,7 +369,9 @@ def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> 
         pytest.param(("en", "en-US"), id="tag_and_regional_tag"),
         pytest.param(("en", "EN-us"), id="any_case"),
         pytest.param(("eng", "English"), id="three_letter_code_and_name"),
+        pytest.param(("en", "en_US"), id="underscored_tag"),
         pytest.param(("en", "und"), id="undetermined_states_none"),
+        pytest.param(("en", "und_Latn"), id="underscored_undetermined"),
     ),
 )
 def test_one_language_written_two_ways_is_not_a_translation(
@@ -299,8 +385,9 @@ def test_one_language_written_two_ways_is_not_a_translation(
 
 def test_the_comparison_names_a_known_language_and_keeps_any_other() -> None:
     assert [
-        language_name(value) for value in ("en-US", "EN-us", "eng", "Klingon", None)
-    ] == ["English", "English", "English", "Klingon", None]
+        language_name(value)
+        for value in ("en-US", "EN-us", "eng", "en_US", "Klingon", "Dothraki", None)
+    ] == ["English"] * 4 + ["Klingon", "Dothraki", None]
 
 
 def test_the_fullest_edition_details_decide_first() -> None:
@@ -310,11 +397,30 @@ def test_the_fullest_edition_details_decide_first() -> None:
     ) == ("a", KeepReason.FULLEST_EDITION, None)
 
 
-def test_the_preferred_format_decides_among_equal_details() -> None:
-    assert _decision(
-        _audio("a", format="mp3", running_seconds=36_000),
-        _audio("b", format="m4b", running_seconds=3_600),
-    ) == ("b", KeepReason.FORMAT, "M4B")
+@pytest.mark.parametrize(
+    ("other", "preferred", "winner"),
+    (
+        pytest.param(
+            _audio("a", format="mp3", running_seconds=36_000),
+            _audio("b", format="m4b", running_seconds=3_600),
+            "M4B",
+            id="m4b_over_mp3",
+        ),
+        pytest.param(
+            _audio("a", format="flac"),
+            _audio("b", format="mp3"),
+            "MP3",
+            id="mp3_over_other_audio",
+        ),
+        pytest.param(
+            _copy("a", format="azw3"), _copy("b"), "EPUB", id="epub_over_other_ebook"
+        ),
+    ),
+)
+def test_the_preferred_format_decides_among_equal_details(
+    other: WorkCopy, preferred: WorkCopy, winner: str
+) -> None:
+    assert _decision(other, preferred) == ("b", KeepReason.FORMAT, winner)
 
 
 def test_an_abridged_recording_loses_to_the_longer_one() -> None:
@@ -375,6 +481,19 @@ def test_groups_order_by_tier_then_title() -> None:
     ]
 
 
+def test_groups_order_by_the_title_each_is_listed_under() -> None:
+    finding = find_duplicates(
+        (
+            _copy("a", title="Dune"),
+            _copy("b", title="Dune (2001)"),
+            _copy("c", title="Dune & Co"),
+            _copy("d", title="Dune & Co"),
+        ),
+        ANY,
+    )
+    assert [group.members[0].title for group in finding.groups] == ["Dune", "Dune & Co"]
+
+
 def test_a_bucket_past_the_bound_joins_only_exact_classes() -> None:
     """Over the bound no pair is compared, so only an exact class groups:
     the nested list that would join below it stays apart."""
@@ -390,6 +509,61 @@ def test_a_bucket_past_the_bound_joins_only_exact_classes() -> None:
     )
     assert _items(ANY, *copies) == [["y1", "y2"]]
     assert _items(ANY, *copies[-3:]) == [["y1", "y2", "y3"]]
+
+
+def _peak_bytes(count: int) -> int:
+    copies = [_copy(f"x{index:04d}", title="Untitled") for index in range(count)]
+    find_duplicates(copies, ANY)
+    tracemalloc.start()
+    try:
+        (group,) = find_duplicates(copies, ANY).groups
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(group.members) == count
+    return peak
+
+
+def test_memory_grows_with_the_copies_of_one_work_not_with_their_pairs() -> None:
+    """Twice the copies take about twice the memory; every pair of them
+    listed would take four times as much (#2811)."""
+    assert _peak_bytes(1_000) < 3 * _peak_bytes(500)
+
+
+@pytest.mark.parametrize("beyond", (0, 1))
+def test_a_crowded_title_gives_the_same_works_as_one_under_the_bound(
+    beyond: int,
+) -> None:
+    """Ebooks and audiobooks of one work, some also under a decorated title, a
+    copy without an author, and a companion pair of single copies (#2811)."""
+    ebooks = [
+        _copy(f"e{index:03d}", title="Dune" if index % 2 else "dune")
+        for index in range(PAIRWISE_BUCKET_LIMIT - 7 + beyond)
+    ]
+    audio = [_audio(f"r{index}") for index in range(2)]
+    single = [
+        _copy("se", authors=("Yan",)),
+        _audio("sr", authors=("Yan",)),
+    ]
+    nobody = _copy("n", authors=())
+    # In the crowded bucket, and in one of its own title with a third copy.
+    decorated = _copy("d", title="Dune (2001)")
+    other = _copy("o", title="Dune (2001)")
+    finding = find_duplicates(
+        (*ebooks, *audio, *single, nobody, decorated, other), EXACT
+    )
+    assert sorted(
+        (group.kind, [member.identity[2] for member in group.members])
+        for group in finding.groups
+    ) == [
+        (CopyKind.AUDIOBOOK, ["r0", "r1"]),
+        (CopyKind.EBOOK, ["d", "o"]),
+        (CopyKind.EBOOK, sorted(copy.identity[2] for copy in ebooks)),
+    ]
+    assert [(pair.ebook.authors, pair.audiobook.authors) for pair in finding.pairs] == [
+        (("Frank Herbert",), ("Frank Herbert",)),
+        (("Yan",), ("Yan",)),
+    ]
 
 
 def test_only_titles_sharing_a_bucket_are_candidates() -> None:

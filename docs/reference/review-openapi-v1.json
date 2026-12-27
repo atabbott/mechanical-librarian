@@ -1548,7 +1548,7 @@
             "default": {
               "diagnostic_timings_enabled": false,
               "graceful_shutdown_seconds": 30,
-              "library_polling_interval_seconds": 900,
+              "library_polling_interval_seconds": 300,
               "session_lifetime_seconds": 2592000
             }
           }
@@ -1672,6 +1672,13 @@
           "cost_evidence": {
             "$ref": "#/components/schemas/ReviewerCostView"
           },
+          "cover_daily_requests": {
+            "default": 5000,
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Cover Daily Requests",
+            "type": "integer"
+          },
           "cover_metadata": {
             "anyOf": [
               {
@@ -1696,6 +1703,13 @@
                 "type": "null"
               }
             ]
+          },
+          "description_daily_requests": {
+            "default": 5000,
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Description Daily Requests",
+            "type": "integer"
           },
           "description_mapping": {
             "anyOf": [
@@ -1985,7 +1999,9 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
                 "type": "string"
               },
@@ -2010,7 +2026,9 @@
               "response_too_large",
               "timed_out",
               "data_policy_refused",
-              "image_limit_exceeded"
+              "image_limit_exceeded",
+              "spend_limit_reached",
+              "request_refused"
             ],
             "title": "State",
             "type": "string"
@@ -2170,7 +2188,7 @@
             "type": "integer"
           },
           "library_polling_interval_seconds": {
-            "default": 900,
+            "default": 300,
             "maximum": 86400.0,
             "minimum": 60.0,
             "title": "Library Polling Interval Seconds",
@@ -2490,6 +2508,10 @@
             "title": "Lapsed Consents",
             "type": "array"
           },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
           }
@@ -2499,6 +2521,7 @@
           "capabilities",
           "configured_libraries",
           "lapsed_consents",
+          "paused",
           "waiting"
         ],
         "title": "_ActivityConsentState",
@@ -2726,7 +2749,8 @@
                   "retry_stopped",
                   "retry_waiting",
                   "waiting_for_check",
-                  "waiting_for_link"
+                  "waiting_for_link",
+                  "waiting_for_preparation"
                 ],
                 "type": "string"
               },
@@ -2847,6 +2871,7 @@
           },
           "reason": {
             "enum": [
+              "library_changed",
               "library_unresolved",
               "policy_changed"
             ],
@@ -3056,6 +3081,11 @@
             "title": "Human",
             "type": "integer"
           },
+          "stale_manifest": {
+            "minimum": 0.0,
+            "title": "Stale Manifest",
+            "type": "integer"
+          },
           "total": {
             "minimum": 0.0,
             "title": "Total",
@@ -3065,7 +3095,8 @@
         "required": [
           "automatic",
           "human",
-          "total"
+          "total",
+          "stale_manifest"
         ],
         "title": "_ActivityPrepared",
         "type": "object"
@@ -3176,7 +3207,7 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "continuous-field-activity-v7",
+            "const": "continuous-field-activity-v8",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3189,6 +3220,10 @@
           },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
+          },
+          "writes_failing": {
+            "title": "Writes Failing",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3209,7 +3244,8 @@
           "prepared",
           "schema_version",
           "suspensions",
-          "waiting"
+          "waiting",
+          "writes_failing"
         ],
         "title": "_ActivityResponse",
         "type": "object"
@@ -3802,6 +3838,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -4384,7 +4422,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 6656,
+            "maxItems": 7680,
             "title": "Media Health",
             "type": "array"
           },
@@ -4408,12 +4446,22 @@
               }
             ]
           },
+          "recording_match_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_RecordingMatchBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "review_case_id": {
             "title": "Review Case Id",
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v20",
+            "const": "review-case-detail-v21",
             "title": "Schema Version",
             "type": "string"
           },
@@ -4456,6 +4504,7 @@
         "required": [
           "recording_identity_basis",
           "recording_admission_basis",
+          "recording_match_basis",
           "audiobook_review_scope",
           "comparison_notices",
           "current",
@@ -5134,8 +5183,14 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "daily_limit",
                 "type": "string"
               },
               {
@@ -5889,6 +5944,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -6428,6 +6485,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -8068,6 +8127,291 @@
           "value"
         ],
         "title": "_FieldPin",
+        "type": "object"
+      },
+      "_FileHealthCount": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "runtime_short_of_provider",
+              "runtime_short_of_every_edition",
+              "runtime_longer_than_every_edition",
+              "chapter_structure_mismatch",
+              "track_sequence_gap",
+              "track_sequence_disorder",
+              "track_duration_unavailable",
+              "chapter_atoms_partial",
+              "tag_disagrees_across_tracks",
+              "asin_disagrees_across_tracks",
+              "container_unexpected",
+              "codec_unexpected",
+              "duration_unstated",
+              "stream_encrypted",
+              "media_unreadable",
+              "unsupported_media",
+              "unreadable_media",
+              "parser_refused",
+              "multi_file_budget_exceeded",
+              "item_no_media",
+              "format_not_prepared",
+              "files_not_located",
+              "ebook_shape_not_prepared",
+              "title_unreadable"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "works"
+        ],
+        "title": "_FileHealthCount",
+        "type": "object"
+      },
+      "_FileHealthExcluded": {
+        "additionalProperties": false,
+        "properties": {
+          "audiobook": {
+            "title": "Audiobook",
+            "type": "boolean"
+          },
+          "format": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format"
+          },
+          "reason": {
+            "enum": [
+              "format_not_prepared",
+              "files_not_located",
+              "ebook_shape_not_prepared",
+              "title_unreadable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "format",
+          "audiobook"
+        ],
+        "title": "_FileHealthExcluded",
+        "type": "object"
+      },
+      "_FileHealthLink": {
+        "additionalProperties": false,
+        "description": "The Works search parameter that opens the work, and its value.",
+        "properties": {
+          "key": {
+            "enum": [
+              "preview",
+              "work"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "title": "_FileHealthLink",
+        "type": "object"
+      },
+      "_FileHealthPreparation": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "recovery": {
+            "title": "Recovery",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unsupported_media",
+              "unreadable_media",
+              "parser_refused",
+              "multi_file_budget_exceeded",
+              "item_no_media"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "recovery"
+        ],
+        "title": "_FileHealthPreparation",
+        "type": "object"
+      },
+      "_FileHealthResponse": {
+        "additionalProperties": false,
+        "description": "Works with something wrong with their files, read on each request (#1343).",
+        "properties": {
+          "counts": {
+            "items": {
+              "$ref": "#/components/schemas/_FileHealthCount"
+            },
+            "maxItems": 24,
+            "title": "Counts",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/_FileHealthWork"
+            },
+            "maxItems": 50,
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-file-health-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counts",
+          "items",
+          "page",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_FileHealthResponse",
+        "type": "object"
+      },
+      "_FileHealthWork": {
+        "additionalProperties": false,
+        "description": "One work: its media-health statements, the failure that stopped it, or\nwhy the catalogue leaves it unprepared. No path or file name.",
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "excluded": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthExcluded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item": {
+            "maxLength": 512,
+            "title": "Item",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "library_display_name": {
+            "maxLength": 512,
+            "title": "Library Display Name",
+            "type": "string"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_health": {
+            "items": {
+              "$ref": "#/components/schemas/_MediaHealthObservation"
+            },
+            "maxItems": 7680,
+            "title": "Media Health",
+            "type": "array"
+          },
+          "preparation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_FileHealthPreparation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "excluded",
+          "item",
+          "library",
+          "library_display_name",
+          "link",
+          "media_health",
+          "preparation",
+          "title"
+        ],
+        "title": "_FileHealthWork",
         "type": "object"
       },
       "_GenresQualification": {
@@ -9826,7 +10170,7 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-library-v13",
+            "const": "review-library-v14",
             "title": "Schema Version",
             "type": "string"
           }
@@ -10005,6 +10349,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -10214,6 +10560,8 @@
           "kind": {
             "enum": [
               "runtime_short_of_provider",
+              "runtime_short_of_every_edition",
+              "runtime_longer_than_every_edition",
               "chapter_structure_mismatch",
               "track_sequence_gap",
               "track_sequence_disorder",
@@ -10259,6 +10607,413 @@
           "tracks"
         ],
         "title": "_MediaHealthObservation",
+        "type": "object"
+      },
+      "_NameForm": {
+        "additionalProperties": false,
+        "properties": {
+          "composition_only": {
+            "title": "Composition Only",
+            "type": "boolean"
+          },
+          "form": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Form",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "composition_only",
+          "form",
+          "token",
+          "works"
+        ],
+        "title": "_NameForm",
+        "type": "object"
+      },
+      "_NameGroup": {
+        "additionalProperties": false,
+        "description": "One name's stored forms, in code-point order; none is preferred.",
+        "properties": {
+          "folds": {
+            "items": {
+              "enum": [
+                "composition",
+                "case",
+                "spacing",
+                "punctuation",
+                "name_order"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Folds",
+            "type": "array"
+          },
+          "forms": {
+            "items": {
+              "$ref": "#/components/schemas/_NameForm"
+            },
+            "maxItems": 16,
+            "minItems": 2,
+            "title": "Forms",
+            "type": "array"
+          },
+          "more_forms": {
+            "minimum": 0.0,
+            "title": "More Forms",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folds",
+          "forms",
+          "more_forms",
+          "token",
+          "works"
+        ],
+        "title": "_NameGroup",
+        "type": "object"
+      },
+      "_NameGroupsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/_NameGroup"
+            },
+            "maxItems": 50,
+            "title": "Groups",
+            "type": "array"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "previous_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Cursor"
+          },
+          "role": {
+            "enum": [
+              "authors",
+              "narrators"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total_groups": {
+            "minimum": 0.0,
+            "title": "Total Groups",
+            "type": "integer"
+          },
+          "total_works": {
+            "minimum": 0.0,
+            "title": "Total Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "connection",
+          "groups",
+          "library",
+          "next_cursor",
+          "previous_cursor",
+          "role",
+          "schema_version",
+          "total_groups",
+          "total_works"
+        ],
+        "title": "_NameGroupsResponse",
+        "type": "object"
+      },
+      "_NameRoleCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "works"
+        ],
+        "title": "_NameRoleCounts",
+        "type": "object"
+      },
+      "_NameVariantsLibrary": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "$ref": "#/components/schemas/_NameRoleCounts"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 512,
+            "title": "Label",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "narrators": {
+            "$ref": "#/components/schemas/_NameRoleCounts"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "label",
+          "library",
+          "narrators"
+        ],
+        "title": "_NameVariantsLibrary",
+        "type": "object"
+      },
+      "_NameVariantsResponse": {
+        "additionalProperties": false,
+        "description": "Each library's count of names held under several forms (#1522).",
+        "properties": {
+          "libraries": {
+            "items": {
+              "$ref": "#/components/schemas/_NameVariantsLibrary"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "libraries",
+          "schema_version"
+        ],
+        "title": "_NameVariantsResponse",
+        "type": "object"
+      },
+      "_NameWork": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Authors",
+            "type": "array"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          },
+          "title": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "work_id": {
+            "pattern": "^library_work_[0-9a-f]{64}$",
+            "title": "Work Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "review_case_id",
+          "title",
+          "work_id"
+        ],
+        "title": "_NameWork",
+        "type": "object"
+      },
+      "_NameWorksForm": {
+        "additionalProperties": false,
+        "properties": {
+          "form": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Form",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "form",
+          "works"
+        ],
+        "title": "_NameWorksForm",
+        "type": "object"
+      },
+      "_NameWorksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_NameWorksForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "previous_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Cursor"
+          },
+          "role": {
+            "enum": [
+              "authors",
+              "narrators"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_NameWork"
+            },
+            "maxItems": 20,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connection",
+          "form",
+          "library",
+          "next_cursor",
+          "previous_cursor",
+          "role",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_NameWorksResponse",
         "type": "object"
       },
       "_OpenAIWriteRequest": {
@@ -10456,6 +11211,7 @@
                   "unreadable_media",
                   "parser_refused",
                   "multi_file_budget_exceeded",
+                  "multi_file_time_exceeded",
                   "missing_required_input",
                   "malformed_retained_data",
                   "internal_failure",
@@ -10873,7 +11629,8 @@
                   "missing",
                   "merged",
                   "source_disabled",
-                  "medium_changed"
+                  "medium_changed",
+                  "not_an_isbn"
                 ],
                 "type": "string"
               },
@@ -12590,6 +13347,7 @@
               "unreadable_media",
               "parser_refused",
               "multi_file_budget_exceeded",
+              "multi_file_time_exceeded",
               "missing_required_input",
               "malformed_retained_data",
               "internal_failure",
@@ -13037,6 +13795,22 @@
             "default": false,
             "title": "Recovery Required",
             "type": "boolean"
+          },
+          "reviewer_limits": {
+            "items": {
+              "$ref": "#/components/schemas/_ReviewerLimit"
+            },
+            "maxItems": 2,
+            "title": "Reviewer Limits",
+            "type": "array"
+          },
+          "reviewer_pauses": {
+            "items": {
+              "$ref": "#/components/schemas/_ReviewerPause"
+            },
+            "maxItems": 3,
+            "title": "Reviewer Pauses",
+            "type": "array"
           },
           "schema_version": {
             "const": "review-preparation-v3",
@@ -13490,7 +14264,8 @@
           "posture": {
             "enum": [
               "review",
-              "preview"
+              "preview",
+              "automatic"
             ],
             "title": "Posture",
             "type": "string"
@@ -13671,6 +14446,10 @@
             "title": "Next Cursor",
             "type": "null"
           },
+          "none_decided": {
+            "title": "None Decided",
+            "type": "boolean"
+          },
           "schema_version": {
             "const": "preview-outcome-sample-v2",
             "title": "Schema Version",
@@ -13681,6 +14460,7 @@
           "authority",
           "items",
           "next_cursor",
+          "none_decided",
           "schema_version"
         ],
         "title": "_PreviewSampleResponse",
@@ -14022,6 +14802,110 @@
         "title": "_RecordingIdentityBasis",
         "type": "object"
       },
+      "_RecordingMatchBasis": {
+        "additionalProperties": false,
+        "description": "Why the sources admitted the recording (#1300): its source's running\ntime beside the file's, the band they agree within, and the production\nthat matched its title, with the series name a band rung removed.",
+        "properties": {
+          "band_seconds": {
+            "maximum": 3600.0,
+            "minimum": 1.0,
+            "title": "Band Seconds",
+            "type": "integer"
+          },
+          "candidate": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x20\\x7f   -     　﻿][^\\x00-\\x1f\\x7f]*$",
+            "title": "Candidate",
+            "type": "string"
+          },
+          "file_seconds": {
+            "minimum": 0.0,
+            "title": "File Seconds",
+            "type": "integer"
+          },
+          "provider": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x20\\x7f   -     　﻿][^\\x00-\\x1f\\x7f]*$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_seconds": {
+            "minimum": 0.0,
+            "title": "Provider Seconds",
+            "type": "integer"
+          },
+          "series_kept": {
+            "title": "Series Kept",
+            "type": "boolean"
+          },
+          "series_name": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Series Name"
+          },
+          "series_numbered": {
+            "title": "Series Numbered",
+            "type": "boolean"
+          },
+          "source": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "title_match": {
+            "anyOf": [
+              {
+                "enum": [
+                  "band_parenthesized_series_name",
+                  "band_order_inverted_series_prefix",
+                  "band_initials_fold",
+                  "band_corroborated_title_relation",
+                  "local_audiobook_unabridged",
+                  "provider_associated_series_suffix",
+                  "author_prefix_then_underscores",
+                  "latin_combining_marks",
+                  "script_spelling"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Match"
+          },
+          "whole_minutes": {
+            "title": "Whole Minutes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "candidate",
+          "source",
+          "file_seconds",
+          "provider_seconds",
+          "band_seconds",
+          "whole_minutes",
+          "title_match",
+          "series_name",
+          "series_numbered",
+          "series_kept"
+        ],
+        "title": "_RecordingMatchBasis",
+        "type": "object"
+      },
       "_Refusal": {
         "additionalProperties": false,
         "description": "A refused search, preview or link write: one closed code.",
@@ -14251,13 +15135,15 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 6656,
+            "maxItems": 7680,
             "title": "Media Health",
             "type": "array"
           },
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -14313,7 +15199,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-report-detail-v8",
+            "const": "review-report-detail-v9",
             "title": "Schema Version",
             "type": "string"
           },
@@ -14427,7 +15313,8 @@
               "embedded_tag",
               "sidecar",
               "path",
-              "prior_admission"
+              "prior_admission",
+              "kindle_header"
             ],
             "title": "Basis",
             "type": "string"
@@ -14467,7 +15354,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {
@@ -14526,7 +15413,7 @@
           "role": {
             "anyOf": [
               {
-                "maxLength": 64,
+                "maxLength": 94,
                 "type": "string"
               },
               {
@@ -14702,7 +15589,9 @@
               {
                 "enum": [
                   "isbn_title_material_conflict",
-                  "competing_evidence"
+                  "competing_evidence",
+                  "subtitle_segment_provider_dissent",
+                  "subtitle_segment_decorated_consensus"
                 ],
                 "type": "string"
               },
@@ -14779,6 +15668,10 @@
             "title": "Corroboration Sources",
             "type": "array"
           },
+          "cover_choice_written": {
+            "title": "Cover Choice Written",
+            "type": "boolean"
+          },
           "cover_consideration": {
             "anyOf": [
               {
@@ -14823,6 +15716,11 @@
               }
             ],
             "title": "Current Cover Selection Id"
+          },
+          "current_not_valid": {
+            "default": false,
+            "title": "Current Not Valid",
+            "type": "boolean"
           },
           "decision_actions": {
             "anyOf": [
@@ -15103,6 +16001,7 @@
           "restore_unavailable",
           "pin",
           "change_written",
+          "cover_choice_written",
           "pin_control",
           "proposed_values",
           "proposed_formatted",
@@ -15116,6 +16015,89 @@
           "uncertainty"
         ],
         "title": "_ReviewField",
+        "type": "object"
+      },
+      "_ReviewerLimit": {
+        "additionalProperties": false,
+        "description": "A reviewer task at its daily limit today (#2773): the limit, when a\nquestion was first refused at it, and the UTC midnight questions resume\nat.",
+        "properties": {
+          "limit": {
+            "maximum": 50000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "reached_at": {
+            "maximum": 8640000000000.0,
+            "minimum": 0.0,
+            "title": "Reached At",
+            "type": "integer"
+          },
+          "resumes_at": {
+            "maximum": 8640000000000.0,
+            "minimum": 0.0,
+            "title": "Resumes At",
+            "type": "integer"
+          },
+          "task": {
+            "enum": [
+              "cover_observation",
+              "description_rewrite"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "limit",
+          "reached_at",
+          "resumes_at"
+        ],
+        "title": "_ReviewerLimit",
+        "type": "object"
+      },
+      "_ReviewerPause": {
+        "additionalProperties": false,
+        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null when no\nfailed cover comparison a projection will reach waits on it.",
+        "properties": {
+          "next_check_at": {
+            "anyOf": [
+              {
+                "maximum": 8640000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "reason": {
+            "enum": [
+              "quota_exhausted",
+              "spend_limit_reached"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "service": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "openrouter"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "reason",
+          "next_check_at"
+        ],
+        "title": "_ReviewerPause",
         "type": "object"
       },
       "_ReviewerRevisionRequest": {
@@ -16096,6 +17078,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -16346,6 +17330,8 @@
           "media_kind": {
             "enum": [
               "epub",
+              "azw3",
+              "mobi",
               "m4b",
               "m4a",
               "mp3",
@@ -16933,6 +17919,16 @@
             "title": "Regeneration Id",
             "type": "string"
           },
+          "reset": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Reset",
+            "type": "array"
+          },
           "restore_point_kept": {
             "title": "Restore Point Kept",
             "type": "boolean"
@@ -16972,7 +17968,8 @@
           "reviewer_requests",
           "writes_kept_for_readback",
           "added_destinations",
-          "restore_point_kept"
+          "restore_point_kept",
+          "reset"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16991,8 +17988,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v4",
-            "default": "upgrade-notice-v4",
+            "const": "upgrade-notice-v5",
+            "default": "upgrade-notice-v5",
             "title": "Schema Version",
             "type": "string"
           }
@@ -17294,6 +18291,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -17378,6 +18385,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -17461,6 +18478,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -17503,6 +18530,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -17565,6 +18602,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -17668,6 +18715,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -17697,6 +18754,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -17769,6 +18836,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -17821,6 +18898,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -18127,6 +19214,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18183,6 +19280,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -18281,6 +19388,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18368,6 +19485,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18432,6 +19559,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18490,6 +19627,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -18575,6 +19722,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -18710,6 +19867,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18825,6 +19992,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18922,6 +20099,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -18951,6 +20138,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19009,6 +20206,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19038,6 +20245,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19094,6 +20311,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -19190,6 +20417,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19229,6 +20466,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19305,6 +20552,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19344,6 +20601,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19412,6 +20679,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19451,6 +20728,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19507,6 +20794,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -19642,6 +20939,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19681,6 +20988,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -19737,6 +21054,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -19872,6 +21199,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -19911,6 +21248,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -20014,6 +21361,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -20284,6 +21641,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -20364,6 +21731,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -20401,6 +21778,126 @@
           }
         ],
         "summary": "Library Duplicates"
+      }
+    },
+    "/api/v1/library/file-health": {
+      "get": {
+        "description": "Read-only: works with something wrong with their files (#1343).",
+        "operationId": "library_file_health_api_v1_library_file_health_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "runtime_short_of_provider",
+                    "runtime_short_of_every_edition",
+                    "runtime_longer_than_every_edition",
+                    "chapter_structure_mismatch",
+                    "track_sequence_gap",
+                    "track_sequence_disorder",
+                    "track_duration_unavailable",
+                    "chapter_atoms_partial",
+                    "tag_disagrees_across_tracks",
+                    "asin_disagrees_across_tracks",
+                    "container_unexpected",
+                    "codec_unexpected",
+                    "duration_unstated",
+                    "stream_encrypted",
+                    "media_unreadable",
+                    "unsupported_media",
+                    "unreadable_media",
+                    "parser_refused",
+                    "multi_file_budget_exceeded",
+                    "item_no_media",
+                    "format_not_prepared",
+                    "files_not_located",
+                    "ebook_shape_not_prepared",
+                    "title_unreadable"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_FileHealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library File Health"
       }
     },
     "/api/v1/library/find/searches": {
@@ -21143,6 +22640,312 @@
         "summary": "Withdraw Owner Link"
       }
     },
+    "/api/v1/library/names": {
+      "get": {
+        "description": "Read-only: each library's names held under several forms (#1522).",
+        "operationId": "library_names_api_v1_library_names_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameVariantsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Names"
+      }
+    },
+    "/api/v1/library/names/groups": {
+      "get": {
+        "description": "Read-only: one library's groups of author or narrator forms.",
+        "operationId": "library_name_groups_api_v1_library_names_groups_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "connection",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Connection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "authors",
+                "narrators"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameGroupsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Name Groups"
+      }
+    },
+    "/api/v1/library/names/works": {
+      "get": {
+        "description": "Read-only: the works holding one form, named by its token only.",
+        "operationId": "library_name_works_api_v1_library_names_works_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "connection",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Connection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "authors",
+                "narrators"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "form",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Form",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameWorksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Name Works"
+      }
+    },
     "/api/v1/library/progress": {
       "get": {
         "description": "Read-only: Library's works settled and needing the owner (#1335).",
@@ -21157,6 +22960,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -21332,6 +23145,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -21446,6 +23269,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -21465,6 +23298,16 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
           },
           "409": {
             "content": {
@@ -21528,6 +23371,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
           }
         },
         "security": [
@@ -21582,6 +23445,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -21697,6 +23570,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -21810,6 +23693,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -21925,6 +23818,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22018,6 +23921,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -22113,6 +24026,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22196,6 +24119,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22260,6 +24193,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22289,6 +24232,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -22354,6 +24307,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22382,7 +24345,17 @@
                 }
               }
             },
-            "description": "Browser build mismatch"
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -22426,6 +24399,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -22484,6 +24467,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22537,6 +24530,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22587,6 +24590,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -22661,6 +24674,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22690,6 +24713,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -22764,6 +24797,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -22793,6 +24836,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -22867,6 +24920,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -22951,6 +25014,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23013,6 +25086,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23042,6 +25125,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -23085,6 +25178,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -23159,6 +25262,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -23267,6 +25380,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23347,6 +25470,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -23505,6 +25638,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23544,6 +25687,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -23617,6 +25770,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -23875,6 +26038,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23914,6 +26087,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -24257,6 +26440,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24296,6 +26489,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -24508,6 +26711,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24581,6 +26794,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -24686,6 +26909,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24715,6 +26948,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -24780,6 +27023,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24809,6 +27062,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -24874,6 +27137,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24903,6 +27176,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -24977,6 +27260,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25016,6 +27309,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -25099,6 +27402,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25138,6 +27451,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -25271,6 +27594,16 @@
             },
             "description": "Conflict"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -25313,6 +27646,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -25387,6 +27730,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -25499,6 +27852,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -25613,6 +27976,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -25729,6 +28102,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25812,6 +28195,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25885,6 +28278,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -25997,6 +28400,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -26112,6 +28525,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -26223,6 +28646,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -26342,6 +28775,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -26456,6 +28899,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -26569,6 +29022,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -26805,6 +29268,16 @@
             },
             "description": "Browser build mismatch"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -26901,6 +29374,16 @@
               }
             },
             "description": "Browser build mismatch"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {
@@ -27072,6 +29555,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -27143,6 +29636,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -27244,6 +29747,26 @@
               "text/event-stream": {}
             },
             "description": "An ordered stream of invalidation events. Each frame carries an `id` of `<epoch>-<sequence>`, an `event` naming the topic, and a `data` object of exactly `sequence`, `subject` and `topic`. An event says what changed, never what it changed to: the reader refetches the authoritative answer over this same API. Reconnection is the browser's own, presenting the last identity as `Last-Event-ID`; a first subscribe may present the position its page was served at as `after`. An identity from a previous process is answered with a `resync` event rather than a position in this order."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
           }
         },
         "security": [
@@ -27267,6 +29790,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -27334,6 +29867,16 @@
           "204": {
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -27363,6 +29906,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
           },
           "422": {
             "content": {

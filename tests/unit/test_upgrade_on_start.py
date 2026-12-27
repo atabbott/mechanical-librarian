@@ -10,15 +10,22 @@ them.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import hmac
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -30,6 +37,9 @@ from mechanical_librarian.adapters.persistence import (
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
 )
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -38,6 +48,7 @@ from mechanical_librarian.application import regenerate_derived
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -50,15 +61,21 @@ from mechanical_librarian.application.regenerate_derived import (
     Reason,
     Refusal,
     RegenerationRefusal,
+    ResetPending,
     Waiting,
     upgrade_on_start,
+    wait_for_upgrade,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.infrastructure.first_boot import FirstBootError
 from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import ledger_dump
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
+from tests.support.set_aside import _with_earlier_choices
+from tests.unit.test_ledger_fixture import _WRITTEN_BY_A_RUN, _copy
 from tests.unit.test_regenerate_derived import (
     _PLAIN_ONLY,
     GENRES,
@@ -83,6 +100,9 @@ _REGENERATED = [
     {"event": "derived_regeneration", "outcome": "started"},
     {"event": "derived_regeneration", "outcome": "regenerated"},
 ]
+# A real store logs `checking` before admission's dry run (#2574).
+_CHECKING = {"event": "derived_regeneration", "outcome": "checking"}
+_CHECKED = [_CHECKING, *_REGENERATED]
 
 
 @pytest.fixture
@@ -109,11 +129,35 @@ def _store_mode() -> ApplicationConfiguration:
     raise FileNotFoundError
 
 
-def _start(path: Path, grace_seconds: float = 0) -> Waiting | None:
+def _start(
+    path: Path,
+    grace_seconds: float = 0,
+    confirmation: str | None = None,
+    store: SQLiteRegenerationStore | None = None,
+) -> Waiting | ResetPending | None:
+    """One start; a confirmation is checked by the store that made its
+    digest, as the container keeps one store for its start."""
     return upgrade_on_start(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        store or SQLiteRegenerationStore(path, lambda: 1_700_000_000),
         configuration=_store_mode,
         grace_seconds=grace_seconds,
+        confirmation=confirmation,
+    )
+
+
+# This build's format, read before any test registers a synthetic one.
+_FORMAT = schema.LEDGER_FORMAT_VERSION
+
+
+def _resetting(
+    tables: tuple[str, ...], words: tuple[str, ...] = ("notes you made on test items",)
+) -> LedgerMigration:
+    """A synthetic step from this build's format that resets `tables`."""
+    return LedgerMigration(
+        _FORMAT,
+        lambda _connection: None,
+        resets=tables,
+        reset_words=words,
     )
 
 
@@ -138,9 +182,9 @@ _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
 
 
 class _Session:
-    """An admitted database; `fail` names the step that raises `error`. A
-    run reads the store's libraries, inspects and regenerates, always with
-    the flag."""
+    """An admitted database; `fail` names the step that raises `error`, and
+    `unreleased` is what its release raises after it. A run reads the
+    store's libraries, inspects and regenerates, always with the flag."""
 
     def __init__(
         self,
@@ -151,14 +195,17 @@ class _Session:
         updated: int | None = 1,
         fail: str | None = None,
         error: BaseException | None = None,
+        reset: ResetPending | None = None,
+        unreleased: BaseException | None = None,
     ) -> None:
         self.current = current
         self.free = free
         self.plain_only = plain_only
         self.updated = updated
-        self.inspection = Inspection((_RESUME,), (), False)
+        self.inspection = Inspection((_RESUME,), (), False, reset)
         self.fail = fail
         self.error = error
+        self.unreleased = unreleased
         self.calls: list[str] = []
 
     def _call(self, step: str) -> None:
@@ -198,8 +245,14 @@ class _Session:
         assert inspection is self.inspection
         self._call("regenerate")
 
+    def rebuilt_at_start(self) -> bool:
+        self._call("rebuilt_at_start")
+        return False
+
     def close(self) -> None:
         self._call("close")
+        if self.unreleased is not None:
+            raise self.unreleased
 
 
 class _Store:
@@ -210,14 +263,18 @@ class _Store:
         self.refusals = list(refusals)
         self.admitted = 0
 
-    def admit(self) -> _Session:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> _Session:
+        assert refused is False
+        self.checking = checking
         self.admitted += 1
         if self.refusals:
             raise self.refusals.pop(0)
         return self.session
 
 
-def _upgrade(store: _Store, **keywords: Any) -> Waiting | None:
+def _upgrade(store: _Store, **keywords: Any) -> Waiting | ResetPending | None:
     return upgrade_on_start(store, configuration=_store_mode, **keywords)
 
 
@@ -283,7 +340,7 @@ def test_the_report_never_stops_a_start(
     """With the flag the run never stops at its report; were it to, the
     start would show `stopped` rather than serve what it did not do."""
     monkeypatch.setattr(
-        regenerate_derived, "_run", lambda *_arguments: Outcome("report")
+        regenerate_derived, "_run", lambda *_arguments, **_keywords: Outcome("report")
     )
     session = _Session()
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
@@ -294,17 +351,18 @@ def test_the_run_is_the_commands_own_with_the_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The start calls `_run` once, with `retire_pending` True and the
-    configuration it was given; it has no step of its own."""
+    configuration it was given, as for a database the open has not refused;
+    it has no step of its own."""
     seen: list[tuple[object, ...]] = []
 
-    def run(*arguments: object) -> Outcome:
-        seen.append(arguments)
+    def run(*arguments: object, **keywords: object) -> Outcome:
+        seen.append((*arguments, keywords))
         return Outcome("nothing_to_do")
 
     monkeypatch.setattr(regenerate_derived, "_run", run)
     session = _Session()
     assert _upgrade(_Store(session), grace_seconds=0) is None
-    assert seen == [(session, True, _store_mode)]
+    assert seen == [(session, True, _store_mode, None, {"refused": False})]
 
 
 @pytest.mark.parametrize(
@@ -314,7 +372,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         (RegenerationRefusal(Refusal.INTEGRITY), Waiting.INTEGRITY),
         (RegenerationRefusal(Refusal.BACKUP_UNSAFE), Waiting.BACKUP_UNSAFE),
         (RegenerationRefusal(Refusal.NO_DATABASE), None),
-        (RegenerationRefusal(Refusal.LEDGER_ALTERED), None),
         (RegenerationRefusal(Refusal.BACKUP_MISMATCH), Waiting.STOPPED),
         (LedgerFromNewerBuild(), Waiting.NEWER_BUILD),
         (LedgerRebuildRequired(), None),
@@ -330,7 +387,6 @@ def test_the_run_is_the_commands_own_with_the_flag(
         "integrity",
         "backup_unsafe",
         "no_database",
-        "ledger_altered",
         "another_refusal",
         "newer_build",
         "clean_rebuild",
@@ -344,15 +400,30 @@ def test_admission_refusals_map_by_exact_type(
     error: BaseException,
     expected: Waiting | None,
 ) -> None:
-    """A missing database is created and a clean rebuild or altered ledger
-    refused by today's path; a newer build's ledger and the refusals a start
-    names wait, and any other failure is `stopped`, never today's exit."""
+    """A missing database is created and a clean rebuild refused by today's
+    path; a newer build's ledger and the refusals a start names wait, and any
+    other failure is `stopped`, never today's exit."""
     session = _Session()
     store = _Store(session, error)
     assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == []
     assert store.admitted == 1
     assert _events(capsys) == ([] if expected is None else [_waiting(expected)])
+
+
+def test_an_altered_ledger_at_admission_ends_the_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An altered ledger object stops the start at admission, before the
+    start would move any companion store aside (#2379)."""
+    session = _Session()
+    store = _Store(session, RegenerationRefusal(Refusal.LEDGER_ALTERED))
+    with pytest.raises(LedgerAltered) as raised:
+        _upgrade(store, grace_seconds=0)
+    assert raised.value.__suppress_context__
+    assert session.calls == []
+    assert store.admitted == 1
+    assert _events(capsys) == []
 
 
 _REGENERATE = {"plain_only": False}
@@ -451,14 +522,21 @@ def test_a_failure_after_admission_waits(
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
         _Session(free=0, fail="close", error=OSError("cleanup failed")),
+        _Session(
+            plain_only=False,
+            fail="regenerate",
+            error=InsufficientSpace(1, 2, True),
+            unreleased=OSError("cleanup failed"),
+        ),
     ],
-    ids=["current_store", "no_space"],
+    ids=["current_store", "no_space", "regeneration_failed"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
     """Releasing the database can fail; when the start saved nothing, it
-    shows `stopped`, which is then true, rather than going on to the server."""
+    shows `stopped`, which is then true, rather than going on to the server,
+    also after a run that failed for its own reason."""
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")
@@ -584,7 +662,8 @@ def test_only_plain_indexes_are_updated_on_start(
     capsys.readouterr()
     assert _start(path) is None
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
@@ -611,7 +690,8 @@ def test_an_index_update_on_start_keeps_the_last_regenerations_restore_point(
     capsys.readouterr()
     assert _start(path) is None
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert {name: _sha(backup / name) for name in sorted(os.listdir(backup))} == (
         earlier
@@ -666,6 +746,15 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _reset_pending(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(("reviewer_task_requests",)),
+        current=_FORMAT + 1,
+    )
+
+
 @pytest.mark.parametrize(
     ("change", "expected", "copies"),
     [
@@ -674,6 +763,7 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (_backup_unsafe, Waiting.BACKUP_UNSAFE, []),
         (_newer_build, Waiting.NEWER_BUILD, None),
         (_stopped, Waiting.STOPPED, []),
+        (_reset_pending, Waiting.RESET, None),
     ],
     ids=[
         "no_space",
@@ -681,6 +771,7 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "backup_unsafe",
         "newer_build",
         "stopped",
+        "reset",
     ],
 )
 def test_each_reason_waits_and_changes_nothing(
@@ -698,7 +789,12 @@ def test_each_reason_waits_and_changes_nothing(
     change(path, monkeypatch)
     before = _volume(path)
     capsys.readouterr()
-    assert _start(path) is expected
+    waiting = _start(path)
+    if expected is Waiting.RESET:
+        # A reset waits with what it resets, for the owner to confirm (#2156).
+        assert type(waiting) is ResetPending
+    else:
+        assert waiting is expected
     assert _volume(path) == before
     assert _events(capsys)[-1] == _waiting(expected)
     backup = path.parent / _BACKUP
@@ -773,7 +869,10 @@ def test_a_start_regenerates_and_migrates_then_serves(
     assert _start(path) is None
     events = _events(capsys)
     assert events[-2:] == _REGENERATED
-    assert events[:-2] in ([], [{"event": "derived_index_update", "outcome": "full"}])
+    assert events[:-2] in (
+        [_CHECKING],
+        [_CHECKING, {"event": "derived_index_update", "outcome": "full"}],
+    )
     monkeypatch.undo()
     assert opens(path)
     assert _rows(
@@ -856,7 +955,7 @@ def test_a_write_that_may_have_reached_audiobookshelf_is_read_back_after_the_sta
     _another_build(path)
     capsys.readouterr()
     assert _start(path) is None
-    assert _events(capsys) == _REGENERATED
+    assert _events(capsys) == _CHECKED
     assert _effect(path) == [
         ("applying", None, 1)
         if state == "applying"
@@ -982,8 +1081,48 @@ def test_the_server_recovers_what_a_failed_release_left_after_an_update(
     assert opens(path)
     assert _ledger(path) == rows
     assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
+
+
+_KILLED_IN_THE_CHECK = """
+import os, signal, sys
+from pathlib import Path
+from mechanical_librarian.adapters.persistence import regeneration
+from mechanical_librarian.application.regenerate_derived import upgrade_on_start
+def killed(connection, binding):
+    os.kill(os.getpid(), signal.SIGKILL)
+def store_mode():
+    raise FileNotFoundError
+regeneration._validate_ledger_content = killed
+upgrade_on_start(
+    regeneration.SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_700_000_000),
+    configuration=store_mode,
+    grace_seconds=0,
+)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
+def test_a_start_killed_in_the_check_has_already_logged_it(tmp_path: Path) -> None:
+    """A start stopped from outside in admission's dry run, the memory peak
+    on a large library, has already logged `checking`, so a container that
+    starts over is recognisable in its log; the database is unchanged
+    (#2574)."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    child = subprocess.run(
+        [sys.executable, "-c", _KILLED_IN_THE_CHECK, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    assert [json.loads(line) for line in child.stderr.splitlines()] == [_CHECKING]
+    assert _sha(path) == before
 
 
 def test_an_absent_database_is_left_to_todays_path(
@@ -1097,3 +1236,752 @@ def test_a_start_that_cannot_carry_a_consent_waits_and_changes_nothing(
     before = path.read_bytes()
     assert _start(path) == Waiting.STOPPED
     assert path.read_bytes() == before
+
+
+# --- A reset the owner confirms (#2156) ----------------------------------------
+
+_PENDING = ResetPending(("notes you made on test items",), "d" * 64)
+
+
+@pytest.mark.parametrize(
+    ("confirmation", "expected", "calls", "events"),
+    [
+        (
+            None,
+            _PENDING,
+            [*_READ, "indexes_only"],
+            [_waiting("reset")],
+        ),
+        (
+            "0" * 64,
+            dataclasses.replace(_PENDING, out_of_date=True),
+            [*_READ, "indexes_only"],
+            [_waiting("reset")],
+        ),
+        (
+            "d" * 64,
+            None,
+            [*_READ, "indexes_only", "back_up keep_earlier=False", "regenerate"],
+            _REGENERATED,
+        ),
+    ],
+    ids=["unconfirmed", "out_of_date", "confirmed"],
+)
+def test_a_pending_reset_runs_only_for_its_digest(
+    capsys: pytest.CaptureFixture[str],
+    confirmation: str | None,
+    expected: ResetPending | None,
+    calls: list[str],
+    events: list[dict[str, object]],
+) -> None:
+    """After the free-space gate and before the report: no confirmation
+    waits with what it resets, another digest waits as out of date, and
+    the page's digest runs the command's steps with the flag."""
+    session = _Session(plain_only=False, reset=_PENDING)
+    assert _upgrade(_Store(session), grace_seconds=0, confirmation=confirmation) == (
+        expected
+    )
+    assert session.calls == [*calls, "close"]
+    assert _events(capsys) == events
+
+
+def test_a_short_volume_waits_before_a_reset_is_offered() -> None:
+    session = _Session(free=0, reset=_PENDING)
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.NO_SPACE
+
+
+def test_a_reset_that_cannot_release_the_database_stops() -> None:
+    session = _Session(
+        plain_only=False, reset=_PENDING, fail="close", error=OSError("unreadable")
+    )
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
+
+
+class _Attempts:
+    """`wait_for_upgrade`'s two callables: each attempt's result in turn,
+    and each page's answer in turn."""
+
+    def __init__(self, results: list[object], answers: list[object]) -> None:
+        self.results = results
+        self.answers = answers
+        self.confirmations: list[str | None] = []
+        self.pages: list[object] = []
+
+    def attempt(self, confirmation: str | None) -> Any:
+        self.confirmations.append(confirmation)
+        return self.results.pop(0)
+
+    def page(self, waiting: object) -> object:
+        self.pages.append(waiting)
+        return self.answers.pop(0)
+
+
+_OUT_OF_DATE = dataclasses.replace(_PENDING, digest="e" * 64, out_of_date=True)
+
+
+@pytest.mark.parametrize(
+    ("results", "answers", "served", "confirmations"),
+    [
+        ([None], [], True, [None]),
+        ([Waiting.NO_SPACE], [None], False, [None]),
+        # Only a reset's page buys another attempt, whatever another returns.
+        ([Waiting.STOPPED], ["d" * 64], False, [None]),
+        ([_PENDING, None], ["d" * 64], True, [None, "d" * 64]),
+        ([_PENDING], [None], False, [None]),
+        # The container's tests stand in a mock for the page: not a str.
+        ([_PENDING], [Mock()], False, [None]),
+        ([_PENDING, Waiting.STOPPED], ["d" * 64, None], False, [None, "d" * 64]),
+        (
+            [_PENDING, _OUT_OF_DATE, None],
+            ["d" * 64, "e" * 64],
+            True,
+            [None, "d" * 64, "e" * 64],
+        ),
+    ],
+    ids=[
+        "serves",
+        "waits",
+        "other_page_returns_a_str",
+        "confirmed",
+        "stopped_on_the_page",
+        "not_a_str",
+        "confirmed_then_stopped",
+        "out_of_date_then_confirmed",
+    ],
+)
+def test_wait_for_upgrade_gives_a_confirmation_one_more_attempt(
+    results: list[object],
+    answers: list[object],
+    served: bool,
+    confirmations: list[str | None],
+) -> None:
+    attempts = _Attempts(list(results), list(answers))
+    assert wait_for_upgrade(attempts.attempt, attempts.page) is served
+    assert attempts.confirmations == confirmations
+    assert attempts.pages == [result for result in results if result is not None]
+    assert attempts.answers == []
+
+
+def _reset_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tables: tuple[str, ...]
+) -> Path:
+    """The frozen fixture of this format, with a step to a synthetic next
+    format that resets `tables`."""
+    path = _copy(tmp_path / "data")
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(tables),
+        current=_FORMAT + 1,
+    )
+    return path
+
+
+_COVER_TASTE = ("cover_taste_profile_versions", "cover_taste_builds")
+
+
+def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first start waits with what the step resets, changing nothing,
+    and brings the store's owner password verifier; the start with its
+    digest empties exactly those tables and migrates; the same digest again
+    finds the database current."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    before = ledger_dump(path)
+    volume = _volume(path)
+    capsys.readouterr()
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
+    assert type(pending) is ResetPending
+    assert (pending.words, pending.out_of_date) == (
+        ("notes you made on test items",),
+        False,
+    )
+    assert len(pending.digest) == 64 and set(pending.digest) <= set("0123456789abcdef")
+    (verifier,) = _rows(
+        path,
+        "SELECT value FROM owner_setting_secrets WHERE field_id='owner.password.verifier'",
+    )
+    assert pending.owner_verifier == verifier[0]
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
+    assert _events(capsys) == [_CHECKING, _waiting("reset")]
+    assert _start(path, confirmation=pending.digest, store=store) is None
+    assert _events(capsys) == _CHECKED
+    after = ledger_dump(path)
+    assert all(after[table] == [] for table in _COVER_TASTE)
+    assert all(before[table] for table in _COVER_TASTE)
+    unchanged = set(before) - {*_COVER_TASTE, *_WRITTEN_BY_A_RUN}
+    assert {table: after[table] for table in unchanged} == {
+        table: before[table] for table in unchanged
+    }
+    assert _rows(path, "SELECT ledger_format_version FROM ledger_meta") == [
+        (_FORMAT + 1,)
+    ]
+    assert opens(path)
+    replayed = _sha(path)
+    assert _start(path, confirmation=pending.digest, store=store) is None
+    assert _sha(path) == replayed
+    assert _events(capsys) == []
+
+
+def test_another_digest_is_out_of_date_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
+    assert type(pending) is ResetPending
+    rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
+    volume = _volume(path)
+    stale = _start(path, confirmation=pending.digest, store=store)
+    assert type(stale) is ResetPending
+    assert stale.out_of_date and stale.digest != pending.digest
+    assert stale.words == pending.words
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
+
+
+def _digest(path: Path, store: SQLiteRegenerationStore) -> str:
+    pending = _start(path, store=store)
+    assert type(pending) is ResetPending
+    return pending.digest
+
+
+def test_the_digest_binds_the_rows_the_formats_and_the_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each part the confirmation names moves the digest, and nothing else
+    does: another admission of the same ledger and steps through the same
+    store gives the same."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    base = _digest(path, store)
+    assert _digest(path, store) == base
+    current = _FORMAT
+    moved = {}
+    for name, steps, target in (
+        (
+            "words",
+            [_resetting(_COVER_TASTE, ("the test shelf and its labels",))],
+            current + 1,
+        ),
+        ("tables", [_resetting(("carry_outcomes",))], current + 1),
+        (
+            "formats",
+            [_resetting(_COVER_TASTE), LedgerMigration(current + 1, lambda _c: None)],
+            current + 2,
+        ),
+    ):
+        chain(monkeypatch, *_PRODUCTION, *steps, current=target)
+        moved[name] = _digest(path, store)
+    chain(monkeypatch, *_PRODUCTION, _resetting(_COVER_TASTE), current=current + 1)
+    assert _digest(path, store) == base
+    rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
+    moved["rows"] = _digest(path, store)
+    assert len({base, *moved.values()}) == 5, moved
+
+
+def test_the_digest_on_the_page_is_keyed_to_its_own_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page shows the digest to anyone, so it is an HMAC under a key
+    each store makes for itself: another store, as another process, gives
+    the same ledger another digest, the unkeyed hash of what it binds is
+    neither, and a digest from another store is out of date here and
+    changes nothing."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    first = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    second = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    digest = _digest(path, first)
+    assert _digest(path, first) == digest
+    assert _digest(path, second) != digest
+    connection = sqlite3.connect(path)
+    try:
+        bound = {
+            "ledger": regeneration._ledger_digests(
+                connection, regeneration._ledger_objects(connection)
+            ),
+            "source": _FORMAT,
+            "target": _FORMAT + 1,
+            "steps": [
+                [step.source, list(step.resets), list(step.reset_words)]
+                for step in ledger_migrations.steps_from(_FORMAT, _FORMAT + 1) or ()
+            ],
+        }
+    finally:
+        connection.close()
+    canonical = regeneration._canonical_json(bound).encode()
+    assert hashlib.sha256(canonical).hexdigest() not in {
+        digest,
+        _digest(path, second),
+    }
+    assert hmac.new(first._reset_key, canonical, hashlib.sha256).hexdigest() == digest
+    volume = _volume(path)
+    stale = _start(path, confirmation=digest, store=second)
+    assert type(stale) is ResetPending and stale.out_of_date
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
+
+
+def test_a_word_two_steps_share_is_listed_once_and_each_steps_words_are_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page lists the words in step order, a word two steps name once,
+    as the notice does; the digest still binds each step's own words, so
+    two chains whose lists read the same give different digests."""
+    path = _copy(tmp_path / "data")
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    shelf, notes = "the test shelf and its labels", "notes you made on test items"
+    digests = []
+    for later in ((shelf,), (shelf, notes)):
+        chain(
+            monkeypatch,
+            *_PRODUCTION,
+            _resetting(_COVER_TASTE, (notes, shelf)),
+            dataclasses.replace(
+                _resetting(("carry_outcomes",), later), source=_FORMAT + 1
+            ),
+            current=_FORMAT + 2,
+        )
+        pending = _start(path, store=store)
+        assert type(pending) is ResetPending
+        assert pending.words == (notes, shelf)
+        digests.append(pending.digest)
+    assert digests[0] != digests[1]
+
+
+_PRODUCTION = ledger_migrations.LEDGER_MIGRATIONS
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["plain", "flag"])
+def test_a_pending_reset_stops_the_command_before_its_report(
+    retire_pending: bool,
+) -> None:
+    """S5: with an open Resume request waiting, the command still stops at
+    the reset, with or without the flag, and takes no restore point."""
+    session = _Session(plain_only=False, reset=_PENDING)
+    outcome = regenerate_derived.regenerate_derived(
+        _Store(session), retire_pending=retire_pending, configuration=_store_mode
+    )
+    assert outcome == Outcome("reset", reset=_PENDING)
+    assert session.calls == [*_READ, "indexes_only", "close"]
+
+
+@pytest.mark.parametrize(
+    ("tables", "listed"),
+    [
+        (("owner_field_answers",), []),
+        (("reviewer_task_requests",), ["description_asked", "cover_asked"]),
+    ],
+    ids=["record_reset", "control"],
+)
+def test_a_reset_of_the_record_sets_no_answer_aside_to_ask_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tables: tuple[str, ...],
+    listed: list[str],
+) -> None:
+    """Lists 3 and 4 name answers asked again; once the record is reset
+    there is none, so the run lists none (#2156). The inspection reports
+    one of each, as the set-aside proofs do, since only an earlier ledger
+    holds them; a reset of another table lists both."""
+    path = _fresh(tmp_path / "data")
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(tables),
+        current=_FORMAT + 1,
+    )
+    reports = regeneration.SQLiteRegenerationSession._reports
+    monkeypatch.setattr(
+        regeneration.SQLiteRegenerationSession,
+        "_reports",
+        lambda session: _with_earlier_choices(
+            reports(session), ("home", "Books", "item-1")
+        ),
+    )
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
+    assert type(pending) is ResetPending
+    assert _start(path, confirmation=pending.digest, store=store) is None
+    assert [
+        kind
+        for (kind,) in _rows(
+            path, "SELECT kind FROM regeneration_set_aside ORDER BY position"
+        )
+    ] == listed
+
+
+# --- Derived state the server's open refuses (#2462) --------------------------
+
+
+def _refused(path: Path) -> None:
+    """Leave this build's derived state in a form its open refuses and its
+    ledger-only admission does not: a run row with no library, as a start
+    once found after a requeue the presentation did not follow."""
+    assert (
+        rewrite(
+            path,
+            "INSERT INTO review_preparation_presentation(row_id,row_kind,run_id,"
+            "state,started_at,updated_at,total,active_count,read,"
+            "searches_finished,compared,checked,ready,failed,completion_count) "
+            "VALUES('run','run','preparation_run_'||printf('%064d',0),'running',"
+            "1,1,0,0,0,0,0,0,0,0,0)",
+        )
+        == 1
+    )
+    assert not opens(path)
+
+
+def _rebuild(path: Path) -> Waiting | bool:
+    return regenerate_derived.rebuild_refused_on_start(
+        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        configuration=_store_mode,
+    )
+
+
+def test_a_start_regenerates_derived_state_its_open_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command's admission accepts the ledger and finds the database this
+    build's, so `upgrade_on_start` has nothing to do; once the open refuses
+    it, the derived state is regenerated with the flag and a restore point,
+    the owner's ledger kept, and the database opens."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    (epoch,) = _rows(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    ledger = _ledger(path)
+    assert _start(path) is None
+    capsys.readouterr()
+    assert _rebuild(path) is True
+    assert _events(capsys) == [
+        _CHECKING,
+        {"event": "derived_regeneration", "outcome": "refused"},
+        *_REGENERATED,
+    ]
+    assert opens(path)
+    assert _ledger(path, but={"derived_regenerations", "ledger_meta"}) == {
+        table: rows
+        for table, rows in ledger.items()
+        if table not in {"derived_regenerations", "ledger_meta"}
+    }
+    assert sorted(os.listdir(path.parent / _BACKUP)) == [
+        f"epoch-{epoch}.files",
+        f"epoch-{epoch}.sqlite3",
+    ]
+
+
+def test_a_refused_database_the_command_cannot_admit_keeps_its_refusal(
+    tmp_path: Path,
+) -> None:
+    """A ledger a newer build wrote refuses at admission too: nothing changes
+    and the open's own refusal stands, as before."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert (
+        rewrite(
+            path,
+            "UPDATE ledger_meta SET ledger_format_version=?",
+            (schema.LEDGER_FORMAT_VERSION + 1,),
+        )
+        == 1
+    )
+    before = _volume(path)
+    assert _rebuild(path) is False
+    assert _volume(path) == before
+
+
+def _container(path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The container's start over `path`, recording what it served."""
+    from mechanical_librarian.bootstrap import container
+
+    served: dict[str, Any] = {}
+    monkeypatch.setattr(container, "DATA", path.parent)
+    monkeypatch.setattr(container, "DATABASE", path)
+    monkeypatch.setattr(container, "CONFIG", path.parent / "config.json")
+    monkeypatch.setattr(container, "set_aside_stores", lambda *_a, **_k: None)
+
+    def run_review_server(*_arguments: Any, first_boot_mode: Any) -> None:
+        served["mode"] = first_boot_mode
+        served["opens"] = opens(path)
+
+    def serve_upgrade_waiting(
+        _config: Path, _host: str, _port: int, reason: Waiting
+    ) -> None:
+        served["waiting"] = reason
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(container, "serve_upgrade_waiting", serve_upgrade_waiting)
+    monkeypatch.setattr(container.signal, "signal", lambda *_a: None)
+    return served
+
+
+def test_the_container_regenerates_a_refused_database_then_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    served = _container(path, monkeypatch)
+    container._serve()
+    assert served.get("opens") is True
+    assert "waiting" not in served
+
+
+def test_the_container_samples_the_clock_before_the_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restore point's first check compares with a reading taken before
+    the upgrade may take a copy, so a clock step during it is seen (#2769)."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        container, "sample_process_clock", lambda: calls.append("sample")
+    )
+
+    def wait_for_upgrade(*_arguments: object) -> bool:
+        calls.append("upgrade")
+        return False
+
+    monkeypatch.setattr(container, "wait_for_upgrade", wait_for_upgrade)
+    container._serve()
+    assert calls == ["sample", "upgrade"]
+
+
+def test_the_container_s_set_aside_asks_the_process_watcher_for_a_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start renews old set-aside copies after a clock step before it
+    deletes any, asking the watcher the restore point's checks share (#2769)."""
+    from mechanical_librarian.application.restore_point_lapse import (
+        process_clock_stepped,
+    )
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+    asked: list[dict[str, Any]] = []
+
+    def set_aside_stores(data: Path, **keywords: Any) -> None:
+        asked.append({"data": data, **keywords})
+
+    monkeypatch.setattr(container, "set_aside_stores", set_aside_stores)
+    container._serve()
+    assert asked == [
+        {
+            "data": path.parent,
+            "grace_seconds": container.STOP_GRACE_SECONDS,
+            "clock_stepped": process_clock_stepped,
+        }
+    ]
+
+
+def _restore_points(path: Path) -> list[str]:
+    return sorted(os.listdir(path.parent / _BACKUP))
+
+
+def test_a_ledger_the_command_refuses_keeps_its_refusal_and_restore_point(
+    tmp_path: Path,
+) -> None:
+    """Admission checks a refused database as for any regeneration, the
+    dry run included: a ledger whose content the command refuses changes
+    nothing, the last upgrade's restore point stays, and the open's refusal
+    stands."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    points = _restore_points(path)
+    assert points
+    assert rewrite(path, "UPDATE metadata_policy_drafts SET document='{}'") >= 1
+    assert not opens(path)
+    before = _volume(path)
+    assert _rebuild(path) is False
+    assert _volume(path) == before
+    assert _restore_points(path) == points
+
+
+def test_a_refused_database_on_a_full_volume_waits_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Admission's reserve applies to a refused database too: a volume too
+    full for the rebuild shows the page that says so, and nothing changes."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    before = _volume(path)
+    monkeypatch.setattr(regeneration, "_space", lambda *_arguments: (0, 1))
+    capsys.readouterr()
+    assert _rebuild(path) is Waiting.NO_SPACE
+    assert _volume(path) == before
+    assert not (path.parent / _BACKUP).exists()
+    assert _events(capsys) == [_CHECKING, _waiting("no_space")]
+
+
+def test_a_second_rebuild_by_the_same_build_waits_and_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Derived state this build's own rebuild left, refused again with no
+    regeneration since, is not rebuilt again: the start waits."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert _rebuild(path) is True
+    _refused(path)
+    before = _volume(path)
+    points = _restore_points(path)
+    capsys.readouterr()
+    assert _rebuild(path) is Waiting.STOPPED
+    assert _volume(path) == before
+    assert _restore_points(path) == points
+    assert _events(capsys) == [_CHECKING, _waiting("stopped")]
+
+
+def test_a_newer_build_rebuilds_what_an_earlier_builds_rebuild_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark holds for the build that wrote it: a newer build tries once
+    more."""
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    assert _rebuild(path) is True
+    _refused(path)
+    monkeypatch.setattr(regeneration, "__version__", "9999.0.0")
+    assert _rebuild(path) is True
+    assert opens(path)
+
+
+def test_a_refusal_after_an_ordinary_regeneration_is_rebuilt(
+    tmp_path: Path,
+) -> None:
+    """Only a start's own rebuild counts: derived state this build's
+    ordinary upgrade made, refused later, is rebuilt once."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    _refused(path)
+    assert _rebuild(path) is True
+    assert opens(path)
+
+
+def test_a_database_the_open_accepts_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    served = _container(path, monkeypatch)
+    monkeypatch.setattr(
+        container,
+        "rebuild_refused_on_start",
+        lambda *_a, **_k: pytest.fail("regenerated"),
+    )
+    container._serve()
+    assert "waiting" not in served
+
+
+def test_the_container_keeps_a_refusal_the_command_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger the command's admission refuses: the start stops with the
+    open's own error, as before, and nothing changes."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    assert rewrite(path, "UPDATE metadata_policy_drafts SET document='{}'") >= 1
+    before = _volume(path), _restore_points(path)
+    served = _container(path, monkeypatch)
+    with pytest.raises((MetadataReportError, FirstBootError)):
+        container._serve()
+    assert served == {}
+    assert (_volume(path), _restore_points(path)) == before
+
+
+def test_the_container_rebuilds_once_then_waits_on_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild the open still refuses stops that start with the open's
+    error; the next start waits and changes nothing, rather than rebuild on
+    every restart."""
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _refused(path)
+    served = _container(path, monkeypatch)
+    rebuild = container.rebuild_refused_on_start
+
+    def still_refused(*arguments: Any, **keywords: Any) -> Waiting | bool:
+        rebuilt = rebuild(*arguments, **keywords)
+        _refused(path)
+        return rebuilt
+
+    monkeypatch.setattr(container, "rebuild_refused_on_start", still_refused)
+    with pytest.raises((MetadataReportError, FirstBootError)):
+        container._serve()
+    assert served == {}
+    monkeypatch.setattr(container, "rebuild_refused_on_start", rebuild)
+    before = _volume(path), _restore_points(path)
+    container._serve()
+    assert served == {"waiting": Waiting.STOPPED}
+    assert (_volume(path), _restore_points(path)) == before
+
+
+def _never_rebuilt(*_arguments: Any, **_keywords: Any) -> bool:
+    pytest.fail("regenerated")
+
+
+def test_a_start_failure_whose_database_opens_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+
+    def run_review_server(*_arguments: Any, **_keywords: Any) -> None:
+        raise FirstBootError("/data is unavailable")
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(container, "rebuild_refused_on_start", _never_rebuilt)
+    with pytest.raises(FirstBootError, match="/data is unavailable"):
+        container._serve()
+
+
+def test_a_persisted_state_refusal_is_never_regenerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.bootstrap import container
+
+    path = _fresh(tmp_path / "data")
+    _container(path, monkeypatch)
+
+    def run_review_server(*_arguments: Any, **_keywords: Any) -> None:
+        raise LedgerFromNewerBuild()
+
+    monkeypatch.setattr(container, "run_review_server", run_review_server)
+    monkeypatch.setattr(SQLiteRegenerationStore, "open_refuses", lambda _store: True)
+    monkeypatch.setattr(container, "rebuild_refused_on_start", _never_rebuilt)
+    with pytest.raises(LedgerFromNewerBuild):
+        container._serve()
+
+
+def test_a_database_another_process_holds_is_not_read_as_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _fresh(tmp_path / "data")
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    server = open_repository(path)
+    try:
+        assert store.open_refuses() is False
+    finally:
+        server.close()
+    assert store.open_refuses() is False
+    _refused(path)
+    assert store.open_refuses() is True

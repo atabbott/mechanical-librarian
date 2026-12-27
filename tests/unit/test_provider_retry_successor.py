@@ -11,6 +11,9 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    _entry as catalogue_entry,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.providers import hardcover_metadata
 from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
@@ -128,6 +131,10 @@ from tests.support.audiobook_providers import (
     target_title_claim,
 )
 from tests.support.audiobook_reports import recorded_dispatch
+from tests.support.audiobookshelf_targets import (
+    audiobook_snapshot as _audiobook_snapshot,
+)
+from tests.support.audiobookshelf_targets import synthetic_audio_file
 from tests.support.hardcover_evidence import hardcover_envelope
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.metadata_report_schemas import synthetic_latin_work_report
@@ -1002,6 +1009,45 @@ def test_malformed_aggregate_with_clean_lane_leaves_predecessor_current(
         )
     assert retry.report.report_id == retry.repository.current_id
     assert retry.report.report_id == retry.repository.package[1]
+
+
+def test_a_retry_the_quota_hold_stopped_waits_for_the_daily_reset(
+    retry: _Retry,
+) -> None:
+    """Recovery that wakes inside the hold sends nothing and spends nothing."""
+    observation = replace(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.RATE_LIMITED),),
+            authority="open_library",
+        ),
+        request_accounting=ProviderRequestAccounting(
+            logical_requests=1, undispatched_incomplete=1
+        ),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding(
+                "catalogue", True, lambda: _Provider(observation), "open_library"
+            ),
+            "open_library",
+            2,
+            quota_remaining=lambda: 89_999,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert (raised.value.failure, raised.value.retry_after) == (
+        "quota_exhausted",
+        89_999,
+    )
+    assert retry.report.report_id == retry.repository.current_id
 
 
 @pytest.mark.parametrize(
@@ -2097,6 +2143,135 @@ def test_an_audio_source_rebuilds_its_asin_plan_and_redispatches() -> None:
     assert report.report_id != successor.report_id
 
 
+def test_a_renumbered_single_file_is_reused_by_discovery_and_accepted_by_retry() -> (
+    None
+):
+    """One file states no part numbers, so a rescan that fills one in is no change.
+
+    A tag edit or a title edit can move the track or disc number the service
+    parses for a single M4B without moving its file revision.  Discovery
+    fingerprints only that revision for one file, so it reuses the retained
+    report; the retry's currentness guard must read the same singleton as
+    unchanged, or the reused report is refused as stale on every retry
+    (#1343).  Both read the changed item through the real adapters.
+    """
+
+    def media(**numbers: int) -> dict[str, object]:
+        return {
+            "metadata": {"title": "Recorded title"},
+            "audioFiles": [{**synthetic_audio_file("book.m4b"), **numbers}],
+        }
+
+    def entry(value: dict[str, object]) -> Any:
+        return catalogue_entry(
+            "primary",
+            LibraryConfiguration(
+                "audio", "primary", "library-id", "audiobook", "audiobooks", ()
+            ),
+            MediaMountConfiguration("audiobooks", "/media", "/library", True),
+            {"id": "item-1", "libraryId": "library-id", "updatedAt": 1},
+            {"id": "item-1", "libraryId": "library-id", "updatedAt": 1, "media": value},
+        )
+
+    prepared_media = media()
+    changed_media = media(trackNumFromMeta=3, discNumFromMeta=2, trackNumFromFilename=7)
+    prepared = _audiobook_snapshot(prepared_media)
+    changed = _audiobook_snapshot(changed_media)
+    (file,) = prepared.files
+    asin = LocalClaim.create(
+        kind=ClaimKind.ASIN,
+        observed="B0SYNE7P1K",
+        canonical="B0SYNE7P1K",
+        excerpt="B0SYNE7P1K",
+        applicability="not_applicable",
+        basis="embedded_tag",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        occurrence=1,
+    )
+    (lane,) = audiobook_discovery_plan(prepared, (asin,)).lanes
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", prepared.fields),
+        file=FileFacts(0, file.identity, "c" * 64, "m4b"),
+        local_claims=(asin,),
+        local_reasons=("embedded_tag_asin",),
+        providers=(
+            recorded_dispatch(
+                provider_observation(
+                    "enrichment",
+                    (ProviderLaneResult(lane, ProviderStatus.UNAVAILABLE),),
+                    authority="audnexus",
+                )
+            ),
+        ),
+        audio=AudioFacts(
+            tracks=(
+                AudioTrackDigest(
+                    1,
+                    file.identity,
+                    "c" * 64,
+                    file.format,
+                    file.relative_path,
+                    file.sequence,
+                    disc=file.disc,
+                ),
+            )
+        ),
+    )
+
+    # Discovery: the changed singleton keeps the retained report's identity and
+    # fingerprint, so the report is reused rather than prepared again.
+    assert entry(changed_media).file_identity == report.file.identity
+    assert (
+        entry(changed_media).source_fingerprint
+        == entry(prepared_media).source_fingerprint
+    )
+
+    # Retry: the same changed singleton is current for the reused report.
+    provider = _Provider(
+        provider_observation(
+            "enrichment",
+            (
+                ProviderLaneResult(
+                    lane,
+                    ProviderStatus.CANDIDATES,
+                    (ProviderCandidate("audnexus-book-B0SYNE7P1K", "unresolved", ()),),
+                ),
+            ),
+            authority="audnexus",
+        )
+    )
+    successor = MetadataReport.from_json(
+        GenerateProviderRetrySuccessor(
+            target=_Target(changed),
+            inspector=_Inspector(),
+            repository_factory=lambda: cast(ReportRepository, _Repository(report)),
+            audio_inspector=cast("Any", _Inspector()),
+            provider_resolver=cast(
+                "ProviderRetryResolver",
+                lambda *_args: ConfiguredProviderRetry(
+                    ProviderBinding("enrichment", True, lambda: provider, "audnexus"),
+                    "audnexus",
+                    2,
+                ),
+            ),
+            mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
+            limits=ReportLimits(),
+            after_publication=lambda *_args: None,
+        ).run(
+            report.report_id,
+            (lane.identity,),
+            provider_name="enrichment",
+            adapter="audnexus",
+            generation=2,
+        )
+    )
+
+    assert len(provider.plans) == 1
+    assert successor.report_id != report.report_id
+    assert successor.file == report.file
+
+
 def test_an_excluded_audiobook_retry_closes_stale_before_any_egress() -> None:
     """A job queued before the dispatch set (#1247) closes alone, as stale.
 
@@ -2605,7 +2780,7 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
     store.close()
 
 
-@pytest.mark.parametrize("held", ("draining", "discovering"))
+@pytest.mark.parametrize("held", ("draining", "discovering", "paused"))
 def test_held_successor_holds_the_member_for_a_later_attempt(
     retry: _Retry,
     tmp_path: Path,
@@ -2614,7 +2789,8 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
 ) -> None:
     """A successor that cannot run yet is held, never failed (#2301).
 
-    Claims stop before it runs, or the scan it joined is still discovered.
+    Claims stop before it runs, the scan it joined is still discovered, or
+    its target connection is paused (#2336).
     """
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
@@ -2628,6 +2804,7 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineDraining,
         ReviewSuccessorAwaitingDiscovery,
+        ReviewSuccessorAwaitingTarget,
     )
 
     observation = replace(
@@ -2682,6 +2859,8 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
         def run_recovery_successor(self, *_args: object) -> bool:
             if held == "draining":
                 raise ReviewPipelineDraining()
+            if held == "paused":
+                raise ReviewSuccessorAwaitingTarget()
             raise ReviewSuccessorAwaitingDiscovery()
 
     activation = ProviderRecoveryActivation(
@@ -2789,6 +2968,92 @@ def test_real_publication_failure_retains_accounting_without_success_or_new_repo
         == retry.report.report_id
     )
     repository.close()
+
+
+@pytest.mark.parametrize("moved", ("look", "package", "report"))
+def test_a_source_that_moves_during_the_publish_ends_the_retry_stale(
+    retry: _Retry, tmp_path: Path, moved: str
+) -> None:
+    """The store's own refusals of a moved source are stale answers (#2316).
+
+    The store's look finds the source moved, or another lane prepares the
+    work again between that look and the transaction that checks it again.
+    """
+    path = tmp_path / "reports.sqlite"
+    owner = open_repository(path)
+    owner.publish(retry.report, lambda: True)
+    rival = MetadataReport.create(
+        target=retry.report.target,
+        file=retry.report.file,
+        local_claims=retry.report.local_claims[:1],
+        local_reasons=retry.report.local_reasons,
+        providers=(),
+    )
+
+    def prepare_again() -> None:
+        owner.publish(
+            rival,
+            lambda: True,
+            retry.report.report_id,
+            # A publication that stages later work leaves the package alone.
+            None if moved == "package" else lambda *_args: None,
+        )
+
+    def opened() -> ReportRepository:
+        repository = open_repository(path, create=False, authority=owner.authority)
+        publish = repository.publish
+
+        def raced(
+            report: MetadataReport,
+            currentness: Callable[[], bool],
+            *rest: Any,
+            **kw: Any,
+        ) -> str:
+            def look() -> bool:
+                assert currentness()
+                if moved == "look":
+                    return False
+                prepare_again()
+                return True
+
+            return publish(report, look, *rest, **kw)
+
+        repository.publish = raced  # type: ignore[method-assign]
+        return cast(ReportRepository, repository)
+
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.NO_MATCH),),
+            authority="open_library",
+        )
+    )
+    service = GenerateProviderRetrySuccessor(
+        target=_Target(retry.snapshot),
+        inspector=_Inspector(),
+        repository_factory=opened,
+        provider_resolver=lambda *_args: ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        ),
+        mount=MediaMountConfiguration("books", "/container", "/service", True),
+        limits=ReportLimits(),
+        after_publication=lambda *_args: None,
+    )
+    with pytest.raises(CurrentnessError) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert _classify_provider_recovery_failure(raised.value) == ("stale", None)
+    assert len(provider.plans) == 1
+    current = owner.current("primary", "ebooks", "item", retry.report.file.identity)
+    assert current == (retry.report if moved == "look" else rival).to_json()
+    owner.close()
 
 
 def _alternative_lanes() -> tuple[

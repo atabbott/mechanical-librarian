@@ -62,12 +62,20 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
       return [['review-preparation']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
-      // it, or the Covers or Duplicates pages in its place. Never a whole-Library
-      // rebuild: these refetch the same cursors and limits the surface already
+      // it, or the Covers, Duplicates, Names or File health page in its place. Never
+      // a whole-Library rebuild: these refetch the same cursors and limits the surface already
       // asked for. The upgrade notice too: its reviewer count moves with the
       // background work these frames announce, after it stopped polling
       // (#2155).
-      return [['library'], ['attention'], ['covers'], ['duplicates'], ['upgrade-notice']]
+      return [
+        ['library'],
+        ['attention'],
+        ['covers'],
+        ['duplicates'],
+        ['name-variants'],
+        ['file-health'],
+        ['upgrade-notice'],
+      ]
     case 'case':
       return [caseKey(update.subject)]
     case 'activity':
@@ -79,6 +87,8 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['attention'],
         ['covers'],
         ['duplicates'],
+        ['name-variants'],
+        ['file-health'],
         ['upgrade-notice'],
         // Whether a restore point is kept: another browser may have deleted
         // it, and its delete announces nothing (#2155).

@@ -2,6 +2,9 @@
 
 Status: Accepted
 
+The source-only and runtime-excluded provisions are superseded by
+[ADR-0049](0049-owner-confirmed-cover-considerations.md).
+
 ## Context
 
 ADR-0046 separates policy-neutral visual observations from identity, quality,

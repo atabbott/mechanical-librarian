@@ -144,14 +144,14 @@ class SQLiteRecoveryOutboxRepository(ConnectionScoped):
             elif type(row[10]) is not int or row[10] < row[9]:
                 raise MetadataReportError("provider recovery outbox changed")
             transaction.commit()
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError(
                 "provider recovery outbox is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
 
 __all__ = ["SQLiteRecoveryOutboxRepository"]

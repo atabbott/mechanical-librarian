@@ -2397,6 +2397,9 @@ def test_a_decorated_title_admits_its_plain_tight_recording(tmp_path: Path) -> N
     from mechanical_librarian.application.metadata_report import (
         recording_identity_basis,
     )
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        recording_match_basis,
+    )
     from mechanical_librarian.domain.proposal_set import (
         AudiobookReviewScope,
         audiobook_review_scope,
@@ -2423,6 +2426,47 @@ def test_a_decorated_title_admits_its_plain_tight_recording(tmp_path: Path) -> N
     assert AudiobookReviewScope.RECORDING is audiobook_review_scope(report)
     assert recording_identity_basis(report) is None
     assert ("proposal", "queued", None) == work
+    # The case can say why: 970 stated minutes beside the file's own time,
+    # and the series name the rung removed (#1300).
+    basis = recording_match_basis(report)
+    assert basis is not None
+    assert (58200, 58244, False) == (
+        basis["provider_seconds"],
+        basis["file_seconds"],
+        basis["whole_minutes"],
+    )
+    assert ("band_parenthesized_series_name", "Example Saga") == (
+        basis["title_match"],
+        basis["series_name"],
+    )
+
+
+@pytest.mark.parametrize("space", (" ", "\u2003", "\u00a0"))
+def test_an_inverted_series_prefix_says_which_series_it_removed(
+    tmp_path: Path, space: str
+) -> None:
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        recording_match_basis,
+    )
+
+    report, work, _requests, _rows = _band_flow(
+        tmp_path,
+        [
+            _audible_product(
+                _HINT_ASIN, "Plain Work", authors=_BAND_AUTHORS, series=_BAND_SERIES
+            )
+        ],
+        # Discovery reads any width of space as one (#2746).
+        title=f"Example Saga Book{space}1 - Plain Work",
+    )
+
+    assert ("proposal", "queued", None) == work
+    basis = recording_match_basis(report)
+    assert basis is not None
+    assert ("band_order_inverted_series_prefix", "Example Saga") == (
+        basis["title_match"],
+        basis["series_name"],
+    )
 
 
 @pytest.mark.parametrize(
@@ -2487,6 +2531,10 @@ def test_a_decorated_title_needs_the_product_s_own_series(
 def test_dotted_initials_admit_against_the_spaced_form_only(
     tmp_path: Path, provider_author: str, admitted: bool
 ) -> None:
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        recording_match_basis,
+    )
+
     report, work, _requests, _rows = _band_flow(
         tmp_path,
         [_audible_product(_HINT_ASIN, "Plain Work", authors=(provider_author,))],
@@ -2508,6 +2556,10 @@ def test_dotted_initials_admit_against_the_spaced_form_only(
         if admitted
         else ("complete", "complete", "evidence_only")
     ) == work
+    basis = recording_match_basis(report)
+    assert (basis is not None and basis["title_match"]) == (
+        "band_initials_fold" if admitted else False
+    )
 
 
 def _ebook_flow(root: Path) -> tuple[MetadataReport, tuple[object, ...], list[str]]:

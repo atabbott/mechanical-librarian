@@ -359,3 +359,34 @@ def test_a_lease_try_returns_admission_when_its_owner_lock_is_busy() -> None:
     assert admission.held and lock._is_owned()
     lease.release()
     assert not admission.held and admission._active is None
+
+
+def test_one_runtimes_workers_of_a_lane_work_at_a_time() -> None:
+    """The next runtime's workers wait for the previous one's (#2626)."""
+    admission = OperationAdmission()
+    previous, following, stopped = object(), object(), threading.Event()
+    order: list[str] = []
+
+    def work(name: str, runtime: object, halted: threading.Event) -> None:
+        with admission.workers("preparation", runtime, halted.is_set) as taken:
+            order.append(f"{name} {taken}")
+
+    running = threading.Event()
+    waiting = [
+        threading.Thread(target=work, args=("following", following, running)),
+        threading.Thread(target=work, args=("stopped", object(), stopped)),
+    ]
+    with admission.workers("preparation", previous, lambda: False) as first:
+        # Its own second lane and another kind of worker do not wait.
+        with admission.workers("preparation", previous, lambda: False) as second:
+            with admission.workers("writes", following, lambda: False) as other:
+                assert (first, second, other) == (True, True, True)
+        for thread in waiting:
+            thread.start()
+        stopped.set()
+        waiting[1].join(5)
+        assert order == ["stopped False"]
+        assert waiting[0].is_alive()
+    waiting[0].join(5)
+    assert order == ["stopped False", "following True"]
+    assert admission._working == []

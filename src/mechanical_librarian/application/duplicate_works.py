@@ -4,7 +4,7 @@ A copy is a current catalogue entry whose folder is seen: its library is
 mounted and the service states the item's path. Its identity facts are the
 catalogue's; the edition facts, running time, narrators and content digest
 come only from a current report for its current file, so a copy not prepared
-(an AZW3, an item needing attention, one not read yet) is compared on what
+(a PDF, an item needing attention, one not read yet) is compared on what
 the catalogue states. Every other current entry is left out and counted. Groups are computed
 on each read; nothing is stored. "Resolved since the last scan" is kept on
 this instance only: the last group set it computed for each level, which a
@@ -126,6 +126,9 @@ def _format(value: str | None) -> str:
     return (value or "").upper()
 
 
+type _Groups = dict[frozenset[CopyIdentity], tuple[str, tuple[str, ...]]]
+
+
 class DuplicateWorks:
     """Reads the duplicates, and remembers the last groups for "Resolved"."""
 
@@ -135,12 +138,10 @@ class DuplicateWorks:
         self._store = store
         self._mount_paths = dict(mount_paths)
         self._lock = threading.Lock()
-        # Per level: each last group's member identities, with its work's name.
-        self._kept: dict[
-            WorkIdentityLevel,
-            dict[frozenset[CopyIdentity], tuple[str, tuple[str, ...]]],
-        ] = {}
-        self._resolved: dict[WorkIdentityLevel, list[dict[str, object]]] = {}
+        # Per level: each last group's member identities, with its work's name,
+        # and the groups those replaced, checked again on every read.
+        self._kept: dict[WorkIdentityLevel, _Groups] = {}
+        self._replaced: dict[WorkIdentityLevel, _Groups] = {}
 
     def _path(self, candidate: DuplicateCandidate) -> str:
         item_path = candidate.item_path or ""
@@ -165,23 +166,22 @@ class DuplicateWorks:
         }
         with self._lock:
             kept = self._kept.get(level)
-            if kept is not None and kept.keys() != current.keys():
-                grouped = {identity for members in current for identity in members}
-                # A copy not compared yet (a moved folder before it is
-                # prepared) may still be one of this work's copies.
-                unread = {
-                    bucket for title in unread_titles for bucket in title_buckets(title)
-                }
-                self._resolved[level] = [
-                    {"title": title, "authors": list(authors)}
-                    for members, (title, authors) in kept.items()
-                    if not members & grouped
-                    and len(members & present) == 1
-                    and not title_buckets(title) & unread
-                ]
             if kept is None or kept.keys() != current.keys():
                 self._kept[level] = current
-            return list(self._resolved.get(level, ()))
+                self._replaced[level] = kept or {}
+            replaced = self._replaced[level]
+        grouped = {identity for members in current for identity in members}
+        # A copy not compared yet (a moved folder before it is prepared) may
+        # still be one of this work's copies. It can come and go while the
+        # groups stay the same, and so can the work's last copy (#2813).
+        unread = {bucket for title in unread_titles for bucket in title_buckets(title)}
+        return [
+            {"title": title, "authors": list(authors)}
+            for members, (title, authors) in replaced.items()
+            if not members & grouped
+            and len(members & present) == 1
+            and not title_buckets(title) & unread
+        ]
 
     def read(
         self, level: WorkIdentityLevel, labels: Mapping[tuple[str, str], str]

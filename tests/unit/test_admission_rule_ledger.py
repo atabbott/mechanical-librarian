@@ -34,13 +34,15 @@ from mechanical_librarian.domain.proposal_set import (
     _OUTCOME_REASON_SETS,
     evaluate_report,
 )
+from tests.support.cold_start_stores import (
+    publish_current_cover_consideration as _publish_current_cover_consideration,
+)
 from tests.unit.test_bibliographic_bundles import (
     _bibliographic_report,
 )
 from tests.unit.test_bibliographic_bundles import (
     _source as _bibliographic_source,
 )
-from tests.unit.test_cold_start_report import _publish_current_cover_consideration
 
 Profile = Literal["v26-like", "v57-like"]
 REPOSITORY = Path(__file__).resolve().parents[2]

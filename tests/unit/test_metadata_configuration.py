@@ -586,6 +586,26 @@ def test_duplicate_reference_unknown_field_and_implicit_old_schema_fail(mutate) 
             load_configuration_file(path)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("mounts", "read_only", 1),
+        ("mounts", "read_only", 1.0),
+        ("providers", "enabled", 0),
+        ("providers", "cover_enabled", 0.0),
+    ],
+    ids=["read_only_1", "read_only_1.0", "enabled_0", "cover_enabled_0.0"],
+)
+def test_a_number_is_not_one_of_the_schemas_boolean_constants(
+    section: str, field: str, value: object
+) -> None:
+    """The published schema says `const: true` or `false`, and 1 == True."""
+    source = _source(_SYNTHETIC_ROOT)
+    cast("list[dict[str, object]]", source[section])[0][field] = value
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(json.dumps(source).encode())
+
+
 def test_multiple_referenced_cover_providers_share_the_bounded_gallery() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1209,6 +1229,51 @@ def test_the_taste_judge_ceiling_is_bounded(value: object, accepted: bool) -> No
 
 
 @pytest.mark.parametrize(
+    "key", ("cover_observation_daily_requests", "description_rewrite_daily_requests")
+)
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    ((1, True), (5_000, True), (50_000, True), (0, False), (50_001, False)),
+)
+def test_the_cover_and_description_daily_limits_are_bounded(
+    key: str, value: object, accepted: bool
+) -> None:
+    """#2773: each daily limit is 1 to 50,000, and a config-v14 file without
+    it reads 5,000."""
+    document = json.dumps(_review_with_work_identity(**{key: value})).encode()
+    if not accepted:
+        with pytest.raises(ConfigurationError):
+            load_configuration_document(document)
+        return
+    loaded = load_configuration_document(document)
+    assert loaded.review is not None
+    assert getattr(loaded.review, key) == value
+    default = load_configuration_document(
+        json.dumps(_review_with_work_identity()).encode()
+    )
+    assert default.review is not None
+    assert getattr(default.review, key) == 5_000
+
+
+@pytest.mark.parametrize("value", (True, "5000", 5_000.0))
+def test_a_daily_limit_is_a_whole_number(value: object) -> None:
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(
+            json.dumps(
+                _review_with_work_identity(cover_observation_daily_requests=value)
+            ).encode()
+        )
+    with pytest.raises(ConfigurationError):
+        ReviewWebConfiguration(
+            tls_certificate_file="/synthetic/review.crt",
+            tls_private_key_file="/synthetic/review.key",
+            canonical_origin="https://review.example.invalid",
+            owner_password_hash_file="/synthetic/owner.hash",
+            description_rewrite_daily_requests=cast(int, value),
+        )
+
+
+@pytest.mark.parametrize(
     ("value", "accepted"),
     (
         ("suggest_only", True),
@@ -1345,7 +1410,7 @@ def test_malformed_target_authorities_are_rejected_before_client_creation(
         target_client_token,
     )
 
-    with pytest.raises(CredentialError, match="target endpoint is invalid"):
+    with pytest.raises(CredentialError, match="^target endpoint is invalid$"):
         target_client_token(origin, "synthetic-token", 5)
 
 

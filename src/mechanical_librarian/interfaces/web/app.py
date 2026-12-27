@@ -84,6 +84,12 @@ from mechanical_librarian.application.duplicate_works import (
     ReviewDuplicatesSchemaVersion,
 )
 from mechanical_librarian.application.field_effects import GuardedApplicationError
+from mechanical_librarian.application.file_health import (
+    FILE_HEALTH_KINDS,
+    FILE_HEALTH_PAGE_SIZE,
+    MAX_FILE_HEALTH_AUTHORS,
+    ReviewFileHealthSchemaVersion,
+)
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
     LiveUpdateSubscription,
@@ -92,6 +98,9 @@ from mechanical_librarian.application.metadata_policy import (
     MetadataPolicyApplicationError,
     PolicyTransition,
     PreviewOutcomeSampleSchemaVersion,
+)
+from mechanical_librarian.application.name_variants import (
+    ReviewNameVariantsSchemaVersion,
 )
 from mechanical_librarian.application.operations import OperationsError
 from mechanical_librarian.application.review_application import (
@@ -136,6 +145,7 @@ from mechanical_librarian.domain.audio_inspection import (
     SIDECAR_FIELDS,
     AudioSidecarRefusal,
 )
+from mechanical_librarian.domain.audiobook_corroboration import tight_runtime_distance
 from mechanical_librarian.domain.cover_taste import (
     MAX_TASTE_RULE_CODE_POINTS,
     MAX_TASTE_RULE_NUMBER,
@@ -181,7 +191,10 @@ from mechanical_librarian.domain.reviewer_access import (
     OpenAIFamily,
     OpenRouterModelId,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
     UPGRADE_NOTICE_SCHEMA,
     UpgradeNoticeSchemaVersion,
 )
@@ -242,7 +255,7 @@ _REACT_ASSET_MEDIA_TYPES = {
 }
 _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 
-# The rule these seven were chosen by:
+# The rule these were chosen by:
 #
 #   409 — the current recorded state refuses this effect; a decision changes it.
 #   503 — the machinery could not answer; time or repair changes it.
@@ -253,7 +266,7 @@ _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 # exactly that. `persistence` is the machinery failing to answer and stays 503.
 # 403 was rejected: it would read plan-level consent as session-level auth.
 #
-# The rule decides these seven; it has not been applied to the whole guarded
+# The rule decides these; it has not been applied to the whole guarded
 # vocabulary, and saying otherwise would be the confident half-truth this set
 # exists to remove. What is settled, and what is not:
 #
@@ -264,12 +277,15 @@ _ShellResponse: TypeAlias = HTMLResponse | RedirectResponse
 #   The `_stale` reasons (`dependency`, `target_changed`, ...) are not errors at
 #   all: they are recorded on a 200 response, never raised.
 #
-#   Reachable and open. `manual_hold` is a refusal but reads as plausibly 404
-#   as 409; `not_ready` is changed by a scan as much as by a decision; and
-#   `enable`/`revoke` raise `consent` for malformed input, where 409 asserts a
-#   state conflict about an argument the caller simply got wrong. The `invalid_*`
-#   family answers 503 though it is client-shaped. None was reclassified here:
-#   each needs a decision this change did not take.
+#   Settled since (#2579). `manual_hold`, where nothing is held, and
+#   `not_ready`, where nothing is prepared, are refused by the state the request
+#   met, so both are 409.
+#
+#   Reachable and open. `enable`/`revoke` raise `consent` for malformed input,
+#   where 409 asserts a state conflict about an argument the caller simply got
+#   wrong. The `invalid_*` family answers 503 though it is client-shaped.
+#   Neither was reclassified here: each needs a decision this change did not
+#   take.
 # (#678)
 _FIELD_EFFECT_STATE_CONFLICT = frozenset(
     {
@@ -278,6 +294,8 @@ _FIELD_EFFECT_STATE_CONFLICT = frozenset(
         "claim_conflict",
         "consent",
         "draining",
+        "manual_hold",
+        "not_ready",
         "not_retryable",
         "paused",
         "transition_conflict",
@@ -548,7 +566,9 @@ _TargetDestination: TypeAlias = Literal[
     "tags",
     "cover",
 ]
-_MediaKind: TypeAlias = Literal["epub", "m4b", "m4a", "mp3", "audio", "unknown"]
+_MediaKind: TypeAlias = Literal[
+    "epub", "azw3", "mobi", "m4b", "m4a", "mp3", "audio", "unknown"
+]
 _SuspensionReason: TypeAlias = Literal[
     "connection_unavailable",
     "insufficient_permission",
@@ -1001,7 +1021,10 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    reviewer_failure_code: OpenRouterPublicFailure | None = None
+    # The daily limit's refusal is never a provider's (#2773).
+    reviewer_failure_code: OpenRouterPublicFailure | Literal["daily_limit"] | None = (
+        None
+    )
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
     supersedes_id: str | None
@@ -1183,6 +1206,8 @@ class _ReviewField(_ClosedModel):
     classification_cause: ReviewFieldClassificationCause
     classification_reason: str
     current: _TargetField
+    # The current ISBN or ASIN is stored text that is not a valid one (#2429).
+    current_not_valid: bool = False
     deterministic_disposition: Literal[
         "propose_change",
         "acceptable_choice",
@@ -1232,6 +1257,8 @@ class _ReviewField(_ClosedModel):
     pin: _FieldPin | None
     # A refused pin waits only for the next scan: the change is written (#1984).
     change_written: bool
+    # The owner's cover choice was written and checked (#2611).
+    cover_choice_written: bool
     pin_control: _PinControl | None
     # The owner's accept holds the value already written (ADR-0105).
     no_change_required: bool = False
@@ -1356,6 +1383,73 @@ class _RecordingAdmissionBasis(_ClosedModel):
         return self
 
 
+class _RecordingMatchBasis(_ClosedModel):
+    """Why the sources admitted the recording (#1300): its source's running
+    time beside the file's, the band they agree within, and the production
+    that matched its title, with the series name a band rung removed."""
+
+    provider: StrictStr = Field(
+        min_length=1, max_length=128, pattern=_RECORDING_REFERENCE
+    )
+    candidate: StrictStr = Field(
+        min_length=1, max_length=128, pattern=_RECORDING_REFERENCE
+    )
+    source: StrictStr = Field(min_length=1, max_length=64)
+    file_seconds: StrictInt = Field(ge=0)
+    provider_seconds: StrictInt = Field(ge=0)
+    band_seconds: StrictInt = Field(ge=1, le=3600)
+    whole_minutes: StrictBool
+    title_match: (
+        Literal[
+            "band_parenthesized_series_name",
+            "band_order_inverted_series_prefix",
+            "band_initials_fold",
+            "band_corroborated_title_relation",
+            "local_audiobook_unabridged",
+            "provider_associated_series_suffix",
+            "author_prefix_then_underscores",
+            "latin_combining_marks",
+            "script_spelling",
+        ]
+        | None
+    )
+    series_name: StrictStr | None = Field(min_length=1, max_length=512)
+    # The rung removed the series' number with its name; an inverted prefix
+    # always carries one.
+    series_numbered: StrictBool
+    # The target's own Series already names it.
+    series_kept: StrictBool
+
+    @model_validator(mode="after")
+    def agrees_inside_its_band(self) -> Self:
+        exact = abs(self.file_seconds - self.provider_seconds) <= self.band_seconds
+        series_production = self.title_match in {
+            "band_parenthesized_series_name",
+            "band_order_inverted_series_prefix",
+        }
+        if (
+            exact == self.whole_minutes
+            or tight_runtime_distance(
+                self.file_seconds, self.provider_seconds, provider_minutes=True
+            )
+            > self.band_seconds
+            or (self.series_name is not None) != series_production
+            or (self.series_kept and self.series_name is None)
+            or (self.series_numbered and self.series_name is None)
+            or (
+                self.title_match == "band_order_inverted_series_prefix"
+                and not self.series_numbered
+            )
+        ):
+            raise ValueError("recording match basis is inconsistent")
+        for value in (self.provider, self.candidate):
+            if not value.strip() or any(
+                ord(character) < 32 or ord(character) == 127 for character in value
+            ):
+                raise ValueError("recording match reference is invalid")
+        return self
+
+
 _OwnerLinkProvider = Literal[
     "audible_catalog", "google_books", "hardcover", "inventaire", "open_library"
 ]
@@ -1390,6 +1484,8 @@ class _CaseDetailResponse(_ClosedModel):
     recording_identity_basis: _RecordingIdentityBasis | None
     # How the matched recording was found when its title differs (#1723).
     recording_admission_basis: _RecordingAdmissionBasis | None
+    # Why the sources admitted it: runtime and title (#1300).
+    recording_match_basis: _RecordingMatchBasis | None
     audiobook_review_scope: Literal["work", "recording"] | None
     comparison_notices: list[str]
     current: bool
@@ -1424,13 +1520,17 @@ class _CaseDetailResponse(_ClosedModel):
                 (
                     self.recording_identity_basis is not None
                     or self.recording_admission_basis is not None
+                    or self.recording_match_basis is not None
                 )
                 and self.audiobook_review_scope != "recording"
             )
             or (
                 # The two notes never meet (#1723): a running-time match leaves
                 # no chapter basis to state.
-                self.recording_admission_basis is not None
+                (
+                    self.recording_admission_basis is not None
+                    or self.recording_match_basis is not None
+                )
                 and self.recording_identity_basis is not None
             )
             or (
@@ -1768,6 +1868,25 @@ class _ReviewCounts(_ClosedModel):
     preparation_failed: _Count
 
 
+_MediaHealthKind: TypeAlias = Literal[
+    "runtime_short_of_provider",
+    "runtime_short_of_every_edition",
+    "runtime_longer_than_every_edition",
+    "chapter_structure_mismatch",
+    "track_sequence_gap",
+    "track_sequence_disorder",
+    "track_duration_unavailable",
+    "chapter_atoms_partial",
+    "tag_disagrees_across_tracks",
+    "asin_disagrees_across_tracks",
+    "container_unexpected",
+    "codec_unexpected",
+    "duration_unstated",
+    "stream_encrypted",
+    "media_unreadable",
+]
+
+
 class _MediaHealthObservation(_ClosedModel):
     """One typed statement about an item's media, with its citation and bound.
 
@@ -1784,26 +1903,12 @@ class _MediaHealthObservation(_ClosedModel):
     expected: str | None = Field(default=None, max_length=256)
     # Closed on the wire so a client can switch on `kind` exhaustively and a
     # value outside the vocabulary fails validation here rather than reaching
-    # a reader as a statement it cannot render. The thirteen values are
+    # a reader as a statement it cannot render. The values are
     # transcribed rather than taken from `AudioHealthKind` because this model
     # validates strictly, which would demand enum members where the projection
     # hands it strings; `tests/unit/test_review_web_read_models.py` pins this
     # set equal to the domain's so the two cannot drift.
-    kind: Literal[
-        "runtime_short_of_provider",
-        "chapter_structure_mismatch",
-        "track_sequence_gap",
-        "track_sequence_disorder",
-        "track_duration_unavailable",
-        "chapter_atoms_partial",
-        "tag_disagrees_across_tracks",
-        "asin_disagrees_across_tracks",
-        "container_unexpected",
-        "codec_unexpected",
-        "duration_unstated",
-        "stream_encrypted",
-        "media_unreadable",
-    ]
+    kind: _MediaHealthKind
     observed: str | None = Field(default=None, max_length=256)
     tracks: list[_Count] = Field(max_length=512)
 
@@ -1889,6 +1994,7 @@ class _PreparationFailure(_ClosedModel):
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
@@ -2388,6 +2494,168 @@ class _DuplicatesResponse(_ClosedModel):
     schema_version: ReviewDuplicatesSchemaVersion
 
 
+# The failures and the catalogue reasons File health lists, transcribed as
+# `_MediaHealthKind` is; `tests/unit/test_file_health.py` pins them to the
+# listing's own.
+_StoppedFileKind: TypeAlias = Literal[
+    "unsupported_media",
+    "unreadable_media",
+    "parser_refused",
+    "multi_file_budget_exceeded",
+    "item_no_media",
+]
+_ExcludedFileKind: TypeAlias = Literal[
+    "format_not_prepared",
+    "files_not_located",
+    "ebook_shape_not_prepared",
+    "title_unreadable",
+]
+_FileHealthKind: TypeAlias = Literal[
+    _MediaHealthKind, _StoppedFileKind, _ExcludedFileKind
+]
+
+
+class _FileHealthCount(_ClosedModel):
+    kind: _FileHealthKind
+    works: int = Field(ge=1)
+
+
+class _FileHealthLink(_ClosedModel):
+    """The Works search parameter that opens the work, and its value."""
+
+    key: Literal["preview", "work"]
+    value: str = Field(min_length=1, max_length=512)
+
+
+class _FileHealthPreparation(_ClosedModel):
+    status: _StoppedFileKind
+    reason: str
+    recovery: str
+
+
+class _FileHealthExcluded(_ClosedModel):
+    reason: _ExcludedFileKind
+    # The catalogue's file type for the item, null where it states none.
+    format: str | None = Field(max_length=16)
+    # Whether the item is an audiobook.
+    audiobook: bool
+
+
+class _FileHealthWork(_ClosedModel):
+    """One work: its media-health statements, the failure that stopped it, or
+    why the catalogue leaves it unprepared. No path or file name."""
+
+    authors: list[Annotated[str, Field(max_length=512)]] = Field(
+        max_length=MAX_FILE_HEALTH_AUTHORS
+    )
+    connection: str = Field(max_length=512)
+    excluded: _FileHealthExcluded | None
+    item: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+    # Null for a work Library has no row for.
+    link: _FileHealthLink | None
+    media_health: list[_MediaHealthObservation] = Field(
+        max_length=MAX_HEALTH_OBSERVATIONS
+    )
+    preparation: _FileHealthPreparation | None
+    title: str = Field(max_length=512)
+
+
+class _FileHealthResponse(_ClosedModel):
+    """Works with something wrong with their files, read on each request (#1343)."""
+
+    # Every kind some listed work has, whatever the filter.
+    counts: list[_FileHealthCount] = Field(max_length=len(FILE_HEALTH_KINDS))
+    items: list[_FileHealthWork] = Field(max_length=FILE_HEALTH_PAGE_SIZE)
+    page: int = Field(ge=1)
+    schema_version: ReviewFileHealthSchemaVersion
+    # The works the filter keeps.
+    total: int = Field(ge=0)
+    works: int = Field(ge=0)
+
+
+_NameText = Annotated[str, Field(min_length=1, max_length=512)]
+_NameToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_NameFold = Literal["composition", "case", "spacing", "punctuation", "name_order"]
+
+
+class _NameRoleCounts(_ClosedModel):
+    groups: int = Field(ge=0)
+    works: int = Field(ge=0)
+
+
+class _NameVariantsLibrary(_ClosedModel):
+    authors: _NameRoleCounts
+    connection: str = Field(max_length=512)
+    label: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+    narrators: _NameRoleCounts
+
+
+class _NameVariantsResponse(_ClosedModel):
+    """Each library's count of names held under several forms (#1522)."""
+
+    libraries: list[_NameVariantsLibrary] = Field(max_length=256)
+    schema_version: ReviewNameVariantsSchemaVersion
+
+
+class _NameForm(_ClosedModel):
+    # True when the form differs from another of its group only in Unicode
+    # composition: the two look identical.
+    composition_only: bool
+    form: _NameText
+    token: _NameToken
+    works: int = Field(ge=1)
+
+
+class _NameGroup(_ClosedModel):
+    """One name's stored forms, in code-point order; none is preferred."""
+
+    folds: list[_NameFold] = Field(max_length=5)
+    forms: list[_NameForm] = Field(min_length=2, max_length=16)
+    more_forms: int = Field(ge=0)
+    token: _NameToken
+    works: int = Field(ge=1)
+
+
+class _NameGroupsResponse(_ClosedModel):
+    connection: str = Field(max_length=512)
+    groups: list[_NameGroup] = Field(max_length=50)
+    library: str = Field(max_length=512)
+    next_cursor: str | None = Field(max_length=128)
+    previous_cursor: str | None = Field(max_length=128)
+    role: Literal["authors", "narrators"]
+    schema_version: ReviewNameVariantsSchemaVersion
+    total_groups: int = Field(ge=0)
+    total_works: int = Field(ge=0)
+
+
+class _NameWorksForm(_ClosedModel):
+    form: _NameText
+    works: int = Field(ge=1)
+
+
+class _NameWork(_ClosedModel):
+    authors: list[_NameText] = Field(max_length=16)
+    review_case_id: str | None = Field(pattern=r"^review_case_[0-9a-f]{64}$")
+    title: str = Field(min_length=1, max_length=512)
+    work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
+
+
+class _NameWorksResponse(_ClosedModel):
+    connection: str = Field(max_length=512)
+    # Null for a token no work Library shows still holds: an empty page.
+    form: _NameWorksForm | None
+    library: str = Field(max_length=512)
+    next_cursor: str | None = Field(max_length=128)
+    previous_cursor: str | None = Field(max_length=128)
+    role: Literal["authors", "narrators"]
+    schema_version: ReviewNameVariantsSchemaVersion
+    total: int = Field(ge=0)
+    works: list[_NameWork] = Field(max_length=20)
+
+
 class _CoverCalibrationResponse(_ClosedModel):
     """The works calibration offers now, in the order to pick (#1372 PR 3)."""
 
@@ -2502,6 +2770,7 @@ class _ReportEvidence(_ClosedModel):
         "sidecar",
         "path",
         "prior_admission",
+        "kindle_header",
     ]
     excerpt: str = Field(max_length=1024)
     kind: Literal[
@@ -2527,7 +2796,9 @@ class _ReportEvidence(_ClosedModel):
         "performance_type",
         "adult_product",
     ]
-    role: str | None = Field(default=None, max_length=64)
+    # Distinct fixed roles joined with `+` run to 94 characters
+    # (`evidence_bounds.validate_role_projection`).
+    role: str | None = Field(default=None, max_length=94)
     state: Literal[
         "valid",
         "absent",
@@ -2544,7 +2815,7 @@ class _ReportProviderEvidence(_ClosedModel):
     candidate: str = Field(max_length=128)
     kind: str = Field(max_length=64)
     provider: str = Field(max_length=128)
-    role: str | None = Field(default=None, max_length=64)
+    role: str | None = Field(default=None, max_length=94)
     state: str = Field(max_length=32)
     value: str | None = Field(default=None, max_length=16_384)
 
@@ -2709,6 +2980,10 @@ class _ActivityPrepared(_ClosedModel):
     automatic: _Count
     human: _Count
     total: _Count
+    # Of `automatic`, the decisions an earlier version qualified: prepared,
+    # but no consent can apply them, so they are not waiting for permission
+    # (#1261).
+    stale_manifest: _Count
 
 
 class _ActivityLibrary(_ClosedModel):
@@ -2720,6 +2995,8 @@ class _ActivityLibrary(_ClosedModel):
 class _ActivityDestination(_ClosedModel):
     consented: bool
     destination: _TargetDestination
+    # What this destination's permission would carry: not a decision an
+    # earlier version qualified (#1261).
     prepared: int = Field(default=0, ge=0)
     state: Literal["allowed", "not_ready", _SuspensionReason]
 
@@ -2822,6 +3099,7 @@ class _ActivityEvent(_ClosedModel):
             "retry_waiting",
             "waiting_for_check",
             "waiting_for_link",
+            "waiting_for_preparation",
         ]
         | None
     ) = None
@@ -2955,7 +3233,7 @@ class _ActivityLapsedConsent(_ClosedModel):
 
     connection: str
     library: str
-    reason: Literal["library_unresolved", "policy_changed"]
+    reason: Literal["library_changed", "library_unresolved", "policy_changed"]
 
 
 class _ActivityPermissionReadiness(_ClosedModel):
@@ -2971,6 +3249,7 @@ class _ActivityConsentState(_ClosedModel):
     capabilities: list[_ActivityCapability]
     configured_libraries: list[_ActivityLibrary]
     lapsed_consents: list[_ActivityLapsedConsent]
+    paused: bool
     waiting: _ActivityWaitingReasons
 
 
@@ -2997,6 +3276,8 @@ class _ActivityResponse(_ClosedModel):
     schema_version: ContinuousFieldActivitySchemaVersion
     suspensions: list[_ActivitySuspension]
     waiting: _ActivityWaitingReasons
+    # Passes have failed unexpectedly for 30 minutes (#2711).
+    writes_failing: bool
 
 
 class _PreparationStage(_ClosedModel):
@@ -3184,6 +3465,18 @@ class _UpgradeNotice(_ClosedModel):
     ]
     # The restore point still holds the copy this upgrade took (#2195).
     restore_point_kept: bool
+    # What the upgrades' ledger migrations reset since the last dismissed
+    # notice, in the build's own words, each listed once; the chain bounds
+    # how many and how long (#2156).
+    reset: Annotated[
+        list[
+            Annotated[
+                StrictStr,
+                Field(min_length=1, max_length=RESET_WORD_CHARACTERS_MAX),
+            ]
+        ],
+        Field(max_length=RESET_WORDS_MAX),
+    ]
 
 
 class _UpgradeNoticeResponse(_ClosedModel):
@@ -3240,6 +3533,27 @@ class _PreparationThrottling(_ClosedModel):
     answered: list[_PreparationThrottleSource] = Field(max_length=256)
 
 
+class _ReviewerPause(_ClosedModel):
+    """A reviewer service paused after it refused for credit (#2279):
+    `next_check_at` is when its next question goes through, null when no
+    failed cover comparison a projection will reach waits on it."""
+
+    service: Literal["anthropic", "openai", "openrouter"]
+    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
+
+
+class _ReviewerLimit(_ClosedModel):
+    """A reviewer task at its daily limit today (#2773): the limit, when a
+    question was first refused at it, and the UTC midnight questions resume
+    at."""
+
+    task: Literal["cover_observation", "description_rewrite"]
+    limit: int = Field(ge=1, le=50_000)
+    reached_at: int = Field(ge=0, le=8_640_000_000_000)
+    resumes_at: int = Field(ge=0, le=8_640_000_000_000)
+
+
 class _PreparationResponse(_ClosedModel):
     libraries: list[_PreparationProgress]
     connections: list[_PreparationConnection] = Field(default_factory=list)
@@ -3252,6 +3566,8 @@ class _PreparationResponse(_ClosedModel):
     first_boot_works: int | None = Field(default=None, ge=0)
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
+    reviewer_pauses: list[_ReviewerPause] = Field(default_factory=list, max_length=3)
+    reviewer_limits: list[_ReviewerLimit] = Field(default_factory=list, max_length=2)
     schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 
@@ -3731,6 +4047,7 @@ class _OperationalIncident(_ClosedModel):
             "unreadable_media",
             "parser_refused",
             "multi_file_budget_exceeded",
+            "multi_file_time_exceeded",
             "missing_required_input",
             "malformed_retained_data",
             "internal_failure",
@@ -3778,7 +4095,7 @@ class _PreviewLeaveResponse(_ClosedModel):
     can_confirm: Literal[False]
     confirmation_required: Literal[True]
     libraries: list[_PreviewLeaveImpact]
-    posture: Literal["review", "preview"]
+    posture: Literal["review", "preview", "automatic"]
     requested_posture: Literal["qualified_decision_only_unavailable"]
     schema_version: Literal["preview-posture-leave-preview-v1"]
 
@@ -3840,6 +4157,9 @@ class _PreviewSampleResponse(_ClosedModel):
     authority: Literal["none"]
     items: list[_PreviewOutcomeSetResponse]
     next_cursor: None
+    # True when no listed result's work has a recorded automatic decision, so
+    # Preview may say none was decided (#2612).
+    none_decided: bool
     schema_version: PreviewOutcomeSampleSchemaVersion
 
 
@@ -3885,7 +4205,9 @@ def _policy_application_http_error(
 ) -> HTTPException:
     code = str(error)
     status = (
-        409
+        404
+        if "not found" in code
+        else 409
         if "stale" in code or "processing" in code
         else (422 if "invalid" in code or "unqualified" in code else 503)
     )
@@ -4247,6 +4569,10 @@ def create_review_app(
         assets,
     )
 
+    # FastAPI refuses a body it cannot read with Starlette's own exception, which
+    # the class alone does not catch, so the status is named too (#2580). An
+    # unmatched path's 404 and 405 keep Starlette's answer.
+    @app.exception_handler(400)
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
         detail: object = error.detail
@@ -4277,8 +4603,48 @@ def create_review_app(
             return _error(422, "policy_validation")
         return _error(422, "invalid")
 
+    _document_boundary_answers(app)
     _document_build_identity_header(app)
     return app
+
+
+_UNSAFE_METHODS = ("post", "put", "patch", "delete")
+
+
+def _documented_error(description: str) -> dict[str, object]:
+    schema = {"$ref": "#/components/schemas/_ErrorResponse"}
+    return {
+        "content": {"application/json": {"schema": schema}},
+        "description": description,
+    }
+
+
+def _document_boundary_answers(app: FastAPI) -> None:
+    """Publish what the trust boundary can answer on every operation (#2580).
+
+    The boundary answers before routing, so a route's own table does not list
+    it: 400 for a request that does not name this workspace's address, or for a
+    body that cannot be read, and 413 for a body over its bound.
+    """
+    generate = app.openapi
+
+    def openapi() -> dict[str, object]:
+        schema = generate()
+        paths = cast("dict[str, dict[str, Any]]", schema.get("paths", {}))
+        for path, operations in paths.items():
+            if not path.startswith("/api/v1/"):
+                continue
+            for method, operation in operations.items():
+                answers = [(400, "Bad Request")]
+                if method in _UNSAFE_METHODS:
+                    answers.append((413, "Content Too Large"))
+                for status, description in answers:
+                    operation["responses"].setdefault(
+                        str(status), _documented_error(description)
+                    )
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def _document_build_identity_header(app: FastAPI) -> None:
@@ -4298,7 +4664,7 @@ def _document_build_identity_header(app: FastAPI) -> None:
                 or not isinstance(path_item, dict)
             ):
                 continue
-            for method in ("post", "put", "patch", "delete"):
+            for method in _UNSAFE_METHODS:
                 operation = path_item.get(method)
                 if not isinstance(operation, dict):
                     continue
@@ -4326,17 +4692,7 @@ def _document_build_identity_header(app: FastAPI) -> None:
                 responses = operation.setdefault("responses", {})
                 if isinstance(responses, dict):
                     responses.setdefault(
-                        "409",
-                        {
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "$ref": "#/components/schemas/_ErrorResponse"
-                                    }
-                                }
-                            },
-                            "description": "Browser build mismatch",
-                        },
+                        "409", _documented_error("Browser build mismatch")
                     )
         return schema
 
@@ -4368,6 +4724,7 @@ def _register_routes(
     _register_browse_and_preparation_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
+    _register_name_routes(app, application, session_cookie)
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
@@ -4795,7 +5152,7 @@ def _register_operations_routes(
             if not application.operations_available:
                 raise OperationsError("support_unavailable")
             return _SupportPreviewResponse.model_validate(application.support_preview())
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
     @app.post(
@@ -4819,7 +5176,7 @@ def _register_operations_routes(
                     "Content-Disposition": "attachment; filename=mechanical-librarian-support.json"
                 },
             )
-        except OperationsError:
+        except (OperationsError, FieldEffectError):
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
 
 
@@ -4852,6 +5209,7 @@ def _register_session_routes(
                 "invalid_credentials": 401,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
         # Lax, so a link opened from another site arrives signed in (#2109).
@@ -4967,6 +5325,7 @@ def _register_session_routes(
                 "invalid_password": 422,
                 "persistence": 503,
                 "throttled": 429,
+                "throttled_all": 429,
                 "unauthorized": 401,
             }.get(error.code, 500)
             raise HTTPException(status, detail={"code": error.code}) from None
@@ -4988,13 +5347,41 @@ def _refuse_other_site(request: Request) -> None:
 
     The session cookie is Lax (#2109), so a top-level navigation from another
     site arrives signed in. A GET that does more than read a page, such as
-    starting a download or holding a stream, answers 403 origin unless its
-    `Sec-Fetch-Site` is `same-origin`; a client that sends no such header is
-    not a browser and is not refused here.
+    starting a download or holding a stream, answers 403 origin when its
+    `Sec-Fetch-Site` is present and not `same-origin`. Browsers send that
+    header only to https and loopback addresses.
     """
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site is not None and fetch_site != "same-origin":
         raise HTTPException(403, detail={"code": "origin"})
+
+
+def _accepts_event_stream(request: Request) -> bool:
+    """Whether the request names `text/event-stream`, as an EventSource does.
+
+    A wildcard does not count: a navigation, an image or a script tag asks
+    for `*/*` or its own type, never for an event stream by name.
+    """
+    for entry in request.headers.get("accept", "").split(","):
+        media_type, _, parameters = entry.partition(";")
+        if media_type.strip().lower() != "text/event-stream":
+            continue
+        quality = next(
+            (
+                value.strip()
+                for name, _, value in (
+                    part.partition("=") for part in parameters.split(";")
+                )
+                if name.strip().lower() == "q"
+            ),
+            "1",
+        )
+        try:
+            if float(quality) > 0:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _register_write_plan_route(
@@ -5149,7 +5536,7 @@ def _register_policy_routes(
         "/api/v1/metadata-policy/preview-mode/enter",
         response_model=_PreviewPostureResponse,
         responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)
+            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
         },
     )
     def enter_preview_mode(
@@ -5161,7 +5548,9 @@ def _register_policy_routes(
             return _PreviewPostureResponse.model_validate(
                 notebook.enter_preview(application.now())
             )
-        except MetadataPolicyApplicationError:
+        except MetadataPolicyApplicationError as error:
+            if str(error) == "policy transition is processing":
+                raise _policy_application_http_error(error) from None
             raise HTTPException(503, detail={"code": "persistence"}) from None
 
     @app.post(
@@ -5210,6 +5599,7 @@ def _register_policy_routes(
     @app.get(
         "/api/v1/metadata-policy/automatic-safety",
         response_model=_AutomaticSafetyResponse,
+        responses={401: {"model": _ErrorResponse}},
     )
     def automatic_safety_state(
         ml_session: str = Depends(authenticated_session_cookie),
@@ -5281,7 +5671,9 @@ def _register_policy_routes(
             automatic_safety.suspend(
                 payload.reason, application.now(), payload.category
             )
-        except MetadataPolicyApplicationError:
+        except MetadataPolicyApplicationError as error:
+            if str(error) == "automatic safety is invalid":
+                raise HTTPException(422, detail={"code": "request"}) from None
             raise HTTPException(503, detail={"code": "persistence"}) from None
         except Exception:
             raise HTTPException(422, detail={"code": "request"}) from None
@@ -5435,7 +5827,7 @@ def _register_policy_routes(
         response_model=_PolicyActivationResponse,
         responses={
             status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
+            for status in (401, 403, 404, 409, 413, 422, 503)
         },
     )
     def activate_metadata_policy(
@@ -5789,11 +6181,11 @@ def _register_activity_routes(
         _require_session(sessions, ml_session)
         # Query normalisation belongs at the HTTP boundary so hostile values
         # are a client error, never an application/persistence outage.  Both
-        # the received and Unicode-casefolded forms are bounded.
+        # the received and the folded forms are bounded.
         if q is not None:
             if len(q) > 128:
                 raise HTTPException(status_code=422, detail={"code": "invalid"})
-            q = q.strip().casefold() or None
+            q = search_fold(q.strip()) or None
             if q is not None and len(q) > 128:
                 raise HTTPException(status_code=422, detail={"code": "invalid"})
         if range_days not in {7, 30, 90} or page_size not in {25, 50, 100}:
@@ -6591,6 +6983,31 @@ def _register_browse_and_preparation_routes(
 
         return await _browse_response(request, read)
 
+    @app.get(
+        "/api/v1/library/file-health",
+        response_model=_FileHealthResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_file_health(
+        request: Request,
+        kind: Annotated[_FileHealthKind | None, Query()] = None,
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _FileHealthResponse | Response:
+        """Read-only: works with something wrong with their files (#1343)."""
+
+        def read(check_active: Callable[[], None]) -> _FileHealthResponse:
+            _require_session(sessions, ml_session)
+            return _FileHealthResponse.model_validate(
+                _query_call(
+                    lambda: application.file_health(
+                        kind, page, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
     @app.post(
         "/api/v1/library/visit",
         status_code=204,
@@ -6866,6 +7283,100 @@ def _register_browse_and_preparation_routes(
         )
 
 
+def _register_name_routes(
+    app: FastAPI, application: ReviewApplication, session_cookie: APIKeyCookie
+) -> None:
+    """Library → Names: read-only groups of name forms (#1522)."""
+
+    @app.get(
+        "/api/v1/library/names",
+        response_model=_NameVariantsResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_names(
+        request: Request,
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameVariantsResponse | Response:
+        """Read-only: each library's names held under several forms (#1522)."""
+        _closed_query(request, ())
+
+        def read(check_active: Callable[[], None]) -> _NameVariantsResponse:
+            _require_session(application, ml_session)
+            return _NameVariantsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_variants(check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/groups",
+        response_model=_NameGroupsResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_groups(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameGroupsResponse | Response:
+        """Read-only: one library's groups of author or narrator forms."""
+        _closed_query(request, ("connection", "library", "role", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameGroupsResponse:
+            _require_session(application, ml_session)
+            return _NameGroupsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_groups(
+                        connection, library, role, cursor, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/works",
+        response_model=_NameWorksResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_works(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        form: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameWorksResponse | Response:
+        """Read-only: the works holding one form, named by its token only."""
+        _closed_query(request, ("connection", "library", "role", "form", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameWorksResponse:
+            _require_session(application, ml_session)
+            return _NameWorksResponse.model_validate(
+                _query_call(
+                    lambda: application.name_works(
+                        connection,
+                        library,
+                        role,
+                        form,
+                        cursor,
+                        check_active=check_active,
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+
 def _register_upgrade_notice_routes(
     app: FastAPI,
     application: ReviewApplication,
@@ -7010,7 +7521,8 @@ def _register_live_update_route(
                     "is answered with a `resync` event rather than a position "
                     "in this order."
                 ),
-            }
+            },
+            401: {"model": _ErrorResponse},
         },
         summary="Subscribe to ordered invalidation for this session",
         # Described rather than declared as dependencies: a `Header` or `Query`
@@ -7065,7 +7577,11 @@ def _register_live_update_route(
         # Only the workspace's own EventSource subscribes. A navigation from
         # another site carries no Origin, and would otherwise hold one of the
         # channel's few subscriber places for as long as its tab stays open.
+        # A navigation never asks for an event stream, also where the browser
+        # sends no Sec-Fetch-Site (plain HTTP).
         _refuse_other_site(request)
+        if not _accepts_event_stream(request):
+            raise HTTPException(403, detail={"code": "origin"})
         channel = application.updates
         try:
             subscription = channel.subscribe(
@@ -7538,6 +8054,17 @@ def _case_call(call: Callable[[], _Result]) -> _Result:
             "already_decided": 409,
         }.get(error.code, 404)
         raise HTTPException(status, detail={"code": error.code}) from None
+
+
+def _closed_query(request: Request, names: tuple[str, ...]) -> None:
+    """Refuse a query parameter these routes do not name, or one named twice.
+
+    The Names routes take closed parameters only, so a name's text can never
+    reach them as a parameter (#1522).
+    """
+    keys = [key for key, _ in request.query_params.multi_items()]
+    if len(keys) != len(set(keys)) or not set(keys) <= set(names):
+        raise HTTPException(422, detail={"code": "invalid"})
 
 
 def _query_call(call: Callable[[], _Result]) -> _Result:

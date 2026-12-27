@@ -30,15 +30,15 @@ from mechanical_librarian.interfaces.web.app import (
     _EvidenceResponse,
     _ReportDetailResponse,
 )
-from tests.integration.test_owner_link_preparation import (
+from tests.support import owner_link_preparation as prep
+from tests.support.hardcover_evidence import books_envelope
+from tests.support.linked_books import (
     EDITION_LINK,
     _linked_book,
     _open_library,
     _volume,
     _work_link_report,
 )
-from tests.support import owner_link_preparation as prep
-from tests.support.hardcover_evidence import books_envelope
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 
 _ANCHORED = "Returned possible matches for the linked record's title and authors."

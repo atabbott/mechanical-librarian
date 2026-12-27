@@ -20,7 +20,7 @@ export interface PermissionCheck extends ActivityPermissionReadinessView {
 }
 export const basisChangedCopy = 'Your library settings changed. Check write permissions again.'
 export const readinessUnavailableCopy =
-  'Permission readiness was not checked, so no permission was granted. Try again.'
+  'The check before giving permission did not run, so none was given. Try again.'
 
 export const ActivityPermissionCheck = ({
   discarded,
@@ -48,9 +48,9 @@ export const ActivityPermissionCheck = ({
 }) => {
   // Another check cannot succeed on an earlier build: only a reload can.
   const staleLead = basisStale
-    ? 'Permission readiness was not checked again, so no permission was granted.'
+    ? 'The check was not run again, so no permission was given.'
     : permissions.error instanceof BuildMismatchError
-      ? 'Permission readiness was not loaded.'
+      ? 'The permission check was not loaded.'
       : null
   return (
     <>
@@ -66,9 +66,9 @@ export const ActivityPermissionCheck = ({
                 : permissions.isError
                   ? readinessUnavailableCopy
                   : permission?.backup_ready === null
-                    ? 'The backup check did not finish. Check again before enabling writes.'
+                    ? 'The backup check did not finish. Check again before turning writes on.'
                     : permission?.backup_ready === false
-                      ? 'The backup check did not pass. Check again before enabling writes.'
+                      ? 'The backup check did not pass. Check again before turning writes on.'
                       : 'Backup checked.'}
       </p>
       {staleLead !== null ? (

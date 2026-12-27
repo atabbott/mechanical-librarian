@@ -20,11 +20,14 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.domain.description_advice import DESCRIPTION_OUTPUT_SCHEMA
 from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
+    CANARY,
     KEY,
     LabCase,
     build,
+    refusal_code,
     run_description,
     test_a_call_past_its_deadline_is_timed_out,
+    test_a_question_is_counted_once_when_it_is_sent,
     test_a_reply_past_its_bound_is_too_large_declared_or_streamed,
     test_a_transport_loss_is_one_closed_failure,
     test_an_unknown_model_or_unusable_key_builds_no_client,
@@ -116,6 +119,70 @@ OPENAI = LabCase(
 @pytest.fixture
 def lab() -> LabCase:
     return OPENAI
+
+
+def _error(code: object, kind: str = "invalid_request_error") -> dict[str, object]:
+    """OpenAI's documented error body (developers.openai.com error codes)."""
+    return {"error": {"message": CANARY, "type": kind, "param": None, "code": code}}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    (
+        (
+            429,
+            _error("credit_balance_exhausted", "insufficient_quota"),
+            "quota_exhausted",
+        ),
+        (429, _error("credit_balance_exhausted"), "quota_exhausted"),
+        # The older form: type and code both insufficient_quota.
+        (429, _error("insufficient_quota", "insufficient_quota"), "quota_exhausted"),
+        (429, _error(None, "insufficient_quota"), "quota_exhausted"),
+        # A spend limit is checked first, whatever the broader type.
+        *(
+            (
+                429,
+                _error(f"{scope}_spend_limit_exceeded", "insufficient_quota"),
+                "spend_limit_reached",
+            )
+            for scope in ("organization", "project", "api_key")
+        ),
+        (429, _error("rate_limit_exceeded", "requests"), "rate_limited"),
+        (429, _error(None, "rate_limit_error"), "rate_limited"),
+        (429, {"error": "insufficient_quota"}, "rate_limited"),
+        # A code that is no string names nothing.
+        (429, _error(["credit_balance_exhausted"]), "rate_limited"),
+        (429, _error({}, "insufficient_quota"), "quota_exhausted"),
+        (
+            400,
+            _error("credit_balance_exhausted", "insufficient_quota"),
+            "request_refused",
+        ),
+        (400, _error(None), "request_refused"),
+        (503, _error("insufficient_quota", "insufficient_quota"), "transport"),
+    ),
+    ids=(
+        "credit-exhausted",
+        "credit-exhausted-code-only",
+        "insufficient-quota",
+        "insufficient-quota-type-only",
+        "organization-spend-limit",
+        "project-spend-limit",
+        "api-key-spend-limit",
+        "rate-limit",
+        "slow-down",
+        "misshapen-error",
+        "listed-code",
+        "object-code",
+        "credit-code-on-400",
+        "unknown-400",
+        "server-error",
+    ),
+)
+def test_openai_refusals_each_have_their_own_code_without_echo(
+    status: int, body: object, code: str
+) -> None:
+    assert refusal_code(OPENAI, status, body) == code
 
 
 @pytest.mark.parametrize(

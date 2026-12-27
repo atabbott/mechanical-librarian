@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import urlsplit
 
@@ -100,6 +101,37 @@ class ConfigurationError(ValueError):
     """A fixed, value-free configuration failure."""
 
 
+class ConfigurationFileInvalid(ConfigurationError):
+    """A configuration file exists and cannot be read as settings.
+
+    The container prints one line for it at a start (#2379).
+    """
+
+
+class ReviewBootstrapUnavailable(ConfigurationError):
+    """Store mode's setup settings are missing or cannot be read.
+
+    The container prints one line for it at a start (#2379).
+    """
+
+
+class StartupVariablesRefused(ReviewBootstrapUnavailable):
+    """The container's setup variables were refused (#2370).
+
+    Its message names the variable to correct and never its value, so the
+    container prints it as its one line.
+    """
+
+
+class ConfigurationFileRequired(ConfigurationError):
+    """A by-hand command that reads only a configuration file found none
+    at its ``--config`` path (#2386)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__("configuration file is required")
+        self.path = path
+
+
 def _name(value: object, label: str) -> None:
     if type(value) is not str or _NAME.fullmatch(value) is None:
         raise ConfigurationError(f"{label} is invalid")
@@ -122,7 +154,7 @@ class ReviewWebConfiguration:
     trusted_proxy_ips: tuple[str, ...] = ()
     tls_certificate_file: str | None = None
     tls_private_key_file: str | None = None
-    library_polling_interval_seconds: int = 900
+    library_polling_interval_seconds: int = 300
     graceful_shutdown_seconds: int = 30
     diagnostic_timings_enabled: bool = False
     cover_avoid_promotional_text: bool = False
@@ -143,6 +175,9 @@ class ReviewWebConfiguration:
     cover_taste_build_daily_requests: int = 8
     # The taste judge's durable daily request ceiling (#1372 PR 4, Q6).
     cover_taste_judge_daily_requests: int = 5_000
+    # The daily limits on cover comparisons and description rewrites (#2773).
+    cover_observation_daily_requests: int = 5_000
+    description_rewrite_daily_requests: int = 5_000
 
     def __post_init__(self) -> None:
         if (
@@ -199,6 +234,13 @@ class ReviewWebConfiguration:
             or not 1 <= self.cover_taste_build_daily_requests <= 100
             or type(self.cover_taste_judge_daily_requests) is not int
             or not 1 <= self.cover_taste_judge_daily_requests <= 50_000
+            or any(
+                type(value) is not int or not 1 <= value <= 50_000
+                for value in (
+                    self.cover_observation_daily_requests,
+                    self.description_rewrite_daily_requests,
+                )
+            )
         ):
             raise ConfigurationError("review web configuration is invalid")
         try:
@@ -543,6 +585,10 @@ def audiobook_marketplaces(
 
 
 __all__ = [
+    "ConfigurationFileInvalid",
+    "ConfigurationFileRequired",
+    "ReviewBootstrapUnavailable",
+    "StartupVariablesRefused",
     "AUDIOBOOK_DISPATCH_ADAPTERS",
     "AUDIOBOOK_PROVIDER_ADAPTERS",
     "EBOOK_DISPATCH_ADAPTERS",

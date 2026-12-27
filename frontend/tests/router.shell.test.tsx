@@ -337,7 +337,7 @@ describe('Application shell', () => {
     expect(screen.getByText('Unfinished work')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Dismiss preparation' })).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs you' }))
     expect(await screen.findByText('Complete · some works could not finish')).toBeVisible()
     // The popover counts works; the stage buckets stay in the Library panel (#1494).
     expect(screen.getByText('7 of 7 works checked')).toBeVisible()
@@ -461,7 +461,7 @@ describe('Application shell', () => {
       screen.getByText('Prepared', { selector: '.preparation-completions small' }),
     ).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs you' }))
     const books = (await screen.findByText('Books', { selector: 'strong' })).closest('article')
     const audiobooks = screen.getByText('Audiobooks', { selector: 'strong' }).closest('article')
     const magazines = screen.getByText('Magazines', { selector: 'strong' }).closest('article')
@@ -578,7 +578,7 @@ describe('Application shell', () => {
     const trigger = await screen.findByRole('button', { name: 'Preparation stopped' })
     await user.click(trigger)
     expect(screen.getByRole('heading', { name: 'Preparation stopped' })).toBeVisible()
-    expect(screen.getByText(/Restart the Mechanical Librarian service/)).toBeVisible()
+    expect(screen.getByText(/Restart Mechanical Librarian/)).toBeVisible()
     expect(screen.getByText('2 of 4 works checked')).toBeVisible()
     for (const name of ['Scan now', 'Retry', 'Pause']) {
       const control = screen.getByRole('button', { name })
@@ -884,7 +884,7 @@ describe('Application shell', () => {
       expect(screen.queryByRole('heading', { name: title })).toBeNull()
       expect(document.querySelector('.cm-activity-status h2')).toBeNull()
       expect(document.querySelector('.cm-activity-status p')).toBeNull()
-      expect(screen.getByText('Recovery needed').parentElement).toHaveTextContent('2')
+      expect(screen.getByText('Holds').parentElement).toHaveTextContent('2')
       expect(screen.queryByRole('heading', { name: 'No action needed' })).toBeNull()
       expect(screen.queryByText('No action needed')).toBeNull()
     },
@@ -1016,7 +1016,7 @@ describe('Application shell', () => {
     expect(await within(notice).findByText('Library connection failed')).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Library connection failed' })).toBeNull()
     expect(document.querySelector('.cm-activity-status h2')).toBeNull()
-    expect(screen.getByText('Recovery needed').parentElement).toHaveTextContent('5')
+    expect(screen.getByText('Holds').parentElement).toHaveTextContent('5')
   })
 
   it.each([

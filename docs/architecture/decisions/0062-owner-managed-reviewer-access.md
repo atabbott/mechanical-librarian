@@ -4,9 +4,12 @@
 - Date: 2026-08-28
 - Owners: project maintainers
 - Supersedes: deployment-owned reviewer enablement in ADR-0058 and the
-  deferred OpenRouter boundary in ADR-0041 for `cover_observation` only
+  deferred OpenRouter boundary in ADR-0041 for `cover_observation` only;
+  ADR-0060's application-schema adoption plan
 - Superseded by: ADR-0109 for the Codex engine, its image artifacts, seccomp
   profile, Bubblewrap sandbox, reviewer memory ceilings and device sign-in
+- Amended by: [ADR-0095](0095-learned-cover-taste-profile.md) (accepted
+  2026-12-07: two new reviewer tasks)
 
 ## Context
 

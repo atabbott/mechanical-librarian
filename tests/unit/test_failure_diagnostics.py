@@ -12,12 +12,14 @@ from mechanical_librarian.application.failure_diagnostics import (
     FailureStage,
     emit_cover_download_fault,
     emit_reviewer_answer_fault,
+    emit_upgrade_waiting,
     provider_attempt_diagnostics,
     provider_result_diagnostics,
 )
 from mechanical_librarian.application.provider_evidence import (
     ProviderOperationalEvidence,
 )
+from mechanical_librarian.application.regenerate_derived import Waiting
 from mechanical_librarian.domain.metadata_report import (
     _PROVIDER_DIAGNOSTIC_STAGES,
     ClaimKind,
@@ -944,3 +946,24 @@ def test_a_cover_download_fault_outside_its_vocabulary_names_nothing(
         "level": "warning",
         "store_fault": None,
     }
+
+
+@pytest.mark.parametrize(
+    "reason", list(Waiting), ids=[reason.value for reason in Waiting]
+)
+def test_every_waiting_reason_is_in_the_upgrade_waiting_vocabulary(
+    reason: Waiting, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each reason a start waits for, a pending reset included (#2156), is
+    logged by its own word."""
+    emit_upgrade_waiting(reason.value)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {"event": "upgrade_waiting", "reason": reason.value}
+
+
+def test_an_upgrade_waiting_reason_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_upgrade_waiting("/data/application.sqlite3")
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {"event": "upgrade_waiting", "reason": None}

@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0075](0075-independent-evidence-led-titles.md) (the
+  candidate summary contract)
 
 ## Context
 

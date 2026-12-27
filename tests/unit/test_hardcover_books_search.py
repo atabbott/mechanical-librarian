@@ -433,6 +433,15 @@ def test_compilation_is_a_strict_boolean_member(value: object, rejections: int) 
     )
 
 
+def test_a_malformed_series_on_a_found_book_is_counted_once() -> None:
+    book = {**_book(1), "book_series": [{"id": 1, "position": 1, "series": "bad"}]}
+    provider, _ = _provider(_answer([book]))
+    observation = provider.observe(work_lookup()).observation
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [1] == [diagnostic.count for diagnostic in observation.diagnostics]
+
+
 def test_a_malformed_canonical_id_points_nowhere() -> None:
     books = [_book(1), {**_book(2), "canonical_id": "1"}]
     provider, _ = _provider(_answer(books))

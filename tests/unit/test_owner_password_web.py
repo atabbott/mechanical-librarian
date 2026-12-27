@@ -239,10 +239,12 @@ def test_refusal_precedence(web: ReviewWebContext[FakeReviewRepository]) -> None
     assert wrong_csrf.status_code == 403
     assert _code(wrong_csrf) == "csrf"
 
+    # Another client reached the limit over every device, and the answer does
+    # not blame this one (#2616).
     web.repository.failures = [(web.now, "f" * 64)] * 100
     throttled = _change(web, csrf)
     assert throttled.status_code == 429
-    assert _code(throttled) == "throttled"
+    assert _code(throttled) == "throttled_all"
 
 
 def test_file_mode_refuses_and_changes_nothing() -> None:

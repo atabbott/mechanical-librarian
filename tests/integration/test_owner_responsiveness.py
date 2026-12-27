@@ -1668,6 +1668,7 @@ def test_supported_fixture_activity_projects_real_owner_history(tmp_path: Path) 
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
         consent = fixture.application.activity_consent()
@@ -1774,7 +1775,7 @@ def test_write_plan_export_reads_its_own_query_only_snapshot(tmp_path: Path) -> 
                 assert application.activity()["ledger"]["total"] > 0
                 assert time.monotonic() - started < 5
                 with application._browse_lifetime:
-                    application._browse_closed = True
+                    application._browse_draining = True
                 release.set()
                 stopped = time.monotonic()
                 with pytest.raises(GuardedApplicationError, match="^unavailable$"):

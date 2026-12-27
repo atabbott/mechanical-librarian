@@ -120,8 +120,27 @@ class Shots:
             reduced_motion="reduce",
         )
         context.set_default_timeout(ACTION_MILLISECONDS)
-        context.on("weberror", lambda error: self.errors.append(error.error))
+        context.on("weberror", lambda error: self._refuse(error.error))
         return context
+
+    def _refuse(self, error: PlaywrightError) -> None:
+        if not self._is_cancelled_read(error.message):
+            self.errors.append(error)
+
+    def _is_cancelled_read(self, message: str) -> bool:
+        """Whether WebKit names a read of the service that a navigation cancelled.
+
+        It reports one as an uncaught error with these words. They cannot mean a
+        cross-origin refusal here, because the address is the page's own origin.
+        """
+
+        if self.browser.browser_type.name != "webkit":
+            return False
+        host = re.escape(self.origin.partition("://")[2])
+        return (
+            re.fullmatch(rf"/{host}/\S+ due to access control checks\.", message)
+            is not None
+        )
 
     def open(self, page: Page, path: str) -> None:
         page.goto(self.origin + path)
@@ -198,22 +217,36 @@ def _wait_for_writes(page: Page, origin: str) -> None:
     raise CaptureError("The demo library's writes did not finish")
 
 
+def _settled_step(page: Page, title: str) -> None:
+    """Wait until a setup step's heading has taken the focus.
+
+    It does so one frame after the step is drawn. Text typed before that goes
+    to the heading, and the field stays empty.
+    """
+
+    page.locator("h2:focus", has_text=title).wait_for()
+
+
 def prepare(shots: Shots, demo: RunningDemo) -> Page:
     """Complete setup through the pages and give write permission."""
 
     page = shots.context(DESKTOP).new_page()
     page.goto(shots.origin)
+    _settled_step(page, "Create your password")
     page.get_by_label("Setup claim token", exact=True).fill(demo.claim_token)
     page.get_by_label("Owner password", exact=True).fill(OWNER_PASSWORD)
     page.get_by_label("Confirm owner password", exact=True).fill(OWNER_PASSWORD)
     page.get_by_role("button", name="Create your password").click()
+    _settled_step(page, "Connect Audiobookshelf")
     page.get_by_label("Audiobookshelf address").fill(demo.audiobookshelf.endpoint)
     key = page.get_by_role("textbox", name="Audiobookshelf API key")
     key.fill(AUDIOBOOKSHELF_KEY)
     page.get_by_role("button", name="Verify and continue").click()
     page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Continue").click()
-    page.locator("input[name=open-enabled]").wait_for()
+    _settled_step(page, "Choose metadata sources")
+    # The step ticks the suited sources a moment after it is drawn.
+    page.locator("input[name=open-enabled]:checked").wait_for()
     for name in UNUSED_SOURCES:
         page.locator(f"input[name={name}-enabled]").uncheck()
     email = page.get_by_role("textbox", name="Open Library contact email")
@@ -304,7 +337,7 @@ def shoot_after(shots: Shots, themes: Sequence[str]) -> None:
             context = shots.context(viewport, theme)
             page = context.new_page()
             shots.open(page, ACTIVITY)
-            _scroll_to(page.get_by_role("heading", name="Ledger"), offset)
+            _scroll_to(page.get_by_role("heading", name="Events"), offset)
             folder = shots.output if viewport is DESKTOP else shots.scratch
             shots.save(page, folder / f"activity-{theme}.png")
             context.close()

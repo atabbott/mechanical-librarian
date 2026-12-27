@@ -42,16 +42,20 @@ _STDOUT_LIMIT = MAX_PUBLIC_REPORT_BYTES + 1
 
 
 def _apply_limits() -> None:
-    for limit, value in (
-        (resource.RLIMIT_CORE, 0),
-        (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
+    # The kernel answers the soft CPU limit with SIGXCPU, which `main` turns
+    # into exit 71, and the hard one with SIGKILL.  Set to one value, only the
+    # kill is ever delivered and the parent reads a breach as a child failure,
+    # so the hard CPU limit sits two seconds above the soft one.
+    for limit, value, grace in (
+        (resource.RLIMIT_CORE, 0, 0),
+        (resource.RLIMIT_NOFILE, _OPEN_FILES, 0),
+        (resource.RLIMIT_CPU, _CPU_SECONDS, 2),
     ):
         current_soft, current_hard = resource.getrlimit(limit)
         hard = (
-            value
+            value + grace
             if current_hard == resource.RLIM_INFINITY
-            else min(value, current_hard)
+            else min(value + grace, current_hard)
         )
         resource.setrlimit(limit, (min(value, hard), hard))
     try:

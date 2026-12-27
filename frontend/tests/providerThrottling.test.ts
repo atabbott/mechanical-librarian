@@ -80,6 +80,17 @@ describe('needsYou (#1494 acceptance 1)', () => {
     )
   })
 
+  it.each([
+    [
+      'still ahead',
+      NOW / 1000 + 60,
+      /^Limiting requests\. 214 lookups waiting\. Next automatic retry /u,
+    ],
+    ['just reached', NOW / 1000, /^Limiting requests\. 214 lookups waiting\. Retry due now\.$/u],
+  ])('says when a retry whose time is %s runs', (_name, next_retry_at, line) => {
+    expect(throttleLine(entry({ next_retry_at }), new Date(NOW))).toMatch(line)
+  })
+
   it('states no count while nothing waits on a throttled source', () => {
     expect(throttleLine(entry({ deferred: 0 }), new Date(NOW))).toBe(
       'Limiting requests. Retry due now.',
@@ -203,6 +214,13 @@ describe('retryOutcome (#1494 acceptance 6)', () => {
     expect(retryOutcome(pressed, 4, throttling(current, 5))).toBe(sentence)
   })
 
+  it('still says a source did not run when no reason was recorded for it', () => {
+    const stopped = entry({ adapter: 'hardcover', state: 'dormant', reasons: [], deferred: 31 })
+    expect(retryOutcome([hardcover], 4, throttling([stopped], 5))).toMatch(
+      /^Retried\. Hardcover .*, so 31 lookups did not run\.$/u,
+    )
+  })
+
   it('claims answers only when every pressed source got one', () => {
     // A source also stops waiting when its lookups went stale: nothing is
     // waiting, and no provider answered (#1494).
@@ -300,6 +318,48 @@ const view = (overrides: Partial<PreparationView> = {}): PreparationView => ({
 })
 const waits = (...entries: ProviderThrottleEntry[]) => throttling(entries, 1)
 
+describe('masthead line for a source that limits lookups (#2600)', () => {
+  // The server lists a throttled source with nothing deferred on purpose: its
+  // next lookups would wait. The line then says what Activity says.
+  it('does not say lookups are waiting when none is deferred', () => {
+    const name = mastheadState(
+      view({ active: true, provider_throttling: waits(entry({ deferred: 0 })) }),
+      NOW,
+    ).name
+    expect(name).not.toContain('Source lookups are waiting to retry.')
+    expect(name).toBe('Preparing libraries. A source is limiting lookups.')
+  })
+
+  it('keeps saying lookups are waiting while one is deferred', () => {
+    expect(
+      mastheadState(
+        view({
+          active: true,
+          provider_throttling: waits(
+            entry({ deferred: 0 }),
+            entry({ adapter: 'inventaire', deferred: 3 }),
+          ),
+        }),
+        NOW,
+      ).name,
+    ).toBe('Preparing libraries. Source lookups are waiting to retry.')
+  })
+
+  it('does not count a deferred lookup behind a source that needs you', () => {
+    expect(
+      mastheadState(
+        view({
+          provider_throttling: waits(
+            entry({ remedy: 'add_api_key', deferred: 9 }),
+            entry({ adapter: 'inventaire', deferred: 0 }),
+          ),
+        }),
+        NOW,
+      ).name,
+    ).toBe('Preparation idle. A source needs you. A source is limiting lookups.')
+  })
+})
+
 describe('mastheadState (#1494 acceptance 7)', () => {
   it.each([
     ['idle', view(), 'idle', 'Preparation idle'],
@@ -334,7 +394,13 @@ describe('mastheadState (#1494 acceptance 7)', () => {
       'paused',
       'Preparation paused. Source lookups are waiting to retry.',
     ],
-    ['needs attention', view({ actionable: true }), 'attention', 'Preparation needs attention'],
+    [
+      'held by a connection check',
+      view({ presentation: { state: 'blocked' } as unknown as PreparationView['presentation'] }),
+      'paused',
+      'Preparation paused',
+    ],
+    ['needs attention', view({ actionable: true }), 'attention', 'Preparation needs you'],
     [
       'needs attention while paused',
       view({ actionable: true, paused: true }),
@@ -345,7 +411,7 @@ describe('mastheadState (#1494 acceptance 7)', () => {
       'a source needing you outranks needs attention',
       view({ actionable: true, provider_throttling: waits(entry({ state: 'exhausted' })) }),
       'needs_you',
-      'Preparation needs attention. A source needs you.',
+      'Preparation needs you. A source needs you.',
     ],
     [
       'stopped outranks everything',
@@ -399,5 +465,22 @@ describe('ringFill (#1494 acceptance 7)', () => {
     expect(ringFill(view({ libraries: libraries.slice(0, 2), presentation: null }))).toBeCloseTo(
       0.6,
     )
+  })
+
+  it.each([
+    ['a library still listing its works', 'discovering', null],
+    [
+      'the library preparing now once the last run’s notice was dismissed',
+      'processing',
+      { state: 'dismissed', now: { scan_ids: ['scan-1'] } } as unknown as NonNullable<
+        PreparationView['presentation']
+      >,
+    ],
+  ] as const)('counts %s', (_name, state, presentation) => {
+    const libraries = [
+      library({ scan_id: 'scan-1', state: 'completed', checked: 50, total: 50 }),
+      library({ scan_id: 'scan-2', state, checked: 30, total: 60 }),
+    ]
+    expect(ringFill(view({ libraries, presentation }))).toBe(0.5)
   })
 })

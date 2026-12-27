@@ -18,11 +18,12 @@ export interface RouteFailureCopy {
 
 const copy = {
   session: 'Your session ended.',
-  network: "Couldn't reach the server. Check that Mechanical Librarian is running, then try again.",
-  unreadable: "The server sent an answer this page couldn't read. Try again.",
-  server: "The server couldn't answer. Try again in a moment.",
-  refused: "This page isn't available.",
-  unexpected: "This page couldn't be shown. Try again.",
+  network:
+    'The server could not be reached. Check that Mechanical Librarian is running, then try again.',
+  unreadable: 'The server sent an answer this page could not read. Try again.',
+  server: 'The server could not answer. Try again in a moment.',
+  refused: 'This page is not available.',
+  unexpected: 'This page could not be shown. Try again.',
 } as const
 
 const apiDetail = (error: ApiError) => `${String(error.status)} · ${error.code}`

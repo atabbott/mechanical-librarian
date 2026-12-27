@@ -84,8 +84,10 @@ def validate_journal(descriptor: int, length: int, database_length: int) -> bool
     syncs. A kill before that sync leaves an unsynced terminal segment, the
     first one included, ending in at most one torn record. Native recovery
     ignores that tail; its complete records and any torn page number are still
-    checked. Returns whether native SQLite treats the journal as hot: false for
-    an empty journal or an unsynced first header, which it never reads.
+    checked. A commit syncs the last header even when no record follows it, so
+    a synced segment without records is admitted as the last of several and
+    nowhere else. Returns whether native SQLite treats the journal as hot: false
+    for an empty journal or an unsynced first header, which it never reads.
     """
     if not length:
         return False
@@ -122,7 +124,9 @@ def validate_journal(descriptor: int, length: int, database_length: int) -> bool
             count, torn = divmod(length - position, size + 8)
             if torn not in (0, 4, size + 4):
                 _refuse()
-        elif header[:8] != _MAGIC or not 0 < count < 0xFFFFFFFF:
+        elif header[:8] != _MAGIC or count == 0xFFFFFFFF:
+            _refuse()
+        elif not count and (not segments or position != length):
             _refuse()
         if count > (length - position) // (size + 8):
             _refuse()

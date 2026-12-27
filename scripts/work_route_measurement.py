@@ -840,7 +840,7 @@ def measure(connection: sqlite3.Connection) -> Measurement:
     return measurement
 
 
-def wilson_interval(agree: int, compared: int) -> tuple[float, float] | None:
+def wilson_interval(agree: float, compared: float) -> tuple[float, float] | None:
     """The 95% Wilson score interval for agree out of compared."""
     if compared <= 0:
         return None

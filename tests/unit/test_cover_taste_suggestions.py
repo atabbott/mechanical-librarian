@@ -9,6 +9,7 @@ verdicts through the real store.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -52,8 +53,14 @@ class _Client:
         self.plan = plan
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         real = {reference for _opaque, reference in request.references}
         item = next(
             item
@@ -96,6 +103,9 @@ class _Access:
 
     def open_taste_judge(self):
         return "openrouter", "example/vision", b"profile", self.client
+
+    def counting(self, _task: str) -> Callable[[], None]:
+        return lambda: None
 
 
 def _judge(library: _Library, plan: Plan, now: int = NOW) -> None:

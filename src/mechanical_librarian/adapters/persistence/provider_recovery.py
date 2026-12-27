@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -152,6 +154,52 @@ def _append_attempt(
     )
 
 
+def _make_owner_only(path: Path) -> None:
+    """Create the database 0600, or take group and other access off an
+    existing regular file the runtime user owns; refuse any other file.
+
+    Like every other private store, so neither the database nor the journal
+    SQLite gives its mode is readable by anyone else, whatever the process
+    umask. Builds before #2302 created it with the umask's mode (0644).
+    """
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        try:
+            descriptor = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600
+            )
+        except FileExistsError:
+            pass
+        else:
+            # The umask can take owner bits off too; the new file gets 0600.
+            try:
+                os.fchmod(descriptor, 0o600)
+            finally:
+                os.close(descriptor)
+            return
+        # Non-blocking, so a FIFO in its place cannot hold the start.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | flags)
+        try:
+            information = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(information.st_mode)
+                or information.st_uid != os.geteuid()
+            ):
+                # As the other private stores do: the runtime user's own
+                # regular file, or no store.
+                raise ProviderRecoveryStoreError(
+                    "provider recovery database is unavailable or incompatible"
+                )
+            if information.st_mode & 0o077:
+                os.fchmod(descriptor, stat.S_IMODE(information.st_mode) & 0o700)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise ProviderRecoveryStoreError(
+            "provider recovery database is unavailable or incompatible"
+        ) from error
+
+
 class SQLiteProviderRecoveryStore:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -168,6 +216,8 @@ class SQLiteProviderRecoveryStore:
     def open(
         cls, path: Path, *, read_only: bool = False
     ) -> "SQLiteProviderRecoveryStore":
+        if not read_only:
+            _make_owner_only(path)
         connection = sqlite3.connect(
             f"{path.resolve().as_uri()}?mode=ro" if read_only else path,
             uri=read_only,
@@ -176,13 +226,14 @@ class SQLiteProviderRecoveryStore:
         )
         try:
             connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA synchronous=EXTRA")
             if not read_only and not _recovery_objects(connection):
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     for statement in _CREATE:
                         connection.execute(statement)
                     connection.execute("COMMIT")
-                except Exception:
+                except BaseException:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise
@@ -191,7 +242,9 @@ class SQLiteProviderRecoveryStore:
         except ProviderRecoveryStoreError:
             connection.close()
             raise
-        except (sqlite3.Error, OverflowError) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (sqlite3.Error, OverflowError, UnicodeError) as error:
             connection.close()
             raise ProviderRecoveryStoreError(
                 "provider recovery database is unavailable or incompatible"
@@ -215,26 +268,28 @@ class SQLiteProviderRecoveryStore:
 
         That baseline binds the adopters and is not an invariant of the module.
         ``resume_fanout`` wraps ``ProviderRecoveryError`` but not
-        ``OverflowError``, and ``enqueue_jobs`` wraps this exact pair but lets a
-        ``ProviderRecoveryStoreError`` past without a rollback.  Both keep their
-        epilogue longhand because adopting this one would change what they
-        report, so neither should be widened to match the paragraph above.
+        ``OverflowError``.  It keeps its epilogue longhand because adopting
+        this one would change what it reports, so it should not be widened to
+        match the paragraph above.
 
+        Any other failure is rolled back too, and passes unchanged (#2594).
         The rollback is guarded because a handler may run after the transaction
-        has already ended.
+        has already ended. The lock is held through it, so no other thread
+        meets the transaction it is about to undo.
         """
-        try:
-            yield
-        except ProviderRecoveryStoreError:
-            if self._connection.in_transaction:
-                self._connection.execute("ROLLBACK")
-            raise
-        except (sqlite3.Error, OverflowError) + wrapped as error:
-            if self._connection.in_transaction:
-                self._connection.execute("ROLLBACK")
-            raise ProviderRecoveryStoreError(
-                "provider recovery persistence is unavailable"
-            ) from error
+        with self._lock:
+            try:
+                yield
+            except (sqlite3.Error, OverflowError) + wrapped as error:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise ProviderRecoveryStoreError(
+                    "provider recovery persistence is unavailable"
+                ) from error
+            except BaseException:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise
 
     def reconcile_generation(self, *, generation: int, now: int) -> int:
         if (
@@ -953,7 +1008,7 @@ class SQLiteProviderRecoveryStore:
                         ),
                     )
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
@@ -988,8 +1043,6 @@ class SQLiteProviderRecoveryStore:
                     now,
                     failure=failure,
                     deferred=failure in DEFERRED_RECOVERY_FAILURES,
-                    lengthens=failure in {"rate_limited", "transient"}
-                    and retry_after is not None,
                 )
                 return
         except ProviderRecoveryStoreError:
@@ -1000,13 +1053,7 @@ class SQLiteProviderRecoveryStore:
             ) from error
 
     def _observe_failure(
-        self,
-        observed: ProviderRecovery,
-        now: int,
-        *,
-        failure: str,
-        deferred: bool,
-        lengthens: bool = False,
+        self, observed: ProviderRecovery, now: int, *, failure: str, deferred: bool
     ) -> None:
         with self._rollback_on_failure(ProviderRecoveryError):
             self._connection.execute("BEGIN IMMEDIATE")
@@ -1042,65 +1089,45 @@ class SQLiteProviderRecoveryStore:
                     return
                 if observed.state == "waiting" and current[1] == "waiting":
                     if not deferred:
-                        # A source that names a later time than the scope's
-                        # wait lengthens it, keeping its attempt; it never
-                        # brings a scheduled retry forward (#2432).
-                        due = observed.next_eligible_at
-                        if (
-                            not lengthens
-                            or due is None
-                            or current[3] is None
-                            or due <= current[3]
-                        ):
-                            self._connection.execute("COMMIT")
-                            return
-                        successor = ProviderRecovery(
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                            "waiting",
-                            current[2],
-                            due,
+                        self._connection.execute("COMMIT")
+                        return
+                    deadline = observed.next_eligible_at
+                    if deadline is None:
+                        raise ProviderRecoveryStoreError(
+                            "provider recovery observation is invalid"
                         )
-                    else:
-                        deadline = observed.next_eligible_at
-                        if deadline is None:
-                            raise ProviderRecoveryStoreError(
-                                "provider recovery observation is invalid"
-                            )
-                        identity = (
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                        )
-                        if (
-                            current[2] > 0
-                            and deadline <= current[3]
-                            and self._connection.execute(
-                                "SELECT 1 FROM provider_recovery_events INDEXED BY provider_recovery_events_scope_latest "
-                                "WHERE connection=? AND adapter=? AND scope=? AND generation=? "
-                                "AND job_attempt IS NULL AND outcome IN ('transient','rate_limited') "
-                                "AND sequence>(SELECT COALESCE(MAX(sequence),0) FROM provider_recovery_events "
-                                "INDEXED BY provider_recovery_events_scope_latest WHERE connection=? "
-                                "AND adapter=? AND scope=? AND generation=? AND job_attempt IS NULL "
-                                "AND state='recovered') LIMIT 1",
-                                (*identity, *identity),
-                            ).fetchone()
-                            is not None
-                        ):
-                            self._connection.execute("COMMIT")
-                            return
-                        successor = ProviderRecovery(
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                            "waiting",
-                            current[2],
-                            current[3],
-                        ).defer(now=now, retry_after=deadline - now)
+                    identity = (
+                        observed.connection,
+                        observed.adapter,
+                        observed.scope,
+                        observed.generation,
+                    )
+                    if (
+                        current[2] > 0
+                        and deadline <= current[3]
+                        and self._connection.execute(
+                            "SELECT 1 FROM provider_recovery_events INDEXED BY provider_recovery_events_scope_latest "
+                            "WHERE connection=? AND adapter=? AND scope=? AND generation=? "
+                            "AND job_attempt IS NULL AND outcome IN ('transient','rate_limited') "
+                            "AND sequence>(SELECT COALESCE(MAX(sequence),0) FROM provider_recovery_events "
+                            "INDEXED BY provider_recovery_events_scope_latest WHERE connection=? "
+                            "AND adapter=? AND scope=? AND generation=? AND job_attempt IS NULL "
+                            "AND state='recovered') LIMIT 1",
+                            (*identity, *identity),
+                        ).fetchone()
+                        is not None
+                    ):
+                        self._connection.execute("COMMIT")
+                        return
+                    successor = ProviderRecovery(
+                        observed.connection,
+                        observed.adapter,
+                        observed.scope,
+                        observed.generation,
+                        "waiting",
+                        current[2],
+                        current[3],
+                    ).defer(now=now, retry_after=deadline - now)
             self._connection.execute(
                 "INSERT INTO provider_recovery_members(connection,adapter,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                 (observed.connection, observed.adapter, observed.scope),
@@ -1295,7 +1322,7 @@ class SQLiteProviderRecoveryStore:
                     self._connection.execute("COMMIT")
                     return None
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
@@ -1431,8 +1458,8 @@ class SQLiteProviderRecoveryStore:
             or not 1 <= lease_seconds <= 900
         ):
             raise ProviderRecoveryStoreError("provider recovery generation is invalid")
-        try:
-            with self._lock:
+        with self._lock:
+            try:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._terminalize_exhausted_jobs(generation=generation, now=now)
                 excluded, parameters = _blocked_targets(blocked_targets)
@@ -1458,12 +1485,16 @@ class SQLiteProviderRecoveryStore:
                     return None
                 self._claim_snapshots[(*row[:4], token)] = (row[4:], None, None)
                 return ProviderRecovery(*row[:7])
-        except (sqlite3.Error, ProviderRecoveryError) as error:
-            if self._connection.in_transaction:
-                self._connection.execute("ROLLBACK")
-            raise ProviderRecoveryStoreError(
-                "provider recovery persistence is unavailable"
-            ) from error
+            except (sqlite3.Error, ProviderRecoveryError) as error:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise ProviderRecoveryStoreError(
+                    "provider recovery persistence is unavailable"
+                ) from error
+            except BaseException:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise
 
     def fanout_pending(self, *, recovery: ProviderRecovery) -> bool:
         try:
@@ -1734,7 +1765,12 @@ class SQLiteProviderRecoveryStore:
         job is scheduled while it waits, or runs, under a current-generation
         scope that is waiting, checking or fanning out; a dormant scope waits
         for the owner and an exhausted one for nothing, so neither is a promise
-        that the work will be checked again (#1407).
+        that the work will be checked again (#1407). A claim counts its attempt
+        and takes only a job below the fifth, so a job waiting at five is given
+        up by the next claim, while one running at five is being looked up
+        (#2343). A source that has failed its last checks gives its spent jobs
+        back once it has no other left (#2206), so there one waiting at five
+        counts.
 
         Enrollment keys a job's member by its package report, so the read seeks
         each live scope's primary key by report id rather than scanning every
@@ -1764,7 +1800,8 @@ class SQLiteProviderRecoveryStore:
                     "AND j.scope=h.scope AND j.generation=h.generation "
                     "AND j.member_id=json_extract(wanted.value,'$[3]') "
                     "WHERE h.state IN ('waiting','checking','fanout') "
-                    "AND j.state IN ('queued','running') "
+                    "AND (j.state='running' OR (j.state='queued' AND (j.attempt<5 "
+                    "OR (h.state='waiting' AND h.attempt=5)))) "
                     "AND j.target_connection=json_extract(wanted.value,'$[0]') "
                     "AND j.library=json_extract(wanted.value,'$[1]') "
                     "AND j.item=json_extract(wanted.value,'$[2]') "
@@ -1838,7 +1875,7 @@ class SQLiteProviderRecoveryStore:
             != jobs
         ):
             raise ProviderRecoveryStoreError("provider recovery jobs are invalid")
-        try:
+        with self._rollback_on_failure():
             with self._lock:
                 self._connection.execute("BEGIN IMMEDIATE")
                 inserted = 0
@@ -1993,12 +2030,6 @@ class SQLiteProviderRecoveryStore:
                             )
                 self._connection.execute("COMMIT")
                 return inserted
-        except (sqlite3.Error, OverflowError) as error:
-            if self._connection.in_transaction:
-                self._connection.execute("ROLLBACK")
-            raise ProviderRecoveryStoreError(
-                "provider recovery persistence is unavailable"
-            ) from error
 
     def claim_job(
         self,

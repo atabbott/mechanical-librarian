@@ -47,7 +47,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.configuration import (
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -55,6 +58,7 @@ from mechanical_librarian.application.cover_consideration import (
     SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
 )
 from mechanical_librarian.application.field_effects import (
+    CapabilityObservation,
     GuardedApplicationError,
     GuardedFieldApplication,
     TargetServiceUnavailable,
@@ -82,6 +86,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_FIRST_SECONDS,
     FIELD_HOLD_LAST_STEP,
@@ -94,6 +99,8 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
     canonical_json,
     field_hold_seconds,
+    field_value_version,
+    validate_effect_value,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -123,6 +130,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.readable_activity import (
+    failure_reason,
     policy_option_label,
     policy_setting_label,
 )
@@ -1356,7 +1364,7 @@ def _plan_application(repository: Any) -> ContinuousGuardedApplication:
         {},
         {},
         PersistedFieldEffectAuthority(repository),
-        (("primary", "ebooks"),),
+        (("primary", "books"),),
         lambda: 2_000_000_000,
         lambda *_: None,
         activity_only=True,
@@ -1445,6 +1453,23 @@ def test_a_value_committed_between_two_plan_snapshots_is_read_fresh(
     with pytest.raises(FieldEffectError, match="invalid_limit"):
         repository.prepared_field_effect_decisions(("x",) * 101)
     assert repository.prepared_field_effect_decisions(()) == frozenset()
+
+
+def test_the_plan_lists_exact_configured_pairs_before_its_limit(
+    effects: _EffectEnvironment,
+) -> None:
+    """Library `books` of connection `primary` holds a prepared change. With
+    only `secondary`'s `books` configured, a library of the same name in
+    another connection, the change is not listed and takes no place in the
+    limit; with `primary`'s it is (#2605)."""
+    decision = _owner_choice(effects)
+    entries = effects.repository.pending_field_effect_plan_entries
+    listed = entries(None, 100, ("books",))
+    assert [entry[4] for entry in listed] == [decision.decision_id]
+    for per_group, limit in ((None, 1), (1, 1), (None, 100_000)):
+        assert entries(per_group, limit, ("books",), (("secondary", "books"),)) == ()
+        assert entries(per_group, limit, ("books",), (("primary", "books"),)) == listed
+    assert entries(None, 100, ("books",), ()) == ()
 
 
 @pytest.mark.parametrize("moved", (False, True), ids=("still-prepared", "moved"))
@@ -1701,18 +1726,20 @@ def test_activity_backup_readiness_rechecks_each_exact_database_revision(
         reader.close()
 
 
-def test_write_preclaim_requires_fresh_backup_readiness(
-    effects: _EffectEnvironment,
+@pytest.mark.parametrize("answer", [True, False])
+def test_write_preclaim_asks_the_write_backup_readiness_once(
+    effects: _EffectEnvironment, answer: bool
 ) -> None:
     checks: list[bool] = []
 
     class Repository:
-        def field_effect_backup_ready(self, *, fresh: bool = False) -> bool:
-            checks.append(fresh)
-            return True
+        def field_effect_write_backup_ready(self) -> bool:
+            checks.append(answer)
+            return answer
 
-    assert DurableBackupReadiness(Repository()).ready(_plan(effects, suffix="0").plan)
-    assert checks == [True]
+    readiness = DurableBackupReadiness(Repository())
+    assert readiness.ready(_plan(effects, suffix="0").plan) is answer
+    assert checks == [answer]
 
 
 def test_fresh_backup_readiness_rejects_corruption_after_a_cached_success(
@@ -3069,16 +3096,28 @@ def test_every_supported_shape_plans_and_no_ops_do_not_mutate(
 @pytest.mark.parametrize(
     "guard", (None, "backup", "target", "readback", "consent", "authority")
 )
-@pytest.mark.parametrize("destination", ("title", "isbn", "audiobook_title"))
+@pytest.mark.parametrize(
+    "destination",
+    (
+        "title",
+        "isbn",
+        "audiobook_title",
+        "file_stated_isbn",
+        "file_page_isbn",
+        "malformed_isbn",
+    ),
+)
 def test_isbn_uses_persisted_guarded_effect_authority(
     effects: _EffectEnvironment,
     guard: str | None,
     destination: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.support.audiobook_reports import publish_audiobook_preview
     from tests.support.proposal_evidence import _image_unavailable_isbn_report
 
     audiobook_title = destination == "audiobook_title"
+    current: str | None = None
     if audiobook_title:
         from mechanical_librarian.domain.metadata_report import (
             TargetDestination,
@@ -3121,6 +3160,37 @@ def test_isbn_uses_persisted_guarded_effect_authority(
             selected_options={"isbn_form": "prefer_isbn13"},
         )
         effects.repository.persist_shadow_outcome(case_id, 4)
+    elif destination in {"file_stated_isbn", "file_page_isbn", "malformed_isbn"}:
+        # A file-stated ISBN is written once its own record exists, through
+        # the same guarded path and the unchanged write authority (#2253),
+        # and so is its replacement of a current ISBN that is not valid,
+        # over the stored text as the pre-value (#2429).
+        from mechanical_librarian.domain import rich_metadata_qualification
+        from tests.support.proposal_evidence import file_stated_isbn_report
+
+        case = "page" if destination == "file_page_isbn" else "source"
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+            if case == "source"
+            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+            "7" * 64,
+        )
+        if destination == "malformed_isbn":
+            monkeypatch.setattr(
+                rich_metadata_qualification,
+                "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+                "8" * 64,
+            )
+            current = "12345"
+        destination = "isbn"
+        case_id, _ = publish_audiobook_preview(
+            effects.repository,
+            file_stated_isbn_report(case, current=current),
+            ("isbn_form",),
+            selected_options={"isbn_form": "prefer_isbn13"},
+        )
+        effects.repository.persist_shadow_outcome(case_id, 4)
     else:
         from tests.support.evidence_led_titles import (
             isbn_title_report,
@@ -3134,6 +3204,8 @@ def test_isbn_uses_persisted_guarded_effect_authority(
     decision = AutomaticDecision.from_json(document)
     authority = PersistedFieldEffectAuthority(effects.repository)
     snapshot = authority.resolve(decision)
+    if current is not None:
+        assert current == snapshot.pre_value
     service = effects.persisted_service(effects.repository, effects.target, authority)
     with pytest.raises(GuardedApplicationError, match="consent"):
         service.plan(
@@ -3486,6 +3558,49 @@ def test_a_reclassified_cover_effect_closes_as_matching_changed_not_authority(
     effects.authority.revoked.add(other.plan.authority.decision_id)
     effects.dependencies.matching_changed_value = False
     assert effects.service.apply(other.plan.plan_id).failure == "authority"
+
+
+@pytest.mark.parametrize(
+    "withdrawn",
+    ("dependency", "authority", "after_claim"),
+    ids=("dependency", "authority", "after_claim"),
+)
+@pytest.mark.parametrize("destination", ("title", "cover"), ids=("title", "cover"))
+def test_a_withdrawn_choice_sends_nothing_and_says_why_at_each_guard(
+    effects: _EffectEnvironment, destination: str, withdrawn: str
+) -> None:
+    """The last guard runs once the plan is claimed. Only a cover, asked with
+    the evidence its own plan was chosen on, names Book matching (#1355)."""
+    operation = (
+        _plan(effects, "cover", None, "cover_" + "4" * 64)
+        if destination == "cover"
+        else _plan(effects)
+    )
+    plan = operation.plan
+
+    def withdraw(_: FieldEffectPlan) -> None:
+        effects.authority.revoked.add(plan.authority.decision_id)
+
+    if withdrawn == "dependency":
+        effects.dependencies.current_value = False
+    elif withdrawn == "authority":
+        withdraw(plan)
+    else:
+        effects.claim_hook.callback = withdraw
+    sent: list[object] = []
+    effects.target.before_apply = sent.append
+    with patch.object(
+        effects.dependencies,
+        "matching_changed",
+        lambda digests: digests == (DEPENDENCY,),
+    ):
+        result = effects.service.apply(plan.plan_id)
+    unnamed = "dependency" if withdrawn == "dependency" else "authority"
+    assert (result.state, result.failure) == (
+        "stale",
+        "matching_changed" if destination == "cover" else unnamed,
+    )
+    assert sent == []
 
 
 def test_preclaim_failures_are_field_local_and_pause_is_atomic(
@@ -3859,6 +3974,94 @@ def test_a_refused_recovery_cover_read_is_recorded_as_the_read_before_the_write(
         == suspension
     )
     assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+class _AffectedCases:
+    """The store, naming two cases that each recorded refusal changed."""
+
+    def __init__(self, repository: SQLiteMetadataReportRepository) -> None:
+        self._repository = repository
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._repository, name)
+
+    def suspend_field_effect_capability(self, **values: Any) -> tuple[str, ...]:
+        self._repository.suspend_field_effect_capability(**values)
+        return ("case-b", "case-a", "case-b")
+
+
+@pytest.mark.parametrize(
+    ("stage", "outcome"),
+    (
+        ("capability", ("stale", "capability")),
+        ("pre_read", ("planned", None)),
+        ("restore_point", ("planned", None)),
+        ("send", ("retryable", "target_failure")),
+        ("read_back", ("reconciling", "target_failure")),
+        ("withdrawn_read_back", ("stale", "restart_readback")),
+    ),
+    ids=(
+        "capability",
+        "pre_read",
+        "restore_point",
+        "send",
+        "read_back",
+        "withdrawn_read_back",
+    ),
+)
+def test_a_refusal_at_any_stage_names_the_cases_it_changed(
+    effects: _EffectEnvironment, stage: str, outcome: tuple[str, str | None]
+) -> None:
+    """A field held or a permission lost changes other books' cases too: the
+    caller, which refreshes their open pages, is told of each one once."""
+    operation = (
+        _plan(effects, "cover", None, "cover_" + "5" * 64)
+        if stage == "restore_point"
+        else _plan(effects)
+    )
+    plan_id = operation.plan.plan_id
+
+    def refuse_read(_: object) -> None:
+        effects.target.unavailable_scope_next = "destination"
+        effects.target.unavailable_reason_next = "unexpected_effect_behavior"
+
+    def refuse_original(_: object) -> bytes:
+        raise TargetServiceUnavailable("destination", "unexpected_effect_behavior")
+
+    if stage == "capability":
+        effects.capabilities.category = "insufficient_permission"
+    elif stage == "pre_read":
+        refuse_read(None)
+    elif stage == "restore_point":
+        effects.recovery._reader = refuse_original
+    elif stage == "send":
+        effects.target.before_apply = refuse_read
+    elif stage == "read_back":
+        effects.target.after_apply = refuse_read
+    else:
+        effects.repository.claim_field_effect(
+            plan_id, "planned", "1" * 64, effects.clock()
+        )
+        effects.repository.transition_field_effect(
+            plan_id, "claimed", "applying", effects.clock()
+        )
+        effects.repository.revoke_field_effect_authority(
+            operation.plan.authority.decision_id, effects.clock()
+        )
+        effects.target.unavailable_scope_next = "connection"
+        effects.capabilities.category = "insufficient_permission"
+    effects.service._repository = _AffectedCases(effects.repository)
+
+    affected: set[str] = set()
+    result = effects.service.apply(plan_id, affected)
+
+    assert (result.state, result.failure) == outcome
+    if stage == "withdrawn_read_back":  # no restart happened here (#2839)
+        assert failure_reason(result.failure, result.state) == (
+            "The change could not be confirmed, and a later check failed"
+        )
+    assert affected == {"case-a", "case-b"}
+    assert result.affected_review_case_ids == ("case-a", "case-b")
 
 
 def test_a_cover_whose_original_cannot_be_kept_is_staled_and_never_sent(
@@ -4324,6 +4527,33 @@ def test_a_failed_claim_keeps_a_waiting_covers_recovery_copy(
     ).fetchone() == (0,)
 
 
+@pytest.mark.parametrize(
+    ("state", "failure"),
+    (("stale", "consent"), ("superseded", "authority_superseded")),
+    ids=("stale", "superseded"),
+)
+def test_a_failed_claim_drops_an_ended_covers_recovery_copy(
+    effects: _EffectEnvironment, state: str, failure: str
+) -> None:
+    """A cover whose plan ended while it was being claimed is never written,
+    so the private copy of the cover it would have replaced goes at once."""
+    cover = _plan(effects, "cover", None, "cover_" + "1" * 64, "c")
+    captured: list[bool] = []
+
+    def end(plan: FieldEffectPlan) -> None:
+        captured.append(effects.recovery.exists(plan.plan_id))
+        effects.repository.transition_field_effect(
+            plan.plan_id, "planned", state, effects.clock(), failure
+        )
+
+    effects.claim_hook.callback = end
+    with pytest.raises(GuardedApplicationError, match="claim_conflict"):
+        effects.service.apply(cover.plan.plan_id)
+    assert captured == [True]
+    assert effects.service.status(cover.plan.plan_id).state == state
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
 def test_cover_cleanup_separates_a_vanished_row_from_a_storage_fault(
     effects: _EffectEnvironment,
 ) -> None:
@@ -4447,6 +4677,109 @@ def test_semantic_consent_drift_wins_the_atomic_claim_race(
     ):
         with pytest.raises(Exception, match="consent"):
             effects.service.apply(operation.plan.plan_id)
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == operation.plan.pre_value
+
+
+def _consent_library(effects: _EffectEnvironment, library_id: str) -> None:
+    """Settings names `library_id` as the Audiobookshelf library of books."""
+    effects.repository.bind_consent_library_ids(
+        (LibraryConfiguration("books", "primary", library_id, "book", None, ()),)
+    )
+
+
+def _consent_library_rows(effects: _EffectEnvironment) -> list[tuple[object, ...]]:
+    return effects.repository._connection.execute(
+        "SELECT connection_name,library_name,library_id,bound_at "
+        "FROM field_effect_consent_libraries"
+    ).fetchall()
+
+
+def test_a_permission_kept_from_an_earlier_build_is_bound_at_its_first_write(
+    effects: _EffectEnvironment,
+) -> None:
+    """No row says which library an earlier build's permission was given
+    for, so its first write binds it to the one Settings names (#2418)."""
+    operation = _plan(effects, suffix="e")
+    _consent_library(effects, "library-1")
+    assert [] == _consent_library_rows(effects)
+
+    effects.service.apply(operation.plan.plan_id)
+
+    assert effects.service.status(operation.plan.plan_id).state == "verified"
+    rows = _consent_library_rows(effects)
+    assert [("primary", "books", "library-1")] == [row[:3] for row in rows]
+
+
+def test_a_permission_kept_from_an_earlier_build_is_bound_at_startup(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission to the library it ran with, so a later
+    change to another library lapses it before any write (#2418)."""
+    (kept,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 1
+    )
+    effects.repository._connection.execute("DELETE FROM field_effect_consent_libraries")
+    effects.repository.bind_consent_library_ids(
+        (
+            LibraryConfiguration("books", "primary", "library-1", "book", None, ()),
+            LibraryConfiguration("other", "primary", "library-9", "book", None, ()),
+        ),
+        7,
+    )
+    # Only the library holding a permission is bound.
+    assert [("primary", "books", "library-1", 7)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(kept)
+
+    _consent_library(effects, "library-2")
+
+    assert not effects.repository.field_effect_consent_is_current(kept)
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+
+def test_a_kept_permission_for_a_library_startup_does_not_name_never_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission for a library its Settings do not
+    name to no library, so the library added later under that name, with
+    whichever ID, waits for permission before its first write (#2418)."""
+    operation = _plan(effects, suffix="e")
+    effects.repository.bind_consent_library_ids(
+        (LibraryConfiguration("other", "primary", "library-9", "book", None, ()),),
+        7,
+    )
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    _consent_library(effects, "library-2")
+
+    with pytest.raises(Exception, match="consent"):
+        effects.service.apply(operation.plan.plan_id)
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == operation.plan.pre_value
+    assert [("primary", "books", None, 7)] == _consent_library_rows(effects)
+
+    (granted,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 8
+    )
+    assert [("primary", "books", "library-2", 8)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(granted)
+
+
+def test_a_library_pointed_elsewhere_loses_the_claim_race(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write planned before Settings named another library is never sent
+    to it: the claim reads the permission against the library (#2418)."""
+    operation = _plan(effects, suffix="e")
+    _consent_library(effects, "library-1")
+    effects.repository._connection.execute(
+        "INSERT INTO field_effect_consent_libraries VALUES('primary','books',"
+        "'library-0',1)"
+    )
+
+    with pytest.raises(Exception, match="consent"):
+        effects.service.apply(operation.plan.plan_id)
     assert effects.service.status(operation.plan.plan_id).state == "planned"
     assert effects.target.read(operation.plan).value == operation.plan.pre_value
 
@@ -4707,6 +5040,49 @@ def test_persisted_targeted_read_reopens_after_restart(
         "SELECT state,attempt FROM field_effect_actions WHERE plan_id=? AND kind='targeted_read'",
         (operation.plan.plan_id,),
     ).fetchone() == ("completed", 1)
+
+
+def test_a_read_back_another_worker_took_first_still_settles_the_write(
+    effects: _EffectEnvironment,
+) -> None:
+    """Recovery may take the read an unclear answer schedules before the
+    write itself does: the write then reports what that read recorded."""
+    operation = _plan(effects)
+    effects.target.ambiguous_next = "desired"
+    effects.recovery_hook.callback = lambda _: effects.service.run_pending_actions()
+    result = effects.service.apply(operation.plan.plan_id)
+    assert (result.state, result.failure) == ("verified", None)
+
+
+def test_pending_reads_run_for_the_plan_and_the_number_asked_for(
+    effects: _EffectEnvironment,
+) -> None:
+    first, second, third = (
+        _plan(effects, destination=destination, suffix=suffix).plan.plan_id
+        for destination, suffix in (("title", "1"), ("subtitle", "2"), ("isbn", "3"))
+    )
+    for plan_id in (first, second, third):
+        effects.repository.claim_field_effect(
+            plan_id, "planned", "1" * 64, effects.clock()
+        )
+        effects.repository.transition_field_effect(
+            plan_id, "claimed", "applying", effects.clock()
+        )
+        effects.repository.schedule_field_effect_reconciliation(
+            plan_id, "applying", effects.clock()
+        )
+
+    def waiting() -> set[str]:
+        return {
+            plan_id
+            for plan_id in (first, second, third)
+            if effects.service.status(plan_id).state == "reconciling"
+        }
+
+    assert effects.service.run_pending_actions(plan_id=third) == 1
+    assert waiting() == {first, second}
+    assert effects.service.run_pending_actions(limit=1) == 1
+    assert len(waiting()) == 1
 
 
 def test_final_preclaim_refresh_blocks_guard_drift_and_leaves_siblings_local(
@@ -5370,6 +5746,69 @@ def test_failing_restart_action_cannot_starve_pending_cover_cleanup(
     assert effects.reevaluation.emitted == [third.plan.plan_id]
 
 
+@pytest.mark.parametrize("lane", ("actions", "cleanups"), ids=("actions", "cleanups"))
+def test_recovery_reports_the_fault_of_whichever_lane_failed(
+    effects: _EffectEnvironment, lane: str
+) -> None:
+    fault = FieldEffectError("persistence")
+    with (
+        patch.object(
+            type(effects.repository),
+            "claim_next_field_effect_action"
+            if lane == "actions"
+            else "pending_field_effect_cleanups",
+            side_effect=fault,
+        ),
+        pytest.raises(FieldEffectError) as raised,
+    ):
+        effects.service.recover_pending()
+    assert raised.value is fault
+
+
+@pytest.mark.parametrize("limit", (0, 101, True), ids=("none", "over", "not_a_count"))
+def test_startup_recovery_refuses_a_limit_out_of_bounds_before_any_work(
+    effects: _EffectEnvironment, limit: int
+) -> None:
+    operation = _plan(effects)
+    effects.repository.claim_field_effect(
+        operation.plan.plan_id, "planned", "1" * 64, effects.clock()
+    )
+    with pytest.raises(GuardedApplicationError, match="invalid_limit"):
+        effects.service.recover_startup(limit=limit)
+    assert effects.service.status(operation.plan.plan_id).state == "claimed"
+
+
+@pytest.mark.parametrize(
+    "ended", ("superseded", "abandoned"), ids=("superseded", "abandoned")
+)
+def test_a_write_the_owner_ended_is_never_sent(
+    effects: _EffectEnvironment, ended: str
+) -> None:
+    """Applying an ended plan changes nothing and only finishes the removal
+    of its private recovery copy."""
+    cover = _plan(effects, "cover", None, "cover_" + "5" * 64)
+    plan_id = cover.plan.plan_id
+    effects.recovery.capture(cover.plan)
+    effects.recovery.fail_remove_next = True
+    if ended == "superseded":
+        effects.service.supersede(cover.plan.authority.decision_id)
+    else:
+        effects.service.abandon(plan_id)
+    held = effects.service.status(plan_id)
+    assert (held.state, held.failure) == (
+        ended,
+        "owner_abandoned" if ended == "abandoned" else "authority_superseded",
+    )
+    # The removal was tried as the plan ended, and owed again once it failed.
+    assert not effects.recovery.fail_remove_next
+    assert effects.recovery.exists(plan_id)
+    sent: list[object] = []
+    effects.target.before_apply = sent.append
+    assert effects.service.apply(plan_id) == held
+    assert sent == []
+    assert not effects.recovery.exists(plan_id)
+
+
 def test_supersede_runs_cover_cleanup_and_retains_a_failed_obligation(
     effects: _EffectEnvironment,
 ) -> None:
@@ -5381,6 +5820,198 @@ def test_supersede_runs_cover_cleanup_and_retains_a_failed_obligation(
     assert effects.recovery.exists(cover.plan.plan_id)
     assert effects.service.recover_pending() == (0, 1)
     assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def _cleanup_row(effects: _EffectEnvironment, plan_id: str) -> tuple[str, int, int]:
+    row = effects.repository._connection.execute(
+        "SELECT state,attempt,updated_at FROM field_effect_cleanups WHERE plan_id=?",
+        (plan_id,),
+    ).fetchone()
+    return (str(row[0]), int(row[1]), int(row[2]))
+
+
+def _failed_cleanup(
+    effects: _EffectEnvironment, suffix: str, failures: int = 3
+) -> FieldEffectOperation:
+    """A verified cover whose recovery copy's cleanup failed `failures` times."""
+    cover = _plan(effects, "cover", None, "cover_" + suffix * 64, suffix)
+    effects.recovery.fail_remove_next = True
+    assert effects.service.apply(cover.plan.plan_id).state == "verified"
+    for _ in range(failures - 1):
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("pending", failures)
+    return cover
+
+
+def _just_before(effects: _EffectEnvironment, at: int, earlier: int = 0) -> None:
+    """The clock reads `at` after `earlier` readings: it adds 1 per reading."""
+    effects.clock.value = at - 1 - earlier
+
+
+def test_an_exhausted_cleanup_waits_a_day_after_its_last_failure(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: a cleanup that failed on each of its three attempts is not due
+    again until a day after its last failure; then it is tried, and removes
+    the recovery copy."""
+    assert CLEANUP_RETRY_SECONDS == 24 * 60 * 60
+    cover = _failed_cleanup(effects, "4")
+    effects.recovery.fail_remove_next = False
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    # A second short of the day: nothing is tried, nothing changes.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1)
+    assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    assert effects.recovery.exists(cover.plan.plan_id)
+    # At the day it is tried again and succeeds.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("completed", 3)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+    assert not effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+
+
+def test_an_exhausted_cleanup_is_never_given_up(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: each failed daily try is tried again a day later, once a day,
+    for as long as it fails; the cleanup stays pending at attempt 3."""
+    cover = _failed_cleanup(effects, "5")
+    for _ in range(3):
+        last = _cleanup_row(effects, cover.plan.plan_id)[2]
+        _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+        # It was tried: the fault was used and the failure moved its time.
+        assert not effects.recovery.fail_remove_next
+        state, attempt, failed_at = _cleanup_row(effects, cover.plan.plan_id)
+        assert (state, attempt) == ("pending", 3)
+        assert failed_at > last + CLEANUP_RETRY_SECONDS - 1
+        # Not again the same day, though it would now succeed.
+        assert effects.service.run_pending_cleanups() == 0
+        assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, failed_at)
+        assert effects.recovery.exists(cover.plan.plan_id)
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_a_restart_does_not_try_an_exhausted_cleanup_sooner(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: restart recovery reads the same due cleanups: before the day it
+    tries nothing, after it the cleanup completes."""
+    cover = _failed_cleanup(effects, "6")
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    effects.repository.close()
+    effects.repository = open_repository(
+        Path(effects.temporary.name) / "effects.sqlite", create=False, cross_thread=True
+    )
+    effects.service._repository = effects.repository
+    # Restart recovery reads the clock once to claim an action, then for the
+    # cleanups.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1, earlier=1)
+    assert effects.service.recover_pending() == (0, 0)
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS, earlier=1)
+    assert effects.service.recover_pending() == (0, 1)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_status_lists_at_most_64_exhausted_cleanups(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: the status read of cleanups tried again daily is bounded, so a
+    store with more of them lists 64 and keeps the snapshot under the
+    aggregate's signal cap. The status read joins nothing, so bare rows with
+    foreign keys off stand in for 65 exhausted cleanups."""
+    connection = effects.repository._connection
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with connection:
+            connection.executemany(
+                "INSERT INTO field_effect_cleanups VALUES(?,'pending',3,1,'{}')",
+                [(f"plan-{index}",) for index in range(65)],
+            )
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [value.count for value in incidents] == [64]
+
+
+def test_status_lists_exhausted_cleanups_as_automatic_recovery(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: signed-in status counts each cleanup tried again daily in one
+    runtime `cleanup_retry` incident; it is not an owner stop, so the owner
+    word stays ok. A cleanup with attempts left, or one completed, is not
+    listed."""
+    exhausted = [_failed_cleanup(effects, suffix) for suffix in ("1", "2")]
+    _failed_cleanup(effects, "3", failures=2)
+    _failed_cleanup(effects, "4", failures=1)
+    completed = _plan(effects, "cover", None, "cover_" + "5" * 64, "5")
+    assert effects.service.apply(completed.plan.plan_id).state == "verified"
+    assert _cleanup_row(effects, completed.plan.plan_id)[0] == "completed"
+
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    listed = [value for value in signals if value["cause"] == "cleanup_retry"]
+    assert listed == [
+        {
+            "category": None,
+            "cause": "cleanup_retry",
+            "connection": None,
+            "field": None,
+            "kind": "automatic_recovery",
+            "library": None,
+            "scope": "runtime",
+            "work_id": None,
+        }
+    ] * len(exhausted)
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [(value.kind, value.scope, value.count) for value in incidents] == [
+        ("automatic_recovery", "runtime", 2)
+    ]
+    assert not needs_owner(aggregate_incidents(signals))
+    assert "cleanup_retry" not in {
+        value["cause"] for value in effects.repository.owner_stop_snapshot()["signals"]
+    }
+    status = OperationalStatus(
+        snapshot=effects.repository.operational_snapshot,
+        timings=Mock(**{"list.return_value": ()}),
+        owner_stops=effects.repository.owner_stop_snapshot,
+    )
+    status.start()
+    assert status.owner_word() == "ok"
+    summary = cast("dict[str, object]", status.status()["summary"])
+    assert summary["needs_owner"] is False
+    assert summary["automatic_recovery"] == 1
+    # Once a daily try succeeds, it is no longer listed.
+    effects.recovery.fail_remove_next = False
+    last = max(_cleanup_row(effects, value.plan.plan_id)[2] for value in exhausted)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    effects.service.run_pending_cleanups()
+    assert not [
+        value
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["cause"] == "cleanup_retry"
+    ]
 
 
 def test_exact_current_schema_rejects_drift(effects: _EffectEnvironment) -> None:
@@ -5857,7 +6488,14 @@ def test_activity_projection_bounds_delete_journal_pending_writer_convoy(
         authority=effects.repository.authority,
         cross_thread=True,
     )
-    reader_c.configure_activity_page_reader()
+    from mechanical_librarian.adapters.persistence.activity_facts import (
+        ActivityFactStore,
+    )
+
+    reader_c.configure_activity_page_reader(
+        ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
+    )
+    reader_c.initialize_activity_facts()
     writer_ready = threading.Event()
     writer_committed = threading.Event()
     writer_errors: list[BaseException] = []
@@ -5968,6 +6606,12 @@ def _activity_read_after_short_delete_journal_convoy(
     method_name: str,
     call: Callable[[SQLiteMetadataReportRepository], object],
 ) -> object:
+    """Read while a commit waits, and let it finish at the read's second attempt.
+
+    The retry is what is proved here, so its window is widened past any
+    runner's delay. The shipped window's bound has its own test, above.
+    """
+
     reader_a = open_repository(
         effects.database_path,
         create=False,
@@ -5983,15 +6627,18 @@ def _activity_read_after_short_delete_journal_convoy(
     reader_c.configure_activity_page_reader()
     writer_ready = threading.Event()
     writer_committed = threading.Event()
-    first_attempt = threading.Event()
+    retried = threading.Event()
     writer_errors: list[BaseException] = []
     attempts = [0]
     projection = reader_c._field_effect_activity
+    assert projection._activity_page_busy_retry_seconds > 0
+    projection._activity_page_busy_retry_seconds = 30.0
     original = getattr(projection, method_name)
 
     def counted(*arguments, **keywords):
         attempts[0] += 1
-        first_attempt.set()
+        if attempts[0] >= 2:
+            retried.set()
         return original(*arguments, **keywords)
 
     def pending_writer() -> None:
@@ -6012,11 +6659,10 @@ def _activity_read_after_short_delete_journal_convoy(
             connection.close()
 
     def release_reader() -> None:
-        # The convoy is held from the first attempt, not from when this thread
-        # started: on a loaded runner the read can begin later than any fixed
-        # delay, find the lock already gone, and never need the retry.
-        first_attempt.wait(5)
-        time.sleep(0.2)
+        # The convoy is held until the read has come back for a second attempt,
+        # not for a fixed time: a loaded runner can begin the read after any
+        # delay and never need the retry, or commit too late for its window.
+        retried.wait(20)
         reader_a._connection.rollback()
 
     writer = threading.Thread(target=pending_writer)
@@ -6034,10 +6680,9 @@ def _activity_read_after_short_delete_journal_convoy(
             assert writer_ready.wait(1)
             _await_pending_writer(effects.database_path)
             release.start()
-            started = time.monotonic()
             result = call(reader_c)
-            elapsed = time.monotonic() - started
         finally:
+            retried.set()
             if reader_a._connection.in_transaction:
                 reader_a._connection.rollback()
             release.join(2)
@@ -6047,7 +6692,6 @@ def _activity_read_after_short_delete_journal_convoy(
     assert writer_errors == []
     assert writer_committed.is_set()
     assert attempts[0] >= 2
-    assert elapsed < 1
     return result
 
 
@@ -6116,8 +6760,14 @@ def test_activity_transitions_retry_a_short_delete_journal_convoy(
 def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_once(
     effects: _EffectEnvironment,
     configured: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A miss stamps its snapshot; a hit performs only one current check."""
+    """A miss stamps its snapshot; a hit performs only one current check.
+
+    Configured, the start-up check builds the facts before the reads, and
+    the reads render nothing: the sweep's re-render, which renders stored
+    facts again by design (ADR-0117), is turned off to count that.
+    """
 
     _plan(effects, suffix="d")
     reader = open_repository(
@@ -6127,7 +6777,17 @@ def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_on
         cross_thread=True,
     )
     if configured:
-        reader.configure_activity_page_reader()
+        from mechanical_librarian.adapters.persistence.activity_facts import (
+            ActivityFactStore,
+        )
+
+        reader.configure_activity_page_reader(
+            ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
+        )
+        reader.initialize_activity_facts()
+        from mechanical_librarian.adapters.persistence import activity_facts
+
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
     projection = reader._field_effect_activity
     original_revision = projection._activity_projection_revision
     original_page = projection._field_effect_activity_page_uncached
@@ -6185,10 +6845,9 @@ def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_on
         finally:
             reader.close()
     assert result["events"]
-    assert page_calls == [1]
-    assert revision_transactions == (
-        [True, True, True] if configured else [True, False]
-    )
+    assert page_calls == [0 if configured else 1]
+    # Configured, each read samples the revision once, inside its snapshot.
+    assert revision_transactions == ([True, True] if configured else [True, False])
 
 
 def test_activity_projection_never_retries_a_nonbusy_error(
@@ -6409,6 +7068,76 @@ def test_service_tokens_accept_realistic_opaque_ids_but_remain_bounded() -> None
     ):
         with pytest.raises(FieldEffectError):
             create(work_id, target_version)
+
+
+@pytest.mark.parametrize(
+    ("destination", "value", "refusal"),
+    (
+        ("title", "A", None),
+        ("description", "x" * 32_768, None),
+        ("description", "\u00e9" * 16_384, None),
+        ("title", "", "invalid_value"),
+        ("description", "x" * 32_769, "invalid_value"),
+        ("description", "\u00e9" * 16_384 + "x", "invalid_value"),
+        ("audiobook_title", "A", "unsupported_destination"),
+    ),
+    ids=(
+        "one-byte",
+        "longest",
+        "longest-multibyte",
+        "empty",
+        "one-byte-over",
+        "multibyte-over",
+        "unknown-destination",
+    ),
+)
+def test_a_text_value_is_bounded_in_utf8_bytes(
+    destination: str, value: str, refusal: str | None
+) -> None:
+    if refusal is None:
+        assert validate_effect_value(destination, value) == value
+        return
+    with pytest.raises(FieldEffectError) as refused:
+        validate_effect_value(destination, value)
+    assert refused.value.code == refusal
+
+
+def test_a_normalized_list_value_does_not_share_the_callers_list() -> None:
+    names = ["A"]
+    normalized = validate_effect_value("authors", names)
+    names.append("B")
+    assert normalized == ["A"]
+
+
+def _consent(**changes: object) -> EffectConsent:
+    values: dict[str, Any] = {
+        "connection": "primary",
+        "library": "books",
+        "destination": "title",
+        "envelope_identity": "a" * 64,
+        "granted_at": 0,
+    }
+    return EffectConsent.create(**{**values, **changes})
+
+
+@pytest.mark.parametrize(
+    ("member", "invalid"),
+    (
+        ("connection", "Primary"),
+        ("library", ""),
+        ("destination", "audiobook_title"),
+        ("envelope_identity", "A" * 64),
+        ("granted_at", -1),
+    ),
+    ids=("connection", "library", "destination", "envelope", "granted-at"),
+)
+def test_a_consent_refuses_each_invalid_member_alone(
+    member: str, invalid: object
+) -> None:
+    assert _consent().granted_at == 0
+    with pytest.raises(FieldEffectError) as refused:
+        _consent(**{member: invalid})
+    assert refused.value.code == "invalid_consent"
 
 
 def test_series_is_one_atomic_destination_and_state_machine_rejects_skips() -> None:
@@ -6689,8 +7418,8 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     "revoked, expected",
     [
         (None, ("retryable", "not_applied")),
-        ("title", ("stale", "retry_exhausted")),
-        ("subtitle", ("stale", "retry_exhausted")),
+        ("title", ("stale", "consent")),
+        ("subtitle", ("stale", "consent")),
     ],
     ids=["consented", "title_revoked", "subtitle_revoked"],
 )
@@ -6765,6 +7494,91 @@ def test_a_held_subtitle_defers_its_paired_title_until_the_hold_lifts(audiobook_
     assert pair.patches() == []
 
 
+def _pair_lane(pair):
+    return ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+
+
+def _pair_states(pair):
+    return pair.repo._connection.execute(
+        "SELECT destination,state,json_extract(document,'$.failure') FROM field_effects"
+    ).fetchall()
+
+
+def test_a_paired_title_waits_for_a_connection_its_subtitle_lost(audiobook_pair):
+    """The title answers but its subtitle does not reach the service: the pair
+    waits whole, and is written once in one request when it does (#1423)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    observe = pair.env.capabilities.observe
+    observed = set()
+
+    def subtitle_lost(plan):
+        observed.add((plan.work_id, plan.destination))
+        if plan.destination == "subtitle":
+            return CapabilityObservation("connection_unavailable", CAPABILITY, False)
+        return observe(plan)
+
+    pair.env.capabilities.observe = subtitle_lost
+    for _ in range(3):
+        lane._run_until_idle()
+    assert _pair_states(pair) == []
+    assert observed == {("item-1", "title"), ("item-1", "subtitle")}
+    pair.env.capabilities.observe = observe
+    for _ in range(2):
+        lane._run_until_idle()
+    assert _pair_states(pair) == [("title", "verified", None)]
+    assert len(pair.patches()) == 1
+
+
+def test_a_pair_released_by_a_lost_connection_keeps_its_subtitles_capability(
+    audiobook_pair,
+):
+    """A pair its connection staled is planned again as it was, so a subtitle
+    refused since then stops it through that refusal's own code (#1402)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    assert lane.schedule() == 1
+    pair.env.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    assert _pair_states(pair) == [("title", "stale", "connection")]
+    pair.env.capabilities.category = "allowed"
+    observe = pair.env.capabilities.observe
+
+    def subtitle_refused(plan):
+        if plan.destination == "subtitle":
+            return CapabilityObservation("field_unavailable", CAPABILITY, True)
+        return observe(plan)
+
+    pair.env.capabilities.observe = subtitle_refused
+    lane._run_until_idle()
+    assert _pair_states(pair) == [("title", "stale", "capability")]
+    assert pair.patches() == []
+
+
+def test_a_subtitle_awaiting_its_read_back_holds_its_paired_title(audiobook_pair):
+    """Neither member is planned while an earlier write of either one waits to
+    be read back (#2200)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    pending = pair.repo.field_effect_readback_pending
+    pair.repo.field_effect_readback_pending = lambda *field: (
+        field == ("primary", "audio", "item-1", "subtitle")
+    )
+    assert lane.schedule() == 0
+    assert _pair_states(pair) == []
+    pair.repo.field_effect_readback_pending = pending
+    lane.wake()
+    assert lane.schedule() == 1
+
+
 def test_a_paired_title_waits_whole_for_a_changed_book_link(audiobook_pair):
     """A paired title and subtitle wait as one while their work's book link is
     unread, and are written in one request once it returns (#2246)."""
@@ -6825,6 +7639,60 @@ def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair)
     operation = pair.plan()
     assert pair.repo.field_effect_authority_is_current(operation.plan.authority)
     assert pair.service.apply(operation.plan.plan_id).state == "verified"
+
+
+class _ReboundPair:
+    """The persisted authority, with one member's pair binding replaced."""
+
+    def __init__(self, authority, destination: str, binding: dict[str, str]) -> None:
+        self._authority = authority
+        self._destination = destination
+        self._binding = binding
+
+    def resolve(self, decision):
+        snapshot = self._authority.resolve(decision)
+        if decision.destination != self._destination:
+            return snapshot
+        return replace(snapshot, **self._binding)
+
+    def current(self, authority) -> bool:
+        return self._authority.current(authority)
+
+
+@pytest.mark.parametrize(
+    ("destination", "bound"),
+    (
+        ("title", "paired_decision_id"),
+        ("subtitle", "paired_decision_id"),
+        ("subtitle", "paired_bundle_id"),
+    ),
+    ids=("title_names_another", "subtitle_names_another", "another_pair"),
+)
+def test_a_title_and_subtitle_not_chosen_together_are_not_planned_together(
+    audiobook_pair, destination: str, bound: str
+) -> None:
+    """Each half names the other and the pair they share: when either names
+    anything else, neither is planned."""
+    prefix = (
+        "automatic_decision_"
+        if bound == "paired_decision_id"
+        else ("automatic_bundle_")
+    )
+    service = audiobook_pair.env.persisted_service(
+        audiobook_pair.repo,
+        audiobook_pair.case.target,
+        _ReboundPair(audiobook_pair.authority, destination, {bound: prefix + "9" * 64}),
+    )
+    with pytest.raises(GuardedApplicationError, match="authority_binding"):
+        service.plan_title_subtitle(
+            audiobook_pair.decisions["title"],
+            audiobook_pair.decisions["subtitle"],
+            title_capability_digest=CAPABILITY,
+            subtitle_capability_digest=CAPABILITY,
+        )
+    assert audiobook_pair.repo._connection.execute(
+        "SELECT count(*) FROM field_effects"
+    ).fetchone() == (0,)
 
 
 def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair):
@@ -6891,6 +7759,97 @@ def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair)
     assert any(
         x["value"] == "Both title and subtitle confirmed" for x in event["evidence"]
     )
+
+
+def _counted_evaluations(pair, monkeypatch):
+    """The decision objects whose authority is evaluated in full, in order."""
+    activity = pair.repo._field_effect_activity
+    evaluate, evaluated = activity._authority_source, []
+
+    def counted(decision):
+        evaluated.append(decision)
+        return evaluate(decision)
+
+    monkeypatch.setattr(activity, "_authority_source", counted)
+    return evaluated
+
+
+def test_the_worker_evaluates_a_waiting_change_once_and_its_sibling_in_full(
+    audiobook_pair, monkeypatch
+):
+    """The schedule's read follows the no-change test, so it takes what that
+    read. The subtitle a title is paired with has no such test before it and
+    is read from its document, so it is evaluated (#2829)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    record = pair.repo.record_current_field_effect_no_change
+    plan = lane._plan_paired_title
+    tested, unread, during = [], [], {}
+
+    def recorded(waiting, at):
+        evaluated.clear()
+        assert not record(waiting, at)
+        tested.append(waiting)
+        assert len(evaluated) == 1 and evaluated[0] is waiting
+        return False
+
+    def planned(waiting, *rest):
+        # The schedule's own read came between the test and here.
+        unread.append(len(evaluated) == 1)
+        operation = plan(waiting, *rest)
+        during[waiting.destination] = evaluated[1:]
+        return operation
+
+    monkeypatch.setattr(pair.repo, "record_current_field_effect_no_change", recorded)
+    monkeypatch.setattr(lane, "_plan_paired_title", planned)
+    assert lane.schedule() == 1
+    assert tested and unread and all(unread)
+    # The sibling is read first; planning the pair then reads both, as before.
+    sibling = during["title"][0]
+    assert sibling.destination == "subtitle"
+    assert all(sibling is not waiting for waiting in tested)
+
+
+def test_a_sibling_the_no_change_test_just_declined_takes_its_read(
+    audiobook_pair, monkeypatch
+):
+    """The same decision with nothing committed since has the same answer,
+    whichever call reads it; the pairing check then reads what it would."""
+    pair = audiobook_pair
+    title, subtitle = pair.decisions["title"], pair.decisions["subtitle"]
+    full = pair.authority.resolve(subtitle)
+    assert full.paired_decision_id == title.decision_id
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == []
+    # A title read in between takes it away from its sibling.
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated.clear()
+    pair.authority.resolve(title)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == [title, subtitle]
+
+
+def test_the_plan_rows_and_readiness_never_take_a_kept_read(
+    audiobook_pair, monkeypatch
+):
+    """Both read their decisions from documents, so they evaluate in full."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    documents = pair.repo.pending_field_effect_decision_documents(100)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    waiting = AutomaticDecision.from_json(documents[0])
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    row = lane._plan_row(waiting.to_json())
+    assert row is not None and row.destination == waiting.destination
+    assert evaluated == [waiting] and evaluated[0] is not waiting
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    assert lane._capability_readiness(("audio",), force=True)
+    assert evaluated and all(value is not waiting for value in evaluated)
 
 
 def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
@@ -6999,6 +7958,49 @@ def test_audiobook_pair_sent_before_a_regeneration_is_read_back_with_its_compani
         assert audiobook_pair.patches() == []
     finally:
         after.close()
+
+
+@pytest.mark.parametrize("field", ("title", "subtitle"))
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [
+        ({}, ("stale", "consent")),
+        (
+            {"title": "Synthetic Journey", "subtitle": "A Tale of Courage"},
+            ("verified", None),
+        ),
+        ({"title": "Synthetic Journey"}, ("stale", "third_value")),
+    ],
+    ids=["holds_the_values_from_before", "holds_the_change", "holds_half"],
+)
+def test_audiobook_pair_sent_before_either_permission_ended_is_read_back(
+    audiobook_pair, landed, outcome, field
+):
+    """A pair sent once, its outcome unknown, is read back with its subtitle
+    when either field's permission is removed, and is not sent again (#2812)."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    plan_id, clock = operation.plan.plan_id, pair.env.clock
+    pair.repo.claim_field_effect(plan_id, "planned", "1" * 64, clock())
+    pair.repo.transition_field_effect(plan_id, "claimed", "applying", clock())
+    pair.repo.transition_field_effect(
+        plan_id, "applying", "retryable", clock(), "target_failure"
+    )
+    pair.case.detail["media"]["metadata"].update(landed)
+    consent = (
+        operation.plan.consent
+        if field == "title"
+        else operation.plan.subtitle_companion.consent
+    )
+
+    assert pair.repo.revoke_field_effect_consent(consent.consent_id, clock()) == 1
+
+    kept = pair.repo.get_field_effect(plan_id)
+    assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+    assert pair.service.recover_startup()[0] == 1
+    read = pair.repo.get_field_effect(plan_id)
+    assert (read.state, read.failure) == outcome
+    assert pair.patches() == []
 
 
 def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(
@@ -7927,6 +8929,10 @@ def test_guarded_audiobook_cover_replacement_boundaries(
             assert len(posts) == int(negative == "none")
             if negative == "none":
                 assert target_case.cover_bytes == state.originals[1]
+            elif negative == "stale_report":
+                # A newer report is current, so the switch waits unsent for
+                # the report's case to be admitted (#2325).
+                assert (result.state, result.failure) == ("planned", None)
             else:
                 assert result.state in ("stale", "superseded", "verified")
             if negative == "changed_dimensions":
@@ -8641,7 +9647,9 @@ def test_actual_audiobook_author_activity_names_the_policy_without_operation_ide
             else "Set Authors from Example Author to Example Author, Second Author"
         )
         facts = {item["label"]: item["value"] for item in event["evidence"]}
-        assert facts["Policy option"] == "Authors and narrators: Use canonical names"
+        assert (
+            facts["Policy option"] == "Authors and narrators: Use the sources’ spelling"
+        )
         assert "Policy setting" not in facts
         assert facts["New value"] == "Example Author, Second Author"
         assert repository.get_review_case_decisions(case_id) == documents
@@ -9465,6 +10473,11 @@ def test_retained_audiobook_cover_plan_reopens_but_cannot_apply(tmp_path, effect
         json.dumps(retained, sort_keys=True, separators=(",", ":"))
     )
     assert operation.plan.plan_id == fixture["operation"]["plan"]["plan_id"]
+    # A value's version is persisted and checked again after an upgrade, so
+    # the retained target version is still the version of its pre-value.
+    assert operation.plan.target_version == field_value_version(
+        "cover", operation.plan.pre_value
+    )
     path = tmp_path / "state.sqlite"
     with closing(open_repository(path)) as source:
         report = retained_report_as_current(fixture["report"])
@@ -9516,7 +10529,7 @@ def test_activity_facts_refuse_commit_followed_by_raw_document_corruption(
     from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 
     fixture = OwnerResponsivenessFixture(tmp_path, 10)
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
@@ -9529,8 +10542,9 @@ def test_activity_facts_refuse_commit_followed_by_raw_document_corruption(
     )
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         reader.field_effect_activity_page(**query)
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         if fresh_borrower:
             reader.close()
         fixture.repository._connection.execute(
@@ -9575,7 +10589,7 @@ def test_activity_facts_witness_document_sql_type_before_nonmatching_search(tmp_
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     query = dict(
         search="no readable match",
         event_type="all",
@@ -9585,8 +10599,9 @@ def test_activity_facts_witness_document_sql_type_before_nonmatching_search(tmp_
     )
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         reader.field_effect_activity_page(**query)
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         connection = fixture.repository._connection
         columns = [
             row[1]
@@ -9698,6 +10713,85 @@ def test_owner_accepted_language_respelling_writes_the_display_name(
     assert (
         effects.target._values[("primary", report.target.library, "item-1", "language")]
         == "English"
+    )
+
+
+# A regional audiobook language is not respelled automatically: the case
+# offers no automatic decision for it, so it is left out here.
+@pytest.mark.parametrize(
+    ("current", "audio"),
+    [
+        (current, audio)
+        for current in ("eng", "en-GB", "english", "EN")
+        for audio in (False, True)
+        if (current, audio) != ("en-GB", True)
+    ],
+)
+def test_automatic_language_respelling_writes_the_display_name(effects, audio, current):
+    """Automatic respells a language as a fill is written, not settled as no
+    change because the two spellings mean the same language (#1496, #2714)."""
+    from tests.support.language_reports import language_report, publish_language_case
+
+    report = language_report(("English", "en"), current, audio=audio)
+    case_id, _ = publish_language_case(effects.repository, report)
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    (decision,) = (
+        AutomaticDecision.from_json(value)
+        for value in effects.repository.get_review_case_decisions(case_id)
+        if json.loads(value)["destination"] == "language"
+    )
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.pre_value == current
+    assert snapshot.decision_value == {"kind": "text", "value": "English"}
+    assert not effects.repository.record_current_field_effect_no_change(decision, 5)
+    assert (
+        effects.repository._connection.execute(
+            "SELECT COUNT(*) FROM field_effect_no_changes"
+        ).fetchone()[0]
+        == 0
+    )
+    effects.repository.grant_field_effect_consents(
+        "primary", (report.target.library,), ("language",), 6
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        desired_value=snapshot.decision_value,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="language",
+        pre_value=snapshot.pre_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    assert service.apply(operation.plan.plan_id).state == "verified"
+    assert (
+        effects.target._values[("primary", report.target.library, "item-1", "language")]
+        == "English"
+    )
+
+
+def test_automatic_language_already_spelled_so_is_no_change(effects):
+    """A language already spelled as decided needs no write (#2714)."""
+    from tests.support.language_reports import language_report, publish_language_case
+
+    report = language_report(("English", "en"), "English", audio=False)
+    case_id, _ = publish_language_case(effects.repository, report)
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    decisions = [
+        AutomaticDecision.from_json(value)
+        for value in effects.repository.get_review_case_decisions(case_id)
+        if json.loads(value)["destination"] == "language"
+    ]
+    assert all(
+        effects.repository.record_current_field_effect_no_change(decision, 5)
+        for decision in decisions
     )
 
 
@@ -9907,3 +11001,75 @@ def test_a_stopped_pair_whose_subtitle_was_replaced_is_history(audiobook_pair):
     assert summary() == (0, 0)
     with pytest.raises(FieldEffectError, match="not_retryable"):
         pair.repo.retry_stopped_field_effect(plan_id, clock())
+
+
+def _subtitle_answer(pair: Any, outcome: str, key: str) -> HumanDecision:
+    case = ReviewCase.create_from_data(
+        json.loads(pair.repo.get_review_case(pair.case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "subtitle"
+    )
+    return HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="subtitle",
+        actor="owner",
+        outcome=outcome,
+        selected_value=None,
+        idempotency_key=key,
+        occurred_at=pair.env.clock(),
+    )
+
+
+def test_a_title_whose_subtitle_answer_was_withdrawn_still_plans_its_pair(
+    audiobook_pair: Any,
+) -> None:
+    """Only the decision a plan is made from is checked (#2663 review).
+
+    The withdrawn subtitle answer's rows still keep Automatic off the
+    subtitle, so the companion alone would read as replaced; the title is
+    still pending, and its pair plans and is written as before.
+    """
+    pair = audiobook_pair
+    pair.repo.record_human_decision(
+        _subtitle_answer(pair, "keep_current", "owner-command-00000001")
+    )
+    pair.env.clock.value += 1
+    pair.repo.record_human_decision(
+        _subtitle_answer(pair, "withdraw", "owner-command-00000002")
+    )
+    lane = ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+
+    assert lane.schedule() == 1
+    assert lane._failed_decision is None
+    (plan_id,) = pair.repo._connection.execute(
+        "SELECT plan_id FROM field_effects WHERE destination='title'"
+    ).fetchone()
+    assert pair.service.apply(plan_id).state == "verified"
+
+
+def test_a_write_whose_permission_was_withdrawn_is_not_said_never_given(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write is planned only under a write permission. `consent` is recorded
+    when that permission is no longer current at the claim, because the owner
+    removed it or it lapsed, so Activity says it ended (#2606)."""
+    operation = _plan(effects, suffix="c")
+    _current_case(effects, operation)
+    assert operation.plan.consent is not None  # given when planned
+    effects.consent.revoked.add(operation.plan.consent.consent_id)
+    stopped = effects.service.apply(operation.plan.plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "consent")
+    reason = failure_reason(stopped.failure, stopped.state)
+    assert reason != "Write permission was not given"
+    assert reason == "Write permission ended before this change was written"

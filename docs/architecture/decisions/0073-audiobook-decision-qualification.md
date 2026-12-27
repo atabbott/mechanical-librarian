@@ -4,6 +4,7 @@
 - Date: 2026-09-10
 - Issues: #967, #1047, #1166, #1616
 - Superseded by: ADR-0087 in part (operation-bound authority); ADR-0093 in part (the audiobook cover replacement is retired)
+- Supersedes: ADR-0076 for source closure representation only
 
 ## Context
 
@@ -178,3 +179,13 @@ semantic/provenance source ownership: authority binds permitted operations only.
 Outcome v9 and its exact SQL/API contract require a clean rebuild, with no adoption
 or migration, because binding-derived identities and live F46 cover rules cannot
 safely reinterpret predecessor stores. Empty predecessor stores also refuse.
+
+## Amendment: invalid ISBN or ASIN (#2429, #2452)
+
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
+
+- Now: "Valid-ASIN supersession is distinct from replacing an invalid
+  incumbent."
+- Becomes: "Valid-ASIN supersession is distinct from replacing an invalid
+  incumbent, and so is replacing an ISBN that is not valid; neither invalid
+  replacement is in the passing set (#2429)."

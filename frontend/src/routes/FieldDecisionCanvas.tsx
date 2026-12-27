@@ -32,6 +32,8 @@ import {
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
+import { seriesSetAsideLine, titleDropsSeries } from '../recordingMatch'
+import type { SeriesSetAside } from '../recordingMatch'
 import type { useReviewDecisionController } from '../reviewDecisionController'
 import { AutomaticHandlingPanel, ResumeFailedLine } from './AutomaticHandling'
 import { MetadataChoice, RecordedFieldObservations } from './FieldDecisionChoices'
@@ -63,6 +65,18 @@ type Choose = (
   authoredDescription?: DecisionCommand['authoredDescription'],
 ) => string
 
+// The Title card's line, with the series name isolated as on Evidence (#1300).
+function SeriesSetAsideNote({ value }: { value: SeriesSetAside }) {
+  const [before, after] = seriesSetAsideLine(value)
+  return (
+    <>
+      {before}
+      <bdi>{value.name}</bdi>
+      {after}
+    </>
+  )
+}
+
 // Reads the case again after a choice whose reload did not come back; the
 // page offers the same control where it shows no canvas.
 export function ReloadCase({
@@ -74,7 +88,7 @@ export function ReloadCase({
 }) {
   return (
     <button type="button" disabled={reloading} onClick={() => void settle()}>
-      {reloading ? 'Reloading current case…' : 'Reload current case'}
+      {reloading ? 'Reloading this work…' : 'Reload this work'}
     </button>
   )
 }
@@ -84,6 +98,7 @@ export function FieldDecisionCanvas({
   mode,
   reviewCaseId: selectedReviewCaseId,
   mediaKind,
+  seriesSetAside = null,
   controller,
   inspectingCompletion,
   backToCompletion,
@@ -102,6 +117,8 @@ export function FieldDecisionCanvas({
   mode: ReturnType<typeof fieldDecisionMode>
   reviewCaseId: string
   mediaKind: MediaKind
+  /** The series name a title choice removes when no Series choice keeps it (#1300). */
+  seriesSetAside?: SeriesSetAside | null
   controller: ReturnType<typeof useReviewDecisionController>
   /** The work is complete and the owner opened this field from its summary. */
   inspectingCompletion: boolean
@@ -140,7 +157,7 @@ export function FieldDecisionCanvas({
   const choiceFailure =
     choiceStatus.text !== '' &&
     !choiceStatus.offerChanged &&
-    (controller.decision.isError || controller.reloadRequired)
+    (controller.failed || controller.reloadRequired)
   const failureLine = useRef<HTMLParagraphElement>(null)
   // A line that arrives below the window is brought just into view, so a
   // choice that changed nothing never looks as if nothing happened.
@@ -184,7 +201,7 @@ export function FieldDecisionCanvas({
   const recovery =
     controller.canRetry && selectedProgress?.phase === 'failed' ? (
       <button ref={retryButton} className="decision-retry" type="button" onClick={controller.retry}>
-        Try the same decision again
+        Try the same choice again
       </button>
     ) : null
   const reload = controller.reloadRequired ? (
@@ -264,6 +281,7 @@ export function FieldDecisionCanvas({
         expanded: expandedChoices.has(`${selected.destination}:current`),
         label: '',
         longDescription: isLongDescription(selected.destination, currentShown),
+        note: selected.currentNote ?? null,
         onChoose: () => choose(selected, 'keep_current'),
         pin: pinControl(cardPin(selected, currentCard)),
         pinned: cardPinned(selected, currentCard),
@@ -317,6 +335,13 @@ export function FieldDecisionCanvas({
             expanded: expandedChoices.has(key),
             label: '',
             longDescription: isLongDescription(selected.destination, shown),
+            note:
+              selected.destination === 'title' &&
+              seriesSetAside !== null &&
+              typeof value.value === 'string' &&
+              titleDropsSeries(value.value, seriesSetAside.name) ? (
+                <SeriesSetAsideNote value={seriesSetAside} />
+              ) : undefined,
             onChoose: written ? () => undefined : () => choose(selected, 'accept', value),
             pin: pinControl(cardPin(selected, card), value),
             pinned: cardPinned(selected, card),
@@ -469,7 +494,7 @@ export function FieldDecisionCanvas({
     >
       {inspectingCompletion ? (
         <button type="button" className="decision-back" onClick={backToCompletion}>
-          ← Back to completion
+          Back to completion
         </button>
       ) : null}
       <header>
@@ -504,7 +529,7 @@ export function FieldDecisionCanvas({
               {selected.pin?.state === 'in_force'
                 ? ''
                 : selected.humanDecision === null && selected.manualHold
-                  ? 'Your earlier decision still holds this field. '
+                  ? 'Your earlier choice still holds this field. '
                   : 'The recorded outcome is marked below. '}
               {wayBackSentence ?? ''}
               {wayBackSentence && anotherOffered ? ' ' : ''}
@@ -602,6 +627,7 @@ export function FieldDecisionCanvas({
             </div>
             {selectedAdvice ? (
               <DescriptionAdvicePreparation
+                key={selectedReviewCaseId}
                 advice={selectedAdvice}
                 reviewCaseId={selectedReviewCaseId}
                 disabled={controller.recording || controller.reloadRequired || controller.checking}
@@ -646,7 +672,7 @@ export function FieldDecisionCanvas({
           status={
             staleNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
           }
-          failed={controller.decision.isError}
+          failed={controller.failed}
           submit={(outcome, value) => {
             const key = choose(selected, outcome, value)
             setOwnerCommand(ownerKey)
@@ -656,7 +682,11 @@ export function FieldDecisionCanvas({
         />
       ) : null}
       {selected.manualHold ? (
-        <AutomaticHandlingPanel handling={automaticHandling} selected={selected} />
+        <AutomaticHandlingPanel
+          handling={automaticHandling}
+          reviewCaseId={selectedReviewCaseId}
+          selected={selected}
+        />
       ) : selected.resumeFailed ? (
         <ResumeFailedLine />
       ) : null}
@@ -682,7 +712,7 @@ export function FieldDecisionCanvas({
         />
       ) : null}
       {comparisonNotices(selected).length ? (
-        <aside className="comparison-notice" aria-label="Comparison condition">
+        <aside className="comparison-notice" aria-label="Notice">
           {comparisonNotices(selected).map((notice) => (
             <p key={notice}>{`${noticeText(selected, notice, mediaKind) ?? ''}.`}</p>
           ))}
@@ -701,10 +731,10 @@ export function FieldDecisionCanvas({
       ) : null}
       {choiceFailure ? null : reload}
       {selectedChoiceMode && effect ? (
-        <aside className="field-apply-context" aria-label="Writing to the library">
+        <aside className="field-apply-context" aria-label="Writing to your library">
           <span className="activity-state-mark" aria-hidden="true"></span>
           <span>
-            <small>Writing to the library</small>
+            <small>Writing to your library</small>
             <strong>{effect.state}</strong>
             {effect.detail ? <em>{effect.detail}</em> : null}
           </span>

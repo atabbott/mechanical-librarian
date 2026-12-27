@@ -1,6 +1,6 @@
-import { act, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { createElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { LibraryListing, LibraryView, ReviewHttp } from '../src/api/http'
 import {
@@ -182,4 +182,47 @@ describe('useLibraryVisit', () => {
     await settle()
     expect(record).toHaveBeenCalledTimes(2)
   })
+
+  it('posts no listing when Library opens on Covers', async () => {
+    const { record } = mount('covers')
+    await settle()
+    expect(record.mock.calls).toEqual([[null]])
+  })
+
+  it('does not take the page showing again for the owner’s input', async () => {
+    const { record } = mount(all)
+    await settle()
+    await vi.advanceTimersByTimeAsync(VISIT_HEARTBEAT_MS)
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    await settle()
+    expect(record).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['pointerdown', 'keydown'])(
+    'counts a %s that a control keeps to itself',
+    async (kind) => {
+      const { record } = mount(all)
+      await settle()
+      await vi.advanceTimersByTimeAsync(VISIT_HEARTBEAT_MS)
+      const control = document.body.appendChild(document.createElement('button'))
+      onTestFinished(() => control.remove())
+      control.addEventListener(kind, (event) => event.stopPropagation())
+      act(() => void control.dispatchEvent(new Event(kind, { bubbles: true })))
+      await settle()
+      expect(record).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it.each(['pointerdown', 'keydown'])(
+    'posts nothing on a %s after Library is left',
+    async (kind) => {
+      const { record } = mount(all)
+      await settle()
+      cleanup()
+      await vi.advanceTimersByTimeAsync(VISIT_HEARTBEAT_MS)
+      window.dispatchEvent(new Event(kind))
+      await settle()
+      expect(record).toHaveBeenCalledTimes(1)
+    },
+  )
 })

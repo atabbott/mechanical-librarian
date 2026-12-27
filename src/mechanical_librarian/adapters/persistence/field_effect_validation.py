@@ -10,7 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from typing import Final, cast
+from collections.abc import Callable
+from functools import lru_cache
+from itertools import groupby
+from typing import Any, Final, cast
 
 from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
@@ -27,6 +30,7 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+    audiobook_split_requested,
     audiobook_title_candidate_bundle,
     audiobook_title_subtitle_bundle,
     title_preservation_bundle,
@@ -68,6 +72,7 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -79,6 +84,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
@@ -176,6 +182,10 @@ def _validate_automatic_decision_authority(
     """Bind an automatic decision to the exact immutable authorities it names."""
     if report.audio is not None and not recording_identity_decides(report):
         raise FieldEffectError("authority_binding")
+    # An AZW3 or MOBI work has no automatic authority until the owner has run
+    # its qualification (#751, #1482).
+    if automatic_excluded_format(report.file.format):
+        raise FieldEffectError("authority_binding")
     target = case.target
     if (
         decision.review_case_id != case.review_case_id
@@ -222,12 +232,10 @@ def _validate_automatic_decision_authority(
         for field in source_outcome.outcomes
         if field.destination in {"title", "subtitle"}
     )
-    split_requested = any(
-        field.policy_category == "subtitle"
-        and (field.policy_option or "").startswith("corroborated_split:")
-        for field in split_members
-    )
-    if split_requested and decision.destination in {"title", "subtitle"}:
+    if audiobook_split_requested(split_members) and decision.destination in {
+        "title",
+        "subtitle",
+    }:
         expected_bundle = audiobook_title_subtitle_bundle(split_members)
         if expected_bundle is None or decision.bundle_id != expected_bundle:
             raise FieldEffectError("authority_binding")
@@ -304,15 +312,9 @@ def _automatic_decision_value(
         decision, case, report, proposal_set, source_outcome
     )
     target = case.target
-    proposal = next(
-        (
-            item
-            for item in case.proposals
-            if item["proposal_id"] == decision.proposal_id
-            and item["destination"] == decision.destination
-        ),
-        None,
-    )
+    proposal = case.proposal(decision.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     # Every ReviewCase proposal carries a "result" object, and TargetFacts
     # always serialises "fields" as a list of field objects.
     target_field = next(
@@ -388,7 +390,9 @@ def _automatic_decision_value(
                         report, result.destination.value, alternative.to_data()
                     )[1]
                 )
-                for result in proposal_set.results
+                # A combination may name an ignored series kept only for the
+                # title decision (#2722).
+                for result in proposal_set.decision_results
                 for alternative in result.alternatives
             }
             combination_citations = {
@@ -457,6 +461,7 @@ def _automatic_decision_value(
         # representation, whatever is proposed (`rich_metadata_preview._project`
         # returns `_preserved` for `isbn_form` on a value target unless the set
         # is an audiobook's), so its outcome elects and cites nothing (#1368).
+        # A current ISBN that is not valid is never preserved that way (#2429).
         ebook_isbn_preservation = (
             report.audio is None
             and proposal_set.media_kind == "ebook"
@@ -466,6 +471,7 @@ def _automatic_decision_value(
             and not source.citation_ids
             and not source.combination_ids
             and canonical_target.state is TargetFieldState.VALUE
+            and not malformed_identifier(canonical_target)
         )
         # Explicit is positive-only: preserving an absent flag grants no
         # false/clearing value and must still consume its exact no-op outcome.
@@ -806,6 +812,8 @@ def _cover_automatic_decision_value(
     # only the owner's running-time band admitted (#2220).
     if report.audio is not None and not recording_identity_decides(report):
         raise FieldEffectError("authority_binding")
+    if automatic_excluded_format(report.file.format):
+        raise FieldEffectError("authority_binding")
     resolution = connection.execute(
         "SELECT document FROM metadata_policy_resolutions WHERE resolved_policy_id=? "
         "AND generation=? AND library_name=?",
@@ -917,10 +925,38 @@ def _cover_automatic_decision_value(
     return {"kind": "cover", "value": decision.artifact_id}
 
 
+class _Documents:
+    """One validation's parsers, each holding the last document it parsed.
+
+    The no-change rows are read a report at a time, so a work's case, report
+    and proposal set are parsed once however many of its rows name them, and
+    an outcome set once for each run of rows that names it. A refusal is never
+    held: the same text refuses again exactly as
+    before. ``report`` is the root's own parser where one is given, so the
+    reports validated here are the ones the later walks find (#1231).
+    """
+
+    __slots__ = ("case", "outcome", "proposal", "report")
+
+    def __init__(self, report: Callable[[str], MetadataReport] | None = None) -> None:
+        self.report = report or lru_cache(maxsize=1)(MetadataReport.from_json)
+        self.case = lru_cache(maxsize=1)(ReviewCase.from_json)
+        self.proposal = lru_cache(maxsize=1)(ProposalSet.from_json)
+        self.outcome = lru_cache(maxsize=1)(ShadowOutcomeSet.from_json)
+
+    def proposal_of(self, case: ReviewCase, document: str) -> ProposalSet:
+        """The stored proposal set, which the case already parsed when the
+        stored text is the text the case holds."""
+        if type(document) is str and document == case.proposal_document:
+            return case.proposal_set
+        return self.proposal(document)
+
+
 def _validate_owner_no_change(
     connection: sqlite3.Connection,
     record: FieldEffectNoChange,
     row: tuple[str, str | None] | sqlite3.Row,
+    documents: _Documents,
 ) -> None:
     """An owner's accept recorded with nothing to write (ADR-0105) names the
     verified write it follows, and that write, the accept and the row hold
@@ -939,7 +975,7 @@ def _validate_owner_no_change(
     ):
         raise FieldEffectError("persistence")
     if row[1] is not None:
-        case = ReviewCase.from_json(row[1])
+        case = documents.case(row[1])
         if (
             case.report_id != record.report_id
             or case.target.get("connection") != record.connection
@@ -978,7 +1014,10 @@ def _validate_owner_no_change(
 
 
 def _validate_automatic_no_change(
-    connection: sqlite3.Connection, record: FieldEffectNoChange, decision_document: str
+    connection: sqlite3.Connection,
+    record: FieldEffectNoChange,
+    decision_document: str,
+    documents: _Documents,
 ) -> None:
     """Automatic's no-change row agrees with the decision it names and with
     the case, report, proposals and outcome set that decision was made from.
@@ -996,8 +1035,8 @@ def _validate_automatic_no_change(
     if case_row is None or report_row is None:
         raise FieldEffectError("persistence")
     decision = parse_automatic_authority(decision_document)
-    case = ReviewCase.from_json(case_row[0])
-    report = MetadataReport.from_json(report_row[0])
+    case = documents.case(case_row[0])
+    report = documents.report(report_row[0])
     proposal_row = connection.execute(
         "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
         (decision.proposal_set_id,),
@@ -1021,11 +1060,11 @@ def _validate_automatic_no_change(
         type(decision) is AutomaticDecision and outcome_row is None
     ):
         raise FieldEffectError("persistence")
-    proposal_set = ProposalSet.from_json(proposal_row[0])
+    proposal_set = documents.proposal_of(case, proposal_row[0])
     source_outcome = (
         None
         if type(decision) is CoverAutomaticDecision
-        else ShadowOutcomeSet.from_json(outcome_row[0])
+        else documents.outcome(outcome_row[0])
     )
     if (
         decision.destination != record.destination
@@ -1044,15 +1083,10 @@ def _validate_automatic_no_change(
         ),
         None,
     )
-    proposal = next(
-        (
-            value
-            for value in case.proposals
-            if value.get("proposal_id") == decision.proposal_id
-            and value.get("destination") == record.destination
-        ),
-        None,
-    )
+    # A case holds one proposal for a destination, so the others are not built.
+    proposal = case.proposal(record.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     result = proposal.get("result") if type(proposal) is dict else None
     alternatives = result.get("alternatives") if type(result) is dict else None
     if type(target) is not dict or target.get("state") not in {
@@ -1164,8 +1198,12 @@ def _validate_authored_no_change(
         raise FieldEffectError("persistence")
 
 
-def _validate_no_changes(connection: sqlite3.Connection) -> None:
-    """Each no-change row is canonical and agrees with the decision it names.
+def _validate_no_change(
+    connection: sqlite3.Connection,
+    row: tuple[Any, ...] | sqlite3.Row,
+    documents: _Documents,
+) -> None:
+    """One no-change row is canonical and agrees with the decision it names.
 
     An owner's decision is ledger and must be there: the row is checked
     against it always, and against its case and report while they are there.
@@ -1173,69 +1211,101 @@ def _validate_no_changes(connection: sqlite3.Connection) -> None:
     against it in full, and where a regeneration took it the row stands on
     its own shape (ADR-0108).
     """
-    for row in connection.execute(
-        "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
-    ).fetchall():
-        record = FieldEffectNoChange.create(
-            decision_id=row[0],
-            review_case_id=row[1],
-            report_id=row[2],
-            connection=row[3],
-            library=row[4],
-            work_id=row[5],
-            destination=row[6],
-            target_fingerprint=row[7],
-            target_version=row[8],
-            occurred_at=row[10],
-            origin=row[9],
+    record = FieldEffectNoChange.create(
+        decision_id=row[0],
+        review_case_id=row[1],
+        report_id=row[2],
+        connection=row[3],
+        library=row[4],
+        work_id=row[5],
+        destination=row[6],
+        target_fingerprint=row[7],
+        target_version=row[8],
+        occurred_at=row[10],
+        origin=row[9],
+    )
+    if row[9] != record.origin or row[11] != record.event_id:
+        raise FieldEffectError("persistence")
+    # The owner's authored description keeps the candidate it chose;
+    # Automatic's names the candidate row, which must then be there.
+    authored_row = connection.execute(
+        "SELECT document,candidate_document FROM owner_authored_descriptions "
+        "WHERE decision_id=? UNION ALL SELECT d.document,c.document "
+        "FROM automatic_description_decisions d LEFT JOIN "
+        "description_advice_candidates c ON c.candidate_id=d.candidate_id "
+        "WHERE d.decision_id=?",
+        (record.decision_id,) * 2,
+    ).fetchone()
+    if authored_row is not None:
+        report_row = connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (record.report_id,),
+        ).fetchone()
+        if record.origin != "human" and (authored_row[1] is None or report_row is None):
+            raise FieldEffectError("persistence")
+        _validate_authored_no_change(
+            record,
+            AuthoredDescriptionDecision.from_json(authored_row[0]),
+            DescriptionAdviceCandidate.from_json(authored_row[1]),
+            None if report_row is None else documents.report(report_row[0]),
         )
-        if row[9] != record.origin or row[11] != record.event_id:
-            raise FieldEffectError("persistence")
-        # The owner's authored description keeps the candidate it chose;
-        # Automatic's names the candidate row, which must then be there.
-        authored_row = connection.execute(
-            "SELECT document,candidate_document FROM owner_authored_descriptions "
-            "WHERE decision_id=? UNION ALL SELECT d.document,c.document "
-            "FROM automatic_description_decisions d LEFT JOIN "
-            "description_advice_candidates c ON c.candidate_id=d.candidate_id "
-            "WHERE d.decision_id=?",
-            (record.decision_id,) * 2,
-        ).fetchone()
-        if authored_row is not None:
-            report_row = connection.execute(
-                "SELECT document FROM metadata_reports WHERE report_id=?",
-                (record.report_id,),
-            ).fetchone()
-            if record.origin != "human" and (
-                authored_row[1] is None or report_row is None
-            ):
-                raise FieldEffectError("persistence")
-            _validate_authored_no_change(
-                record,
-                AuthoredDescriptionDecision.from_json(authored_row[0]),
-                DescriptionAdviceCandidate.from_json(authored_row[1]),
-                None if report_row is None else MetadataReport.from_json(report_row[0]),
-            )
-            continue
-        human_row = connection.execute(
-            "SELECT h.document,c.document FROM human_decisions h "
-            "LEFT JOIN review_cases c ON c.review_case_id=h.review_case_id "
-            "WHERE h.decision_id=?",
-            (record.decision_id,),
-        ).fetchone()
-        if human_row is not None:
-            _validate_owner_no_change(connection, record, human_row)
-            continue
-        decision_row = connection.execute(
-            "SELECT document FROM automatic_decisions WHERE decision_id=? "
-            "UNION ALL SELECT json_extract(document,'$.decision_document') "
-            "FROM automatic_cover_selections WHERE decision_id=?",
-            (record.decision_id, record.decision_id),
-        ).fetchone()
-        if decision_row is not None:
-            _validate_automatic_no_change(connection, record, decision_row[0])
-        elif record.origin == "human":
-            raise FieldEffectError("persistence")
+        return
+    human_row = connection.execute(
+        "SELECT h.document,c.document FROM human_decisions h "
+        "LEFT JOIN review_cases c ON c.review_case_id=h.review_case_id "
+        "WHERE h.decision_id=?",
+        (record.decision_id,),
+    ).fetchone()
+    if human_row is not None:
+        _validate_owner_no_change(connection, record, human_row, documents)
+        return
+    decision_row = connection.execute(
+        "SELECT document FROM automatic_decisions WHERE decision_id=? "
+        "UNION ALL SELECT json_extract(document,'$.decision_document') "
+        "FROM automatic_cover_selections WHERE decision_id=?",
+        (record.decision_id, record.decision_id),
+    ).fetchone()
+    if decision_row is not None:
+        _validate_automatic_no_change(connection, record, decision_row[0], documents)
+    elif record.origin == "human":
+        raise FieldEffectError("persistence")
+
+
+def _validate_no_changes(
+    connection: sqlite3.Connection,
+    documents: _Documents,
+    held: Callable[[object], None] | None = None,
+) -> None:
+    """Each no-change row is canonical and agrees with the decision it names.
+
+    The rows are checked a report at a time, so ``documents`` parses each
+    work's documents once. When that refuses a row, the rows are checked again
+    in the table's own order with fresh parsers, and the first refusal of that
+    second walk is the one raised: a database with several defects reports the
+    same one whatever order the first walk read them in.
+
+    `held` is told each report the first walk has just checked, while
+    ``documents`` still holds it. It must raise nothing.
+    """
+    rows = connection.execute(
+        "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
+    ).fetchall()
+    try:
+        # Sorted here and not by the statement, which would sort through a
+        # temporary file; `str` orders whatever a column holds.
+        for report_id, named in groupby(
+            sorted(rows, key=lambda row: (str(row[2]), str(row[1]))),
+            key=lambda row: row[2],
+        ):
+            for row in named:
+                _validate_no_change(connection, row, documents)
+            if held is not None:
+                held(report_id)
+    except Exception:
+        documents = _Documents()
+        for row in rows:
+            _validate_no_change(connection, row, documents)
+        raise
 
 
 def _validate_companion_decisions(
@@ -1243,6 +1313,7 @@ def _validate_companion_decisions(
     operation: FieldEffectOperation,
     companion: FieldEffectPlan,
     bundle_id: str,
+    documents: _Documents,
     *,
     offline: bool = False,
     current: frozenset[str] = frozenset(),
@@ -1302,13 +1373,14 @@ def _validate_companion_decisions(
             row is None for row in (case_row, report_row, proposal_row, outcome_row)
         ):
             raise FieldEffectError("invalid_operation")
-        report = MetadataReport.from_json(report_row[0])
+        report = documents.report(report_row[0])
+        case = documents.case(case_row[0])
         value = _automatic_decision_value(
             decision,
-            ReviewCase.from_json(case_row[0]),
+            case,
             report,
-            ProposalSet.from_json(proposal_row[0]),
-            ShadowOutcomeSet.from_json(outcome_row[0]),
+            documents.proposal_of(case, proposal_row[0]),
+            documents.outcome(outcome_row[0]),
         )
         target_field = canonical_target_fields(report.target.fields)[
             TargetDestination(member.destination)
@@ -1390,16 +1462,42 @@ def _validate_consents(
     return consents
 
 
+def _event_address(event: dict[str, object], document: str) -> str:
+    """The id a write event's content gives it.
+
+    `document` is what `event` was just found to write, so what it writes without
+    its id is that text without the member that holds it, which another member
+    always follows (#2852). Text that does not hold that member exactly once is
+    written out again.
+    """
+    member = f'"event_id":"{event["event_id"]}",'
+    addressed = (
+        document.replace(member, "")
+        if document.count(member) == 1
+        else canonical_effect_json(
+            {key: value for key, value in event.items() if key != "event_id"}
+        )
+    )
+    return "effect_event_" + hashlib.sha256(addressed.encode()).hexdigest()
+
+
 def _validate_field_effect_state(
-    connection: sqlite3.Connection, *, offline: bool = False
+    connection: sqlite3.Connection,
+    *,
+    offline: bool = False,
+    parse_report: Callable[[str], MetadataReport] | None = None,
+    held: Callable[[object], None] | None = None,
 ) -> None:
     """Fail closed on any non-canonical field-effect envelope or row mismatch.
 
     `offline` relaxes one live-row check for regenerate-derived's ledger-only
     admission (see `_validate_companion_decisions`); nothing else changes.
+    `parse_report` is the root's own report parser, where it has one, and `held`
+    is what `_validate_no_changes` tells of each report.
     """
+    documents = _Documents(parse_report)
     try:
-        _validate_no_changes(connection)
+        _validate_no_changes(connection, documents, held)
         control = connection.execute(
             "SELECT singleton,paused,updated_at FROM field_effect_control"
         ).fetchall()
@@ -1536,6 +1634,7 @@ def _validate_field_effect_state(
                     operation,
                     companion,
                     plan.subtitle_companion.bundle_id,
+                    documents,
                     offline=offline,
                     current=current,
                 )
@@ -1614,13 +1713,7 @@ def _validate_field_effect_state(
                 or raw["desired_value"] != operation.plan.desired_value
                 or raw["state"] != kind
                 or canonical_effect_json(raw) != document
-                or event_id
-                != "effect_event_"
-                + hashlib.sha256(
-                    canonical_effect_json(
-                        {key: value for key, value in raw.items() if key != "event_id"}
-                    ).encode()
-                ).hexdigest()
+                or event_id != _event_address(raw, document)
             ):
                 raise FieldEffectError("invalid_event")
             next_sequence[plan_id] = expected_sequence + 1

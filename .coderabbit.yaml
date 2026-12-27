@@ -78,6 +78,12 @@ issue_enrichment:
     auto_planning:
       enabled: false
 knowledge_base:
+  # Reviews read only the pull request and this repository: no learnings
+  # carried between reviews, no issue or past-PR context, and no web search.
+  # The code guidelines below still apply.
+  opt_out: true
+  web_search:
+    enabled: false
   code_guidelines:
     filePatterns:
       - "PRODUCT.md"

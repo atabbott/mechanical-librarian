@@ -3,11 +3,13 @@
 
 The bundle runs the published image by digest. Its Compose file is this
 repository's `compose.yaml` with the source build replaced by that image, so it
-carries exactly the same hardening; the rest is the bootstrap example, the
-install notes and the licences. The tarball is reproducible: the same inputs
-and `SOURCE_DATE_EPOCH` (else the commit time of `HEAD`) give the same bytes
-with the same Python and zlib, so its `SHA256SUMS` line can be checked against
-a rebuild on the release toolchain.
+carries exactly the same hardening, and it is the one file an owner edits to
+install. The rest is the install notes, the licences and the image's
+third-party notices, which `--licences-from` names (the image's
+`/opt/mechanical-librarian/licenses`, copied out). The tarball is
+reproducible: the same inputs and `SOURCE_DATE_EPOCH` (else the commit time of
+`HEAD`) give the same bytes with the same Python and zlib, so its `SHA256SUMS`
+line can be checked against a rebuild on the release toolchain.
 """
 
 from __future__ import annotations
@@ -50,8 +52,11 @@ COMPOSE_BUILD_BLOCK: Final = (
     "    build:\n      context: .\n    image: mechanical-librarian:local\n"
 )
 INSTALL_SOURCE: Final = Path("release/INSTALL.md")
-BOOTSTRAP_SOURCE: Final = Path("docs/examples/review-bootstrap.json")
 LICENCE_SOURCES: Final = (Path("LICENSE"), Path("LICENSES/Inter-OFL-1.1.txt"))
+# What the image's notices stage writes (scripts/write_third_party_notices.py),
+# shipped under LICENSES/.
+THIRD_PARTY_NOTICES: Final = ("THIRD-PARTY-NOTICES.txt", "third-party-inventory.json")
+INVENTORY_SCHEMA: Final = "third-party-inventory-v1"
 CHECKSUMS_NAME: Final = "SHA256SUMS"
 
 
@@ -126,21 +131,51 @@ def source_date_epoch(root: Path) -> int:
     return int(value)
 
 
-def bundle_files(root: Path, version: str, image: str) -> dict[str, bytes]:
+def licence_members() -> tuple[str, ...]:
+    """Every licence file the bundle ships, by its name in the bundle."""
+    return (
+        *(licence.as_posix() for licence in LICENCE_SOURCES),
+        *(f"LICENSES/{name}" for name in THIRD_PARTY_NOTICES),
+    )
+
+
+def third_party_notices(directory: Path) -> dict[str, bytes]:
+    """The image's notices as bundle members; refuse a missing or foreign set."""
+    try:
+        files = {
+            f"LICENSES/{name}": (directory / name).read_bytes()
+            for name in THIRD_PARTY_NOTICES
+        }
+        inventory = json.loads(files["LICENSES/third-party-inventory.json"])
+    except (OSError, ValueError) as error:
+        raise BundleError("third_party_notices_unreadable") from error
+    if (
+        not isinstance(inventory, dict)
+        or inventory.get("schema") != INVENTORY_SCHEMA
+        or not inventory.get("components")
+        or not files["LICENSES/THIRD-PARTY-NOTICES.txt"].strip()
+    ):
+        raise BundleError("third_party_notices_invalid")
+    return files
+
+
+def bundle_files(
+    root: Path, version: str, image: str, licences_from: Path
+) -> dict[str, bytes]:
     """Name every bundle member, relative to the bundle directory, with its bytes."""
+    notices = third_party_notices(licences_from)
     try:
         compose = (root / "compose.yaml").read_text(encoding="utf-8")
         install = (root / INSTALL_SOURCE).read_text(encoding="utf-8")
         files = {
             "compose.yaml": release_compose(compose, version, image).encode(),
             "INSTALL.md": install_notes(install, version, image).encode(),
-            "review-bootstrap.json": (root / BOOTSTRAP_SOURCE).read_bytes(),
         }
         for licence in LICENCE_SOURCES:
             files[licence.as_posix()] = (root / licence).read_bytes()
     except (OSError, UnicodeDecodeError) as error:
         raise BundleError("bundle_source_unreadable") from error
-    return files
+    return files | notices
 
 
 def _tar_entry(name: str, mtime: int, *, size: int = 0, mode: int) -> tarfile.TarInfo:
@@ -192,6 +227,7 @@ def assemble(
     image_ref: str,
     image_digest: str,
     output: Path,
+    licences_from: Path,
     root: Path = ROOT,
 ) -> Bundle:
     if VERSION_PATTERN.fullmatch(version) is None:
@@ -201,7 +237,7 @@ def assemble(
     checksums_path = output / CHECKSUMS_NAME
     if archive_path.exists() or checksums_path.exists():
         raise BundleError("output_exists")
-    files = bundle_files(root, version, image)
+    files = bundle_files(root, version, image, licences_from)
     content = archive_bytes(
         f"mechanical-librarian-{version}", files, source_date_epoch(root)
     )
@@ -231,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--image-digest", required=True, help="sha256:<64 hex>")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--licences-from",
+        required=True,
+        type=Path,
+        help="the image's /opt/mechanical-librarian/licenses, copied out",
+    )
     arguments = parser.parse_args(argv)
     try:
         bundle = assemble(
@@ -238,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
             image_ref=arguments.image_ref,
             image_digest=arguments.image_digest,
             output=arguments.output,
+            licences_from=arguments.licences_from,
         )
     except BundleError as error:
         sys.stderr.write(f"release bundle refused: {error}\n")

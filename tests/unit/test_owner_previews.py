@@ -23,7 +23,7 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
 from mechanical_librarian.application.metadata_report import CoverRedirects
 from mechanical_librarian.domain.cover_evidence import CoverFinalHost
 from mechanical_librarian.domain.owner_link import OwnerSearchCover
-from tests.unit.test_remote_cover import (
+from tests.support.cover_transport import (
     _AGENT,
     _COVER_URL,
     _HOP1,

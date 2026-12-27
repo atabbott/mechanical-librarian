@@ -6,12 +6,16 @@ catalogue databases and of the install's settings. It writes nothing and
 prints one cold-start report JSON document to stdout.
 
 An install with ``config.json`` gives a copy of it with ``--config``. An
-install whose settings are saved in the app gives ``--bootstrap`` a copy of its
-``review-bootstrap.json`` instead: the owner settings are then read from the
-``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
-connection, and the mounts from the bootstrap, and both are projected through
-``store_runtime_configuration``, the runtime's own projection. The saved keys
-are never read into the configuration.
+install whose settings are saved in the app gives its startup settings
+instead: ``--environment`` a file of the container's variables, one
+``KEY=VALUE`` line each as ``docker inspect --format
+'{{range .Config.Env}}{{println .}}{{end}}' <container> | grep
+'^ML_'`` prints them, or ``--bootstrap`` a copy of its
+``review-bootstrap.json``. The owner settings are then read from
+the ``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
+connection, and the mounts from those startup settings, and both are projected
+through ``store_runtime_configuration``, the runtime's own projection. The
+saved keys are never read into the configuration.
 
 The report is aggregate-only by construction. It contains connection,
 library, provider, and mount names from the operator's own configuration,
@@ -34,7 +38,9 @@ work-only case and evidence only by its runtime reason, ``audiobook_cover_reads`
 counts their Audiobookshelf cover-read states, ``dispatches`` counts every
 current item's initial, retry and replayed provider dispatches with a row for
 every configured provider, and ``automatic_decisions`` counts the decisions on
-current cases. ``not_matched`` counts the works Library's Not matched lens
+current cases under the latest policy generation that decided each field, with
+the ones it left behind in ``automatic_decisions_earlier_generations``.
+``not_matched`` counts the works Library's Not matched lens
 holds by reason, every one of which No attention needed counted before #1407.
 An optional stage-timing file adds the retained tail's per-stage
 percentiles, and an optional provider recovery database adds its job counts and
@@ -50,16 +56,19 @@ Usage:
         [--recovery-database /copy/provider-recovery.sqlite]
 
     uv run python scripts/cold_start_report.py \
-        --bootstrap /copy/review-bootstrap.json \
+        --environment /copy/environment.txt \
         --database /copy/application.sqlite3 \
         --catalogue /copy/catalogue.sqlite3 \
         [--mount-root books=/host/path/to/mount ...] \
         [--stage-timings /copy/stage-timings.json] \
         [--recovery-database /copy/provider-recovery.sqlite]
 
+``--bootstrap /copy/review-bootstrap.json`` takes the place of
+``--environment`` for an install that mounts that file.
+
 ``--mount-root`` remaps a configured mount name to a host path for the
-extension census, because the configuration or bootstrap records container
-paths.
+extension census, because the configuration or startup settings record
+container paths.
 """
 
 from __future__ import annotations
@@ -68,13 +77,14 @@ import argparse
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Final, NamedTuple, TextIO, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.operational_evidence import LocalTimingStore
@@ -145,13 +155,21 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.reviewer_decision_summary import correlation_identity
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.settings_authority import (
+    DEVELOPMENT_VARIABLES,
+    VARIABLE_PREFIX,
     ReviewBootstrap,
     load_review_bootstrap,
+    review_bootstrap_from_environment,
     store_runtime_configuration,
 )
 
-COLD_START_REPORT_SCHEMA = "cold-start-report-v10"
+COLD_START_REPORT_SCHEMA = "cold-start-report-v11"
 
+# A current report's medium: an audiobook report carries audio facts.
+_MEDIUM_SQL = (
+    "CASE WHEN json_extract(mr.document,'$.audio') IS NULL "
+    "THEN 'ebook' ELSE 'audiobook' END "
+)
 _ATTENTION_FIELD_ROWS_SQL = (
     "SELECT c.connection_name,c.library_name,"
     "result.destination,"
@@ -165,8 +183,7 @@ _ATTENTION_FIELD_ROWS_SQL = (
     "result.destination "
     "AND json_extract(outcome.value,'$.disposition')='abstention' LIMIT 1),"
     "rc.review_case_id,"
-    "CASE WHEN json_extract(mr.document,'$.audio') IS NULL "
-    "THEN 'ebook' ELSE 'audiobook' END "
+    + _MEDIUM_SQL
     + _CURRENT_REVIEW_FROM_SQL
     + " JOIN review_case_field_facts result "
     "ON result.review_case_id=rc.review_case_id,"
@@ -257,12 +274,26 @@ _RECOVERY_HEALTH_OUTCOME_SQL = (
     "WHERE job_attempt IS NULL AND outcome IS NOT NULL GROUP BY 1,2,3 ORDER BY 1,2,3"
 )
 _RECOVERY_LAST_EVENT_SQL = "SELECT max(occurred_at) FROM provider_recovery_events"
+# A field's automatic decision under the latest policy generation that decided
+# it on the case; a policy change leaves the earlier ones in the store (#2342).
+LATEST_AUTOMATIC_DECISION_SQL = (
+    "decision.policy_generation=(SELECT MAX(later.policy_generation) "
+    "FROM automatic_decisions later "
+    "WHERE later.review_case_id=decision.review_case_id "
+    "AND later.destination=decision.destination)"
+)
 _AUTOMATIC_DECISION_COUNTS_SQL = (
     "SELECT ml.connection_name,ml.library_name,decision.destination,"
     "json_extract(decision.document,'$.outcome'),count(*) "
     "FROM automatic_decisions decision "
     "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
-    "GROUP BY 1,2,3,4"
+    "WHERE " + LATEST_AUTOMATIC_DECISION_SQL + " GROUP BY 1,2,3,4"
+)
+_EARLIER_AUTOMATIC_DECISIONS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,count(*) "
+    "FROM automatic_decisions decision "
+    "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
+    "WHERE NOT " + LATEST_AUTOMATIC_DECISION_SQL + " GROUP BY 1,2"
 )
 _UNMATCHED_WORKS_SQL = (
     "SELECT ml.connection_name,ml.library_name,count(*) "
@@ -340,7 +371,8 @@ _AUTOMATIC_AGREEMENT_SQL = (
     "JOIN metadata_reports mr ON mr.report_id=ml.report_id "
     "JOIN review_cases rc ON rc.review_case_id=ml.review_case_id "
     "JOIN proposal_sets ps ON ps.proposal_set_id=rc.proposal_set_id "
-    "WHERE json_extract(decision.document,'$.outcome')='candidate'"
+    "WHERE json_extract(decision.document,'$.outcome')='candidate' "
+    "AND " + LATEST_AUTOMATIC_DECISION_SQL
 )
 _ID_KEYS = frozenset(
     {
@@ -937,6 +969,9 @@ def cold_start_snapshot(connection: sqlite3.Connection) -> dict[str, object]:
             ),
             "stored_attention_works": _rows(connection, _STORED_ATTENTION_WORKS_SQL),
             "automatic_decisions": _rows(connection, _AUTOMATIC_DECISION_COUNTS_SQL),
+            "earlier_automatic_decisions": _rows(
+                connection, _EARLIER_AUTOMATIC_DECISIONS_SQL
+            ),
             "current_cover_pointer_libraries": _rows(
                 connection, _CURRENT_COVER_POINTER_LIBRARIES_SQL
             ),
@@ -1654,6 +1689,12 @@ def assemble_cold_start_report(
         decisions.setdefault((row[0], row[1]), []).append(
             {"destination": row[2], "outcome": row[3], "count": row[4]}
         )
+    earlier_decisions = {
+        (row[0], row[1]): row[2]
+        for row in cast(
+            "list[tuple[object, ...]]", snapshot["earlier_automatic_decisions"]
+        )
+    }
 
     lane_counts: dict[tuple[object, object], dict[str, Counter[str]]] = {}
     for row in cast("list[tuple[object, ...]]", snapshot["provider_lanes"]):
@@ -1845,6 +1886,9 @@ def assemble_cold_start_report(
                     sorted(agreement.get(key, Counter()).items())
                 ),
                 "automatic_decisions": decisions.get(key, []),
+                "automatic_decisions_earlier_generations": earlier_decisions.get(
+                    key, 0
+                ),
                 "audiobook_dispatch": _audiobook_dispatch(audiobook_rows.get(key, [])),
                 "audiobook_outcomes": _audiobook_outcomes(audiobook_rows.get(key, [])),
                 "audiobook_cover_reads": _audiobook_cover_reads(
@@ -1958,12 +2002,13 @@ def _mount_roots(values: list[str]) -> dict[str, Path]:
 
 
 _BOTH_SETTINGS = (
-    "Give --config or --bootstrap, not both. An install with config.json reads "
-    "its settings from that file alone."
+    "Give only one of --config, --environment and --bootstrap. An install with "
+    "config.json reads its settings from that file alone."
 )
 _NO_SETTINGS = (
-    "Give --config a copy of config.json or, if settings are saved in the app, "
-    "--bootstrap a copy of review-bootstrap.json."
+    "Give --config a copy of config.json. If settings are saved in the app, "
+    "give --environment a file of the container's variables instead, or "
+    "--bootstrap a copy of review-bootstrap.json if the install mounts one."
 )
 _NO_DATABASE = "No file at the --database path. Give it a copy of application.sqlite3."
 _NO_CONFIG = "No file at the --config path. Give it a copy of config.json."
@@ -1978,17 +2023,38 @@ _UNREADABLE_BOOTSTRAP = (
     "This checkout cannot read the --bootstrap file. Give it a copy of the "
     "review-bootstrap.json this install starts with."
 )
+_SAVE_ENVIRONMENT = (
+    "Save the container's variables there with the docker inspect command in "
+    "docs/operations/cold-start-report.md."
+)
+_NO_ENVIRONMENT = f"No file at the --environment path. {_SAVE_ENVIRONMENT}"
+_UNREADABLE_ENVIRONMENT = (
+    f"This checkout cannot read the --environment file. {_SAVE_ENVIRONMENT}"
+)
+_REFUSED_ENVIRONMENT = "The --environment file has a setting this checkout refuses."
+_ENVIRONMENT_LINE: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Gives only the line's number: its content may hold a value.
+MALFORMED_ENVIRONMENT_LINE: Final = (
+    "Line {number} of the --environment file is not in the form NAME=VALUE, so "
+    "save the file again with the docker inspect command in "
+    "docs/operations/cold-start-report.md."
+)
+REPEATED_ENVIRONMENT_VARIABLE: Final = (
+    "{variable} appears more than once in the --environment file, so keep "
+    "only the line with the value the container uses."
+)
 _NO_SAVED_SETTINGS = (
     "The --database copy holds no saved settings. Finish setup in the app "
     "first, or give --config if the install uses config.json."
 )
 _UNLISTED_MOUNT = (
-    "A library uses a media mount that the --bootstrap file does not list. "
-    "Give it the review-bootstrap.json this install starts with."
+    "A library uses a media mount that the --environment or --bootstrap file "
+    "does not list. Give it the settings this install starts with."
 )
 _UNREADABLE_SETTINGS = (
     "This checkout cannot combine the settings saved in the --database copy "
-    "with the --bootstrap file. Copy both from an install built from this checkout."
+    "with the --environment or --bootstrap file. Copy both from an install "
+    "built from this checkout."
 )
 
 
@@ -2012,6 +2078,50 @@ def _review_bootstrap(path: Path) -> ReviewBootstrap:
         raise SystemExit(_UNREADABLE_BOOTSTRAP) from error
 
 
+def environment_bootstrap(path: Path) -> ReviewBootstrap:
+    """The bootstrap a file of the container's ``KEY=VALUE`` lines states.
+
+    Empty lines are skipped and any other line must start ``NAME=``; the
+    value is everything after the first ``=``. Names outside the variable
+    prefix, such as the image's ``PATH``, are passed on and ignored there.
+    Raises ``ConfigurationError`` naming a refused variable or line number,
+    never a value.
+    """
+    environment: dict[str, str] = {}
+    # Split on line feeds alone, as docker inspect writes them: read_text and
+    # splitlines would also break a value at a carriage return, a form feed or
+    # a Unicode line separator.
+    lines = path.read_bytes().decode("utf-8-sig").split("\n")
+    for number, line in enumerate(lines, start=1):
+        if not line:
+            continue
+        if not _ENVIRONMENT_LINE.match(line):
+            raise ConfigurationError(MALFORMED_ENVIRONMENT_LINE.format(number=number))
+        name, _, value = line.partition("=")
+        if (
+            name in environment
+            and name.startswith(VARIABLE_PREFIX)
+            and name not in DEVELOPMENT_VARIABLES
+        ):
+            raise ConfigurationError(
+                REPEATED_ENVIRONMENT_VARIABLE.format(variable=name)
+            )
+        environment[name] = value
+    return review_bootstrap_from_environment(environment)
+
+
+def _environment_bootstrap(path: Path) -> ReviewBootstrap:
+    """Read a file of the container's variables, refusing a missing or bad one."""
+    if not path.is_file():
+        raise SystemExit(_NO_ENVIRONMENT)
+    try:
+        return environment_bootstrap(path)
+    except ConfigurationError as error:
+        raise SystemExit(f"{_REFUSED_ENVIRONMENT} {error}") from None
+    except (OSError, UnicodeError) as error:
+        raise SystemExit(_UNREADABLE_ENVIRONMENT) from error
+
+
 def _store_configuration(
     connection: sqlite3.Connection, bootstrap: ReviewBootstrap
 ) -> ApplicationConfiguration:
@@ -2020,7 +2130,7 @@ def _store_configuration(
     The owner settings come through the store's own ``read`` on the script's
     read-only connection, which opens no transaction and projects the
     document the way the runtime does; the mounts and address come from the
-    bootstrap. The saved keys never reach the configuration: the settings view
+    startup settings. The saved keys never reach the configuration: the settings view
     carries only whether each one is present.
     """
     try:
@@ -2039,17 +2149,23 @@ def _store_configuration(
         raise SystemExit(_UNREADABLE_SETTINGS) from error
 
 
-def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(description: str | None = __doc__) -> argparse.ArgumentParser:
+    """The report's arguments; the settled-library report takes the same ones."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--config",
         type=Path,
         help="a copy of config.json, when the install has one",
     )
     parser.add_argument(
+        "--environment",
+        type=Path,
+        help="a file of the container's variables, when settings are saved in the app",
+    )
+    parser.add_argument(
         "--bootstrap",
         type=Path,
-        help="a copy of review-bootstrap.json, when settings are saved in the app",
+        help="a copy of review-bootstrap.json, when the install mounts one",
     )
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--catalogue", required=True, type=Path)
@@ -2072,14 +2188,29 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         metavar="PATH",
         help="a provider recovery database whose jobs and events are summarized",
     )
-    arguments = parser.parse_args(argv)
-    output = sys.stdout if stdout is None else stdout
+    return parser
 
+
+class ColdStartInputs(NamedTuple):
+    """Everything the report reads, before it is assembled."""
+
+    configuration: ApplicationConfiguration
+    snapshot: dict[str, object]
+    catalogue_counts: tuple[int, tuple[tuple[str, str, str, str, int], ...]] | None
+    mount_files: dict[str, dict[str, int] | None]
+    stage_timings: tuple[StageTiming, ...] | None
+    recovery: dict[str, list[tuple[object, ...]]] | None
+
+
+def read_inputs(arguments: argparse.Namespace) -> ColdStartInputs:
+    """Read the copies the arguments name, refusing any it cannot use."""
     config: Path | None = arguments.config
+    environment_path: Path | None = arguments.environment
     bootstrap_path: Path | None = arguments.bootstrap
-    if config is not None and bootstrap_path is not None:
+    given = [config, environment_path, bootstrap_path].count(None)
+    if given < 2:
         raise SystemExit(_BOTH_SETTINGS)
-    if config is None and bootstrap_path is None:
+    if given == 3:
         raise SystemExit(_NO_SETTINGS)
     roots = _mount_roots(arguments.mount_root)
     timings = (
@@ -2096,7 +2227,11 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     if not database.is_file():
         raise SystemExit(_NO_DATABASE)
     file_configuration = None if config is None else _file_configuration(config)
-    bootstrap = None if bootstrap_path is None else _review_bootstrap(bootstrap_path)
+    bootstrap = None
+    if environment_path is not None:
+        bootstrap = _environment_bootstrap(environment_path)
+    elif bootstrap_path is not None:
+        bootstrap = _review_bootstrap(bootstrap_path)
     connection = _open_read_only(database)
     try:
         configuration = (
@@ -2114,14 +2249,23 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         )
         for mount in configuration.mounts
     }
+    return ColdStartInputs(
+        configuration, snapshot, counts, mount_files, timings, recovery
+    )
+
+
+def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
+    arguments = build_parser().parse_args(argv)
+    output = sys.stdout if stdout is None else stdout
+    inputs = read_inputs(arguments)
     report = assemble_cold_start_report(
-        configuration,
-        snapshot,
-        counts,
-        mount_files,
+        inputs.configuration,
+        inputs.snapshot,
+        inputs.catalogue_counts,
+        inputs.mount_files,
         int(time.time()),
-        timings,
-        recovery,
+        inputs.stage_timings,
+        inputs.recovery,
     )
     output.write(
         json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1) + "\n"

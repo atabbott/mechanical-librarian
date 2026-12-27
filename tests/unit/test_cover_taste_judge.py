@@ -9,6 +9,7 @@ candidate set are read from what the judge was actually sent.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -287,8 +288,14 @@ class _Client:
         self.closed = 0
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.requests.append(request)
         if request.current is not None:
             return TasteJudgeReply(
@@ -327,6 +334,9 @@ class _Access:
 
     def open_taste_judge(self):
         return "openrouter", "example/vision", b"profile", self.client
+
+    def counting(self, _task: str) -> Callable[[], None]:
+        return lambda: None
 
 
 def _judge(library: _Library, client: _Client) -> CoverTasteJudgeService:

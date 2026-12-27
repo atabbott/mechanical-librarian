@@ -101,3 +101,18 @@ cover outcome and would expand authority and maintenance scope.
   and absence of autonomous decision/write authority.
 - CLI tests prove `review-activity` shares the Activity projection, performs no
   mutation, and rejects obsolete authority-shaped path flags.
+
+## Amendment: a fifth command, `provider-recovery` (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "The installed command dispatcher exposes exactly `review-serve`,
+read-only `policy-preview`, owner-explicit `cover-review`, and read-only
+`review-activity`", and "freeze four installed commands" under Consequences.
+There is a fifth, `provider-recovery`, which runs one durable provider
+recovery claim. It is the "explicit owner CLI invocation" in
+[ADR-0054](0054-scoped-provider-successors.md), which governs what it may do.
+
+It was added in #645 (2026-08-14). The record changes because ADR-0054, which
+is accepted, already covers the command and only this pointer was missing. No
+other owner decision was found on record before 2026-12-24.

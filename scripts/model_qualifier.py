@@ -2,8 +2,9 @@
 
 A workbench instrument, deliberately not part of the installed product. The
 pack commands work offline on paths the owner passes and send nothing to any
-model. ``preflight`` makes only OpenRouter's free key and catalogue requests
-and prints a confirmation code; ``run`` sends the planned requests through
+model. ``preflight`` makes only OpenRouter's free key and catalogue requests,
+reads a local server's identity and model files, and prints a confirmation
+code; ``run`` sends the planned requests through
 the product's own request builders, adapters and admission, one at a time
 under a spending cap; ``score`` rebuilds ``result.json`` from a run folder
 with no network. ``docs/operations/model-qualifier.md`` is the guide; the
@@ -23,10 +24,12 @@ Usage:
         --pack PACK --file ~/Downloads/cover-answers.json
     uv run python scripts/model_qualifier.py pack seal --pack PACK
     uv run python scripts/model_qualifier.py preflight --pack PACK \\
-        --candidate openrouter:vendor/model-name \\
+        --candidate openrouter:vendor/model-name | llamacpp:NAME \\
         --tasks cover,description,taste-profile,suggestions \\
-        --openrouter-key-file ~/.openrouter-key [--spend-cap-usd 10] \\
-        [--builds 3] [--cover-vocabulary current|revised] [--reference-run RUN]
+        [--openrouter-key-file ~/.openrouter-key] [--spend-cap-usd 10] \\
+        [--builds 3] [--cover-vocabulary current|revised] [--reference-run RUN] \\
+        [--local-server http://127.0.0.1:8080] [--local-projector-file FILE] \\
+        [--local-deadline-seconds 600]
     uv run python scripts/model_qualifier.py run ... same options ... \\
         --output NEW_FOLDER --confirm CODE
     uv run python scripts/model_qualifier.py score --run RUN --pack PACK
@@ -109,6 +112,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     description_document,
 )
+from mechanical_librarian.domain.reviewer_access import ReviewerTask
 from mechanical_librarian.domain.reviewer_cost import (
     REVIEWER_COST_EVIDENCE_SCHEMA,
     ReviewerCostEvidence,
@@ -118,10 +122,12 @@ from mechanical_librarian.domain.reviewer_cost import (
 # scripts namespace package.
 try:
     from scripts import cover_observation_smoke as smoke
+    from scripts import qualifier_local as local
     from scripts import qualifier_pack as pack
     from scripts import qualifier_score as scoring
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import cover_observation_smoke as smoke  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+    import qualifier_local as local  # type: ignore[no-redef,import-not-found]  # reason: as above
     import qualifier_pack as pack  # type: ignore[no-redef,import-not-found]  # reason: as above
     import qualifier_score as scoring  # type: ignore[no-redef,import-not-found]  # reason: as above
 
@@ -172,7 +178,8 @@ _FOLDERS = {
 REJECTED = frozenset({"output_rejected", "malformed_response", "response_too_large"})
 
 _NAME_CANDIDATE = (
-    "Name the candidate as engine and model, such as openrouter:vendor/model-name."
+    "Name the candidate as engine and model, such as openrouter:vendor/model-name "
+    "or llamacpp:NAME."
 )
 _NOT_A_RUN = "{folder} is not a qualifier run. Pass the folder given to --output."
 _REFUSAL_REMEDIES = {
@@ -199,6 +206,9 @@ _STOPPED = {
     "again to start a new run.",
     "key_in_reply": "Stopped because a reply contained your OpenRouter key. The "
     "reply was not saved. Make a new key on OpenRouter and delete this one.",
+    "server_changed": "Stopped because the server or one of its model files "
+    "changed. Put the server back as it was, or leave it to qualify what it "
+    "serves now, then run the preflight again.",
 }
 
 # ------------------------------------------------------------ engines (S8)
@@ -249,14 +259,41 @@ ENGINES: dict[str, Engine] = {
 }
 
 
+_FREE = Prices(Decimal(0), Decimal(0), Decimal(0), Decimal(0))
+
+
+def local_engine(server: local.LocalServer) -> Engine:
+    """The record for one llama.cpp server, built once its identity is read."""
+
+    def profile(task: ReviewerTask) -> Callable[[str], bytes]:
+        return lambda _model: server.profile(task)
+
+    return Engine(
+        lambda _key, _model, *, transport: local.reviewer(server, transport),
+        MappingProxyType(
+            {kind: profile(task) for kind, task in local.TASK_OF_KIND.items()}
+        ),
+        lambda _adapter, _kind: _FREE,
+        lambda delegate, paid, _deadline: local.LocalMeter(
+            delegate, server.origin, paid=paid
+        ),
+    )
+
+
 def parse_candidate(value: str) -> tuple[str, str]:
     """``ENGINE:MODEL``; the model is checked by the engine's own rule."""
     engine, colon, model = value.partition(":")
     if not colon or not engine or not model:
         raise pack.PackRefused(_NAME_CANDIDATE)
+    if engine == local.ENGINE:
+        try:
+            return engine, local.parse_alias(model)
+        except local.LocalRefused as refusal:
+            raise pack.PackRefused(str(refusal)) from None
     if engine not in ENGINES:
         raise pack.PackRefused(
-            f"{engine} is not an engine this tool can use yet. Use openrouter."
+            f"{engine} is not an engine this tool can use yet. Use openrouter "
+            f"or {local.ENGINE}."
         )
     try:
         ENGINES[engine].profiles["cover"](model)
@@ -548,6 +585,8 @@ class Plan:
     reference_code: str | None
     requests: tuple[Request, ...]
     build_shape: tuple[int, int]
+    engines: Mapping[str, Engine]
+    server: local.LocalServer | None = None
 
     def sender(self, request: Request) -> tuple[str, str]:
         if request.role == "candidate":
@@ -621,7 +660,11 @@ class Plan:
         digests = contract_digests(self.vocabulary)
         return {
             "builds": self.builds,
-            "candidate": {"engine": self.candidate[0], "model": self.candidate[1]},
+            "candidate": {
+                "engine": self.candidate[0],
+                "model": self.candidate[1],
+                **({} if self.server is None else {"server": self.server.document()}),
+            },
             "cap_usd": str(self.cap),
             "contracts": {kind: digests[kind] for kind in self.kinds},
             "cover_vocabulary": self.vocabulary,
@@ -651,8 +694,13 @@ def parse_tasks(value: str) -> tuple[str, ...]:
     return tuple(task for task in TASKS if task in chosen)
 
 
-def read_key(path: Path) -> str:
+def read_key(path: Path | None) -> str:
     """The OpenRouter key from an owner-only file; never printed or written."""
+    if path is None:
+        raise pack.PackRefused(
+            "This run sends requests to OpenRouter, so it needs your key. Pass "
+            "--openrouter-key-file."
+        )
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as error:
@@ -732,7 +780,7 @@ def match_reference_run(
 
 def build_plan(
     arguments: argparse.Namespace, transport: smoke.TransportFactory
-) -> tuple[Plan, str]:
+) -> tuple[Plan, str | None]:
     data = read_pack(arguments.pack)
     tasks = parse_tasks(arguments.tasks)
     for task, part, command in (
@@ -753,9 +801,13 @@ def build_plan(
         cap = smoke.parse_cap(arguments.spend_cap_usd)
     except smoke.SmokeRefused as refusal:
         raise pack.PackRefused(str(refusal)) from None
-    key = read_key(arguments.openrouter_key_file)
     references = reference_models()
     requests = planned_requests(data, tasks, arguments.builds)
+    engines: dict[str, Engine] = dict(ENGINES)
+    server = None
+    if candidate[0] == local.ENGINE:
+        server = _local_server(arguments, candidate[1], requests, transport)
+        engines[local.ENGINE] = local_engine(server)
     build_shape = (0, 0)
     if any(r.kind == "build" for r in requests):
         built = build_input(data, 1)
@@ -778,6 +830,8 @@ def build_plan(
         None,
         requests,
         build_shape,
+        engines,
+        server,
     )
     if arguments.reference_run is not None:
         reused = {
@@ -796,24 +850,58 @@ def build_plan(
                 arguments.builds,
             ),
         )
+    # The key is read only when a request will go to OpenRouter, so a run
+    # whose every request goes to the owner's own server needs none.
+    key = (
+        read_key(arguments.openrouter_key_file)
+        if any(plan.sender(r)[0] == REFERENCE_ENGINE for r in plan.to_send)
+        else None
+    )
     return replace(plan, prices=probe_prices(plan, key, transport)), key
 
 
+def _local_server(
+    arguments: argparse.Namespace,
+    alias: str,
+    requests: Sequence[Request],
+    transport: smoke.TransportFactory,
+) -> local.LocalServer:
+    """The candidate's server, its identity read and its files hashed."""
+    try:
+        return local.probe_server(
+            transport(),
+            local.parse_origin(arguments.local_server),
+            alias,
+            arguments.local_projector_file,
+            local.parse_deadline(arguments.local_deadline_seconds),
+            images=any(
+                r.kind != "description" and r.role == "candidate" for r in requests
+            ),
+        )
+    except local.LocalRefused as refusal:
+        raise pack.PackRefused(str(refusal)) from None
+
+
 def probe_prices(
-    plan: Plan, key: str, transport: smoke.TransportFactory
+    plan: Plan, key: str | None, transport: smoke.TransportFactory
 ) -> dict[tuple[str, str, str], Prices]:
     """Only each adapter's key and catalogue checks; nothing is posted."""
     prices: dict[tuple[str, str, str], Prices] = {}
     for engine_name, model, kind in sorted(
         {(*plan.sender(r), r.kind) for r in plan.to_send}
     ):
-        engine = ENGINES[engine_name]
+        engine = plan.engines[engine_name]
         meter = engine.meter(transport(), False, CHAT_DEADLINE_SECONDS)
         adapter = None
         try:
             adapter = engine.adapter(key, model, transport=meter)
             prices[(engine_name, model, kind)] = engine.prices(adapter, kind)
         except OpenRouterReviewerError as error:
+            if plan.server is not None and engine_name == local.ENGINE:
+                raise pack.PackRefused(
+                    f"The server at {plan.server.origin} stopped answering. Start "
+                    "it again, then run the preflight again."
+                ) from error
             raise pack.PackRefused(
                 f"OpenRouter refused the model check for {model}. "
                 "Nothing was sent. "
@@ -821,6 +909,8 @@ def probe_prices(
             ) from error
         except smoke.SmokeRefused as refusal:
             raise pack.PackRefused(str(refusal)) from None
+        except local.ServerChanged:
+            raise pack.PackRefused(_STOPPED["server_changed"]) from None
         finally:
             if adapter is not None:
                 adapter.close()
@@ -833,9 +923,57 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
+def _size(count: int) -> str:
+    return (
+        f"{count / 1_000_000_000:.1f} GB"
+        if count >= 100_000_000
+        else f"{count:,} bytes"
+    )
+
+
+def _candidate_lines(plan: Plan) -> list[str]:
+    engine, model = plan.candidate
+    if plan.server is None:
+        return [f"Candidate: {model} on {engine}"]
+    server = plan.server.document()
+    lines = [
+        f"Candidate: {model} on the llama.cpp server at {server['origin']}, "
+        f"build {server['build']}",
+        f"Model file: {server['model_file']['name']}, {server['quantisation']}, "
+        f"{_size(server['model_file']['size'])}, SHA-256 "
+        f"{server['model_file']['sha256']}",
+    ]
+    projector = server["projector_file"]
+    if projector is not None:
+        lines.append(
+            f"Projector file: {projector['name']}, {_size(projector['size'])}, "
+            f"SHA-256 {projector['sha256']}"
+        )
+    lines.append(
+        f"Context: {server['context']:,} tokens, "
+        f"{_plural(server['slots'], '1 slot', f'{server["slots"]} slots')}. Each "
+        f"request to the server may take up to {server['deadline_seconds']:,} "
+        "seconds and costs nothing."
+    )
+    largest = max(
+        (plan.shape(r)[1] for r in plan.to_send if plan.sender(r)[0] == local.ENGINE),
+        default=0,
+    )
+    if largest:
+        lines.append(
+            f"The largest request to the server holds "
+            f"{_plural(largest, '1 image', f'{largest} images')}."
+        )
+    if not any(plan.sender(r)[0] == REFERENCE_ENGINE for r in plan.to_send):
+        lines.append(
+            "Nothing goes to OpenRouter: every request goes to your own server."
+        )
+    return lines
+
+
 def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
     engine, model = plan.candidate
-    lines = [plan.data.line(), f"Candidate: {model} on {engine}"]
+    lines = [plan.data.line(), *_candidate_lines(plan)]
     reference_kinds = {
         "cover": "cover",
         "description": "description",
@@ -858,8 +996,8 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
         )
     million = Decimal(1_000_000)
     shown: set[tuple[str, Prices]] = set()
-    for (_engine, priced_model, _kind), prices in sorted(plan.prices.items()):
-        if (priced_model, prices) in shown:
+    for (priced_engine, priced_model, _kind), prices in sorted(plan.prices.items()):
+        if priced_engine == local.ENGINE or (priced_model, prices) in shown:
             continue
         shown.add((priced_model, prices))
         lines.append(
@@ -1053,13 +1191,13 @@ class Attempt:
 def send(
     plan: Plan,
     request: Request,
-    key: str,
+    key: str | None,
     transport: smoke.TransportFactory,
     profiles: Profiles,
 ) -> Attempt:
     """One request through the engine record; Ctrl-C is kept with its charge."""
     engine_name, model = plan.sender(request)
-    engine = ENGINES[engine_name]
+    engine = plan.engines[engine_name]
     deadline = (
         TASTE_DEADLINE_SECONDS
         if request.kind in ("build", "judge")
@@ -1068,7 +1206,7 @@ def send(
     meter = engine.meter(transport(), True, deadline)
 
     def guard(text: str | None) -> None:
-        if text is not None and key in text:
+        if key is not None and text is not None and key in text:
             raise KeyInReply
 
     output: Any = None
@@ -1086,6 +1224,8 @@ def send(
         )
     except KeyInReply:
         failure = "key_in_reply"
+    except local.ServerChanged:
+        failure = "server_changed"
     except OpenRouterReviewerError as error:
         failure = error.code
     except TasteChargeUnknownError:
@@ -1181,7 +1321,7 @@ def _copy_reference_replies(plan: Plan, output: Path, profiles: Profiles) -> Non
 
 def run_plan(
     plan: Plan,
-    key: str,
+    key: str | None,
     output: Path,
     transport: smoke.TransportFactory,
     out: TextIO,
@@ -1208,7 +1348,7 @@ def run_plan(
 
 def _send_all(
     plan: Plan,
-    key: str,
+    key: str | None,
     output: Path,
     transport: smoke.TransportFactory,
     profiles: Profiles,
@@ -1249,6 +1389,7 @@ def _send_all(
             for reason, happened in (
                 ("key_in_reply", attempt.failure == "key_in_reply"),
                 ("interrupted", attempt.failure == "interrupted"),
+                ("server_changed", attempt.failure == "server_changed"),
                 ("unknown_charge", attempt.charge is None),
                 (
                     "charge_above_ceiling",
@@ -1731,7 +1872,12 @@ def _qualify_options(command: argparse.ArgumentParser) -> None:
     command.add_argument("--pack", required=True, type=Path)
     command.add_argument("--candidate", required=True)
     command.add_argument("--tasks", required=True)
-    command.add_argument("--openrouter-key-file", required=True, type=Path)
+    command.add_argument("--openrouter-key-file", type=Path)
+    command.add_argument("--local-server", default=local.DEFAULT_ORIGIN)
+    command.add_argument("--local-projector-file", type=Path)
+    command.add_argument(
+        "--local-deadline-seconds", type=int, default=local.DEFAULT_DEADLINE_SECONDS
+    )
     command.add_argument("--spend-cap-usd", default=DEFAULT_CAP_USD)
     command.add_argument("--builds", type=int, default=DEFAULT_BUILDS)
     command.add_argument(

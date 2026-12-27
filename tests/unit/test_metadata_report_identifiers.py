@@ -260,6 +260,60 @@ def test_candidate_finalization_promotes_only_safe_manifestation_dates(
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "value", "marketplace", "compatible"),
+    (
+        (ClaimKind.ASIN, "B0SYNTH001", True, True),
+        (ClaimKind.ASIN, "B0SYNTH001", False, False),
+        # Ten letters in another field are no ASIN.
+        (ClaimKind.PUBLISHER, "Ventricles", True, False),
+    ),
+    ids=("asin_in_marketplace", "asin_alone", "marketplace_without_asin"),
+)
+def test_a_recording_date_needs_an_asin_and_its_marketplace(
+    kind: ClaimKind, value: str, marketplace: bool, compatible: bool
+) -> None:
+    recording = ProviderCandidate(
+        "edition-1",
+        "work-1",
+        (
+            ProviderClaim.create(
+                provider="catalogue",
+                candidate="edition-1",
+                kind=kind,
+                value=value,
+                state=FieldState.VALID,
+                scope=ClaimScope.EDITION,
+                applicability="not_applicable",
+            ),
+        ),
+        (
+            ProviderEvidence(
+                ProviderEvidenceKind.ASIN_MARKETPLACE, "us", ClaimScope.EDITION
+            ),
+        )
+        if marketplace
+        else (),
+    )
+
+    assert compatible is manifestation_publication_compatible(recording, ())
+
+
+@pytest.mark.parametrize("value", ("030640615A", "ABCDEFGHIJ"), ids=("last", "all"))
+def test_an_isbn_10_holding_a_letter_is_refused(value: str) -> None:
+    with pytest.raises(ReportValueError):
+        LocalClaim.create(
+            kind=ClaimKind.ISBN,
+            observed=value,
+            canonical=value,
+            excerpt=value,
+            applicability="unknown",
+            checksum="valid_isbn_10",
+            applicability_basis="unlabelled",
+            scope=ClaimScope.EDITION,
+        )
+
+
 def test_title_only_local_claims_keep_manifestation_dates_unpromoted(
     candidate: ProviderCandidate,
 ) -> None:
@@ -787,6 +841,8 @@ def test_identifier_evidence_classifies_provider_local_work_relations() -> None:
     assert by_reference[unresolved.reference].relation == IdentifierRelation.UNRESOLVED
     assert by_reference[malformed.reference].relation == IdentifierRelation.INVALID
     assert by_reference[seed.reference].relation == IdentifierRelation.ACCEPTED
+    # The local identifier it agrees with.
+    assert by_reference[seed.reference].related_references == (opening.reference,)
     assert by_reference[alternate.reference].relation == IdentifierRelation.ASSOCIATED
     assert by_reference[unrelated.reference].relation == IdentifierRelation.UNRELATED
     assert by_reference[alternate.reference].provider == "catalogue"

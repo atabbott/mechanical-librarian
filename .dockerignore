@@ -8,6 +8,7 @@ __pycache__
 tests
 frontend/node_modules
 frontend/dist
+frontend/build-notices
 frontend/src/generated
 frontend/**/*.map
 docs/*

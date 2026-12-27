@@ -408,6 +408,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         )["events"]
         # Current selected-value authority does not rewrite retained selection
         # history or the verified effect through the same automatic decision.
+        from mechanical_librarian.adapters.persistence import activity_facts
         from mechanical_librarian.adapters.persistence.activity_facts import (
             ActivityFactStore,
         )
@@ -415,9 +416,13 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             ContinuousGuardedApplication,
         )
 
-        facts = ActivityFactStore()
+        # Counted projections are a change's; an unchanged read's sweep
+        # renders stored facts again by design (ADR-0117).
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
+        facts = ActivityFactStore(database.with_name("activity-facts.sqlite"))
         reader = open_repository(database, create=False, authority=repository.authority)
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         try:
             actual, canonical = (
                 ContinuousGuardedApplication(
@@ -543,7 +548,9 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 database, create=False, authority=repository.authority
             )
             try:
-                fresh.configure_activity_page_reader(ActivityFactStore())
+                fresh.configure_activity_page_reader(
+                    ActivityFactStore(database.with_name("fresh-facts.sqlite"))
+                )
                 with patch.object(ProposalSet, "from_json", counted):
                     try:
                         result: object = fresh.field_effect_activity_page(
@@ -895,6 +902,12 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             repository.activate_qualified_automatic(now)
             assert authority.current(operation.plan.authority)
             assert ready() == 1
+            # Paused, it waits the same way, so it holds no other write back.
+            repository.pause_automatic_safety(True, now)
+            assert (ready(), repository.next_field_effect_plan_id(None)) == (0, None)
+            with pytest.raises(GuardedApplicationError, match="deferred"):
+                application.apply(operation.plan.plan_id)
+            repository.pause_automatic_safety(False, now)
             assert repository.next_field_effect_plan_id(None) == (
                 operation.plan.plan_id,
                 operation.plan.library,
@@ -1213,8 +1226,8 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         assert not stale_cover["needs_attention"]
         assert stale_cover["classification"] == "owner_choosable"
         assert stale_cover["classification_reason"] == (
-            "Your current cover is kept, so no review is needed. You can still "
-            "choose another cover."
+            "Your current cover is kept, so there is nothing to decide. You "
+            "can still choose another cover."
         )
 
         consideration_now[0] = 103
@@ -1985,3 +1998,102 @@ def test_cover_decision_v6_binds_the_taste_verdict_and_version(
     )
     with pytest.raises(AutomaticDecisionError):
         parse_automatic_authority(cure.to_json())
+
+
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    [
+        (True, "Your choice was written and checked. It cannot be changed here."),
+        (False, "Your choice is being written and cannot be changed yet."),
+    ],
+)
+def test_a_written_cover_choice_does_not_read_as_still_being_written(
+    written: bool, reason: str
+) -> None:
+    """Once the owner's cover write is verified nothing is in flight, yet the
+    cover stays closed on this review by design, so the case says it was
+    written and checked (#2611). While its write is under way, it is still
+    being written."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        selected = _selected_cover(root)
+        repository = selected.repository
+        decision = selected.decision
+        repository.record_human_decision(
+            decision,
+            cover_consideration_id=str(selected.consideration["consideration_id"]),
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": False,
+            },
+        )
+        authority = PersistedFieldEffectAuthority(repository)
+        repository.bind_current_cover_replay(
+            selected.consideration_service.replay_reference
+        )
+        repository.bind_owner_cover_validation(
+            selected.consideration_service.require_owner_cover
+        )
+        repository.bind_cover_consideration_currentness(lambda *_: False)
+        snapshot = authority.resolve(decision)
+        consent = FakeConsentCurrentness(
+            repository.field_effect_consent_envelope_identity
+        )
+        consent.allow(
+            connection=snapshot.connection,
+            library=snapshot.library,
+            destination=snapshot.destination,
+        )
+        target = FakeTargetService()
+        clock = Clock()
+        application = GuardedFieldApplication(
+            repository,
+            target,
+            FakeBackupReadiness(),
+            FakeCapabilityObserver(CAPABILITY),
+            authority,
+            PersistedEffectDependencies(repository),
+            consent,
+            PrivateCoverRecoveryStore(
+                root / "recovery", lambda _plan: b"incumbent-original"
+            ),
+            FakeForwardReevaluation(),
+            clock,
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+        )
+        operation = application.plan(
+            decision,
+            connection=snapshot.connection,
+            library=snapshot.library,
+            work_id=snapshot.work_id,
+            destination=snapshot.destination,
+            pre_value=snapshot.pre_value,
+            desired_value=snapshot.decision_value,
+            target_fingerprint=snapshot.target_fingerprint,
+            target_version=snapshot.target_version,
+            dependency_digests=snapshot.dependency_digests,
+            capability_digest=CAPABILITY,
+        )
+        assert operation is not None
+        if written:
+            target.seed(operation.plan)
+            assert application.apply(operation.plan.plan_id).state == "verified"
+        else:
+            repository.claim_field_effect(
+                operation.plan.plan_id, "planned", "1" * 64, clock()
+            )
+        detail = InspectCurrentReviewCase(
+            repository, selected.consideration_service
+        ).run(selected.review_case_id)
+        cover = next(
+            field for field in detail["fields"] if field["destination"] == "cover"
+        )
+        repository.close()
+    assert cover["classification"] == "human_recorded"
+    assert cover["editable"] is False
+    assert cover["classification_reason"] == reason
+    # The browser says the same words from this (FieldDecisionCover).
+    assert cover["cover_choice_written"] is written

@@ -137,6 +137,44 @@ def test_a_subscribe_another_site_navigates_to_is_refused(
     assert response.json()["error"]["code"] == "origin"
 
 
+@pytest.mark.parametrize(
+    "accept",
+    [
+        None,
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "*/*",
+        "image/avif,image/webp,*/*",
+        "text/event-stream;q=0",
+    ],
+    ids=["none", "navigation", "wildcard", "image", "refused-stream"],
+)
+def test_a_subscribe_that_does_not_ask_for_an_event_stream_is_refused(
+    web: ReviewWebContext[FakeReviewRepository], accept: str | None
+) -> None:
+    """Over plain HTTP a browser sends no Sec-Fetch-Site, and a navigation from
+    another site sends no Origin; only the EventSource names the stream."""
+    web.login()
+    _channel(web).close()
+
+    response = web.client.get(
+        "/api/v1/updates", headers={} if accept is None else {"Accept": accept}
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "origin"
+
+
+def test_a_subscribe_that_names_the_event_stream_among_others_is_admitted(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    web.login()
+    stream = _subscribe(
+        web, {**web.origin, "Accept": "application/json, Text/Event-Stream; q=0.5"}
+    )
+
+    assert stream.startswith(f"retry: {live_stream.RECONNECT_MILLISECONDS}\n\n")
+
+
 def _application(web: ReviewWebContext[FakeReviewRepository]) -> ReviewApplication:
     return cast("ReviewApplication", web.client.app.state.review_application)
 
@@ -172,7 +210,9 @@ def _subscribe(
     closer = threading.Thread(target=close_once_reading)
     closer.start()
     try:
-        response = web.client.get(path, headers=headers)
+        response = web.client.get(
+            path, headers={"Accept": "text/event-stream", **headers}
+        )
     finally:
         ready.set()
         closer.join(timeout=5)
@@ -192,6 +232,7 @@ def test_a_same_origin_subscribe_is_private_uncached_and_unbuffered(
         "/api/v1/updates",
         headers={
             **web.origin,
+            "Accept": "text/event-stream",
             "Sec-Fetch-Site": "same-origin",
             "Sec-Fetch-Mode": "cors",
         },

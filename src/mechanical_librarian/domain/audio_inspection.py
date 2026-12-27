@@ -64,6 +64,14 @@ MAX_FACTS = 256
 MAX_OBSERVED_CHARACTERS = 280
 MAX_DESCRIPTION_CHARACTERS = 512
 MAX_CANONICAL_CHARACTERS = 512
+# `LocalClaim` reads an observation of exactly this shape as the marker left
+# where source text was withheld, and refuses one that is not in the marker's
+# own state.  No audio surface withholds text that way, so a value shaped like
+# the marker is text a file chose and, for the same reason as the widths above,
+# is not admitted as a fact.
+_WITHHELD_TEXT_MARKER = re.compile(
+    r"(?:unsafe|oversized)-source-text-sha256:[0-9a-f]{64}"
+)
 # One day is already far past any published single-file audiobook; the bound
 # exists so a hostile container cannot state a duration no arithmetic below
 # can hold, not to judge a recording.
@@ -140,6 +148,7 @@ class AudioInspectionOutcome(StrEnum):
     PROBE_FAILURE = "probe_failure"
     CHILD_FAILURE = "child_failure"
     MULTI_FILE_BUDGET_EXCEEDED = "multi_file_budget_exceeded"
+    MULTI_FILE_TIME_EXCEEDED = "multi_file_time_exceeded"
     INTERNAL_FAILURE = "internal_failure"
 
     @property
@@ -793,6 +802,9 @@ class AudioTrackDigest:
     sequence: int | None = None
     duration_milliseconds: int | None = None
     claims: tuple[str, ...] = ()
+    # The disc the track's `sequence` counts within, where the target read one
+    # for the whole set (#1343).
+    disc: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -817,6 +829,10 @@ class AudioTrackDigest:
             or not 0 <= self.sequence <= MAX_TRACK_SEQUENCE
         ):
             raise ValueError("audio track sequence is malformed")
+        if self.disc is not None and (
+            type(self.disc) is not int or not 0 <= self.disc <= MAX_TRACK_SEQUENCE
+        ):
+            raise ValueError("audio track disc is malformed")
         if self.duration_milliseconds is not None and (
             type(self.duration_milliseconds) is not int
             or not 1 <= self.duration_milliseconds <= MAX_DURATION_MILLISECONDS
@@ -837,6 +853,7 @@ class AudioTrackDigest:
         return {
             "claims": list(self.claims),
             "digest": self.digest,
+            "disc": self.disc,
             "duration_milliseconds": self.duration_milliseconds,
             "format": self.format,
             "identity": self.identity,
@@ -1165,6 +1182,8 @@ class AudioInspectionFact:
         except EvidenceValueError as error:
             raise ValueError("audio inspection fact is malformed") from error
         if not self.observed_value or not self.supporting_context:
+            raise ValueError("audio inspection fact is malformed")
+        if _WITHHELD_TEXT_MARKER.fullmatch(self.observed_value) is not None:
             raise ValueError("audio inspection fact is malformed")
         if self.observed_value not in self.supporting_context:
             raise ValueError("audio inspection support does not carry its observation")
@@ -1758,7 +1777,9 @@ class AudioInspection:
                 tuple(value["creators"]),
                 sidecars,
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, RecursionError, TypeError, ValueError):
+            # An answer nested past what the decoder will follow is as far
+            # outside the protocol as one it cannot parse.
             raise ValueError("audio inspection protocol is invalid") from None
         if result.to_json() != serialized:
             raise ValueError("audio inspection protocol is not canonical")

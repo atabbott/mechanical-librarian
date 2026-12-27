@@ -74,7 +74,6 @@ from urllib.parse import quote
 
 from mechanical_librarian.adapters.persistence.review_preparation import (
     RESEARCH_INTERVAL_SECONDS,
-    _report_failed,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     _verified_carried_candidates,
@@ -83,6 +82,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     carried_asin_claim,
 )
 from mechanical_librarian.domain.metadata_report import (
+    PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     MetadataReport,
     ProviderObservation,
     ProviderStatus,
@@ -289,6 +289,19 @@ def carry_outcome(prior: MetadataReport, later: MetadataReport) -> str | None:
 def _identified(report: MetadataReport, matched: dict[str, frozenset[str]]) -> bool:
     return bool(matched) or (
         report.audio is not None and admitted_audiobook_identity(report)
+    )
+
+
+def _report_failed(report: MetadataReport) -> bool:
+    """Whether a provider or lane of this report could not answer, as
+    provider recovery counts it."""
+    return any(
+        provider.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+        or any(
+            lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+            for lane in provider.lanes
+        )
+        for provider in report.providers
     )
 
 

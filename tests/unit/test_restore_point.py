@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,10 +38,13 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     RESTORE_POINT_DAYS,
     KeptFiles,
     backup_held,
+    database_kept_files,
+    database_lists_artifacts,
     delete_restore_point,
     held_copies,
     kept_files,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -60,14 +64,16 @@ _CASES = [
     "two_copies",
     "regular_file",
     "symlink",
+    "dangling_symlink",
     "wide_folder",
     "foreign_entry",
     "copy_with_list",
     "orphan_list",
 ]
-# Two digests a list can name, and the time a seeded copy was taken.
+# Two digests a list can name, and the time a seeded copy was taken: far
+# ahead of any real status-change time, so the recorded times decide the day.
 _A, _B = "a" * 64, "b" * 64
-_TAKEN = 1_700_000_000
+_TAKEN = 4_000_000_000
 _DAYS = RESTORE_POINT_DAYS * 86_400
 
 
@@ -97,6 +103,9 @@ def _seed(root: Path, case: str) -> Path:
         outside.mkdir(mode=0o700)
         (outside / "epoch-0.sqlite3").write_bytes(b"kept outside")
         folder.symlink_to(outside)
+        return folder
+    if case == "dangling_symlink":
+        folder.symlink_to(root.parent / "gone")
         return folder
     folder.mkdir(mode=0o700)
     if case in {"one_copy", "two_copies", "wide_folder", "foreign_owner"}:
@@ -192,6 +201,22 @@ def test_the_read_is_backup_held(root: Path, case: str) -> None:
             assert set(revision) <= set("0123456789abcdef")
             # The same restore point reads the same.
             assert restore_point_revision(parent) == revision
+
+
+@pytest.mark.parametrize("failing", ["stat", "open", "listdir"])
+def test_a_folder_that_cannot_be_read_counts_as_held(
+    root: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Cleanup removes nothing while whether a copy is kept is unknown."""
+    _seed(root, "one_copy")
+
+    def fails(*_arguments: object, **_keywords: object) -> object:
+        raise OSError(errno.EIO, "failed")
+
+    with _parent(root) as parent, monkeypatch.context() as patched:
+        patched.setattr(regeneration_backup.os, failing, fails)
+        held = backup_held(parent)
+    assert held is True
 
 
 def test_the_newest_copy_goes_last_and_the_folder_with_it(
@@ -732,6 +757,59 @@ def test_the_lists_are_read_once_per_restore_point_state(
     assert reads == ["epoch-0.files", "epoch-0.files"]
 
 
+def test_a_folder_opened_to_others_keeps_every_file_after_its_lists_were_read(
+    root: Path,
+) -> None:
+    folder = _seed(root, "copy_with_list")
+    with _parent(root) as parent:
+        first = kept_files(parent, None)
+        assert first is not None and first.names == (frozenset(), frozenset())
+        folder.chmod(0o755)
+        again = kept_files(parent, first)
+    assert again is not None and again.names is None
+
+
+@pytest.fixture
+def unbound(root: Path) -> Iterator[sqlite3.Connection]:
+    """An open database with no private binding, as outside Linux."""
+    connection = sqlite3.connect(root / "application.sqlite3")
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def test_an_unbound_database_reads_the_lists_beside_it_once(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    folder = _seed(root, "one_copy")
+    _list(folder, 0, artifacts=(_A,))
+    kept = database_kept_files(unbound, None, None)
+    assert kept is not None and kept.names == (frozenset({_A}), frozenset())
+    assert database_kept_files(unbound, None, kept) is kept
+
+
+def test_an_unbound_database_whose_folder_is_gone_keeps_every_file(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    root.rename(root.with_name("moved"))
+    kept = database_kept_files(unbound, None, None)
+    assert kept is not None and kept.names is None
+
+
+def test_only_the_artifact_folder_beside_the_database_is_the_one_listed(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    """A link beside the database is not the folder a list was read from."""
+    store = root / "artifacts"
+    store.mkdir(mode=0o700)
+    assert database_lists_artifacts(unbound, None, store)
+    elsewhere = root.parent / "elsewhere"
+    store.rename(elsewhere)
+    store.symlink_to(elsewhere)
+    assert not database_lists_artifacts(unbound, None, store)
+
+
 def _deletes_at(root: Path) -> int | None:
     with _parent(root) as parent:
         return restore_point_deletes_at(parent)
@@ -880,3 +958,194 @@ def test_a_sweep_of_another_artifact_store_keeps_every_file_while_held(
     assert other.exists()
     sweep(path.parent / "artifacts")
     assert not beside.exists()
+
+
+# A list and file time from long before the copy arrived on this volume, as a
+# restored or copied folder, or a take under a clock that was behind, has.
+_LONG_AGO = 1_700_000_000
+
+
+def _seconds(nanoseconds: int) -> int:
+    return -(-nanoseconds // 1_000_000_000)
+
+
+def _ctimes(top: Path) -> dict[str, int]:
+    """The status-change time of everything under `top`, links unfollowed."""
+    found = {".": top.lstat().st_ctime_ns}
+    for directory, names, files in os.walk(top, followlinks=False):
+        for name in names + files:
+            path = Path(directory) / name
+            found[str(path.relative_to(top))] = path.lstat().st_ctime_ns
+    return found
+
+
+def _tick(tmp_path: Path) -> int:
+    """A status-change time on the kernel's own clock, later than every one
+    made before the call."""
+    time.sleep(0.05)
+    marker = tmp_path / "marker"
+    marker.write_bytes(b"")
+    try:
+        return marker.lstat().st_ctime_ns
+    finally:
+        marker.unlink()
+
+
+def test_a_copy_with_old_times_keeps_30_days_from_its_arrival(root: Path) -> None:
+    """A copy whose list and file time are long past counts its day from
+    when it arrived on this volume, so the lapse deletes nothing on the day
+    the recorded times give (#2769)."""
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    _list(folder, 0, taken_at=_LONG_AGO)
+    arrived = _seconds(copy.lstat().st_ctime_ns)
+    assert arrived > _LONG_AGO + _DAYS
+    assert _deletes_at(root) == arrived + _DAYS
+    before = _state(root)
+    with _parent(root) as parent:
+        assert lapse_restore_point(parent, _LONG_AGO + _DAYS + 1, _nothing) is False
+        assert lapse_restore_point(parent, arrived + _DAYS - 1, _nothing) is False
+    assert _state(root) == before
+
+
+def test_a_restamp_counts_the_day_from_now_and_keeps_the_revision(
+    root: Path, tmp_path: Path
+) -> None:
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    listed = _list(folder, 0, taken_at=_LONG_AGO)
+    with _parent(root) as parent:
+        revision = restore_point_revision(parent)
+    assert revision is not None
+    before, first = _state(root), copy.lstat()
+    since = _tick(tmp_path)
+    with _parent(root) as parent:
+        restamp_restore_point(parent)
+        # The Settings delete still finds the restore point it read.
+        assert restore_point_revision(parent) == revision
+    after = copy.lstat()
+    assert after.st_ctime_ns >= since > first.st_ctime_ns
+    assert listed.lstat().st_ctime_ns >= since
+    assert (after.st_mode, after.st_mtime_ns) == (first.st_mode, first.st_mtime_ns)
+    assert _state(root) == before
+    assert _deletes_at(root) == _seconds(after.st_ctime_ns) + _DAYS
+
+
+def test_a_restamp_that_cannot_renew_a_copy_raises(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy the renewal could not renew raises, so the check that asked
+    deletes nothing and renews again first; the newer copy is renewed all the
+    same, so the day still moves (#2769)."""
+    folder = _seed(root, "empty_folder")
+    oldest = _copy(folder, 0, _LONG_AGO)
+    newest = _copy(folder, 1, _LONG_AGO)
+    since = _tick(tmp_path)
+    changed = os.fchmod
+    refusals = [PermissionError(errno.EPERM, "refused")]
+
+    def refused_once(descriptor: int, mode: int) -> None:
+        if refusals:
+            raise refusals.pop()
+        changed(descriptor, mode)
+
+    monkeypatch.setattr(regeneration_backup.os, "fchmod", refused_once)
+    with _parent(root) as parent, pytest.raises(PermissionError):
+        restamp_restore_point(parent)
+    assert oldest.lstat().st_ctime_ns < since <= newest.lstat().st_ctime_ns
+
+
+def test_a_restamp_never_moves_the_day_earlier(root: Path, tmp_path: Path) -> None:
+    """After the clock stepped back, a copy whose arrival is already later
+    than now keeps it, so its day never comes sooner (#2769)."""
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    listed = _list(folder, 0, taken_at=_LONG_AGO)
+    before = _ctimes(tmp_path)
+    earliest = min(copy.lstat().st_ctime, listed.lstat().st_ctime)
+    time.sleep(0.05)
+    with _parent(root) as parent:
+        restamp_restore_point(parent, clock=lambda: earliest - 86_400)
+    assert _ctimes(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absent",
+        "empty_folder",
+        "regular_file",
+        "symlink",
+        "wide_folder",
+        "foreign_entry",
+    ],
+    ids=[
+        "absent",
+        "empty_folder",
+        "regular_file",
+        "symlink",
+        "wide_folder",
+        "foreign_entry",
+    ],
+)
+def test_a_restamp_leaves_no_copy_or_an_unsafe_folder_as_it_is(
+    root: Path, tmp_path: Path, case: str
+) -> None:
+    folder = _seed(root, case)
+    if case in {"wide_folder", "foreign_entry"}:
+        _copy(folder, 1)
+    before = _ctimes(tmp_path)
+    # Past the kernel's clock tick, so a renewal would show.
+    time.sleep(0.05)
+    with _parent(root) as parent:
+        restamp_restore_point(parent)
+    assert _ctimes(tmp_path) == before
+
+
+@pytest.mark.parametrize("shape", ["root", "dependent"], ids=["root", "dependent"])
+def test_the_repository_restamps_the_restore_point_and_the_set_aside_copies(
+    tmp_path: Path, shape: str
+) -> None:
+    """The served lapse's restamp, through the state owner over a real store
+    whose restore point the real command made (#2769)."""
+    path = _regenerated(tmp_path)
+    backup = path.parent / "regeneration-backup"
+    set_aside = path.parent / "set-aside"
+    set_aside.mkdir(mode=0o700)
+    moved = set_aside / "catalogue-2020-01-01T000000Z"
+    moved.mkdir(mode=0o700)
+    database = _sha(path)
+    with _repository(path, shape) as repository:
+        revision = repository.restore_point_revision()
+        assert revision is not None
+        since = _tick(tmp_path)
+        repository.restamp_kept_copies()
+        assert repository.restore_point_revision() == revision
+    for renewed in (backup / "epoch-0.sqlite3", backup / "epoch-0.files", moved):
+        assert renewed.lstat().st_ctime_ns >= since, renewed.name
+    assert _sha(path) == database
+
+
+def test_a_failed_restore_point_restamp_still_renews_the_set_aside_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start sees no step, so a set-aside copy must be renewed now
+    even when the restore point cannot be; the failure still raises (#2769)."""
+    path = _regenerated(tmp_path)
+    moved = path.parent / "set-aside" / "catalogue-2020-01-01T000000Z"
+    moved.parent.mkdir(mode=0o700)
+    moved.mkdir(mode=0o700)
+    opened = os.open
+
+    def refused(name: Any, flags: int, *rest: Any, **options: Any) -> int:
+        if name == "regeneration-backup":
+            raise PermissionError(errno.EACCES, "refused")
+        return opened(name, flags, *rest, **options)
+
+    with _repository(path, "root") as repository:
+        since = _tick(tmp_path)
+        monkeypatch.setattr(regeneration_backup.os, "open", refused)
+        with pytest.raises(PermissionError):
+            repository.restamp_kept_copies()
+        monkeypatch.undo()
+    assert moved.lstat().st_ctime_ns >= since

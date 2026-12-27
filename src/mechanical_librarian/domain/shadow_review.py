@@ -42,7 +42,10 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
     level_evidence,
 )
-from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.review_case import (
+    ReviewCase,
+    proposal_manual_requirements,
+)
 from mechanical_librarian.domain.reviewer_decision_summary import (
     DecisionSummaryValueError,
     candidate_decision_summary,
@@ -537,20 +540,60 @@ class ShadowReviewPacket:
         proposals: list[dict[str, object]] = []
         references: set[str] = set()
         correlations: dict[str, dict[str, set[str]]] = {}
+        # An ignored subtitle or series is decided as on Ask me, from the
+        # result kept for that alone, and is never shown to the reviewer: the
+        # ordinary packet leaves it and every combination naming it out
+        # (#2722, ADR-0035).
+        withheld = {
+            value.destination.value: value.to_data()
+            for value in proposal_set.policy_withheld
+        }
+        combinations = tuple(
+            combination
+            for combination in proposal_set.bibliographic_combinations
+            if include_policy_ignored
+            or not any(
+                selection.destination.value in withheld
+                for selection in combination.selections
+            )
+        )
         constrained_destinations = {
             selection.destination.value
-            for combination in proposal_set.bibliographic_combinations
+            for combination in combinations
             for selection in combination.selections
         }
-        compatibility_ids = compatibility_by_candidate(proposal_set)
+        compatibility_ids = compatibility_by_candidate(combinations)
+        decision_data = tuple(
+            value.to_data() for value in proposal_set.decision_results
+        )
+        decision_manual = dict(
+            zip(
+                (cast("str", value["destination"]) for value in decision_data),
+                proposal_manual_requirements(decision_data),
+                strict=True,
+            )
+        )
         raw_results = {
             # ProposalResult.to_data always projects a str "destination".
-            cast("str", wrapped["result"]["destination"]): wrapped["result"]
+            cast("str", wrapped["result"]["destination"]): (
+                withheld.get(
+                    cast("str", wrapped["result"]["destination"]), wrapped["result"]
+                )
+                if include_policy_ignored
+                else wrapped["result"]
+            )
             for wrapped in cast("tuple[_WrappedProposal, ...]", case.proposals)
         }
         for wrapped in cast("tuple[_WrappedProposal, ...]", case.proposals):
-            result = wrapped["result"]
-            manual_required = wrapped["manual_required"]
+            destination = cast("str", wrapped["result"]["destination"])
+            if destination in withheld and not include_policy_ignored:
+                continue
+            result = raw_results[destination]
+            manual_required = (
+                decision_manual[destination]
+                if include_policy_ignored and withheld
+                else wrapped["manual_required"]
+            )
             preview_ignored = (
                 include_policy_ignored
                 and result["outcome"] == ProposalOutcome.INELIGIBLE.value
@@ -662,9 +705,7 @@ class ShadowReviewPacket:
             ),
             citations,
             correlation_facts,
-            bibliographic_combinations=tuple(
-                value.to_data() for value in proposal_set.bibliographic_combinations
-            ),
+            bibliographic_combinations=tuple(value.to_data() for value in combinations),
         )
         return value
 

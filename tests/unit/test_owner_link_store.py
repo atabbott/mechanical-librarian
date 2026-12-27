@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkChanged,
@@ -54,6 +54,8 @@ from tests.support.metadata_report_schemas import (
     WITHOUT_UNREAD_REVIEW_WORK_SQL,
     set_pre_2038_schema,
     undo_2038_tables,
+    undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 
 ITEM = OwnerLinkItem("abs", "Books", "item-1")
@@ -791,8 +793,8 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
                 f"'{POLICY_VERSION}'", "'fixed-conservative-v48'"
             ),
         )
-    # Its recorded inventory names decision policy v29 and that rule table's
-    # digest, before the written-form title reasons (#2250).
+    # Its decision CHECKs named decision policy v29, before titles that could
+    # replace each other were left to the owner (#2634).
     for name in ("_SHADOW_DECISION_OUTCOMES_SQL", "_LEVEL_DECISION_NOTES_SQL"):
         monkeypatch.setattr(
             schema,
@@ -842,7 +844,26 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE cover_taste_judgements;"
             "DROP TABLE reviewer_task_requests;"
             "DROP TABLE reviewer_access;"
-            + schema._COVER_TASTE_TABLES["reviewer_task_requests"].replace(
+            # A reviewer service's pause for credit came later (#2279).
+            "DROP TABLE reviewer_service_holds;"
+            # Nor did it derive name forms (#1522) or media health (#1343).
+            "DROP TRIGGER metadata_reports_project_browse_facts;"
+            "DROP TABLE metadata_report_name_forms;"
+            "DROP TABLE metadata_report_media_health;"
+            + schema._REPORT_BROWSE_FACTS_INSERT_SQL.replace(
+                "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+                "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+                + schema._report_name_form_values_sql("", "NEW.document"),
+                "",
+            ).replace(
+                "; INSERT INTO metadata_report_media_health(report_id,kind) "
+                "SELECT NEW.report_id,"
+                + schema._report_media_health_values_sql("", "NEW.document"),
+                "",
+            )
+            + ";"
+            # The cover and description daily limits came later (#2773).
+            + ledger_migrations._V10_REVIEWER_TASK_REQUESTS_SQL.replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
             + ";"
@@ -854,6 +875,8 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             + ";"
             + "".join(sql + ";" for (sql,) in kept)
         )
+        undo_2252_field_facts(connection)
+        undo_2833_pending_retry(connection)
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"

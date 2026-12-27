@@ -37,6 +37,13 @@ Answers and covers already fetched and still kept are used again instead of
 being requested again, unless the file that keeps them is damaged or from an
 incompatible build.
 
+0.37.0 Provider economy and 0.38.0 Owner-directed matching are delivered too.
+Mechanical Librarian keeps each source's answers and reuses them, so preparing
+a book again sends far fewer requests. It searches every finished book again
+every 90 days. From a work in Library you can search one source and link the
+record that is its book. Settings can link many works at once from a file of
+ISBNs or ASINs.
+
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 
 ## In progress
@@ -53,17 +60,17 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   backlog and check what write permission covers at that scale. Ebooks held
   only as AZW3 or MOBI files become works. A read-only view lists the works
   held more than once and the copy to keep.
+- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
+  files and files the library never indexed. It changes none of them. A File
+  health view lists every work whose files have a finding. The audiobook
+  part-number check now detects a missing or repeated part, and a work's Media
+  health leaves its findings out until a check on a real library passes.
 - 0.36.0 Standing owner instructions. You can stop new proposals for one field
   of one work. You can also keep a genre list for each library, and Mechanical
   Librarian maps each source's genres onto it.
 - 0.36.1 Persistence health. The database stays fast at library scale, and
   its size stops growing with every source lookup. A restored or upgraded
   install starts safely, or says why it stopped.
-- 0.37.0 Provider economy. Mechanical Librarian reuses answers it already has,
-  so it asks each source less often for the same evidence.
-- 0.38.0 Owner-directed matching. From a work in Library, you can search one
-  source and choose which of its books the work is. After one search, a work
-  that Library lists as Not matched becomes an ordinary review case.
 - 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
   waiting. You can also change policy or access and know what the change will
   do.
@@ -74,14 +81,19 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   view shows what each series is missing.
 - 0.34.0 Living library. When works arrive after the first install, Mechanical
   Librarian tells you what happened to them.
-- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
-  files and files the library never indexed. It changes none of them.
 
 ## 1.0.0 first public release
 
 1.0.0 needs a measurement of a full library once every queued source lookup has
 finished. The measurement comes from a report-only deployment that runs
-continuously. 1.0.0 also needs the work in the Release readiness milestone.
+continuously. Before the release candidate, the loosened admission rules and
+owner-directed matching are also qualified on a real library. A measurement
+shows how often a scheduled search drops a book it had matched.
+
+1.0.0 also needs the work in the Release readiness milestone: the release
+model, signed release artifacts, a release bundle with a fresh-install check,
+the private benchmark run, the release audit and the closing documentation.
+Release engineering also requires a backup and restore drill.
 
 ## Later
 

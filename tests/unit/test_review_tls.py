@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -46,10 +47,15 @@ from mechanical_librarian.infrastructure.security.review_tls import (
     open_review_tls_identity,
 )
 from mechanical_librarian.infrastructure.settings_authority import (
+    ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
-    load_review_bootstrap,
+    TLS_CERTIFICATE_VARIABLE,
+    TLS_PRIVATE_KEY_VARIABLE,
+    TRUSTED_PROXIES_VARIABLE,
+    VARIABLE_PREFIX,
+    resolve_review_bootstrap,
 )
-from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
+from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
 from tests.support.ports import ReservedPort
 from tests.support.tls import synthetic_tls_identity
 
@@ -500,7 +506,11 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
         repository.align_book_matching.assert_not_called()
         composed.call_args.kwargs["align_book_matching"](1_700_000_000)
         repository.align_book_matching.assert_called_once_with(
-            review.work_identity.value, 1_700_000_000
+            review.work_identity.value,
+            1_700_000_000,
+            # Only the configured libraries' cases, and the file lists none
+            # (#2657).
+            libraries=(),
         )
         # Admission, not composition, lets the Activity projector step (#2122).
         gate = composed.call_args.kwargs["admit_activity_projection"]
@@ -583,10 +593,11 @@ def test_missing_or_invalid_tls_fails_before_database_or_server() -> None:
 
 
 def _listener_document(
-    root: Path, mode: str, transport: str, port: int
+    root: Path, mode: str, transport: str, port: int, environment: dict[str, str]
 ) -> tuple[Path, Path]:
-    """The listener as the owner configures it: a file's review section, or
-    the store-mode bootstrap. Returns the config and bootstrap paths."""
+    """The listener as the owner configures it: a file's review section, the
+    store-mode bootstrap file, or its variables, which this sets in the test
+    process's own environment. Returns the config and bootstrap paths."""
     certificate, private_key = synthetic_tls_identity(root)
     listener: dict[str, object] = {
         "canonical_origin": ("http" if transport == "http" else "https")
@@ -623,23 +634,41 @@ def _listener_document(
             "review": listener,
         }
         config.write_text(json.dumps(document), encoding="utf-8")
-    else:
+    elif mode == "store":
         document = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA, **listener}
         bootstrap.write_text(json.dumps(document), encoding="utf-8")
+    else:
+        environment[ORIGIN_VARIABLE] = str(listener["canonical_origin"])
+        environment[TRUSTED_PROXIES_VARIABLE] = (
+            "127.0.0.1" if transport == "proxy" else " "
+        )
+        if transport == "direct":
+            environment[TLS_CERTIFICATE_VARIABLE] = str(certificate)
+            environment[TLS_PRIVATE_KEY_VARIABLE] = str(private_key)
     return config, bootstrap
 
 
 @pytest.mark.parametrize("transport", ["direct", "proxy", "http"])
-@pytest.mark.parametrize("mode", ["file", "store"])
+@pytest.mark.parametrize("mode", ["file", "store", "environment"])
 def test_the_waiting_page_serves_on_the_servers_listener(
-    tmp_path: Path, mode: str, transport: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, transport: str
 ) -> None:
     """A start that waits binds the server's own listener: the same TLS
     identity, protocol, limits and canonical-origin check, and the health
     probe reads it as not ready (#2163)."""
     with closing(ReservedPort()) as reservation:
         port = reservation.number
-        config, bootstrap = _listener_document(tmp_path, mode, transport, port)
+        environment: dict[str, str] = {}
+        config, bootstrap = _listener_document(
+            tmp_path, mode, transport, port, environment
+        )
+        # The listener reads the process environment, so a setting a
+        # developer's shell happens to export must not reach this one.
+        for name in list(os.environ):
+            if name.startswith(VARIABLE_PREFIX):
+                monkeypatch.delenv(name)
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
         certificate = tmp_path / "review.crt"
         base = f"{'https' if transport == 'direct' else 'http'}://127.0.0.1:{port}"
         seen: dict[str, object] = {}
@@ -699,8 +728,8 @@ def test_the_waiting_page_serves_on_the_servers_listener(
 
         with (
             patch(
-                "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
-                lambda _path: load_review_bootstrap(bootstrap),
+                "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
+                lambda environment: resolve_review_bootstrap(environment, bootstrap),
             ),
             patch.object(uvicorn.Server, "run", run),
         ):
@@ -710,3 +739,100 @@ def test_the_waiting_page_serves_on_the_servers_listener(
     assert seen["page"] == (400 if transport == "proxy" else 503)
     assert seen["forwarded"] == (503 if transport == "proxy" else 400)
     assert seen["rebound"] == 400
+
+
+@pytest.mark.parametrize("transport", ["direct", "proxy", "http"])
+@pytest.mark.parametrize("mode", ["file", "store"])
+def test_a_confirmed_reset_stops_the_waiting_server_and_returns_its_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, transport: str
+) -> None:
+    """#2156 over the server's own listener: a wrong password is refused,
+    the owner password from the hash file or the store finishes the
+    upgrade, and the server then stops by itself, handing back the
+    page's digest."""
+    password = "correct horse battery"
+    verifier = PasswordHasher().hash(password)
+    digest = "d" * 64
+    with closing(ReservedPort()) as reservation:
+        port = reservation.number
+        config, bootstrap = _listener_document(tmp_path, mode, transport, port, {})
+        for name in list(os.environ):
+            if name.startswith(VARIABLE_PREFIX):
+                monkeypatch.delenv(name)
+        if mode == "file":
+            (tmp_path / "owner.hash").write_text(verifier, encoding="utf-8")
+            (tmp_path / "owner.hash").chmod(0o600)
+        certificate = tmp_path / "review.crt"
+        origin = ("http" if transport == "http" else "https") + f"://127.0.0.1:{port}"
+        base = f"{'https' if transport == 'direct' else 'http'}://127.0.0.1:{port}"
+        seen: dict[str, object] = {}
+        real_run = uvicorn.Server.run
+
+        def run(server: uvicorn.Server) -> None:
+            reservation.release()
+            thread = threading.Thread(target=real_run, args=(server,), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not server.started and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert server.started
+                headers = {"host": f"127.0.0.1:{port}", "origin": origin}
+                if transport == "proxy":
+                    headers |= {
+                        "x-forwarded-host": f"127.0.0.1:{port}",
+                        "x-forwarded-proto": "https",
+                        "x-forwarded-for": "192.0.2.1",
+                    }
+                with httpx.Client(
+                    verify=(
+                        ssl.create_default_context(cafile=str(certificate))
+                        if transport == "direct"
+                        else False
+                    ),
+                    timeout=5,
+                ) as client:
+                    page = client.get(base + "/", headers=headers)
+                    seen["page"] = page.status_code
+                    token = re.search(r'name="token" value="([^"]+)"', page.text)
+                    assert token is not None
+                    form = {"token": token.group(1), "digest": digest}
+                    seen["wrong"] = client.post(
+                        base + "/finish-update",
+                        headers=headers,
+                        data=form | {"password": "wrong"},
+                    ).status_code
+                    finished = client.post(
+                        base + "/finish-update",
+                        headers=headers,
+                        data=form | {"password": password},
+                    )
+                    seen["finished"] = (
+                        finished.status_code,
+                        "Upgrading" in finished.text,
+                    )
+                thread.join(timeout=10)
+                seen["stopped"] = not thread.is_alive()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+
+        with (
+            patch(
+                "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
+                lambda environment: resolve_review_bootstrap(environment, bootstrap),
+            ),
+            patch.object(uvicorn.Server, "run", run),
+        ):
+            confirmed = serve_upgrade_waiting(
+                config,
+                "127.0.0.1",
+                port,
+                ResetPending(
+                    ("the test shelf and its labels",),
+                    digest,
+                    owner_verifier=None if mode == "file" else verifier,
+                ),
+            )
+    assert seen == {"page": 503, "wrong": 401, "finished": (200, True), "stopped": True}
+    assert confirmed == digest

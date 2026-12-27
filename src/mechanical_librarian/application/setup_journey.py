@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Literal, Protocol
 
-from mechanical_librarian.domain.owner_settings import LibrarySettings, ProviderSettings
+from mechanical_librarian.domain.owner_settings import (
+    LibrarySettings,
+    OwnerSettingsError,
+    ProviderSettings,
+    validate_provider_settings,
+)
 from mechanical_librarian.domain.setup_state import (
     SetupLibraryCandidate,
     SetupMountResult,
@@ -185,6 +190,10 @@ class SetupJourneyOperation:
     ) -> SetupStateDocument:
         current = self._current(expected_revision, "providers")
         canonical = sorted(providers, key=lambda value: value.name)
+        try:
+            validate_provider_settings(canonical)
+        except OwnerSettingsError:
+            raise SetupJourneyError("invalid_providers") from None
         # Every library compares every enabled source.
         enabled = sorted(value.name for value in canonical if value.enabled)
         successor = SetupStateDocument.model_validate(
@@ -207,6 +216,13 @@ class SetupJourneyOperation:
                 ],
             }
         )
+        # Reopening this step cleared the keys it held, so every key it needs
+        # comes with the answer.
+        if any(
+            field_id.startswith("provider.") and field_id not in secret_delta
+            for field_id in successor.required_secret_fields()
+        ):
+            raise SetupJourneyError("missing_provider_key")
         values: dict[str, str | None] = {
             field_id: value for field_id, value in secret_delta.items()
         }
@@ -282,6 +298,10 @@ class SetupJourneyOperation:
         if step in {"claim", "kick_off"}:
             raise SetupJourneyError("invalid_change")
         current = self._current(expected_revision)
+        # Only a recorded answer can be reopened: going back to a step not yet
+        # answered would record the steps before it as done.
+        if step not in current.completed_steps:
+            raise SetupJourneyError("invalid_change")
         changed = current.invalidate_after(step).model_copy(
             update={"revision": current.revision + 1}
         )

@@ -5,8 +5,9 @@ The discovery scan keeps a finished item whose file has not moved, so before
 brings it back to extraction at its slot in `REFRESH_INTERVAL_SECONDS`, and an
 audiobook that admitted no recording also weekly, after
 `RESEARCH_INTERVAL_SECONDS`. A search whose proposals equal the current ones,
-one that failed over a complete report, and a weekly search that still admits
-no recording leave everything as it was, unless the search read a book link the
+one in which a source that answered before could not answer (compared source
+by source, #2357), and a weekly search that still admits no recording leave
+everything as it was, unless the search read a book link the
 owner changed while it was queued; any other search flows through like any
 refreshed preparation.
 
@@ -23,6 +24,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,9 +33,11 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_links import owner_link_bound
+from mechanical_librarian.adapters.persistence.reports import SQLiteReportRepository
 from mechanical_librarian.adapters.persistence.review_preparation import (
     REFRESH_INTERVAL_SECONDS,
     RESEARCH_INTERVAL_SECONDS,
+    SQLiteReviewPreparationRepository,
     mark_preparation_work_fresh,
     next_research_slot,
     preparation_work_id,
@@ -108,20 +112,30 @@ def _restamped(report: MetadataReport, accessed: int) -> MetadataReport:
 def _failed(
     report: MetadataReport, status: ProviderStatus = ProviderStatus.UNAVAILABLE
 ) -> MetadataReport:
-    """The same search with one more provider that ended on `status`: by
-    default one that could not be reached."""
+    """The same search with Open Library ending on `status`: by default
+    unreachable."""
     return MetadataReport.create(
         target=report.target,
         file=report.file,
         local_claims=report.local_claims,
         local_reasons=report.local_reasons,
         providers=(
-            *report.providers,
+            *(
+                value
+                for value in report.providers
+                if value.provider != "open_library_primary"
+            ),
             ProviderObservation(
                 "open_library_primary", status, authority="open_library"
             ),
         ),
     )
+
+
+def _answering(report: MetadataReport) -> MetadataReport:
+    """The same search with Open Library answering that it found nothing: a
+    source that answered, so its failure at a later search is one (#2357)."""
+    return _failed(report, ProviderStatus.NO_MATCH)
 
 
 def _item_report(item: str, title: str) -> MetadataReport:
@@ -343,6 +357,61 @@ def test_an_extraction_that_ends_its_work_says_so_once(application_path: Path) -
     withdrawn = _restamped(new, later + 1)
     assert extracted(withdrawn, later + 1, "evidence_only") == (ended, [])
     assert _state(application_path)[0][:3] == ("complete", "complete", "evidence_only")
+
+
+@pytest.mark.parametrize("fault", ("read_after_commit", "commit"))
+def test_an_extraction_says_its_work_ended_only_once_that_is_committed(
+    application_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A read that fails straight after the commit leaves the work ended, so an
+    open page still hears of it; a failed commit ended nothing (#2349)."""
+    report = _report("Prepared once", "a", "b")
+    pipeline = _pipeline(
+        application_path, report, 20, unmatched=True, disposition="evidence_only"
+    )
+    pipeline.request("primary", "ebooks")
+    assert pipeline.run_next(1)
+    said: list[tuple[str, str | None]] = []
+    pipeline.attach_updates(lambda topic, subject: said.append((topic, subject)))
+
+    def fail(*_args: object) -> str:
+        raise MetadataReportError("report persistence failed")
+
+    if fault == "commit":
+        settle = (
+            SQLiteReviewPreparationRepository.complete_review_extraction_publication
+        )
+
+        def settle_then_fail(
+            self: SQLiteReviewPreparationRepository, *args: Any, **kwargs: Any
+        ) -> None:
+            settle(self, *args, **kwargs)
+            fail()
+
+        monkeypatch.setattr(
+            SQLiteReviewPreparationRepository,
+            "complete_review_extraction_publication",
+            settle_then_fail,
+        )
+    else:
+        monkeypatch.setattr(SQLiteReportRepository, "get", fail)
+    pipeline.run_next(1)
+    monkeypatch.undo()
+    ended = [("preparation", None), ("library", None)]
+    if fault == "commit":
+        repository = open_repository(application_path)
+        assert not repository.current_optional(
+            "primary", "ebooks", "item-1", report.file.identity
+        )
+        repository.close()
+    else:
+        assert _state(application_path)[0][:3] == (
+            "complete",
+            "complete",
+            "evidence_only",
+        )
+    # Once: a failed commit is told by the failure it settles, and by no end.
+    assert said == ended
 
 
 def test_a_research_claimed_by_its_work_id_is_a_research_too(
@@ -778,7 +847,7 @@ def test_a_slot_search_with_different_proposals_takes_the_ordinary_path(
 def test_a_failed_search_over_a_complete_report_replaces_nothing(
     application_path: Path,
 ) -> None:
-    report = _report("Prepared once", "a", "b")
+    report = _answering(_report("Prepared once", "a", "b"))
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work, current, lineage, package = _state(application_path)
     before = _case_rows(application_path)
@@ -786,7 +855,7 @@ def test_a_failed_search_over_a_complete_report_replaces_nothing(
     assert type(due) is int
 
     # Even a search that would propose something else changes nothing when a
-    # provider failed, and it is asked again within the week.
+    # source that answered failed, and it is asked again within the week.
     failed = _failed(_report("Titled differently", "a", "b"))
     assert 2 == _drain(_pipeline(application_path, failed, due, unmatched=False))
     assert _case_rows(application_path) == before
@@ -802,6 +871,27 @@ def test_a_failed_search_over_an_incomplete_report_takes_the_ordinary_path(
     application_path: Path,
 ) -> None:
     report = _failed(_report("Prepared once", "a", "b"))
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    work = _state(application_path)[0]
+    due = work[5]
+    assert type(due) is int
+
+    failed = _failed(_report("Titled differently", "a", "b"))
+    assert 5 == _drain(_pipeline(application_path, failed, due, unmatched=False))
+    after, current, _lineage, package = _state(application_path)
+    assert after[:4] == ("complete", "complete", "case", failed.report_id)
+    assert after[4] != work[4]
+    assert current == failed.report_id
+    assert package == (failed.report_id, after[4])
+
+
+def test_a_failure_of_a_source_the_report_did_not_have_holds_nothing_back(
+    application_path: Path,
+) -> None:
+    """Open Library is not in the kept report, so it supported no value
+    there: its failure now changes nothing, and the changed proposals take
+    the ordinary path (#2357)."""
+    report = _report("Prepared once", "a", "b")
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work = _state(application_path)[0]
     due = work[5]
@@ -990,7 +1080,7 @@ def _searched_while_relinking(
     """Prepare a work under `read`, then change its link to each of `links`
     while its due search waits in the queue, and let the search run under the
     last. Return the rows before it, its report and the first case."""
-    report = _report("Prepared once", "a", "b")
+    report = _answering(_report("Prepared once", "a", "b"))
     if read is not None:
         _relink(path, report, read)
     _drain(_pipeline(path, read_under(report, read), 20, unmatched=False))
@@ -1189,13 +1279,15 @@ def test_a_failed_search_over_complete_evidence_replaces_nothing(
 ) -> None:
     """A complete evidence-only report stays current through a failed search,
     whether or not an earlier preparation left a caseless lineage beside it."""
-    report = _report("Nothing to ask", "a", "b", actionable=False)
+    report = _answering(_report("Nothing to ask", "a", "b", actionable=False))
     if leftover:
         # Prepared to no case, then a search that identified nothing.
         _drain(_pipeline(application_path, report, 20, unmatched=False))
         due = _state(application_path)[0][5]
         assert type(due) is int
-        report = _report("Identified as nothing", "a", "b", actionable=False)
+        report = _answering(
+            _report("Identified as nothing", "a", "b", actionable=False)
+        )
         _drain(
             _pipeline(
                 application_path,
@@ -1240,8 +1332,8 @@ def test_a_failed_search_over_complete_evidence_replaces_nothing(
 def test_a_deterministic_provider_status_is_an_answer_not_a_failure(
     application_path: Path,
 ) -> None:
-    """A status a later ask would repeat is not a failed search: the content
-    rule decides, and the work keeps its slot."""
+    """A candidate limit is an answer, not a failed search (ADR-0102
+    decision 5): the content rule decides, and the work keeps its slot."""
     report = _report("Prepared once", "a", "b")
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work, current, lineage, package = _state(application_path)

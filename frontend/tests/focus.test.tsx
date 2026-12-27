@@ -1,4 +1,5 @@
 import { render } from '@testing-library/react'
+import type { RefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRouteReadyFocus } from '../src/focus'
@@ -6,15 +7,18 @@ import { useRouteReadyFocus } from '../src/focus'
 const Route = ({
   identity,
   preserveFocusedSearch = false,
+  searchRequestedFromRef,
 }: {
   identity: string
   preserveFocusedSearch?: boolean
+  searchRequestedFromRef?: RefObject<Element | null>
 }) => {
-  useRouteReadyFocus(identity, preserveFocusedSearch)
+  useRouteReadyFocus(identity, preserveFocusedSearch, searchRequestedFromRef)
   return (
     <main id="main-content">
       <section data-route-focus tabIndex={-1}>
         <button type="button">Choose proposed value</button>
+        <button type="button">Clear search</button>
         <input type="search" aria-label="Search works" />
       </section>
     </main>
@@ -156,4 +160,55 @@ it('retains same-identity readiness and honors readiness installed by the shell 
   runFrames()
   expect(control).toHaveFocus()
   expect(main.dataset.routeFocusIdentity).toBe('/:work-next')
+})
+
+// A debounced search lands a moment after it was asked for. Focus the owner
+// moved in that gap stays; the control that asked, or focus dropped to the
+// page, still hands on to the route target (#2287).
+it.each([
+  ['moved to another control', 'other', 'other'],
+  ['stayed on the control that asked', 'asker', 'target'],
+  ['dropped to the page', 'body', 'target'],
+] as const)('a search landing after focus %s', (_case, focusAtReady, expected) => {
+  const requested = { current: null as Element | null }
+  const view = render(<Route identity="library:q=synthetic" searchRequestedFromRef={requested} />)
+  runFrames()
+  const [other, asker] = document.querySelectorAll<HTMLButtonElement>('button')
+  const target = document.querySelector<HTMLElement>('[data-route-focus]')
+  if (!other || !asker || !target) throw new Error('route fixture required')
+  asker.focus()
+  requested.current = document.activeElement
+  if (focusAtReady === 'other') other.focus()
+  if (focusAtReady === 'body') asker.blur()
+  view.rerender(<Route identity="library:q=" searchRequestedFromRef={requested} />)
+  // The route reads where the search was asked from once.
+  expect(requested.current).toBeNull()
+  runFrames()
+  expect(document.activeElement).toBe(expected === 'other' ? other : target)
+  // A later navigation that no search asked for moves focus as before.
+  other.focus()
+  view.rerender(<Route identity="library:q=:page=2" searchRequestedFromRef={requested} />)
+  runFrames()
+  expect(target).toHaveFocus()
+})
+
+// A kept control that the search's results then remove drops focus to the
+// page; it goes on to the route target as it would have (#2287).
+it('hands focus on when a control kept during a search is removed', async () => {
+  const requested = { current: null as Element | null }
+  const view = render(<Route identity="library:q=synthetic" searchRequestedFromRef={requested} />)
+  runFrames()
+  const [other, asker] = document.querySelectorAll<HTMLButtonElement>('button')
+  const target = document.querySelector<HTMLElement>('[data-route-focus]')
+  if (!other || !asker || !target) throw new Error('route fixture required')
+  asker.focus()
+  requested.current = document.activeElement
+  other.focus()
+  view.rerender(<Route identity="library:q=" searchRequestedFromRef={requested} />)
+  runFrames()
+  expect(other).toHaveFocus()
+  other.remove()
+  await Promise.resolve()
+  runFrames()
+  expect(target).toHaveFocus()
 })

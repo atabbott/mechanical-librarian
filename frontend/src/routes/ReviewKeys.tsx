@@ -179,7 +179,7 @@ const rows: readonly (readonly [readonly string[], string])[] = [
   [['K'], 'Previous field, then the previous work'],
   [['1', '9'], 'Choose the value with that number'],
   [['E'], 'Enter your own value'],
-  [['U'], 'Withdraw your decision on this field'],
+  [['U'], 'Withdraw your choice for this field'],
   [['?'], 'Show these keys'],
 ]
 

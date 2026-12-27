@@ -2,6 +2,7 @@
 
 import pytest
 
+from mechanical_librarian.domain.metadata_report import TargetSeries
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
@@ -289,7 +290,7 @@ def test_rule_4_takes_a_colon_series_name_the_book_states() -> None:
     result = _title(
         current=current,
         titles=("Example Title", "Example Title", current),
-        target_series="Saga",
+        target_series=(TargetSeries("Saga", "5"),),
     )
 
     assert result.reasons == ("decoration_tidy_series_segment",)
@@ -300,7 +301,7 @@ def test_rule_4_needs_one_source_when_the_book_states_the_removed_series() -> No
     titles = ("Example Title", SERIES_PREFIX)
 
     assert _title(
-        current=SERIES_PREFIX, titles=titles, target_series="Saga"
+        current=SERIES_PREFIX, titles=titles, target_series=(TargetSeries("Saga", "5"),)
     ).reasons == ("decoration_tidy_order_inverted_series_prefix",)
     assert _title(current=SERIES_PREFIX, titles=titles).reasons == (
         "isbn_title_material_conflict",
@@ -311,7 +312,7 @@ def test_the_current_title_stated_most_is_kept_over_a_clean_one() -> None:
     result = _title(
         current=SERIES_PREFIX,
         titles=("Example Title", SERIES_PREFIX, SERIES_PREFIX),
-        target_series="Saga",
+        target_series=(TargetSeries("Saga", "5"),),
     )
 
     assert (result.outcome, result.reasons) == (
@@ -564,7 +565,7 @@ def test_rule_3_drops_a_bracketed_series_the_book_keeps() -> None:
         current=current,
         titles=("Example Title", "Example Title"),
         content_title=current,
-        target_series="Saga",
+        target_series=(TargetSeries("Saga", "5"),),
     )
 
     assert (result.outcome, result.reasons) == (
@@ -659,7 +660,7 @@ def test_rule_3_asks_when_the_books_heading_keeps_text_it_would_drop() -> None:
         current=current,
         titles=("Example Title", "Example Title"),
         content_title=current,
-        target_series="Saga",
+        target_series=(TargetSeries("Saga", "5"),),
     )
 
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE

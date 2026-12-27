@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -29,7 +30,11 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
-from mechanical_librarian.adapters.persistence import activity_documents, schema
+from mechanical_librarian.adapters.persistence import (
+    activity_documents,
+    cover_consideration_documents,
+    schema,
+)
 from mechanical_librarian.adapters.persistence import metadata_reports as metadata
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -41,7 +46,9 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
     _cover_automatic_decision_value,
+    _Documents,
     _validate_automatic_decision_authority,
+    _validate_field_effect_state,
 )
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     HUMAN_DECISION_INSERT_SQL,
@@ -58,7 +65,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _COVER_UNRESOLVED_OUTCOME_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
 )
-from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application import cover_policy as cover_policy_module
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.continuous_field_effects import (
@@ -93,9 +99,8 @@ from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
     RecordHumanDecision,
 )
-from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.bootstrap import composition
-from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain import audiobook_decision_qualification, review_case
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -153,6 +158,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderClaim,
     ProviderObservation,
     ProviderStatus,
+    ReportValueError,
     TargetDestination,
     TargetFacts,
     TargetField,
@@ -164,14 +170,22 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
+    ProposalValueError,
     evaluate_report,
 )
-from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
+from mechanical_librarian.domain.review_case import (
+    ReviewCase,
+    ReviewCaseValueError,
+    ReviewTransition,
+)
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
 )
-from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from mechanical_librarian.domain.shadow_outcome import (
+    ShadowOutcomeError,
+    ShadowOutcomeSet,
+)
 from mechanical_librarian.interfaces.web.app import (
     _HistoryResponse,
     _ReviewField,
@@ -189,8 +203,14 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.cover_pipeline import (
+    _measured_record,
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
 from tests.support.cover_producers import _qualified_cover_report, held_measured_stage
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
+from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
     hold_context,
     hold_token,
@@ -244,72 +264,6 @@ from tests.unit.test_rich_metadata_preview import (
     _series_provider,
 )
 from tests.unit.test_series_work_applicability import _isbn_series_report
-
-# The OpenRouter vision model a synthetic cover reviewer runs on, and the key
-# its selection is saved with.
-_COVER_REVIEWER_MODEL = "synthetic/cover-reviewer"
-_COVER_REVIEWER_KEY = "synthetic-openrouter-key-0000"
-
-
-class _CoverOpenRouter:
-    """An OpenRouter client that reports a vision model and answers each cover
-    request with ``runner``."""
-
-    def __init__(self, model: str, runner) -> None:
-        self._model = model
-        self._runner = runner
-
-    def probe(self) -> OpenRouterAccountStatus:
-        return OpenRouterAccountStatus(
-            tier="paid",
-            model=self._model,
-            input_modalities=("text", "image"),
-            output_modalities=("text",),
-            structured_outputs=True,
-            observed_at=1,
-        )
-
-    def run(self, profile, instruction, packet, schema, images) -> str:
-        return self._runner(profile, instruction, packet, schema, images)
-
-    def close(self) -> None:
-        return None
-
-
-def _measured_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mechanical_librarian.domain import cover_qualification_policy
-    from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
-
-    monkeypatch.setattr(
-        cover_qualification_policy,
-        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
-        SYNTHETIC_MEASURED_RECORD,
-    )
-
-
-def _test_reviewer_access(
-    repository, runner=None, model: str = _COVER_REVIEWER_MODEL
-) -> ReviewerAccessOperations:
-    """The composed reviewer access, or, given ``runner``, one with OpenRouter
-    selected for cover review whose requests ``runner`` answers."""
-    if runner is None:
-        return composition._compose_reviewer_access(
-            repository, _pipeline_configuration().review
-        )
-    access = ReviewerAccessOperations(
-        repository.reviewer_access_store(),
-        openrouter_factory=lambda _key, selected: cast(
-            Any, _CoverOpenRouter(selected, runner)
-        ),
-    )
-    view = access.read()
-    if view.mapping is None or view.mapping.model != model:
-        access.configure_openrouter(
-            expected_revision=view.revision,
-            api_key=_COVER_REVIEWER_KEY,
-            model=model,
-        )
-    return access
 
 
 def _case(repository):
@@ -794,92 +748,6 @@ def _human_title_decision(repository, case_id: str, occurred_at: int) -> HumanDe
         idempotency_key="synthetic-human-title-key-0001",
         occurred_at=occurred_at,
     )
-
-
-def _run_qualified_cover_pipeline(
-    repository,
-    root: Path,
-    report: MetadataReport,
-    proposal,
-    supervisor,
-    *,
-    repository_factory=None,
-    cover_policy_reference: str | None = None,
-    first_boot: bool = False,
-    clock: Callable[[], int] = lambda: 10,
-) -> ReviewPreparationPipeline:
-    database = root / "reports.sqlite"
-
-    def extract(bound, action, claim_next):
-        bound.publish(
-            report,
-            lambda: True,
-            after_publication=lambda current, published: (
-                current.complete_review_extraction_publication(
-                    action,
-                    published.report_id,
-                    10,
-                    0,
-                    None,
-                    claim_next,
-                    None,
-                )
-            ),
-        )
-        return report.report_id, True
-
-    def project(bound, action):
-        outcome = bound.persist_shadow_outcome(
-            action.review_case_id or "",
-            10,
-            staged_action=action,
-        )
-        return "stale" if outcome == "stale" else "complete"
-
-    pipeline = ReviewPreparationPipeline(
-        repository_factory=repository_factory
-        or (lambda: open_repository(database, authority=repository.authority)),
-        libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
-        discover=lambda *_: (
-            1,
-            report.file.content_digest,
-            (
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "lib-1",
-                    "item-1",
-                    1,
-                    "Synthetic cover",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    report.file.identity,
-                    "/item-1.epub",
-                    "epub",
-                    "books",
-                ),
-            ),
-        ),
-        extract=extract,
-        providers=lambda *_: (),
-        propose=lambda bound, _: (
-            bound.publish_proposal(proposal),
-            proposal.proposal_set_id,
-        )[1],
-        admit=lambda bound, _: (
-            lambda value: (value["status"], value.get("review_case_id"))
-        )(json.loads(bound.admit_review_case(proposal))),
-        project=project,
-        before_projection=supervisor._pipeline._before_projection,
-        after_advance=supervisor._pipeline._after_advance,
-        clock=clock,
-        cover_policy_reference=cover_policy_reference,
-        first_boot=first_boot,
-    )
-    pipeline.request("primary", "ebooks")
-    return pipeline
 
 
 @pytest.mark.parametrize(
@@ -2185,19 +2053,20 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                 is None
             )
         if scenario == "exact_title":
+            corrupt_proposals = {
+                value["destination"]: value
+                for value in json.loads(json.dumps(case.proposals))
+            }
             corrupt_case = SimpleNamespace(
                 proposal_set_id=case.proposal_set_id,
                 report_id=case.report_id,
                 review_case_id=case.review_case_id,
                 target=case.target,
                 target_fingerprint=case.target_fingerprint,
-                proposals=json.loads(json.dumps(case.proposals)),
+                proposal=corrupt_proposals.get,
             )
-            proposal = next(
-                value
-                for value in corrupt_case.proposals
-                if value["proposal_id"] == decision.proposal_id
-            )
+            proposal = corrupt_proposals[decision.destination]
+            assert proposal["proposal_id"] == decision.proposal_id
             alternatives = proposal["result"]["alternatives"]
             preservation = [
                 value
@@ -2298,6 +2167,13 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                 row[2]
                 for row in repository.list_current_attention_documents(None, 50, 0)
             } == {"title"}
+        elif scenario in {"exact_title", "canonical_title"}:
+            # The subtitle beside a kept title is no split, so Subtitle on
+            # Ask me asks about it whatever Title and subtitle is (#2729).
+            assert {
+                row[2]
+                for row in repository.list_current_attention_documents(None, 50, 0)
+            } == {"subtitle"}
         elif category in {"title_layout", "contributor_names", "isbn_form"}:
             assert expected_attention == 0
 
@@ -3031,6 +2907,674 @@ def test_audiobook_isbn_keep_still_reprojects_its_identifier(tmp_path: Path) -> 
                 ),
             ),
         )
+
+
+@pytest.fixture(scope="module")
+def no_change_works(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, str, str]:
+    """A store of works with two automatic no-change rows and one cover
+    comparison each, and two of its reports: the first by report id, and the
+    one whose row comes first by decision id. The two orders disagree."""
+    path = tmp_path_factory.mktemp("no-change-works") / "reports.sqlite"
+    base, category, option, _ = _automatic_no_change_inputs("unproposed_isbn")
+    repository = open_repository(path)
+    try:
+        decisions = _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            base,
+            category,
+            option,
+            qualified=True,
+            also=(("genres", "fill_empty"),),
+        )
+        resolved = repository.current_resolved_metadata_policy(base.target.library)
+        assert resolved is not None
+        covers = CoverConsiderationService(
+            repository,
+            read_preview=lambda *_: None,
+            read_preview_digest=lambda *_: None,
+            clock=lambda: 10,
+        )
+        report, by_report, by_decision = base, "", ""
+        # Every id is a digest, so works are added until the orders disagree. A
+        # policy version moves the ids: with n works they agree about once in n.
+        for number in range(2, 200):
+            assert {value.destination for value in decisions} == {"isbn", "genres"}
+            for decision in decisions:
+                assert repository.record_current_field_effect_no_change(decision, 5)
+            case_id = decisions[0].review_case_id
+            case = ReviewCase.create_from_data(
+                json.loads(repository.get_review_case(case_id))["case"]
+            )
+            (cover,) = (v for v in case.proposals if v["destination"] == "cover")
+            covers.ensure(case_id, report.to_json(), cover)
+            ((by_report,), (by_decision,)) = (
+                repository._connection.execute(
+                    "SELECT report_id FROM field_effect_no_changes "
+                    f"ORDER BY {order} LIMIT 1"
+                ).fetchone()
+                for order in ("report_id", "decision_id")
+            )
+            if by_report != by_decision:
+                break
+            report = MetadataReport.create(
+                target=replace(base.target, item=f"item-{number}"),
+                file=base.file,
+                local_claims=base.local_claims,
+                local_reasons=base.local_reasons,
+                providers=base.providers,
+            )
+            proposal = evaluate_report(
+                report, resolved.resolved_id, human_review_destinations(resolved)
+            )
+            added = _publish_case(repository, report, proposal)["review_case_id"]
+            repository.persist_shadow_outcome(added, 4)
+            decisions = tuple(
+                AutomaticDecision.from_json(value)
+                for value in repository.get_review_case_decisions(added)
+            )
+        assert by_report != by_decision
+    finally:
+        repository.close()
+    open_repository(path).close()
+    return path, by_report, by_decision
+
+
+def _counted_parses(monkeypatch: pytest.MonkeyPatch) -> Counter[tuple[str, str]]:
+    """Count each stored document's parses by its kind and exact text."""
+    parses: Counter[tuple[str, str]] = Counter()
+    for kind in (ReviewCase, MetadataReport, ProposalSet, ShadowOutcomeSet):
+
+        def counted(
+            document: str, kind: Any = kind, parse: Any = kind.from_json
+        ) -> Any:
+            parses[(kind.__name__, document)] += 1
+            return parse(document)
+
+        monkeypatch.setattr(kind, "from_json", counted)
+    return parses
+
+
+def _open_refusal(
+    source: Path, copy: Path, *edits: tuple[str, tuple[object, ...]]
+) -> tuple[type, str, type, str]:
+    """What opening a copy of the store with those rows rewritten raises: the
+    error and its cause, each by type and text."""
+    copy.mkdir(mode=0o700)
+    path = copy / "reports.sqlite"
+    shutil.copy(source, path)
+    for sql, parameters in edits:
+        assert rewrite(path, sql, parameters) == 1
+    with pytest.raises(Exception) as refused:
+        open_repository(path)
+    error, cause = refused.value, refused.value.__cause__
+    return type(error), str(error), type(cause), str(cause)
+
+
+_REFUSED = "database is unavailable or incompatible"
+
+
+def test_startup_parses_a_works_documents_once_for_all_its_no_change_rows(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A work's two rows share one parse of its case, report, proposal set
+    and outcome set; the set the case holds is not parsed again (#2368)."""
+    repository = open_repository(no_change_works[0])
+    try:
+        connection = repository._connection
+        works = dict(
+            connection.execute(
+                "SELECT report_id,count(*) FROM field_effect_no_changes "
+                "GROUP BY report_id"
+            )
+        )
+        assert set(works.values()) == {2}
+        parses = _counted_parses(monkeypatch)
+        _validate_field_effect_state(connection)
+    finally:
+        repository.close()
+    assert Counter(kind for kind, _ in parses) == {
+        "ReviewCase": len(works),
+        "MetadataReport": len(works),
+        "ProposalSet": len(works),
+        "ShadowOutcomeSet": len(works),
+    }
+    assert set(parses.values()) == {1}
+
+
+def test_a_no_change_row_builds_its_own_proposal_alone(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """The row's check and its decision's each build the one proposal the
+    decision answers, not every field's (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    try:
+        rows = Counter(
+            {
+                str(destination): 2 * count
+                for destination, count in connection.execute(
+                    "SELECT destination,count(*) FROM field_effect_no_changes "
+                    "GROUP BY destination"
+                )
+            }
+        )
+        with patch.object(
+            review_case, "_review_proposal", wraps=review_case._review_proposal
+        ) as built:
+            _validate_field_effect_state(connection)
+    finally:
+        connection.close()
+    assert Counter(call.args[0]["destination"] for call in built.call_args_list) == rows
+
+
+def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Given a root's store, one start parses each report once for its
+    no-change rows and its cover comparison; without one, once for each."""
+    repository = open_repository(no_change_works[0])
+    try:
+        connection = repository._connection
+        reports = {
+            document
+            for (document,) in connection.execute(
+                "SELECT r.document FROM metadata_reports r "
+                "JOIN cover_considerations USING(report_id) "
+                "JOIN field_effect_no_changes USING(report_id)"
+            )
+        }
+        assert len(reports) >= 2
+        parses = _counted_parses(monkeypatch)
+        for documents, times in ((ActivityDocuments(), 1), (None, 2)):
+            parses.clear()
+            schema._validate_schema_contents(connection, documents)
+            assert {parses[("MetadataReport", report)] for report in reports} == {times}
+    finally:
+        repository.close()
+
+
+def test_a_works_comparison_is_checked_while_its_report_is_held(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store with room for one report parses each once all the same, as a
+    library larger than the root's store needs (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        reports = [
+            document
+            for (document,) in connection.execute(
+                "SELECT document FROM metadata_reports"
+            )
+        ]
+        assert len(reports) >= 2
+        parses = _counted_parses(monkeypatch)
+        schema._validate_schema_contents(
+            connection, ActivityDocuments(report_characters=max(map(len, reports)))
+        )
+    finally:
+        connection.close()
+    assert [parses[("MetadataReport", report)] for report in reports] == [1] * len(
+        reports
+    )
+
+
+def _contents_refusal(
+    path: Path, documents: ActivityDocuments | None
+) -> tuple[tuple[type, str], ...]:
+    """What a start's content check raises: the error and each cause under it."""
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        schema._validate_schema_contents(connection, documents)
+    except Exception as error:
+        chain: list[tuple[type, str]] = []
+        found: BaseException | None = error
+        while found is not None:
+            chain.append((type(found), str(found)))
+            found = found.__cause__
+        return tuple(chain)
+    finally:
+        connection.close()
+    return ()
+
+
+# Each edit damages one work's cover comparison and nothing an earlier check
+# reads; a comparison is refused with one of two texts, which tell them apart.
+_COMPARISON_DAMAGE = {
+    "digest": "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+    "WHERE report_id=?",
+    "canonical": "UPDATE cover_considerations SET document=document||' ' "
+    "WHERE report_id=?",
+    "currentness": "UPDATE cover_considerations SET currentness_document='null' "
+    "WHERE report_id=?",
+}
+_COMPARISON_TEXT = {
+    "digest": "cover consideration is unavailable",
+    "canonical": "cover consideration is unavailable",
+    "currentness": "database is unavailable or incompatible",
+}
+
+
+@pytest.mark.parametrize("rowless", (False, True))
+@pytest.mark.parametrize("damage", tuple(_COMPARISON_DAMAGE))
+def test_a_damaged_cover_comparison_is_refused_with_and_without_no_change_rows(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str, rowless: bool
+) -> None:
+    """The check beside a work's no-change rows only passes: what it does not
+    pass, and every work without such rows, meets the full check (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    if rowless:
+        rewrite(
+            path, "DELETE FROM field_effect_no_changes WHERE report_id=?", (by_report,)
+        )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert rewrite(path, _COMPARISON_DAMAGE[damage], (by_report,)) == 1
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[damage])
+    assert len(refusal) == (1 if damage == "currentness" else 2)
+
+
+@pytest.mark.parametrize("first", ("digest", "currentness"))
+def test_the_first_damaged_cover_comparison_in_table_order_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, first: str
+) -> None:
+    """Comparisons are tried a report at a time and refused in the table's own
+    order, whichever of two damaged ones the reports' order meets first."""
+    source = no_change_works[0]
+    connection = sqlite3.connect(source)
+    reports = [
+        report
+        for (report,) in connection.execute(
+            "SELECT report_id FROM cover_considerations ORDER BY rowid"
+        )
+    ]
+    connection.close()
+    second = "currentness" if first == "digest" else "digest"
+    for number, earlier in enumerate(reports[:-1]):
+        later = reports[number + 1]
+        path = Path(shutil.copy(source, tmp_path / f"{number}.sqlite"))
+        assert rewrite(path, _COMPARISON_DAMAGE[first], (earlier,)) == 1
+        assert rewrite(path, _COMPARISON_DAMAGE[second], (later,)) == 1
+        refusal = _contents_refusal(path, ActivityDocuments())
+        assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[first])
+        assert refusal == _contents_refusal(path, None)
+
+
+@pytest.mark.parametrize("damaged", ("earlier", "later"))
+def test_one_damaged_comparison_of_two_for_a_report_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damaged: str
+) -> None:
+    """A work compared again has two comparisons of one report. Each is passed
+    for itself alone: the sound one never passes the other (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    (row,) = connection.execute(
+        "SELECT * FROM cover_considerations WHERE report_id=?", (by_report,)
+    )
+    connection.close()
+    earlier = row["consideration_id"]
+    later = "cover_consideration_" + hashlib.sha256(earlier.encode()).hexdigest()
+    again = {**dict(row), "consideration_id": later}
+    assert (
+        rewrite(
+            path,
+            f"INSERT INTO cover_considerations({','.join(again)}) "
+            f"VALUES({','.join('?' * len(again))})",
+            tuple(again.values()),
+        )
+        == 1
+    )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert (
+        rewrite(
+            path,
+            "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+            "WHERE consideration_id=?",
+            (earlier if damaged == "earlier" else later,),
+        )
+        == 1
+    )
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT["digest"])
+    assert len(refusal) == 2
+
+
+def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
+    no_change_works: tuple[Path, str, str], tmp_path: Path
+) -> None:
+    """The try beside the no-change rows raises nothing, so a defect of a check
+    between the two is still the one reported (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    assert rewrite(path, _COMPARISON_DAMAGE["digest"], (by_report,)) == 1
+    assert (
+        rewrite(
+            path,
+            "DELETE FROM review_case_field_facts WHERE destination='cover' "
+            "AND review_case_id=(SELECT review_case_id FROM review_cases "
+            "WHERE report_id=?)",
+            (by_report,),
+        )
+        == 1
+    )
+    for documents in (ActivityDocuments(), None):
+        assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
+
+
+def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """One currentness check for each comparison, and no compaction: that is
+    what the start saves (#2852)."""
+    path = no_change_works[0]
+    connection = sqlite3.connect(path)
+    ((comparisons,),) = connection.execute("SELECT count(*) FROM cover_considerations")
+    connection.close()
+    for documents in (ActivityDocuments(), None):
+        with (
+            patch.object(
+                schema,
+                "cover_consideration_currentness_document",
+                wraps=schema.cover_consideration_currentness_document,
+            ) as currentness,
+            patch.object(
+                cover_consideration_documents,
+                "compact_cover_consideration",
+                wraps=compact_cover_consideration,
+            ) as compacted,
+        ):
+            assert _contents_refusal(path, documents) == ()
+        assert currentness.call_count == comparisons
+        assert compacted.call_count == 0
+
+
+def _facts_answer(connection: sqlite3.Connection) -> tuple[type, str] | None:
+    """What the field-fact comparison raises, by type and text."""
+    try:
+        schema._validate_review_field_facts(connection)
+    except Exception as error:
+        return type(error), str(error)
+    return None
+
+
+# Each edit of one case, whether the one-read comparison may answer for it, and
+# whether the store is refused. A case's results are its document's; its facts
+# are the stored rows. `{case}` is the first case.
+_CASE_DOCUMENT = "(SELECT document FROM review_cases WHERE review_case_id={case})"
+_NAMED_TWICE = (
+    "UPDATE review_cases SET document=json_set(document,'$.results[1]',"
+    "json_extract(document,'$.results[0]')) WHERE review_case_id={case}"
+)
+_SECOND_FACT = f"json_extract({_CASE_DOCUMENT},'$.results[1].destination')"
+_FACT_DAMAGE: dict[str, tuple[tuple[str, ...], bool, bool]] = {
+    "none": ((), True, False),
+    "missing": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "extra": (
+        ("INSERT INTO review_case_field_facts VALUES({case},'another',0,0,0,NULL)",),
+        False,
+        True,
+    ),
+    "one missing and one extra": (
+        (
+            "UPDATE review_case_field_facts SET destination='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "choice": (
+        (
+            "UPDATE review_case_field_facts SET unresolved_choice=1-unresolved_choice "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "attention": (
+        (
+            "UPDATE review_case_field_facts SET manual_bibliographic_attention="
+            "1-manual_bibliographic_attention WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "actions": (
+        (
+            "UPDATE review_case_field_facts SET has_owner_decision_actions="
+            "1-has_owner_decision_actions WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "rule": (
+        (
+            "UPDATE review_case_field_facts SET offer_rule='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a value of another type": (
+        (
+            "UPDATE review_case_field_facts SET "
+            "unresolved_choice=CAST(CAST(unresolved_choice AS TEXT) AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a key of another type": (
+        (
+            "UPDATE review_case_field_facts SET destination=CAST(destination AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    # Column affinity would read the stored '7' as the document's 7.
+    "a number the stored text spells": (
+        (
+            "UPDATE review_case_field_facts SET destination='7' "
+            f"WHERE review_case_id={{case}} AND destination={_SECOND_FACT}",
+            "UPDATE review_cases SET document="
+            "json_set(document,'$.results[1].destination',7) "
+            "WHERE review_case_id={case}",
+        ),
+        False,
+        True,
+    ),
+    # As many rows on both sides, and each expected one found: only that the
+    # case names one destination twice says a stored row is unaccounted for.
+    "a destination named twice": ((_NAMED_TWICE,), False, True),
+    # The same two sides, which the full comparison passes.
+    "a destination named twice, its facts too": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            f"AND destination={_SECOND_FACT}",
+            _NAMED_TWICE,
+        ),
+        False,
+        False,
+    ),
+    "a document that is not JSON": (
+        ("UPDATE review_cases SET document='{{' WHERE review_case_id={case}",),
+        False,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("damage", tuple(_FACT_DAMAGE))
+def test_the_one_read_of_field_facts_only_ever_passes_what_the_full_one_would(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str
+) -> None:
+    """What it does not pass is compared in full, both ways, which refuses or
+    not exactly as before (#2852)."""
+    statements, certain, refused = _FACT_DAMAGE[damage]
+    path = Path(shutil.copy(no_change_works[0], tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        case = "(SELECT min(review_case_id) FROM review_cases)"
+        for statement in statements:
+            assert connection.execute(statement.format(case=case)).rowcount == 1
+        matches: list[bool] = []
+        match = schema._review_field_facts_match
+
+        def noted(*arguments: Any) -> bool:
+            matches.append(match(*arguments))
+            return matches[-1]
+
+        with patch.object(schema, "_review_field_facts_match", noted):
+            answer = _facts_answer(connection)
+        assert matches == [certain]
+        with patch.object(schema, "_review_field_facts_match", lambda *_: False):
+            assert answer == _facts_answer(connection)
+        assert (answer is not None) == refused
+        if damage == "a document that is not JSON":
+            assert answer == (sqlite3.OperationalError, "malformed JSON")
+        elif refused:
+            assert answer == (MetadataReportError, _REFUSED)
+    finally:
+        connection.close()
+
+
+def test_matching_field_facts_are_not_compared_in_full(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        with patch.object(
+            schema, "_require_equal_facts", wraps=schema._require_equal_facts
+        ) as compared:
+            schema._validate_review_field_facts(connection)
+    finally:
+        connection.close()
+    stored = [actual for call in compared.call_args_list for _, actual in call.args[1]]
+    assert stored
+    assert not any("review_case_field_facts" in actual for actual in stored)
+
+
+@pytest.mark.parametrize(
+    ("table", "cause", "text"),
+    (
+        ("review_cases", ReviewCaseValueError, "review case is invalid"),
+        ("metadata_reports", ReportValueError, "report object is malformed"),
+        ("proposal_sets", ProposalValueError, "proposal document shape is invalid"),
+        (
+            "shadow_decision_outcomes",
+            ShadowOutcomeError,
+            "shadow outcome document is invalid",
+        ),
+    ),
+)
+def test_startup_refuses_a_no_change_row_over_a_corrupt_document(
+    no_change_works: tuple[Path, str, str],
+    tmp_path: Path,
+    table: str,
+    cause: type[Exception],
+    text: str,
+) -> None:
+    """Whichever work holds it, a document its parser refuses closes the
+    store with that parser's refusal, as before #2368."""
+    source, *reports = no_change_works
+    for report in reports:
+        assert _open_refusal(
+            source,
+            tmp_path / report,
+            (
+                f"UPDATE {table} SET document=json_set(document,'$.extra',1) "
+                "WHERE report_id=?",
+                (report,),
+            ),
+        ) == (MetadataReportError, _REFUSED, cause, text)
+
+
+@pytest.mark.parametrize("nested_first", (True, False))
+def test_startup_reports_the_first_defect_in_decision_order(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, nested_first: bool
+) -> None:
+    """Of two works' defects the store reports the one its first row by
+    decision id meets, though rows are read by report first (#2368). A case
+    nested too deep to decode is not a refusal the parser maps, so the two
+    defects raise different errors."""
+    source, by_report, by_decision = no_change_works
+    nested, renamed = (
+        (by_decision, by_report) if nested_first else (by_report, by_decision)
+    )
+    found = _open_refusal(
+        source,
+        tmp_path / "copy",
+        (
+            "UPDATE review_cases SET document=? WHERE report_id=?",
+            ("[" * 1_000_000, nested),
+        ),
+        (
+            "UPDATE field_effect_no_changes SET event_id='another' "
+            "WHERE decision_id=(SELECT min(decision_id) "
+            "FROM field_effect_no_changes WHERE report_id=?)",
+            (renamed,),
+        ),
+    )
+    if nested_first:
+        assert found[0] is RecursionError
+        # The interpreter's text also counts the stack it used.
+        assert "while decoding a JSON array from a unicode string" in found[1]
+        assert found[2] is type(None)
+    else:
+        assert found == (MetadataReportError, _REFUSED, FieldEffectError, "persistence")
+
+
+def test_a_proposal_set_unlike_its_cases_is_parsed_on_its_own(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the exact text the case holds is answered by the case's own set
+    (#2368)."""
+    source, *reports = no_change_works
+    repository = open_repository(source)
+    try:
+        rows = [
+            repository._connection.execute(
+                "SELECT c.document,p.document FROM review_cases c "
+                "JOIN proposal_sets p USING(proposal_set_id) WHERE c.report_id=?",
+                (report,),
+            ).fetchone()
+            for report in reports
+        ]
+    finally:
+        repository.close()
+    (case_document, held), (_, other) = rows
+    case = ReviewCase.from_json(case_document)
+    parses = _counted_parses(monkeypatch)
+    documents = _Documents()
+    assert documents.proposal_of(case, held) is case.proposal_set
+    assert not parses
+    assert documents.proposal_of(case, other).to_json() == other
+    assert parses == {("ProposalSet", other): 1}
+    with pytest.raises(ProposalValueError):
+        documents.proposal_of(case, held + " ")
 
 
 @pytest.mark.parametrize(
@@ -3956,12 +4500,13 @@ def test_preview_automatic_matrix_preserves_human_policy_and_records_outcomes() 
         )
         recorded.update(value.disposition for value in outcome.outcomes)
         repository.close()
+    # A subtitle beside Title and subtitle on Automatic was once filed as
+    # unsupported; it now follows Subtitle, here Ask me (#2729).
     assert {
         "candidate",
         "keep_current",
         "conflict",
         "abstention",
-        "unsupported",
         "ignore",
         "manual",
     } == recorded
@@ -4297,6 +4842,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
                 "origin": "automatic",
                 "destination": "cover",
                 "count": 1,
+                "stale_manifest": 0,
             },
         )
         repository.close()
@@ -6325,8 +6871,8 @@ def test_sample_bounds_limit_fifty_at_maximum_reference_cardinality() -> None:
         repository.close()
 
     class SampleRepository:
-        def list_shadow_outcomes(self, limit):
-            return tuple((outcome.to_json(), index) for index in range(limit))
+        def list_shadow_sample(self, limit):
+            return tuple((outcome.to_json(), index, False) for index in range(limit))
 
     sample = PolicyNotebook(SampleRepository(), (), {}).shadow_sample(50)
     serialized = json.dumps(
@@ -7083,8 +7629,8 @@ def test_generic_subtitle_preservation_records_only_the_title_no_op() -> None:
         outcome = ShadowOutcomeSet.from_json(persisted)
 
         assert persisted == repository.persist_shadow_outcome(case_id, 4)
-        assert [("title", "keep_current")] == [
-            (value.destination, value.disposition)
+        assert [("title_layout", "title_and_subtitle", "keep_current")] == [
+            (value.policy_category, value.policy_option, value.disposition)
             for value in outcome.outcomes
             if value.destination == "title"
         ]
@@ -7295,7 +7841,12 @@ def test_recording_guards_never_read_an_ebook_projection(
     assert (title.policy_destination, title.disposition) == ("automatic", "candidate")
 
 
-def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> None:
+@pytest.mark.parametrize("subtitle", ("fill_empty", "corroborated_split"))
+def test_decoration_tidy_title_persists_its_own_qualified_automatic_option(
+    subtitle: str,
+) -> None:
+    """An ebook's title is decided whatever Subtitle is set to: only an
+    audiobook's title is held for its split (#2838)."""
     local = "Plain Work [retail]"
     report = _proposal_report(
         fields=_fields(
@@ -7312,7 +7863,12 @@ def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> 
             _consensus_provider_title("hardcover", "Plain Work [retail]"),
         ),
     )
-    profile = _preview_automatic_profile()
+    automatic = _preview_automatic_profile()
+    profile = MetadataPolicyProfile.create(
+        "Preview automatic subtitle",
+        {**dict(automatic.options), "subtitle": subtitle},
+        {**dict(automatic.destinations), "subtitle": "automatic"},
+    )
 
     with tempfile.TemporaryDirectory() as temporary:
         repository = open_repository(Path(temporary) / "reports.sqlite")
@@ -7779,16 +8335,16 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert title["decision_actions"] == []
             assert not title["needs_attention"]
             assert (
-                "Automatic is paused, so this field is waiting for you."
+                "Automatic is paused, so this field needs your choice."
                 == title["classification_reason"]
             )
             library = repository.read_review_library(None, 50, 0, "needs_attention")
             assert 1 == library.total
             assert 1 == library.attention_total
             attention = repository.read_review_attention(None, 50, 0)
-            # The subtitle has an exact eligible alternative, so a suspended
-            # automatic tuple remains in every Attention projection when an
-            # owner decision is actually available.
+            # The subtitle has an exact eligible alternative and no split
+            # carries it, so Subtitle on Ask me asks about it whatever Title
+            # and subtitle is or the safety state (#2729).
             subtitle = next(
                 field
                 for field in detail["fields"]
@@ -7798,7 +8354,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert subtitle["needs_attention"]
             assert 1 == attention.total
             assert ("subtitle",) == tuple(row[2] for row in attention.rows)
-            assert "automatic_safety_suspended" == attention.rows[0][5]
+            assert attention.rows[0][5] is None
             projected = BrowseReviewLibrary(repository).attention(
                 search=None,
                 limit=50,
@@ -7806,7 +8362,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             )
             assert attention.total == projected["total"]
             assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "Automatic is paused, so this field is waiting for you." == next(
+            assert "This field needs your choice." == next(
                 item["classification_reason"]
                 for item in projected["items"]
                 if item["destination"] == "subtitle"
@@ -8783,6 +9339,7 @@ def test_accepted_audio_record_reaches_only_its_registered_effects(tmp_path):
         ("unassociated", "source_value_insufficient_association"),
         ("conflict", "source_values_conflict"),
         ("malformed", "source_value_malformed_or_incomplete"),
+        ("ean", "source_value_malformed_or_incomplete"),
     ),
 )
 def test_source_isbn_refusal_is_durable_without_authorizing_an_effect(
@@ -10116,6 +10673,26 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
             "target_work_contradicted",
             "The sources suggest this value belongs to a different work.",
         ),
+        (
+            "file_source",
+            "file_isbn_unqualified",
+            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "file_page",
+            "file_page_isbn_unqualified",
+            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "malformed_isbn",
+            "malformed_isbn_unqualified",
+            "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
+        ),
+        (
+            "malformed_asin",
+            "automatic_unqualified",
+            "Automatic is not offered for this kind of change, so it is left to you.",
+        ),
     ],
 )
 def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
@@ -10130,6 +10707,7 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         _claim,
         _target_work_candidate,
         _target_work_report,
+        file_stated_isbn_report,
     )
     from tests.support.provider_recovery_rail import provider_failure_report
 
@@ -10161,14 +10739,33 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
     elif scenario == "edition":
         report = synopsis_report()
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
-    elif scenario == "unqualified":
+    elif scenario in {"file_source", "file_page"}:
+        # A file-stated ISBN is held until its own qualification record
+        # exists (#2253).
+        report = file_stated_isbn_report(scenario.removeprefix("file_"))
+        category, option, destination = "isbn_form", "preserve_exact", "isbn"
+    elif scenario == "malformed_isbn":
+        # Replacing a current ISBN that is not valid waits for its own
+        # record, even where the file-stated case has one (#2429).
+        from mechanical_librarian.domain import rich_metadata_qualification
+
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "FILE_STATED_ISBN_QUALIFICATION_SHA256",
+            "7" * 64,
+        )
+        report = file_stated_isbn_report("source", current="12345")
+        category, option, destination = "isbn_form", "preserve_exact", "isbn"
+    elif scenario in {"unqualified", "malformed_asin"}:
         report = corroborated_audiobook_report()
         report = MetadataReport.create(
             target=replace(
                 report.target,
                 fields=tuple(
                     TargetField(
-                        TargetDestination.ASIN, TargetFieldState.VALUE, "B0CW1KL2QD"
+                        TargetDestination.ASIN,
+                        TargetFieldState.VALUE,
+                        "B0CW1KL2QD" if scenario == "unqualified" else "B00-BAD",
                     )
                     if field.destination is TargetDestination.ASIN
                     else field
@@ -10251,10 +10848,9 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
             value for value in outcome.outcomes if value.destination == destination
         )
         assert field.reason_code == expected_reason
-        assert field.disposition == (
-            "manual" if scenario == "unqualified" else "abstention"
-        )
-        if scenario == "unqualified":
+        asked = scenario in {"unqualified", "malformed_asin"}
+        assert field.disposition == ("manual" if asked else "abstention")
+        if asked:
             assert field.policy_destination == "ask"
             assert field.candidate_id is not None
         else:
@@ -10287,6 +10883,227 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
         assert field["automatic_decision"] is None
         assert repository._connection.total_changes == changes
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize("recorded", ("source", "page"))
+def test_each_file_isbn_case_is_qualified_by_its_own_record(
+    tmp_path, monkeypatch, recorded, option
+):
+    """A record for one case decides its fills and leaves the other held (#2253)."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.automatic_decisions import _automatic_decisions
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    monkeypatch.setattr(
+        rich_metadata_qualification,
+        "FILE_STATED_ISBN_QUALIFICATION_SHA256"
+        if recorded == "source"
+        else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+        "7" * 64,
+    )
+    held = {"source": "file_isbn_unqualified", "page": "file_page_isbn_unqualified"}
+    for case in ("source", "page"):
+        path = tmp_path / f"{case}.sqlite"
+        with closing(open_repository(path)) as repository:
+            decisions = _automatic_decisions(
+                SimpleNamespace(repository=repository),
+                file_stated_isbn_report(case),
+                "isbn_form",
+                option,
+                qualified=True,
+            )
+            case_id = repository._connection.execute(
+                "SELECT review_case_id FROM review_cases"
+            ).fetchone()[0]
+            document = repository.read_current_review_case(
+                case_id, None
+            ).final_outcome_document
+            assert document is not None
+            field = next(
+                value
+                for value in ShadowOutcomeSet.from_json(document).outcomes
+                if value.destination == "isbn"
+            )
+            isbn = [value for value in decisions if value.destination == "isbn"]
+            if case == recorded:
+                assert ("candidate", "unique_supported_candidate") == (
+                    field.disposition,
+                    field.reason_code,
+                )
+                (decision,) = isbn
+                authority = repository.field_effect_authority_source(decision)
+                assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+                    "decision_value"
+                ]
+            else:
+                assert ("abstention", held[case], None) == (
+                    field.disposition,
+                    field.reason_code,
+                    field.candidate_id,
+                )
+                assert [] == isbn
+
+
+@pytest.mark.parametrize("current", ("12345", "1234567890128"))
+@pytest.mark.parametrize("recorded", (False, True))
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_replacing_an_invalid_ebook_isbn_is_held_until_its_own_record(
+    tmp_path, monkeypatch, case, recorded, current
+):
+    """Automatic replaces an invalid ISBN only once its record exists (#2429)."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.automatic_decisions import _automatic_decisions
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    for name in (
+        "FILE_STATED_ISBN_QUALIFICATION_SHA256",
+        "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
+    ):
+        monkeypatch.setattr(rich_metadata_qualification, name, "7" * 64)
+    if recorded:
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+            "8" * 64,
+        )
+    with closing(open_repository(tmp_path / "held.sqlite")) as repository:
+        decisions = _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            file_stated_isbn_report(case, current=current),
+            "isbn_form",
+            "preserve_exact",
+            qualified=True,
+        )
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM review_cases"
+        ).fetchone()[0]
+        document = repository.read_current_review_case(
+            case_id, None
+        ).final_outcome_document
+        assert document is not None
+        field = next(
+            value
+            for value in ShadowOutcomeSet.from_json(document).outcomes
+            if value.destination == "isbn"
+        )
+        isbn = [value for value in decisions if value.destination == "isbn"]
+        if recorded:
+            assert ("candidate", "unique_supported_candidate") == (
+                field.disposition,
+                field.reason_code,
+            )
+            (decision,) = isbn
+            authority = repository.field_effect_authority_source(decision)
+            assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+                "decision_value"
+            ]
+        else:
+            assert ("abstention", "malformed_isbn_unqualified", None) == (
+                field.disposition,
+                field.reason_code,
+                field.candidate_id,
+            )
+            assert [] == isbn
+
+
+@pytest.mark.parametrize("recorded", (False, True))
+def test_replacing_an_invalid_audiobook_isbn_is_held_until_its_own_record(
+    tmp_path, monkeypatch, recorded
+):
+    """A recording's invalid ISBN is replaced only under its own identity and record."""
+    from contextlib import closing
+
+    from mechanical_librarian.domain import (
+        audiobook_decision_qualification as qualification,
+    )
+    from mechanical_librarian.domain import rich_metadata_qualification
+    from tests.support.audiobook_reports import publish_audiobook_preview
+
+    # Every audiobook tranche passes, so only the invalid ISBN's own record
+    # can hold the replacement.
+    monkeypatch.setattr(
+        qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        frozenset(qualification.F46_AUDIOBOOK_IDENTITIES),
+    )
+    monkeypatch.setattr(qualification, "F46_QUALIFICATION_MANIFEST_SHA256", "7" * 64)
+    if recorded:
+        monkeypatch.setattr(
+            rich_metadata_qualification,
+            "MALFORMED_ISBN_REPLACEMENT_QUALIFICATION_SHA256",
+            "8" * 64,
+        )
+    report = corroborated_audiobook_report(isbn="9780306406157")
+    report = MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                TargetField(TargetDestination.ISBN, TargetFieldState.VALUE, "12345")
+                if field.destination is TargetDestination.ISBN
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        audio=report.audio,
+    )
+    with closing(open_repository(tmp_path / "audio.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository,
+            report,
+            ("isbn_form",),
+            selected_options={"isbn_form": "prefer_isbn13"},
+        )
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+        field = next(value for value in outcome.outcomes if value.destination == "isbn")
+        if recorded:
+            assert ("candidate", "unique_supported_candidate") == (
+                field.disposition,
+                field.reason_code,
+            )
+            assert field.policy_option == "prefer_isbn13:audiobook_isbn_replace_invalid"
+        else:
+            assert "malformed_isbn_unqualified" == field.reason_code
+            assert field.disposition in {"abstention", "manual"}
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_a_held_file_isbn_under_ask_is_the_owners_as_before(tmp_path, case):
+    """Ask still leaves the field to the owner with no held reason (#2253)."""
+    from contextlib import closing
+
+    from tests.support.audiobook_reports import publish_audiobook_preview
+    from tests.support.proposal_evidence import file_stated_isbn_report
+
+    with closing(open_repository(tmp_path / "ask.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository, file_stated_isbn_report(case), (), preview=True
+        )
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+        field = next(value for value in outcome.outcomes if value.destination == "isbn")
+        assert ("manual", "no_eligible_action") == (
+            field.disposition,
+            field.reason_code,
+        )
+        assert field.candidate_id is not None
 
 
 @pytest.mark.parametrize(
@@ -10726,3 +11543,124 @@ def test_policy_default_sample_route_reads_retained_ordinary_asin(
         assert response.json()["items"] == [{**stored, "evaluated_at": row[-2]}]
     finally:
         next(context, None)
+
+
+def test_automatic_decides_from_the_listed_preview_results() -> None:
+    """In Automatic, a listed Preview result is the input of the automatic
+    decision recorded with it, so Policy's sidebar says "None was decided or
+    written." of the recent Preview results only in Preview (#2612)."""
+    local = "Plain Work [retail]"
+    report = _proposal_report(
+        fields=_fields(
+            local,
+            title=TargetField(
+                TargetDestination.TITLE,
+                TargetFieldState.VALUE,
+                local,
+            ),
+        ),
+        local_claims=(_consensus_local_title(local),),
+        providers=(
+            _consensus_provider_title("open_library", "Plain Work"),
+            _consensus_provider_title("hardcover", "Plain Work"),
+        ),
+    )
+    profile = _preview_automatic_profile()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        repository.enter_shadow_preview(1, ())
+        resolved = resolve_policy(profile, report.target.library)
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, dict(resolved.destinations)
+        )
+        case_id = _publish_case(repository, report, proposal)["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 4)
+
+        listed = {
+            ShadowOutcomeSet.from_json(document).review_case_id
+            for document, _ in repository.list_shadow_outcomes(10)
+        }
+        decided = {
+            row[0]
+            for row in repository._connection.execute(
+                "SELECT review_case_id FROM automatic_decisions"
+            )
+        }
+        posture = repository.shadow_posture()
+        repository.close()
+        assert "automatic" == posture
+        assert listed, "the sample lists the outcome"
+        assert listed & decided, (
+            "a listed Preview result's work has an automatic decision"
+        )
+
+
+def test_preview_after_automatic_does_not_say_a_decided_result_was_not_decided() -> (
+    None
+):
+    """Back in Preview after Automatic, a listed Preview result whose work
+    Automatic decided keeps the sample from saying none was decided, while a
+    sample of undecided work still says so (#2612)."""
+    local = "Plain Work [retail]"
+    report = _proposal_report(
+        fields=_fields(
+            local,
+            title=TargetField(
+                TargetDestination.TITLE,
+                TargetFieldState.VALUE,
+                local,
+            ),
+        ),
+        local_claims=(_consensus_local_title(local),),
+        providers=(
+            _consensus_provider_title("open_library", "Plain Work"),
+            _consensus_provider_title("hardcover", "Plain Work"),
+        ),
+    )
+    profile = _preview_automatic_profile()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        repository.enter_shadow_preview(1, ())
+        resolved = resolve_policy(profile, report.target.library)
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, dict(resolved.destinations)
+        )
+        case_id = _publish_case(repository, report, proposal)["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 4)
+        repository.enter_shadow_preview(5, ())
+        notebook = PolicyNotebook(repository, (report.target.library,), {})
+        sample = notebook.shadow_sample(10)
+        decided = {
+            row[0]
+            for row in repository._connection.execute(
+                "SELECT review_case_id FROM automatic_decisions"
+            )
+        }
+        posture = repository.shadow_posture()
+        repository.close()
+
+        preview_only = open_repository(Path(temporary) / "preview.sqlite")
+        preview_only.enter_shadow_preview(1, ())
+        _activate_profile(preview_only, profile, resolved, report.target.library)
+        undecided_case = _publish_case(preview_only, report, proposal)["review_case_id"]
+        preview_only.persist_shadow_outcome(undecided_case, 4)
+        undecided = PolicyNotebook(
+            preview_only, (report.target.library,), {}
+        ).shadow_sample(10)
+        never_decided = preview_only._connection.execute(
+            "SELECT COUNT(*) FROM automatic_decisions"
+        ).fetchone()
+        preview_only.close()
+    assert "preview" == posture
+    assert [case_id] == [item["review_case_id"] for item in sample["items"]]
+    assert case_id in decided
+    assert sample["none_decided"] is False
+    assert (0,) == never_decided
+    assert [undecided_case] == [item["review_case_id"] for item in undecided["items"]]
+    assert undecided["none_decided"] is True

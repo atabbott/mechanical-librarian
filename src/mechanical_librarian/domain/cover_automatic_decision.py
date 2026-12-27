@@ -369,3 +369,18 @@ def parse_automatic_authority(document: str) -> AutomaticAuthority:
     if type(raw) is dict and raw.get("schema_version") == SCHEMA_VERSION:
         return CoverAutomaticDecision.from_json(document)
     return AutomaticDecision.from_json(document)
+
+
+def parse_automatic_history(document: str) -> AutomaticAuthority:
+    """Parse a recorded automatic decision only to show it as history.
+
+    A field decision whose qualification manifest a newer version changed is
+    still read; every other check stays. Never for planning or writing (#1261).
+    """
+    try:
+        raw = json.loads(document)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise AutomaticDecisionError("invalid") from error
+    if type(raw) is dict and raw.get("schema_version") == SCHEMA_VERSION:
+        return CoverAutomaticDecision.from_json(document)
+    return AutomaticDecision.from_history_json(document)

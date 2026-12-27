@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import struct
 import time
 import zipfile
+import zlib
 from datetime import datetime, timedelta, timezone
+from typing import IO, Literal
 from unittest.mock import patch
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from mechanical_librarian.adapters.evidence_extractors.epub_package import (
     EpubPackageExtractor,
+    _central_directory,
+    _Entry,
+    _Rejected,
 )
 from mechanical_librarian.adapters.evidence_extractors.epub_package_model import (
     EpubInspectionOutcome,
@@ -21,6 +29,7 @@ from mechanical_librarian.adapters.evidence_extractors.epub_package_model import
     EpubPackageDeclarationKind,
     EpubPackageField,
     EpubPackageLimits,
+    EpubPackageReport,
     EpubPackageRequest,
     EpubPackageSource,
 )
@@ -41,9 +50,12 @@ from tests.support.epub_packages import (
     CONTAINER_ONE,
     EPUB2_PACKAGE,
     EPUB3_PACKAGE,
+    epub_alternate_directory_bytes,
+    epub_alternate_member_name_bytes,
     epub_bytes,
     epub_data_descriptor_bytes,
     epub_zip64_bytes,
+    epub_zip64_end_record_bytes,
 )
 
 
@@ -2352,3 +2364,231 @@ def test_a_failing_fallback_plan_never_rejects_the_package() -> None:
         )
     assert report.outcome is EpubInspectionOutcome.SUCCESS
     assert report.cover_fallbacks == ()
+
+
+_RETITLED_PACKAGE = EPUB3_PACKAGE.replace(b"A Synthetic Book", b"A Different Book")
+
+
+def _titles(report: EpubPackageReport) -> list[str]:
+    return [
+        item.raw_value
+        for item in report.observations
+        if item.field is EpubPackageField.TITLE
+    ]
+
+
+def test_zip64_end_records_are_followed_only_when_the_end_record_asks() -> None:
+    plain = epub_bytes()
+    extractor = EpubPackageExtractor()
+
+    described = extractor.extract(request(epub_zip64_end_record_bytes(plain)))
+    assert described.outcome is EpubInspectionOutcome.SUCCESS
+    assert _titles(described) == ["A Synthetic Book"]
+
+    for second in (plain, epub_bytes(package=_RETITLED_PACKAGE)):
+        value = epub_alternate_directory_bytes(plain, second)
+        assert extractor.preflight(request(value)) is EpubInspectionOutcome.MALFORMED
+        assert (
+            extractor.extract(request(value)).outcome is EpubInspectionOutcome.MALFORMED
+        )
+
+
+def test_a_supplied_archive_must_list_exactly_the_validated_members() -> None:
+    plain = epub_bytes()
+    retitled = epub_bytes(package=_RETITLED_PACKAGE)
+    extractor = EpubPackageExtractor()
+
+    with zipfile.ZipFile(io.BytesIO(plain)) as same:
+        assert _titles(extractor.extract(request(plain), same)) == ["A Synthetic Book"]
+    for other in (
+        retitled,
+        epub_bytes(extra_entries=(("EPUB/opaque", b"", zipfile.ZIP_STORED),)),
+        epub_bytes(include_default_content=False),
+    ):
+        with zipfile.ZipFile(io.BytesIO(other)) as archive:
+            report = extractor.extract(request(plain), archive)
+        assert report.outcome is EpubInspectionOutcome.MALFORMED
+        assert report.observations == ()
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    (
+        ("filename", "EPUB/other.opf"),
+        ("orig_filename", "EPUB/other.opf"),
+        ("header_offset", 0),
+        ("flag_bits", 0x800),
+        ("compress_type", zipfile.ZIP_STORED),
+        ("CRC", 0),
+        ("compress_size", 1),
+        ("file_size", 1),
+    ),
+)
+def test_a_supplied_archive_must_agree_on_every_checked_attribute(
+    attribute: str, value: str | int
+) -> None:
+    plain = epub_bytes()
+
+    with zipfile.ZipFile(io.BytesIO(plain)) as archive:
+        listed = archive.getinfo("EPUB/package.opf")
+        assert getattr(listed, attribute) != value
+        setattr(listed, attribute, value)
+        report = EpubPackageExtractor().extract(request(plain), archive)
+
+    assert report.outcome is EpubInspectionOutcome.MALFORMED
+    assert report.observations == ()
+
+
+@pytest.mark.parametrize(
+    ("member", "alternate"),
+    (
+        ("mimetype", "EPUB/mimetype"),
+        ("META-INF/container.xml", "META-INF/other.xml"),
+        ("EPUB/package.opf", "EPUB/other.opf"),
+        ("EPUB/nav.xhtml", "EPUB/package.opf"),
+        ("EPUB/cover.jpg", "EPUB/cover.png"),
+    ),
+)
+def test_a_member_listed_under_a_second_name_is_malformed(
+    member: str, alternate: str
+) -> None:
+    value = epub_alternate_member_name_bytes(epub_bytes(), member, alternate)
+
+    report = EpubPackageExtractor().extract(request(value))
+
+    assert report.outcome is EpubInspectionOutcome.MALFORMED
+
+
+def test_a_second_name_equal_to_the_first_is_tolerated() -> None:
+    value = epub_alternate_member_name_bytes(
+        epub_bytes(), "EPUB/package.opf", "EPUB/package.opf"
+    )
+
+    report = EpubPackageExtractor().extract(request(value))
+
+    assert report.outcome is EpubInspectionOutcome.SUCCESS
+    assert _titles(report) == ["A Synthetic Book"]
+
+
+class _RecordingArchive(zipfile.ZipFile):
+    """Remember the bytes every member read returned."""
+
+    def __init__(self, value: bytes) -> None:
+        super().__init__(io.BytesIO(value), "r", allowZip64=True)
+        self.reads: list[tuple[str, bytearray]] = []
+
+    def open(
+        self,
+        name: str | zipfile.ZipInfo,
+        mode: Literal["r", "w"] = "r",
+        pwd: bytes | None = None,
+        *,
+        force_zip64: bool = False,
+    ) -> IO[bytes]:
+        stream = super().open(name, mode, pwd, force_zip64=force_zip64)
+        returned = bytearray()
+        self.reads.append((name if isinstance(name, str) else name.filename, returned))
+        read = stream.read
+
+        def recording(size: int = -1) -> bytes:
+            chunk = read(size)
+            returned.extend(chunk)
+            return chunk
+
+        stream.read = recording  # type: ignore[method-assign]  # reason: the recorder wraps this one stream's bound `read`; `zipfile` offers no hook for observing what a member read returned.
+        return stream
+
+
+def _validated_prefix(value: bytes, entry: _Entry, length: int) -> bytes:
+    """Read a validated member without the archive reader under test."""
+
+    stored = value[entry.data_offset : entry.data_offset + entry.compressed_size]
+    if entry.method == zipfile.ZIP_STORED:
+        return stored[:length]
+    return zlib.decompressobj(-15).decompress(stored, length) if length else b""
+
+
+_PLAIN = epub_bytes()
+_RETITLED = epub_bytes(package=_RETITLED_PACKAGE)
+_ALTERNATE_DIRECTORY = epub_alternate_directory_bytes(_PLAIN, _RETITLED)
+_ALTERNATE_PACKAGE_NAME = epub_alternate_member_name_bytes(
+    _PLAIN, "EPUB/package.opf", "EPUB/other.opf"
+)
+_EXCHANGED_NAME = epub_alternate_member_name_bytes(
+    _PLAIN, "EPUB/nav.xhtml", "EPUB/package.opf"
+)
+_ARCHIVE_SHAPES = (
+    _PLAIN,
+    _ALTERNATE_DIRECTORY,
+    epub_alternate_directory_bytes(_PLAIN, _PLAIN),
+    _ALTERNATE_PACKAGE_NAME,
+    _EXCHANGED_NAME,
+    epub_alternate_member_name_bytes(_PLAIN, "EPUB/package.opf", "EPUB/package.opf"),
+    epub_zip64_end_record_bytes(_PLAIN),
+    epub_zip64_end_record_bytes(_ALTERNATE_PACKAGE_NAME),
+    epub_alternate_directory_bytes(_EXCHANGED_NAME, _RETITLED),
+    epub_zip64_bytes(),
+    epub_data_descriptor_bytes(),
+)
+_ZIP_SIGNATURES = (
+    b"PK\x01\x02",
+    b"PK\x03\x04",
+    b"PK\x05\x06",
+    b"PK\x06\x06",
+    b"PK\x06\x07",
+    b"\x75\x70",
+    b"\x01\x00",
+    b"\xff\xff\xff\xff",
+)
+# The last 700 bytes of every shape hold its end records and its directory.
+_TAIL_EDITS = st.lists(
+    st.tuples(
+        st.integers(min_value=1, max_value=700),
+        st.sampled_from(_ZIP_SIGNATURES) | st.binary(min_size=1, max_size=4),
+    ),
+    max_size=3,
+)
+
+
+@settings(max_examples=400, deadline=None)
+@given(st.sampled_from(_ARCHIVE_SHAPES), _TAIL_EDITS)
+@example(_PLAIN, [])
+@example(_ALTERNATE_DIRECTORY, [])
+@example(_ALTERNATE_PACKAGE_NAME, [])
+@example(_EXCHANGED_NAME, [])
+def test_every_member_read_returns_the_validated_member(
+    shape: bytes, edits: list[tuple[int, bytes]]
+) -> None:
+    mutable = bytearray(shape)
+    for back, patch_bytes in edits:
+        start = max(0, len(mutable) - back)
+        mutable[start : start + len(patch_bytes)] = patch_bytes[: len(mutable) - start]
+    value = bytes(mutable)
+    extractor = EpubPackageExtractor()
+    try:
+        validated = {entry.name: entry for entry in _central_directory(request(value))}
+    except _Rejected:
+        validated = None
+    try:
+        archive: _RecordingArchive | None = _RecordingArchive(value)
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        archive = None
+
+    if archive is None:
+        report = extractor.extract(request(value))
+        assert not report.succeeded
+    else:
+        with archive:
+            if extractor.preflight(request(value)) is None:
+                assert validated is not None
+                assert len(archive.infolist()) == len(validated)
+            report = extractor.extract(request(value), archive)
+        if validated is None:
+            assert archive.reads == []
+        else:
+            for name, returned in archive.reads:
+                assert bytes(returned) == _validated_prefix(
+                    value, validated[name], len(returned)
+                )
+    assert report.outcome is not EpubInspectionOutcome.INTERNAL_FAILURE
+    assert (validated is None) <= (not report.succeeded)

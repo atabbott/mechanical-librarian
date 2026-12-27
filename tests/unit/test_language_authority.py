@@ -261,7 +261,7 @@ def test_undetermined_evidence_is_authenticated_paged_and_nonselectable(
                 claim = provider.candidates[0].claims[0]
                 expected[
                     (
-                        "Provider (name unavailable)",
+                        "Unnamed source",
                         "external_observation",
                         ("language",),
                         f"Language: {claim.value}. Not offered as a choice. "
@@ -463,6 +463,37 @@ def test_representation_cannot_borrow_name_outside_candidate_references(
         candidate.scope,
     )
     assert select_language_representation(report, forged, option) is None
+
+
+@pytest.mark.parametrize(
+    ("stated", "written"),
+    (("en-Shui", "en-Shui"), ("EN-SHUI", None)),
+    ids=("canonical", "capitals"),
+)
+def test_a_language_without_a_name_is_written_only_in_canonical_case(stated, written):
+    """#2251: a language no table names writes its own tag, in canonical case."""
+    from mechanical_librarian.domain.proposal_set import (
+        ProposalAlternative,
+        ProposalValue,
+        ProposalValueKind,
+        select_language_representation,
+    )
+
+    report = language_report(("en-Shui",))
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "language"
+    )
+    (offered,) = result.alternatives
+    candidate = ProposalAlternative.create(
+        ProposalValue(ProposalValueKind.TEXT, stated),
+        offered.assessment,
+        offered.evidence_references,
+        offered.correlations,
+        offered.scope,
+    )
+    assert select_language_representation(report, candidate, "display_name") == written
 
 
 def test_audio_creator_roles_and_target_only_binding_close_exact_citations():
@@ -997,7 +1028,7 @@ def test_language_display_name_label_in_persisted_automatic_activity(tmp_path, a
             if i["event_id"] == decision["decision_id"]
         )
         facts = {i["label"]: i["value"] for i in event["evidence"]}
-        assert facts["Policy option"] == "Language: Use language display name"
+        assert facts["Policy option"] == "Language: Write the language name"
         assert "Policy setting" not in facts
         assert facts["New value"] == "English"
 

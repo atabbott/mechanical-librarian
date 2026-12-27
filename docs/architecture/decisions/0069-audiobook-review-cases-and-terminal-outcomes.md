@@ -5,6 +5,9 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0089](0089-unmatched-audiobook-research.md) (accepted
+  2026-10-29: a terminal audiobook outcome is no longer permanent while no
+  recording is admitted)
 
 ## Context
 
@@ -299,3 +302,15 @@ never appear together, since a running-time match leaves no chapter basis. It
 explains a match only: field applicability, owner choice and every automatic
 or effect authority are unchanged.
 
+## Amendment: chapter lists may differ at the start and end (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "complete strong unshifted nonuniform chapter vectors may admit
+owner review" in the #1042 paragraph. Since #1059 (2026-09-14) two chapter
+lists that differ only at the start or end can also match, within the limits
+in [ADR-0064's
+amendment](0064-audiobook-provider-evidence-vocabularies.md#amendment-chapter-lists-may-differ-at-the-start-and-end-2026-12-24).
+The numerical boundary still lives in `complete_chapter_runtime_agreement`,
+and nothing else here changes. The reason, and the approval that issue #1047
+reports, are given there.

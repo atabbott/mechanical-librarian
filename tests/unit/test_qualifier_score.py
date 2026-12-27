@@ -206,6 +206,29 @@ def test_a_description_is_right_only_when_every_rule_holds(
     assert tally.correct == correct
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        "&lt;br&gt;\u200b",
+        "A tale of a lighthouse. &#" + "1" * 5000 + ";",
+        "A tale of a lighthouse. &amp;#" + "1" * 5000 + ";",
+    ],
+    ids=[
+        "shows_nothing_once_read",
+        "unreadable_reference",
+        "unreadable_once_decoded",
+    ],
+)
+def test_a_ready_reply_automatic_would_refuse_is_a_floor_failure(
+    description: str,
+) -> None:
+    """The scorer counts what Automatic would write, and a reference that
+    cannot be read is one floor failure, not a stopped run."""
+    output = {"description": description, "disposition": "ready"}
+    tally = qs.score_description_case(ANSWER, SOURCES, output)
+    assert (tally.floor_failures, tally.correct) == (1, 0)
+
+
 def test_terms_match_whole_words_only() -> None:
     answer = {"disposition": "either", "remove": ["art"], "keep": ["keeper's"]}
     output = {

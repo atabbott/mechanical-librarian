@@ -8,6 +8,8 @@
   (tight-band reuse and the narrator gate)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0104](0104-owner-identity-links.md) (accepted 2026-12-07: a
+  standing link supersedes the carried ASIN)
 
 ## Context
 

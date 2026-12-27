@@ -12,10 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import field_effect_activity
-from mechanical_librarian.adapters.persistence.activity_documents import (
-    ActivityDocuments,
-)
 from mechanical_librarian.adapters.persistence.decisions import (
     _REPLACEMENT_BLOCKING_EFFECT_SQL,
 )
@@ -75,30 +71,23 @@ from tests.support.ledger_partition import (
 from tests.unit.test_review_pipeline import _PRODUCER, _entry, _report, _report_entry
 
 
-class _CaseWithTargetFields:
-    """Decode review cases whose target projects a malformed `fields` value.
+def _case_with_target_fields(case: ReviewCase, fields: object) -> ReviewCase:
+    """The checked case with a target that projects a malformed `fields` value.
 
     `ReviewCase` validates and canonicalises its own document, so a target
-    this shape cannot be persisted. Substituting the decoder the repository
-    calls reaches the projection reader without weakening that validation.
+    this shape cannot be persisted. Handing the authority read such a case
+    reaches the projection reader without weakening that validation.
     """
 
-    def __init__(self, fields: object) -> None:
-        self._fields = fields
+    class _Case:
+        def __getattr__(self, name: str) -> object:
+            return getattr(case, name)
 
-    def from_json(self, serialized: str) -> object:
-        case = ReviewCase.from_json(serialized)
-        fields = self._fields
+        @property
+        def target(self) -> dict[str, object]:
+            return {**case.target, "fields": fields}
 
-        class _Case:
-            def __getattr__(self, name: str) -> object:
-                return getattr(case, name)
-
-            @property
-            def target(self) -> dict[str, object]:
-                return {**case.target, "fields": fields}
-
-        return _Case()
+    return cast(ReviewCase, _Case())
 
 
 def _stored_counts_are_the_items(repository: Any) -> int:
@@ -256,6 +245,9 @@ def test_qualified_automatic_intent_is_persistable_and_unqualified_intent_is_rej
     )
     with pytest.raises(MetadataReportError, match="automatic intent is unqualified"):
         repository.create_metadata_policy_draft(unqualified.canonical_json)
+    # A preview never reaches the draft store, so the notebook refuses it too.
+    with pytest.raises(MetadataPolicyApplicationError, match="automatic unqualified"):
+        PolicyNotebook(repository, (), {}).preview(unqualified)
 
     rich_automatic = MetadataPolicyProfile.create(
         "Rich automatic intent",
@@ -404,6 +396,128 @@ def test_confirm_automatic_keeps_the_read_back_refusal_distinct() -> None:
     with pytest.raises(MetadataPolicyApplicationError) as raised:
         notebook.confirm_automatic(2)
     assert str(raised.value) == "automatic posture is unavailable"
+
+
+class _PostureRepository:
+    """Holds one posture and what each stamped command recorded."""
+
+    def __init__(self) -> None:
+        self.recorded: list[tuple[object, ...]] = []
+        self.posture = "review"
+
+    def activate_qualified_automatic(self, updated_at: int) -> str:
+        self.recorded.append((updated_at,))
+        self.posture = "automatic"
+        return self.posture
+
+    def enter_shadow_preview(self, updated_at: int, libraries: tuple[str, ...]) -> str:
+        self.recorded.append((updated_at,))
+        self.posture = "preview"
+        return self.posture
+
+    def shadow_posture(self) -> str:
+        return self.posture
+
+    def retry_metadata_policy_transition(self, *stamped: object) -> None:
+        self.recorded.append(stamped)
+
+    acknowledge_metadata_policy_transition = retry_metadata_policy_transition
+
+    def active_metadata_policy(self) -> str:
+        return MetadataPolicyProfile.builtin().canonical_json
+
+    def current_unapplied_count(self, library: str) -> int:
+        return {"audio": 3, "ebooks": 7}[library]
+
+
+_TRANSITION_ID = "policy_transition_" + "a" * 64
+_STAMPED_COMMANDS: tuple[tuple[str, tuple[object, ...]], ...] = (
+    ("confirm_automatic", ()),
+    ("enter_preview", ()),
+    ("retry", (_TRANSITION_ID,)),
+    ("acknowledge", (_TRANSITION_ID,)),
+)
+
+
+@pytest.mark.parametrize("instant", (-1, True), ids=("before_zero", "not_a_number"))
+@pytest.mark.parametrize(
+    ("command", "subject"), _STAMPED_COMMANDS, ids=[c for c, _ in _STAMPED_COMMANDS]
+)
+def test_an_owner_policy_command_refuses_a_time_that_is_not_one(
+    command: str, subject: tuple[object, ...], instant: object
+) -> None:
+    repository = _PostureRepository()
+    notebook = PolicyNotebook(cast("PolicyImpactRepository", repository), (), {})
+
+    with pytest.raises(MetadataPolicyApplicationError, match="is invalid"):
+        getattr(notebook, command)(*subject, instant)
+    assert repository.recorded == []
+
+
+@pytest.mark.parametrize(
+    ("command", "subject"), _STAMPED_COMMANDS, ids=[c for c, _ in _STAMPED_COMMANDS]
+)
+def test_an_owner_policy_command_is_recorded_from_time_zero(
+    command: str, subject: tuple[object, ...]
+) -> None:
+    repository = _PostureRepository()
+    notebook = PolicyNotebook(cast("PolicyImpactRepository", repository), (), {})
+
+    getattr(notebook, command)(*subject, 0)
+    assert repository.recorded == [(*subject, 0)]
+
+
+@pytest.mark.parametrize("command", ("retry", "acknowledge"))
+def test_a_policy_transition_command_needs_a_transition(command: str) -> None:
+    repository = _PostureRepository()
+    notebook = PolicyNotebook(cast("PolicyImpactRepository", repository), (), {})
+
+    with pytest.raises(MetadataPolicyApplicationError, match="transition is invalid"):
+        getattr(notebook, command)(None, 1)
+    assert repository.recorded == []
+
+
+def test_leaving_preview_names_each_librarys_own_automatic_fields() -> None:
+    notebook = PolicyNotebook(
+        cast("PolicyImpactRepository", _PostureRepository()),
+        ("audio", "ebooks"),
+        {"ebooks": {"options": {}, "destinations": {"genres": "ask"}}},
+    )
+    automatic = {
+        field
+        for field, destination in MetadataPolicyProfile.builtin().destinations
+        if destination == "automatic"
+    }
+    assert "genres" in automatic
+
+    impacts = notebook.preview_leave()["libraries"]
+
+    assert impacts == [
+        {
+            "affected_categories": sorted(automatic),
+            "current_unapplied_count": 3,
+            "library": "audio",
+        },
+        {
+            "affected_categories": sorted(automatic - {"genres"}),
+            "current_unapplied_count": 7,
+            "library": "ebooks",
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "libraries",
+    (("ebooks", "audio"), ("audio", "audio")),
+    ids=("out_of_order", "repeated"),
+)
+def test_a_policy_notebook_names_each_library_once_in_order(
+    libraries: tuple[str, ...],
+) -> None:
+    with pytest.raises(MetadataPolicyApplicationError, match="notebook is invalid"):
+        PolicyNotebook(
+            cast("PolicyImpactRepository", _PostureRepository()), libraries, {}
+        )
 
 
 def _work_and_scan(repository) -> tuple[object, ...]:
@@ -1434,12 +1548,12 @@ def test_a_kept_scheduled_search_leaves_the_written_work_failed_for_retry(
         file=changed.file,
         local_claims=changed.local_claims,
         local_reasons=changed.local_reasons,
+        # The source that answered before could not be reached (#2357).
         providers=(
-            *changed.providers,
             ProviderObservation(
-                "open_library_primary",
+                "hardcover_primary",
                 ProviderStatus.UNAVAILABLE,
-                authority="open_library",
+                authority="hardcover",
             ),
         ),
     )
@@ -2074,6 +2188,15 @@ def test_retry_reopens_the_scan_an_idle_claim_closed(state_path: Path) -> None:
     ).fetchone()
 
     notebook.retry(transition.transition_id, 29)
+
+    # A change still running, or gone, is not one to acknowledge (#2579).
+    for identity, refusal in (
+        (transition.transition_id, "policy transition is processing"),
+        ("policy_transition_" + "0" * 64, "policy transition is stale"),
+    ):
+        with pytest.raises(MetadataPolicyApplicationError) as refused:
+            notebook.acknowledge(identity, 30)
+        assert str(refused.value) == refusal
 
     action = repository.claim_review_pipeline_action(30)
     assert action is not None
@@ -2976,16 +3099,16 @@ def test_field_effect_authority_rejects_a_non_list_fields_projection(
     assert (
         repository.field_effect_authority_source(decision)["review_case_id"] == case_id
     )
-    decoder = _CaseWithTargetFields(fields)
+    checked = repository._review_cases.checked_review_case
 
-    class _Documents(ActivityDocuments):
-        # The authority read decodes its current case through its store.
-        def case(self, document: str) -> ReviewCase:
-            return cast(ReviewCase, decoder.from_json(document))
+    def damaged(review_case_id: str) -> tuple[ReviewCase, bool]:
+        case, current = checked(review_case_id)
+        return _case_with_target_fields(case, fields), current
 
     with (
-        patch.object(field_effect_activity, "ReviewCase", decoder),
-        patch.object(repository._field_effect_activity, "_documents", _Documents(0, 0)),
+        patch.object(
+            repository._field_effect_activity, "_checked_review_case", damaged
+        ),
         pytest.raises(FieldEffectError, match="authority_binding"),
     ):
         repository.field_effect_authority_source(decision)

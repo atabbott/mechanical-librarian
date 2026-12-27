@@ -100,10 +100,6 @@ _DELETE_UNNAMED = (
     "DELETE FROM cover_download_contents WHERE NOT EXISTS (SELECT 1 FROM "
     "cover_downloads d WHERE d.content_digest=cover_download_contents.content_digest)"
 )
-_HELD = (
-    "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
-    "END FROM cover_downloads WHERE address_digest=?"
-)
 _HELD_AT = (
     "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
     "END,fetched_at_us FROM cover_downloads WHERE address_digest=?"
@@ -209,6 +205,9 @@ class SQLiteCoverDownloadStore:
                 self._rollback()
                 emit_cover_download_fault("read_failed")
                 return None
+            except BaseException:
+                self._rollback()
+                raise
         emit_cover_download_fault("row_corrupt")
         return None
 
@@ -240,8 +239,8 @@ class SQLiteCoverDownloadStore:
                     "content_bytes=excluded.content_bytes,content=excluded.content",
                     (digest, len(content), content),
                 )
-                held = self._connection.execute(_HELD, (key,)).fetchone()
-                self._connection.execute(
+                held = self._connection.execute(_HELD_AT, (key,)).fetchone()
+                replaced = self._connection.execute(
                     "INSERT INTO cover_downloads(address_digest,redirects,fetched_at_us,"
                     "media_type,final_host,content_digest) VALUES(?,?,?,?,?,?) "
                     "ON CONFLICT(address_digest) DO UPDATE SET "
@@ -257,17 +256,26 @@ class SQLiteCoverDownloadStore:
                         None if final_host is None else final_host.value,
                         digest,
                     ),
-                )
+                ).rowcount
                 # Whichever of the two pictures the address no longer names.
-                for released in {digest, *(() if held is None else held)}:
+                for released in {digest, *(() if held is None else held[:1])}:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
                 self._prune()
                 self._connection.execute("COMMIT")
-                self._withdrawn.discard(key)
+                # Only a newer download ends a miss: an older one left the held
+                # one in place, and one fetched at the same time may be the
+                # very download whose removal failed.
+                if replaced and (
+                    held is None or type(held[1]) is not int or held[1] < fetched_at_us
+                ):
+                    self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 self._rollback()
                 emit_cover_download_fault("write_failed")
                 return False
+            except BaseException:
+                self._rollback()
+                raise
         return True
 
     def discard(
@@ -290,23 +298,29 @@ class SQLiteCoverDownloadStore:
                 key = cover_download_key(address, redirects)
                 self._connection.execute("BEGIN IMMEDIATE")
                 held = self._connection.execute(_HELD_AT, (key,)).fetchone()
-                if held is not None and (
+                removed = held is not None and (
                     (refused is None or held[0] == hashlib.sha256(refused).hexdigest())
                     and (
                         before_us is None
                         or type(held[1]) is not int
                         or held[1] < before_us
                     )
-                ):
+                )
+                if held is not None and removed:
                     self._release(key, held[0])
                 self._connection.execute("COMMIT")
-                self._withdrawn.discard(key)
+                # A removal that left the download in place ends no miss.
+                if held is None or removed:
+                    self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError):
                 self._rollback()
                 if key is not None and refused is None:
                     self._withdrawn.add(key)
                 emit_cover_download_fault("write_failed")
                 return
+            except BaseException:
+                self._rollback()
+                raise
         if refused is not None:
             emit_cover_download_fault("copy_refused")
 

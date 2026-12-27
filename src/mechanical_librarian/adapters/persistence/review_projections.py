@@ -78,6 +78,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     _AUTOMATIC_SAFETY_BLOCKED_SQL,
     _LATEST_PREPARATION_WORK_SQL,
+    _NO_OFFER_RULE_SQL,
     _POLICY_ASK_ATTENTION_SQL,
     _episode_decision_sql,
     _read_as_own_sql,
@@ -85,6 +86,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _withdrawn_automatic_sql,
     asked_again_document_sql,
     carry_waiting_sql,
+    library_edit_held_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -128,6 +130,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFieldState,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES, OfferRule
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -237,6 +240,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         except Exception as error:
             transaction.rollback()
             raise MetadataReportError("review snapshot is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def read_staged_description_preparation(
@@ -369,6 +375,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 settled_choice_destinations=self._settled_choice_destinations(
                     review_case_id
                 ),
+                offer_rules=self._offer_rules(review_case_id),
                 policy_kept_destinations=self._policy_kept_destinations(review_case_id),
                 automatic_attention_destinations=self._automatic_attention_destinations(
                     review_case_id
@@ -382,6 +389,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 override_blocked_destinations=self._override_blocked_destinations(
                     review_case_id
                 ),
+                cover_choice_written=self._cover_choice_written(review_case_id),
                 suspended_destinations=self._field_effect_capability_suspended_destinations(
                     review_case_id
                 ),
@@ -614,6 +622,22 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     + _withdrawn_automatic_sql(":case", "decision.destination")
                     + " ORDER BY decision.destination",
                     {"case": review_case_id},
+                )
+            ),
+            # Fields a value changed in Audiobookshelf holds against
+            # Automatic (ADR-0085, Amendment 7).
+            "library_edit_destinations": tuple(
+                row[0]
+                for row in self._connection.execute(
+                    "SELECT edit.destination FROM current_review_case_lineages "
+                    "edit_case JOIN owner_library_edits edit "
+                    "ON edit.connection_name=edit_case.connection_name "
+                    "AND edit.library_name=edit_case.library_name "
+                    "AND edit.item_id=edit_case.item_id "
+                    "WHERE edit_case.review_case_id=? AND "
+                    + library_edit_held_sql("edit")
+                    + " ORDER BY edit.destination",
+                    (review_case_id,),
                 )
             ),
             "covered_decision_ids": tuple(
@@ -1205,6 +1229,23 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             raise MetadataReportError("review attention is unavailable")
         return tuple(row[0] for row in rows)
 
+    def _offer_rules(self, review_case_id: str) -> tuple[tuple[str, OfferRule], ...]:
+        rows = self._connection.execute(
+            "SELECT result.destination,result.offer_rule "
+            "FROM review_case_field_facts result JOIN review_cases rc "
+            "ON rc.review_case_id=result.review_case_id "
+            "WHERE result.review_case_id=? AND NOT "
+            + _NO_OFFER_RULE_SQL
+            + " ORDER BY result.destination",
+            (review_case_id,),
+        ).fetchall()
+        if any(
+            type(destination) is not str or rule not in OFFER_RULES
+            for destination, rule in rows
+        ):
+            raise MetadataReportError("review attention is unavailable")
+        return tuple((destination, rule) for destination, rule in rows)
+
     def _policy_kept_destinations(self, review_case_id: str) -> tuple[str, ...]:
         # Read from the policy the case's proposal set was evaluated under, by
         # the predicate its facts use: a fill's fact cannot say it (#1661).
@@ -1278,6 +1319,29 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
         return tuple(row[0] for row in rows)
+
+    def _cover_choice_written(self, review_case_id: str) -> bool:
+        """Whether the owner's latest cover choice was written and checked,
+        with no write of it still in flight (#2611)."""
+        states = {
+            row[0]
+            for row in self._connection.execute(
+                "SELECT effect.state FROM (SELECT decision_id FROM human_decisions "
+                "WHERE review_case_id=? AND destination='cover' "
+                "ORDER BY ordinal DESC LIMIT 1) recorded JOIN field_effects effect ON "
+                "(effect.decision_id=recorded.decision_id OR "
+                + _FIELD_EFFECT_COMPANION_DECISION_SQL
+                + "=recorded.decision_id)",
+                (review_case_id,),
+            ).fetchall()
+        }
+        if any(type(state) is not str for state in states):
+            raise MetadataReportError("review attention is unavailable")
+        return "verified" in states and not states & {
+            "claimed",
+            "applying",
+            "reconciling",
+        }
 
     def _field_effect_capability_suspended_destinations(
         self,

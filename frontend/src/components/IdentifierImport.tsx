@@ -25,6 +25,7 @@ import {
   uncheckedCopy,
 } from '../identifierImport'
 import { invalidateForegroundQueries } from '../queryWork'
+import { requestKey } from '../reviewDecisionController'
 import { routeFailureCopy } from '../routeFailure'
 import { useReviewContext } from '../router'
 import { Button } from './Button'
@@ -43,8 +44,6 @@ type Step =
   | { kind: 'linking'; preview: IdentifierPreviewView; key: string }
   | { kind: 'refused'; text: string; again: boolean }
   | { kind: 'done'; linked: number }
-
-const newKey = () => crypto.randomUUID()
 
 /** A line that takes focus when it appears, so the change is heard. */
 const Line = ({
@@ -100,7 +99,7 @@ function IdentifierImportFlow({
     setStep({ kind: 'checking' })
     try {
       const result = await http.previewIdentifiers(connection, library, chosen)
-      show({ kind: 'preview', preview: result, key: newKey() })
+      show({ kind: 'preview', preview: result, key: requestKey() })
     } catch (error) {
       // The server's own file and library refusals say what to do; any other
       // failure (a file changed on disk since it was chosen, the network)

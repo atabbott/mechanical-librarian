@@ -18,9 +18,13 @@ import httpx
 import pytest
 
 from mechanical_librarian.adapters.persistence.provider_responses import (
+    MAX_PAYLOAD_BYTES,
     SQLiteProviderResponseStore,
 )
 from mechanical_librarian.adapters.providers import response_reuse
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    AudnexusMetadataProvider,
+)
 from mechanical_librarian.adapters.providers.google_books_metadata import (
     GoogleBooksMetadataProvider,
 )
@@ -30,7 +34,10 @@ from mechanical_librarian.adapters.providers.hardcover_metadata import (
 from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
     RetainingProvider,
+    epoch_microseconds,
     provider_response_reuse,
+    retaining_provider,
+    stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
@@ -55,7 +62,11 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCause,
     ProviderIncompleteCauseRecord,
 )
-from mechanical_librarian.domain.metadata_report import ProviderStatus
+from mechanical_librarian.domain.metadata_report import (
+    ProviderStatus,
+    provider_access_time,
+)
+from tests.support.audiobook_providers import asin_plan, payload
 from tests.support.google_books import (
     discovery_plan,
     identifier_first_plan,
@@ -80,6 +91,9 @@ class _Pacer:
     def wait(self, deadline: float | None, *, cost: int = 1) -> bool:
         self.waits += 1
         return True
+
+    def clear_retry_after(self, kind: str | None = None) -> None:
+        self.cleared = kind
 
 
 def _store(tmp_path: Path) -> SQLiteProviderResponseStore:
@@ -139,7 +153,7 @@ def _ask(
         params={"q": query},
         headers=_HEADERS,
         deadline=arguments.pop("deadline", None),
-        classify=_unclassified,
+        classify=arguments.pop("classify", _unclassified),
         **arguments,
     )
 
@@ -210,6 +224,17 @@ def test_the_latest_time_the_store_admits_is_served_as_that_time(
     store.close()
 
 
+@pytest.mark.parametrize(
+    "timestamp", (_WALL, 253_402_300_798.9999), ids=("now", "latest_year")
+)
+def test_an_answer_is_dated_to_the_microsecond_a_report_names(
+    timestamp: float,
+) -> None:
+    assert stored_access_time(epoch_microseconds(timestamp)) == provider_access_time(
+        timestamp
+    )
+
+
 def _google(
     handler: Callable[[httpx.Request], httpx.Response],
     store: SQLiteProviderResponseStore,
@@ -260,6 +285,79 @@ def test_a_reused_observation_reads_exactly_as_the_live_one(tmp_path: Path) -> N
     ] == [(value.ordinal, value.category, value.outcome) for value in live_records]
     # A hit writes nothing.
     assert _rows(store) == stored
+    store.close()
+
+
+def test_an_adapter_built_with_the_store_reads_back_what_it_kept(
+    tmp_path: Path,
+) -> None:
+    """The two factories an adapter is composed through join one store."""
+    store = _store(tmp_path)
+
+    def observe(handler: Callable[[httpx.Request], httpx.Response]) -> ProviderResult:
+        reuse = provider_response_reuse(store, "google_books", False)
+        provider = GoogleBooksMetadataProvider(
+            "google_books",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            65_536,
+            clock=lambda: 0.0,
+            wall_clock=lambda: _WALL,
+            sleep=lambda _: None,
+            jitter=lambda: 0.0,
+            responses=reuse,
+        )
+        return retaining_provider(provider, reuse).observe(discovery_plan())
+
+    live = observe(_volumes)
+    assert live.observation.status is ProviderStatus.CANDIDATES
+    assert observe(_never).observation == live.observation
+    store.close()
+
+
+def test_an_observation_kept_for_reuse_still_ends_at_its_deadline(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    result = _google(_never, store).observe(identifier_first_plan(), deadline=0.0)
+    assert result.observation.status is ProviderStatus.INCOMPLETE
+    assert result.observation.request_accounting.initial_dispatches == 0
+    store.close()
+
+
+def test_the_largest_body_an_adapter_may_accept_is_kept(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    body = b'{"value":"' + b"x" * (MAX_PAYLOAD_BYTES - 12) + b'"}'
+    assert len(body) == MAX_PAYLOAD_BYTES
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, content=body
+        )
+
+    reuse = ProviderResponseReuse(store, "open_library", False)
+    live = _ask(_session(answer, reuse), maximum_bytes=MAX_PAYLOAD_BYTES)
+    reuse.settle(True)
+
+    # A held body exactly at the request's bound is served, as a live one is.
+    again = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(again, maximum_bytes=MAX_PAYLOAD_BYTES) == live
+    store.close()
+
+
+def test_a_held_answer_to_a_query_retry_is_counted_as_one(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+
+    def observe(handler: Callable[[httpx.Request], httpx.Response]) -> int:
+        reuse = ProviderResponseReuse(store, "open_library", False)
+        session = _session(handler, reuse)
+        _ask(session, "first")
+        _ask(session, "second", query_retry=True)
+        _ask(session, "third", query_retry=True)
+        reuse.settle(True)
+        return session.retry_count
+
+    assert observe(_json({"value": 1})) == 2
+    assert observe(_never) == 2
     store.close()
 
 
@@ -625,6 +723,230 @@ def test_a_research_asks_live_and_replaces_the_held_answer(tmp_path: Path) -> No
     store.close()
 
 
+def _gone(_: httpx.Request) -> httpx.Response:
+    return httpx.Response(404, headers={"content-type": "application/json"})
+
+
+def _missing(response: ProviderResponseFacts) -> ProviderFailure | None:
+    """Read a 404 as each adapter does: the source has no such record."""
+    if response.status_code == 404:
+        return ProviderFailure(ProviderStatus.NO_MATCH)
+    return None
+
+
+def _too_large_to_hold(_: httpx.Request) -> httpx.Response:
+    return _json({"value": "x" * 200})(_)
+
+
+@pytest.mark.parametrize("outcome", ("gone", "refused", "retried", "too_large"))
+def test_a_research_that_keeps_no_answer_removes_the_held_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """The next ordinary read asks again; it never reads what the re-search
+    found to be no longer so (#2529)."""
+    store, _ = _held(tmp_path)
+    research = ProviderResponseReuse(store, "open_library", True)
+    answers = {
+        "gone": iter([_gone]),
+        "refused": iter([_json({"value": 2})]),
+        "retried": iter([lambda _: httpx.Response(503), _json({"value": 2})]),
+        "too_large": iter([_too_large_to_hold]),
+    }[outcome]
+    session = _session(lambda request: next(answers)(request), research)
+    if outcome == "too_large":
+        monkeypatch.setattr(response_reuse, "MAX_PAYLOAD_BYTES", 64)
+    if outcome == "gone":
+        with pytest.raises(ProviderFailure):
+            _ask(session, classify=_missing)
+    else:
+        _ask(session)
+    if outcome == "refused":
+        session.mark_response_attempt("candidate_limit_exceeded")
+    assert _rows(store) == 1
+    research.settle(True)
+    assert _rows(store) == 0
+
+    ordinary = _session(
+        _json({"value": 3}), ProviderResponseReuse(store, "open_library", False)
+    )
+    assert _ask(ordinary) == {"value": 3}
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "clean"),
+    ((404, False), (429, True), (503, True), (500, True), (200, True)),
+    ids=("not_clean", "http_429", "http_503", "http_500", "unreadable"),
+)
+def test_a_failed_research_leaves_what_is_held(
+    tmp_path: Path, status: int, clean: bool
+) -> None:
+    """An adapter may end clean without an optional read that failed. The
+    failure says nothing about the record, so what is held still stands."""
+    store, _ = _held(tmp_path)
+    research = ProviderResponseReuse(store, "open_library", True)
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        headers = {"content-type": "application/json"}
+        return httpx.Response(status, headers=headers, content=b"{")
+
+    with pytest.raises(ProviderFailure):
+        _ask(_session(answer, research), classify=_missing)
+    research.settle(clean)
+    assert _ask(
+        _session(_never, ProviderResponseReuse(store, "open_library", False))
+    ) == {"value": 1}
+    store.close()
+
+
+@pytest.mark.parametrize("beside", ("nothing", "live", "failed"))
+def test_a_held_answer_the_adapter_no_longer_reads_goes_live_next(
+    tmp_path: Path, beside: str
+) -> None:
+    """An adapter may refuse a held body after the session read it. Kept, it
+    would be refused at every reading. A live request that failed may be to
+    blame instead, so what is held then stands."""
+    store, reuse = _held(tmp_path)
+    session = _session(_json({"value": 2}) if beside == "live" else _gone, reuse)
+    assert _ask(session) == {"value": 1}
+    if beside == "live":
+        _ask(session, "other")
+    elif beside == "failed":
+        with pytest.raises(ProviderFailure):
+            _ask(session, "other")
+    reuse.settle(False, refused=True)
+    assert _rows(store) == (1 if beside == "failed" else 0)
+    store.close()
+
+
+@pytest.mark.parametrize("lanes", ("work", "isbn_and_work"))
+def test_a_held_answer_refused_by_its_adapter_heals(tmp_path: Path, lanes: str) -> None:
+    """Also when the refusal sends the book's other lane out to ask live."""
+    plan = discovery_plan() if lanes == "work" else identifier_first_plan()
+    store = _store(tmp_path)
+
+    def observed() -> set[ProviderStatus]:
+        observation = _google(_volumes, store).observe(plan).observation
+        return {observation.status, *(lane.status for lane in observation.lanes)}
+
+    well = observed()
+    assert ProviderStatus.CANDIDATES in well
+    assert ProviderStatus.MALFORMED not in well
+    held = store._connection.execute(
+        "SELECT digest,fetched_at_us FROM provider_responses"
+    ).fetchall()
+    # As if an older build had kept what this one cannot read.
+    unread = b'{"error":{"code":503}}'
+    store.commit("google_books", tuple((*row, unread) for row in held))
+    assert ProviderStatus.MALFORMED in observed()
+    assert observed() == well
+    store.close()
+
+
+def test_a_held_answer_over_a_lowered_bound_goes_live_next(tmp_path: Path) -> None:
+    store, reuse = _held(tmp_path)
+    with pytest.raises(ProviderFailure):
+        _ask(_session(_never, reuse), maximum_bytes=4)
+    reuse.settle(False, refused=True)
+    assert _rows(store) == 0
+    store.close()
+
+
+def test_a_late_research_leaves_a_newer_answer(tmp_path: Path) -> None:
+    store, _ = _held(tmp_path)
+    late = ProviderResponseReuse(store, "open_library", True)
+    with pytest.raises(ProviderFailure):
+        _ask(_session(_gone, late, wall=_WALL + 1), classify=_missing)
+    newer = ProviderResponseReuse(store, "open_library", True)
+    _ask(_session(_json({"value": 2}), newer, wall=_WALL + 2))
+    newer.settle(True)
+    late.settle(True)
+    ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(ordinary) == {"value": 2}
+    store.close()
+
+
+def test_a_research_outlasts_a_read_that_overlapped_it(tmp_path: Path) -> None:
+    """What another book's reading kept while the re-search ran was asked for
+    before the source said that the record is gone."""
+    store, _ = _held(tmp_path)
+    late = ProviderResponseReuse(store, "open_library", True)
+    session = _session(_gone, late, wall=_WALL + 10)
+    with pytest.raises(ProviderFailure):
+        _ask(session, "other", classify=_missing)
+    overlapping = ProviderResponseReuse(store, "open_library", True)
+    _ask(_session(_json({"value": 1}), overlapping, wall=_WALL + 15))
+    overlapping.settle(True)
+    session._clocks = _clocks(_WALL + 20)
+    with pytest.raises(ProviderFailure):
+        _ask(session, classify=_missing)
+    late.settle(True)
+    assert _rows(store) == 0
+    store.close()
+
+
+def test_a_research_removes_only_what_it_asked_for(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    kept = ProviderResponseReuse(store, "open_library", False)
+    session = _session(_json({"value": 1}), kept)
+    for query in ("replaced", "gone", "not_asked"):
+        _ask(session, query)
+    kept.settle(True)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        found = request.url.params["q"] == "replaced"
+        return (_json({"value": 2}) if found else _gone)(request)
+
+    research = ProviderResponseReuse(store, "open_library", True)
+    again = _session(answer, research, wall=_WALL + 7 * 86_400)
+    _ask(again, "replaced")
+    with pytest.raises(ProviderFailure):
+        _ask(again, "gone", classify=_missing)
+    research.settle(True)
+
+    ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))
+    assert _ask(ordinary, "replaced") == {"value": 2}
+    assert _ask(ordinary, "not_asked") == {"value": 1}
+    assert _rows(store) == 2
+    store.close()
+
+
+def test_a_research_that_finds_the_record_gone_is_not_undone(tmp_path: Path) -> None:
+    """The same through one adapter: a removed audiobook stays unmatched."""
+    store = _store(tmp_path)
+
+    def observe(
+        handler: Callable[[httpx.Request], httpx.Response], refresh: bool
+    ) -> ProviderStatus:
+        reuse = ProviderResponseReuse(store, "audnexus", refresh)
+        provider = AudnexusMetadataProvider(
+            "audnexus",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            262_144,
+            5.0,
+            marketplaces=("us",),
+            clock=lambda: 0.0,
+            wall_clock=lambda: _WALL,
+            sleep=lambda _: None,
+            jitter=lambda: 0.0,
+            responses=reuse,
+        )
+        result = RetainingProvider(provider, reuse).observe(asin_plan())
+        return result.observation.status
+
+    def present(request: httpx.Request) -> httpx.Response:
+        chapters = request.url.path.endswith("/chapters")
+        return _json(payload("audnexus_chapters" if chapters else "audnexus_book"))(
+            request
+        )
+
+    assert observe(present, False) is ProviderStatus.CANDIDATES
+    assert observe(_never, False) is ProviderStatus.CANDIDATES
+    assert observe(_gone, True) is ProviderStatus.NO_MATCH
+    assert observe(_gone, False) is ProviderStatus.NO_MATCH
+    store.close()
+
+
 class _Failing:
     def __init__(self, session: BoundedProviderSession) -> None:
         self.session = session
@@ -658,6 +980,16 @@ def _digest(
     )
     assert reuse is not None
     return reuse.digest(method, url, params, content)
+
+
+def test_a_held_answer_is_found_under_the_same_name_by_a_later_version() -> None:
+    """ADR-0101, decision 10: the store outlives a rebuild. A request's name
+    changes only with its adapter's revision, else every held answer is asked
+    for again. Change this value only when `_REVISIONS` is raised."""
+    assert (
+        _digest("open_library", _URL, {"q": "value"})
+        == "b7793c7e1d348eeefea1b38d4248d83ca2c356cf55d5a6cb05441029a7efbfca"
+    )
 
 
 @pytest.mark.parametrize(

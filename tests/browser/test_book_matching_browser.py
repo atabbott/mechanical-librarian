@@ -12,6 +12,7 @@ so. Each is shown whole at 1440 and 390 pixels, with no sideways scroll.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import cast
@@ -20,15 +21,15 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Page, Route, expect, sync_playwright
 
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.fidelity_cohort import rich_payload
-from tests.browser.test_react_platform_artifact import _serve_cohort
 
 _CASE = "/api/v1/review-cases/case-1"
 _URL = "https://react-platform.invalid/library?lens=all&preview=case-1"
 _PROPOSED = "The Clockmaker's Cartography"
 _CHECKING = "Checking this work against the new Book matching setting."
 _OFFER_CHANGED = (
-    "Not recorded: Book matching changed what this field offers. Choose again."
+    "Not recorded. Book matching changed what this field offers. Choose again."
 )
 _WIDTHS = (1440, 390)
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
@@ -251,7 +252,8 @@ def test_a_choice_sent_as_the_offer_changed_is_not_recorded_and_says_so(
         # One send, never repeated on its own.
         assert len(sent) == 1
         assert json.loads(sent[0])["offered_alternatives_digest"] == "d" * 64
-        expect(page.get_by_text("Your choice")).to_have_count(0)
+        # Case-sensitive: the field's reason says it "needs your choice".
+        expect(page.get_by_text(re.compile("Your choice"))).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 

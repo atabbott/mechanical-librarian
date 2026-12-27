@@ -11,6 +11,25 @@ interface ChunkRecoveryRuntime {
   reload(): void
 }
 
+/**
+ * Safari's engine keeps a failed modulepreload's failure across a reload and
+ * never asks for that file again, so the reload could not recover (#2596).
+ * Asking for every preloaded script file afresh first replaces what it kept.
+ * A request that fails or takes over three seconds does not hold the reload.
+ */
+export const refreshPreloadsThenReload = async (
+  reload: () => void,
+  fetcher: typeof fetch = fetch,
+) => {
+  const preloaded = [
+    ...document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"]'),
+  ].map((link) => link.href)
+  await Promise.allSettled(
+    preloaded.map((href) => fetcher(href, { cache: 'reload', signal: AbortSignal.timeout(3000) })),
+  )
+  reload()
+}
+
 const browserRuntime: ChunkRecoveryRuntime = {
   attemptedBuild: () => {
     const state: unknown = window.history.state
@@ -29,14 +48,14 @@ const browserRuntime: ChunkRecoveryRuntime = {
         : {}
     window.history.replaceState({ ...current, [stateKey]: buildIdentity }, '', window.location.href)
   },
-  reload: () => window.location.reload(),
+  reload: () => void refreshPreloadsThenReload(() => window.location.reload()),
 }
 
 export class ChunkRecoveryError extends Error {
   constructor(readonly exhausted: boolean) {
     super(
       exhausted
-        ? 'Reloading did not help. Check that the Mechanical Librarian service is running, then reload.'
+        ? 'Reloading did not help. Check that Mechanical Librarian is running, then reload.'
         : 'Reloading to open the new version.',
     )
     this.name = 'ChunkRecoveryError'

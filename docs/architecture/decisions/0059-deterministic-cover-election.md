@@ -6,6 +6,12 @@
 - Supersedes: ADR-0049 reviewer-dependent recommendation and manual-only cover authority
 - Superseded by: ADR-0093 in part: which cover replaces a populated current cover;
   ADR-0094 in part: missing or inconsistent incumbent facts no longer abstain
+- Amended by: [ADR-0095](0095-learned-cover-taste-profile.md) (accepted
+  2026-12-07: one closed reviewer verdict may take part);
+  [ADR-0096](0096-owner-chosen-work-identity-strictness.md) (accepted
+  2026-11-15: which candidates are identity-confirmed for covers);
+  [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: the owner
+  cover selections and pointer are ledger state)
 
 ## Context
 
@@ -102,3 +108,28 @@ is available as an explicit Automatic opt-in. The default destination remains
 - The frozen qualification harness reports counts only and requires zero false
   admissions, duplicate-collapse failures, readiness disagreements, order
   disagreements and recommendation disagreements in every cohort.
+
+## Amendment: Cover starts as Automatic (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "available as an explicit Automatic opt-in. The default
+destination remains `Ask me`" under Consequences, and "Automatic cover
+authority remains default-off" under Decision. The built-in policy sets Cover
+to Automatic, and has since #1059 (2026-09-14), which changed it as a side
+effect of qualifying an audiobook cover option.
+
+Under Automatic, an ebook whose cover is known to be empty is filled with the
+confirmed cover the measured rules choose, if they choose one. That waits
+until no lookup for the report is running or being checked, and never replaces
+a choice the owner has made. It is written only with the owner's write
+permission. An audiobook's empty cover is not filled automatically, because
+the shipped audiobook record does not qualify it. Replacing a cover that is
+already there stays a suggestion on both media, because no replacement has a
+qualification record yet (#1418).
+
+The record changes because the product has worked this way for three months,
+the automation policy page describes it, and Ask me would ask about ebook
+covers that are filled today. No owner decision was found on record before
+2026-12-24. The approved scope in #1047 said category defaults would stay as
+they were.

@@ -214,6 +214,22 @@ def test_editions_that_disagree_on_narrator_witness_nothing() -> None:
     )
 
 
+def test_two_disjoint_casts_disagree_wherever_they_stand_among_the_editions() -> None:
+    """Every pair is compared: an edition crediting both does not reconcile them."""
+    both = ("Imra Vossel", "Other Reader")
+    report = _report(
+        (
+            _edition(3, _LOCAL, "Imra Vossel"),
+            _edition(4, _LOCAL, *both),
+            _edition(5, _LOCAL, "Other Reader"),
+            _edition(6, _LOCAL, *both),
+        )
+    )
+    assert HardcoverEditionWitness.EDITIONS_DISAGREE is hardcover_edition_witness(
+        report
+    )
+
+
 def test_no_accepted_recording_leaves_the_edition_unmatched() -> None:
     report = _report((_edition(3, _LOCAL, "Imra Vossel"),))
     assert HardcoverEditionWitness.UNMATCHED is hardcover_edition_witness(report)
@@ -296,15 +312,15 @@ def _confirmation_report(
         audiobook_asin_feed_plan,
         provider_observation,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _claims as _lead_claims,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _lane_result,
         _plan,
         _snapshot,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _report as _lead_report,
     )
     from tests.unit.test_hardcover_asin_leads import _hardcover
@@ -390,14 +406,14 @@ def test_an_asin_audible_answers_with_a_product_is_not_unconfirmed(
     from mechanical_librarian.domain.audiobook_corroboration import (
         admitted_audiobook_identity,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _candidate,
         _lane_result,
         _plan,
         _snapshot,
     )
-    from tests.unit.test_carried_recording_admission import _claims as _lead_claims
-    from tests.unit.test_carried_recording_admission import _report as _lead_report
+    from tests.support.carried_recordings import _claims as _lead_claims
+    from tests.support.carried_recordings import _report as _lead_report
     from tests.unit.test_hardcover_asin_leads import _LOCAL as _LEAD_LOCAL
     from tests.unit.test_hardcover_asin_leads import _hardcover
 
@@ -462,13 +478,13 @@ def test_an_echoed_sidecar_narrator_still_judges_the_editions_cast(
     so association withheld it; the edition's cast is read against the
     echoed target narrator, as it was against the sidecar's own credit.
     """
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _claims as _lead_claims,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _narrator_echo_audio,
     )
-    from tests.unit.test_carried_recording_admission import (
+    from tests.support.carried_recordings import (
         _report as _lead_report,
     )
     from tests.unit.test_hardcover_asin_leads import _hardcover

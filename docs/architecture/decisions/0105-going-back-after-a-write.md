@@ -9,6 +9,12 @@
   ADR-0013 (one more clean rebuild)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0107](0107-write-description-formatting.md) (accepted
+  2026-12-07: `restore_unavailable`);
+  [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: a clear
+  holds its field through the owner's answer record);
+  #2551 (the code an empty title or author list is refused with; accepted
+  2026-12-25, the owner's own answer)
 
 ## Context
 
@@ -36,9 +42,10 @@ changes nothing. An emptied scalar reads back as `null` and an emptied list as
 1. **A clear is an owner value.** The owner's empty value is one closed kind,
    `{"kind":"empty","value":null}`, accepted only on `owner_entered` and only
    for subtitle, publisher and genres on both media and narrators on
-   audiobooks. Title and authors refuse it as `owner_value_required`, because
-   identity admission and provider searches read them. An
-   empty text or list is `owner_value_invalid`: only the closed kind clears.
+   audiobooks. Title and authors refuse it, and an empty text or list, as
+   `owner_value_required`, because identity admission and provider searches
+   read them. On any other field an empty text or list is
+   `owner_value_invalid`: only the closed kind clears.
    Clearing a field that is already empty is `owner_value_unchanged`. A plan
    carries an empty desired value only for a clearable field under the owner's
    authority, so `field-effect-plan-v1` does not move. `human-decision-v6`

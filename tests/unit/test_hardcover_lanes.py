@@ -37,6 +37,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     Comparison,
+    FieldState,
     FileFacts,
     LocalClaim,
     MetadataReport,
@@ -229,6 +230,62 @@ def test_one_request_retains_all_candidates_in_identity_order() -> None:
     provider_result = provider.observe(isbn_lookup((isbn_claim(), title_claim())))
     assert (provider_result).observation.status == ProviderStatus.UNAVAILABLE
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "stated",
+    (
+        "0306406153",
+        "０３０６４０６１５２",
+        "٠٣٠٦٤٠٦١٥٢",
+        "030640615٢",
+        "030640615²",
+    ),
+    ids=("wrong-check-digit", "full-width", "arabic-indic", "mixed", "superscript"),
+)
+def test_an_isbn_that_is_not_one_is_left_out_of_its_edition(stated: str) -> None:
+    """A valid number in other digits is no ISBN, and costs only itself (#2717)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            json=hardcover_answer(
+                request,
+                [
+                    {
+                        "id": 1,
+                        "book_id": 10,
+                        "isbn_10": stated,
+                        "isbn_13": "9780306406157",
+                    }
+                ],
+                [{"id": 10, "title": "Current title"}],
+            ),
+        )
+
+    observation = (
+        HardcoverMetadataProvider(
+            "catalogue", httpx.Client(transport=httpx.MockTransport(handler)), 65_536
+        )
+        .observe(isbn_lookup((isbn_claim(), title_claim())))
+        .observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    (candidate,) = observation.candidates
+    assert [
+        ("9780306406157", FieldState.VALID),
+        (None, FieldState.MALFORMED),
+    ] == sorted(
+        (
+            (claim.value, claim.state)
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.ISBN
+        ),
+        key=lambda value: value[0] is None,
+    )
+    assert "Current title" in {claim.value for claim in candidate.claims}
 
 
 def test_malformed_optional_cover_descriptor_does_not_discard_metadata() -> None:

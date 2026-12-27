@@ -169,6 +169,9 @@ class SQLiteReviewerAnswerStore:
                 self._rollback()
                 emit_reviewer_answer_fault(task, "read_failed")
                 return None
+            except BaseException:
+                self._rollback()
+                raise
         emit_reviewer_answer_fault(task, "row_corrupt")
         return None
 
@@ -213,6 +216,9 @@ class SQLiteReviewerAnswerStore:
             except (sqlite3.Error, UnicodeError):
                 self._rollback()
                 emit_reviewer_answer_fault(task, "write_failed")
+            except BaseException:
+                self._rollback()
+                raise
 
     def discard(self, task: ReviewerAnswerTask, key: str, document: str) -> None:
         """Remove the kept answer its task refused, `document`, unless another
@@ -229,6 +235,9 @@ class SQLiteReviewerAnswerStore:
             except (sqlite3.Error, UnicodeError):
                 self._rollback()
                 emit_reviewer_answer_fault(task, "write_failed")
+            except BaseException:
+                self._rollback()
+                raise
 
     def _rollback(self) -> None:
         try:

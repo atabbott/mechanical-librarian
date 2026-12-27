@@ -37,7 +37,10 @@ def _module(path: Path) -> str:
     return ".".join(("mechanical_librarian", *parts))
 
 
-def _imports(path: Path) -> list[str]:
+def _imports(path: Path, *, with_names: bool = False) -> list[str]:
+    """Every module `path` imports. With `with_names`, a from-import also
+    yields `module.name` for each imported name, so importing a package's
+    submodule by name (`from ..adapters import providers`) is seen."""
     origin = _module(path).split(".")
     is_package = path.name == "__init__.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -52,7 +55,10 @@ def _imports(path: Path) -> list[str]:
                 target = ".".join((*base, *(node.module or "").split(".")))
             else:
                 target = node.module or ""
+            target = target.rstrip(".")
             result.append(target)
+            if with_names:
+                result.extend(f"{target}.{value.name}" for value in node.names)
     return result
 
 
@@ -79,6 +85,66 @@ def test_production_source_obeys_dependency_direction() -> None:
             ):
                 violations.append(f"{origin} imports {target}")
     assert violations == []
+
+
+ADAPTERS_ROOT = PACKAGE_ROOT / "adapters"
+# ADR-0006: adapter families do not import one another. These nine imports
+# of a shared helper across families predate the test (#2387); the list may
+# only shrink. A new crossing moves the helper or is added here in the PR
+# that needs it, with its reason.
+ALLOWED_CROSS_FAMILY_IMPORTS = {
+    # Visible-text normalisation shared by every family that reads text.
+    ("evidence_extractors.audio_local", "providers.visible_text"),
+    ("evidence_extractors.epub_local", "providers.visible_text"),
+    # The Kindle header reader keeps a description as the EPUB reader does (#751).
+    ("evidence_extractors.isolated_kindle", "providers.visible_text"),
+    ("library_services.audiobookshelf_field_effect", "providers.visible_text"),
+    ("library_services.audiobookshelf_item", "providers.visible_text"),
+    ("persistence.description_advice", "providers.visible_text"),
+    ("persistence.field_effect_validation", "providers.visible_text"),
+    # A type annotation only, under TYPE_CHECKING.
+    ("evidence_extractors.isolated_epub", "persistence.cover_artifacts"),
+    # The downloaded-cover store keeps the remote-cover reader's media types
+    # and size limit, so a stored cover meets the same bounds.
+    ("persistence.cover_downloads", "providers.remote_cover"),
+    # Provider response reuse reads and writes the kept responses store.
+    ("providers.response_reuse", "persistence.provider_responses"),
+}
+
+
+def _adapter_families() -> set[str]:
+    return {
+        path.name
+        for path in ADAPTERS_ROOT.iterdir()
+        if path.is_dir() and (path / "__init__.py").exists()
+    }
+
+
+def _cross_family_imports() -> set[tuple[str, str]]:
+    families = _adapter_families()
+    found: set[tuple[str, str]] = set()
+    for path in sorted(ADAPTERS_ROOT.rglob("*.py")):
+        origin = _module(path).split(".")[2:]
+        if not origin or origin[0] not in families:
+            continue
+        for target in _imports(path, with_names=True):
+            parts = target.split(".")
+            if (
+                parts[:2] == ["mechanical_librarian", "adapters"]
+                and len(parts) > 2
+                and parts[2] in families
+                and parts[2] != origin[0]
+            ):
+                found.add((".".join(origin), ".".join(parts[2:4])))
+    return found
+
+
+def test_adapter_families_do_not_import_one_another() -> None:
+    """ADR-0006: a crossing not on the allowed list fails, and so does an
+    allowed one that is gone, so the list stays exact."""
+    found = _cross_family_imports()
+    assert sorted(found - ALLOWED_CROSS_FAMILY_IMPORTS) == []
+    assert sorted(ALLOWED_CROSS_FAMILY_IMPORTS - found) == []
 
 
 def test_source_only_workbench_does_not_import_production_adapters() -> None:

@@ -51,7 +51,7 @@ from mechanical_librarian.application.owner_search import OwnerSearchService
 from mechanical_librarian.application.review_pipeline import PreparationTrigger
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkAction
-from tests.integration.test_owner_link_preparation import (
+from tests.support.linked_books import (
     WORK_LINK,
     _open_library,
     _volume,

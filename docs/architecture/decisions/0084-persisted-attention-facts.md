@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
+  2026-11-26: attention triggers on ledger tables are derived objects)
 
 ## Context
 

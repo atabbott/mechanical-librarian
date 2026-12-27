@@ -205,6 +205,45 @@ def test_each_outcome_writes_one_value_free_event(
         assert secret not in line
 
 
+@pytest.mark.parametrize("method", ["logout", "logout_others"])
+@pytest.mark.parametrize(
+    ("refusal", "code"),
+    [
+        ("session_token", "unauthorized"),
+        ("csrf_token", "csrf"),
+        ("store_answer", "persistence"),
+    ],
+    ids=["unbounded-session-token", "unbounded-csrf-token", "unknown-store-answer"],
+)
+def test_a_refused_sign_out_names_its_closed_code(
+    method: str, refusal: str, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, sessions = _file_service()
+    own = service.login(_CURRENT, _CLIENT)
+    session_token, csrf_token = own.session_token, own.csrf_token
+    if refusal == "session_token":
+        session_token = "short"
+    elif refusal == "csrf_token":
+        csrf_token = "short"
+    else:
+        # The store answers with a word outside the sign-out vocabulary.
+        monkeypatch.setattr(
+            sessions, "revoke_review_session", lambda *_: "expired", raising=False
+        )
+        monkeypatch.setattr(
+            sessions,
+            "end_other_review_sessions",
+            lambda *_: ("expired", 0),
+            raising=False,
+        )
+
+    with pytest.raises(ReviewWebError) as refused:
+        getattr(service, method)(session_token, csrf_token)
+
+    assert refused.value.code == code
+    assert service.authenticate(own.session_token, own.csrf_token) == "owner"
+
+
 def test_a_signed_out_browser_stream_ends_at_its_next_session_check() -> None:
     service, _sessions = _file_service()
     own, other, _third = _three_browsers(service)

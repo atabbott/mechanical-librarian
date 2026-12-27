@@ -3,6 +3,7 @@
 // values. The route renders them; nothing here touches the page.
 import {
   settingsAudibleMarketplaceOrder,
+  settingsEndpointNamesHost,
   settingsEndpointValid,
   settingsIntegerValid,
   settingsOpenLibraryEmailValid,
@@ -60,7 +61,7 @@ export const sections: readonly { id: Group; label: string; description: string 
   { id: 'libraries', label: 'Libraries', description: 'Sources and languages' },
   { id: 'providers', label: 'Metadata sources', description: 'Where evidence comes from' },
   { id: 'reviewer', label: 'Reviewer', description: 'Optional AI advice' },
-  { id: 'background', label: 'Background work', description: 'Requests, limits and polling' },
+  { id: 'background', label: 'Background work', description: 'Request limits and polling' },
   { id: 'access', label: 'Access and diagnostics', description: 'Sign-in length and timings' },
   { id: 'appearance', label: 'Appearance', description: 'Motion and theme' },
 ]
@@ -247,6 +248,16 @@ export const validationErrors = (
       errors.push({
         fieldId: `connection.${connection.name}.endpoint`,
         message: 'Enter an Audiobookshelf endpoint of up to 2,048 characters.',
+      })
+    // An address already saved never blocks another setting, as on the server.
+    else if (
+      !settingsEndpointNamesHost(connection.endpoint) &&
+      !view.document.connections.some((saved) => saved.endpoint === connection.endpoint)
+    )
+      errors.push({
+        fieldId: `connection.${connection.name}.endpoint`,
+        message:
+          'Enter an Audiobookshelf endpoint that starts with http:// or https:// and names the server, such as http://192.168.1.10:13378.',
       })
     const fieldId = `connection.${connection.name}.key`
     const existing = view.secrets.find((item) => item.field_id === fieldId)?.configured === true
@@ -481,6 +492,39 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
     return [value, conflicts]
   }
   return [latest, 1]
+}
+
+// The settings merge. Edits made in two places can each be complete and still
+// not fit together, and Save refuses such a document without naming the value
+// (#2528). A source that is off therefore leaves every library and adds no
+// covers, as the page's own switch does, and added sources keep the saved
+// order. An edit made here that gives way to a source turned off elsewhere is
+// counted like any other.
+export const rebaseSettings = (
+  base: Document,
+  draft: Document,
+  latest: SettingsView['document'],
+): [Document, number] => {
+  const [merged, count] = rebase(base, draft, latest)
+  const value = clone(merged as Document)
+  let conflicts = count
+  value.providers.sort((left, right) => (left.name < right.name ? -1 : 1))
+  for (const provider of value.providers) {
+    if (provider.enabled) continue
+    if (provider.cover_enabled) {
+      provider.cover_enabled = false
+      if (draft.providers.find((item) => item.name === provider.name)?.cover_enabled) conflicts += 1
+    }
+    for (const library of value.libraries) {
+      if (!library.provider_connections.includes(provider.name)) continue
+      library.provider_connections = library.provider_connections.filter(
+        (name) => name !== provider.name,
+      )
+      const edited = draft.libraries.find((item) => item.name === library.name)
+      if (edited?.provider_connections.includes(provider.name)) conflicts += 1
+    }
+  }
+  return [value, conflicts]
 }
 
 // Credential-bearing capabilities start disabled. Inventaire is keyless and

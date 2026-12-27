@@ -77,6 +77,31 @@ def sqlite_busy(error: sqlite3.Error) -> bool:
     return type(code) is int and code & 0xFF in (5, 6)
 
 
+def database_revision(connection: sqlite3.Connection) -> tuple[int, int] | None:
+    """What moves with every change this connection or another commits; None
+    when it cannot be read. A rollback does not move it back."""
+    try:
+        row = connection.execute("PRAGMA data_version").fetchone()
+        return None if row is None else (row[0], connection.total_changes)
+    except sqlite3.Error:
+        return None
+
+
+def released_plain_busy(error: BaseException, scope: TransactionScope) -> bool:
+    """Whether a failure is plain ``SQLITE_BUSY`` after a proven release.
+
+    Only a scope that no longer owns a transaction, on a connection outside
+    any, leaves the database exactly as it was. Any other code, an extended
+    busy code, or a release that cannot be read is not (#2463, #2466).
+    """
+    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+        return False
+    try:
+        return not scope.started and not scope._connection.in_transaction
+    except sqlite3.Error:
+        return False
+
+
 def _deny_sqlite(*_args: object) -> int:
     return sqlite3.SQLITE_DENY
 

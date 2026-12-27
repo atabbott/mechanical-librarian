@@ -28,6 +28,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     recording_admission_basis,
     recording_identity_basis,
+    recording_match_basis,
 )
 from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
@@ -35,6 +36,7 @@ from mechanical_librarian.application.review_pipeline import (
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
+    AWAITING_OWNER_QUALIFICATION,
     derive_audio_health,
     hours_minutes,
     media_unreadable_observation,
@@ -90,14 +92,17 @@ from mechanical_librarian.domain.human_decision import (
     list_union,
     offer_digest,
     owner_entry_admitted,
+    owner_names,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
+    PREPARED_EBOOK_FORMATS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -111,6 +116,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_facts_from_data,
     recording_variant_conflict,
 )
+from mechanical_librarian.domain.offer_without_asking import OfferRule
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
     OwnerLinkError,
@@ -127,6 +133,9 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
+    case_series_names,
+    malformed_identifier,
+    subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
     CaseBrowseFacts,
@@ -147,6 +156,7 @@ from mechanical_librarian.domain.review_case import (
     level_offer_destinations,
 )
 from mechanical_librarian.domain.review_field_classification import (
+    OfferReason,
     ReviewFieldCause,
     ReviewFieldClassification,
     classify_review_field,
@@ -173,9 +183,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # says so in `link_pending` (#2219).
 # v20: Media health names the files beside the audio that were set aside, and
 # why, in `sidecars_set_aside` (#1795).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
+# v21: a recording a stated runtime admitted says why in
+# `recording_match_basis` (#1300).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v21"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v20"
+    "review-case-detail-v21"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -210,14 +222,16 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 )
 
 # v10: a row's link says how it was made, and a file link names no source (#1478);
-# v12: a current description carries its formatted copy (#1995).
-ReviewLibrarySchemaVersion = Literal["review-library-v13"]
-REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
+# v12: a current description carries its formatted copy (#1995);
+# v14: a failed work can be an audiobook read too slowly (#2597).
+ReviewLibrarySchemaVersion = Literal["review-library-v14"]
+REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v14"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v8"]
+# v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v9"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v8"
+    "review-report-detail-v9"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -232,6 +246,10 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
     "region is never done for you on audiobooks; choose the plain language "
     "yourself if you want it."
 )
+
+# The same reason leaves out a cover and an unconfirmed narrator credit. The
+# cover keeps its own words, so only the credit is named (#2326).
+_NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
 
 # Only the owner's link keeps the recording, so nothing it reaches is decided
 # for them (#2220).
@@ -253,6 +271,13 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.file_health import FileHealthPage
+    from mechanical_librarian.application.name_variants import (
+        NameGroupsPage,
+        NameRole,
+        NameVariantCount,
+        NameWorksPage,
+    )
     from mechanical_librarian.application.review_covers import (
         CalibrationRow,
         CoverKey,
@@ -344,6 +369,9 @@ class CurrentReviewCaseSnapshot:
     # choice that only trims or extends (#1253), a populated subjective value
     # a fill-only option keeps, and tags while their option is off (#1310).
     settled_choice_destinations: tuple[str, ...] = ()
+    # Each field an offer rule offers without asking, and the rule, as the
+    # persisted field facts state it (#2252).
+    offer_rules: tuple[tuple[str, OfferRule], ...] = ()
     # The destinations the case's evaluated policy keeps, read live through
     # the same predicate: tags while their option is off, and a floor-passing
     # subjective value a fill-only option keeps. A fill's fact is always
@@ -352,6 +380,9 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
+    # The owner's latest cover choice was written and checked, and no write of
+    # it is in flight (#2611).
+    cover_choice_written: bool = False
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -415,6 +446,11 @@ class CurrentReviewCaseSnapshot:
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
+    # Fields whose value changed in Audiobookshelf since the product last
+    # left it and that no answer has replaced: Automatic decides nothing for
+    # them, and they are asked where the case offers a decision (ADR-0085,
+    # Amendment 7).
+    library_edit_destinations: tuple[str, ...] = ()
     # Each pin on the record: its destination, whether it is in force here,
     # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
     pins: tuple[tuple[str, bool, str], ...] = ()
@@ -443,9 +479,11 @@ class CurrentReviewCaseSnapshot:
     # running, as Policy's count of works that could not be checked reads it.
     check_given_up: bool = False
     # Set when no preparation has read the work's current book link state:
-    # the current link, or None once withdrawn, and the failure code of the
-    # work's latest preparation if it could not finish (#2219).
-    link_pending: tuple[OwnerLinkTarget | None, str | None] | None = None
+    # the current link, or None once withdrawn, and the failure code and root
+    # of the work's latest preparation if it could not finish (#2219).
+    link_pending: (
+        tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None
+    ) = None
     # Whether the library is in Preview, so a held field says turning on
     # Automatic leaves it as it is.
     preview: bool = False
@@ -543,7 +581,12 @@ class ReviewSessionStore(Protocol):
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool: ...
+    ) -> bool | Literal["overall_limit"]:
+        """True when the attempt is admitted and counted. Refused, False when
+        this client's own limit refused it, including when both are reached,
+        and ``overall_limit`` when only the limit over every client did."""
+        ...
+
     def create_review_session(
         self,
         session_digest: str,
@@ -833,6 +876,26 @@ class ReviewLibraryStore(Protocol):
     ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage: ...
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage: ...
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -852,7 +915,11 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
     def review_case_level_offer(self, review_case_id: str) -> str | None: ...
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None: ...
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]: ...
     def written_field_values(
         self, review_case_id: str
@@ -950,7 +1017,11 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # Only the limit over every device refused it, so it is not said
+            # to be this device's attempts (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = verify(password)
         except Exception as error:
@@ -1145,7 +1216,10 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # As in ``login``: only the limit over every device (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = credential.verify(current_password)
         except Exception as error:
@@ -1227,6 +1301,7 @@ _OWNER_PASSWORD_CHANGE_OUTCOMES: Final = frozenset(
         "persistence",
         "runtime",
         "throttled",
+        "throttled_all",
         "unauthorized",
     }
 )
@@ -1250,7 +1325,13 @@ def _owner_password_change_event(outcome: str, sessions_ended: int | None) -> No
         "level": (
             "info"
             if (known == "changed" and ended is not None)
-            or known in {"current_password_invalid", "throttled", "unauthorized"}
+            or known
+            in {
+                "current_password_invalid",
+                "throttled",
+                "throttled_all",
+                "unauthorized",
+            }
             else "warning"
         ),
         "outcome": known,
@@ -1501,6 +1582,9 @@ def _classify_field(
     # A description every source repeats offers its choices only beside
     # description advice (`_field`): optional, never attention (#1905).
     repeated = preserved_description(proposal) and bool(actions)
+    # A choice no offered value answers is optional too: neither the choice
+    # nor an abstention asks about it, while a pause still does (#2252).
+    offer = dict(snapshot.offer_rules).get(destination)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1542,6 +1626,7 @@ def _classify_field(
             (
                 destination in snapshot.asked_again_destinations
                 or destination in snapshot.withdrawn_destinations
+                or destination in snapshot.library_edit_destinations
             )
             and bool(actions)
         )
@@ -1555,6 +1640,7 @@ def _classify_field(
                     policy_attention_destinations=snapshot.policy_attention_destinations,
                     settled_choice_destinations=snapshot.settled_choice_destinations,
                     cover_suggested=cover_optional,
+                    offer_rule=offer,
                 )
             )
             or (
@@ -1574,7 +1660,9 @@ def _classify_field(
             else "abstention"
             # A repeated description is optional, never attention, so neither
             # an abstention nor a pause asks about it (#1905).
-            if destination in snapshot.shadow_abstention_destinations and not repeated
+            if destination in snapshot.shadow_abstention_destinations
+            and not repeated
+            and offer is None
             else None
             if automatic_decision is None
             else str(automatic_decision["outcome"])
@@ -1608,10 +1696,14 @@ def _classify_field(
                 actions,
                 cover_admits=cover_admits,
                 cover_preparation_available=cover_preparation_available,
-                optional=policy_settled or single_source or cover_optional,
+                optional=policy_settled
+                or single_source
+                or cover_optional
+                or offer is not None,
             )
         ),
         changeable=bool(actions) or owner_entry,
+        choice_written=destination == "cover" and snapshot.cover_choice_written,
         # With no alternative to list, an unsupported field is a
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
@@ -1620,6 +1712,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
         # The record's earlier answer holds the field against Automatic and
@@ -2168,6 +2261,25 @@ class InspectCurrentReviewCase:
                 "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
+                # Why the sources admitted the recording, named for the owner
+                # by its source's label (#1300).
+                "recording_match_basis": (
+                    None
+                    if (match := recording_match_basis(report)) is None
+                    else {
+                        "provider": match["provider"],
+                        "candidate": match["candidate"],
+                        "source": provider_label(match["authority"]),
+                        "file_seconds": match["file_seconds"],
+                        "provider_seconds": match["provider_seconds"],
+                        "band_seconds": match["band_seconds"],
+                        "whole_minutes": match["whole_minutes"],
+                        "title_match": match["title_match"],
+                        "series_name": match["series_name"],
+                        "series_numbered": match["series_numbered"],
+                        "series_kept": match["series_kept"],
+                    }
+                ),
                 "audiobook_review_scope": audiobook_review_scope(report),
                 "review_case_id": case.review_case_id,
                 "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
@@ -2432,6 +2544,14 @@ class InspectCurrentReviewCase:
         current_cover_consideration = context.current_cover_consideration
         field = {
             "current": target_fields[destination],
+            # The current ISBN or ASIN is stored text that is not a valid one,
+            # so the page says so beside it (#2429).
+            "current_not_valid": destination in {"isbn", "asin"}
+            and malformed_identifier(
+                canonical_target_fields(report.target.fields)[
+                    TargetDestination(destination)
+                ]
+            ),
             "deterministic_disposition": result["outcome"],
             "destination": destination,
             "manual_required": proposal["manual_required"],
@@ -2525,6 +2645,10 @@ class InspectCurrentReviewCase:
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations
             and destination not in snapshot.write_waiting_destinations,
+            # The owner's cover choice was written and checked, so the cover
+            # stays closed here rather than being written still (#2611).
+            "cover_choice_written": destination == "cover"
+            and snapshot.cover_choice_written,
             # The offer a choice binds: its value, proposal and rule (#1355).
             "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],
@@ -2564,14 +2688,30 @@ class InspectCurrentReviewCase:
         except Exception as error:
             raise ReviewWebError("unavailable") from error
 
-    def run(self, review_case_id: str) -> dict[str, object]:
+    def run(
+        self,
+        review_case_id: str,
+        configured: frozenset[tuple[str, str]] | None = None,
+    ) -> dict[str, object]:
+        """The case detail. `configured` is the libraries the settings name,
+        so `link_pending` gives the next step the work's Library row gives;
+        None reads every library as named."""
         detail, report, snapshot = self._read(review_case_id)
+        pending = detail["link_pending"]
+        if isinstance(pending, dict) and isinstance(pending["recovery"], str):
+            pending["recovery"] = _configured_recovery(
+                pending["recovery"],
+                report.target.connection,
+                report.target.library,
+                configured,
+            )
         if snapshot.resolved_policy_document is None:
             return detail
         try:
             # The fields Book matching's level offer substitutes: the offer
             # `_read` composed and validated from this snapshot (#1355).
             substituted = level_offer_destinations(snapshot.level_offer_document)
+            offered_without_asking = {name for name, _ in snapshot.offer_rules}
             policy = ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
             )
@@ -2624,6 +2764,11 @@ class InspectCurrentReviewCase:
                     and advice["selected_advice"].get("current") is True
                 ):
                     continue
+                # A value changed in Audiobookshelf holds the field whatever
+                # Automatic would choose (ADR-0085, Amendment 7).
+                if destination in snapshot.library_edit_destinations:
+                    field["automatic_withheld_reason"] = LIBRARY_EDIT_HELD_TEXT
+                    continue
                 if outcome is not None and outcome.disposition not in {
                     "abstention",
                     "conflict",
@@ -2638,6 +2783,15 @@ class InspectCurrentReviewCase:
                     destination in substituted
                     and field["manual_required"] is True
                     and field["decision_actions"]
+                ):
+                    continue
+                # A field an offer rule names gives its one reason why it
+                # does not ask; why Automatic withheld a value would repeat it
+                # or contradict it (#2252). A paused field still asks, so it
+                # keeps the line.
+                if (
+                    destination in offered_without_asking
+                    and field["classification"] == "owner_choosable"
                 ):
                     continue
                 withheld, field["automatic_withheld_condition"] = _automatic_withheld(
@@ -3015,7 +3169,10 @@ class RecordHumanDecision:
     ) -> dict[str, object]:
         if binding.review_case_id != review_case_id:
             raise ReviewWebError("stale")
-        digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        try:
+            digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        except HumanDecisionError as error:
+            raise ReviewWebError(error.code) from error
         try:
             document = self._repository.record_authored_description_decision(
                 candidate_id, binding, digest, self._clock()
@@ -3134,6 +3291,10 @@ class RecordHumanDecision:
                 or type(raw.get("case")) is not dict
             ):
                 raise ReviewWebError("stale")
+            if outcome == "reject" and destination != "cover":
+                # Readable history on an ordinary field (ADR-0085): no page
+                # offers it, and nothing could withdraw a new one.
+                raise HumanDecisionError("unsupported")
             case = ReviewCase.create_from_data(raw["case"])
             # A case waiting for its Book matching check refuses every
             # decision, cover included, and asks for that check again (#1355,
@@ -3171,20 +3332,27 @@ class RecordHumanDecision:
                     raise HumanDecisionError("unsupported")
                 target = case.target
                 try:
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
+                    if destination in written_values:
+                        written = (written_values[destination],)
+                    # What the page offers: the previous value only while the
+                    # field still reads what the latest write left (#1523, S6).
                     previous = dict(
                         self._repository.previous_field_values(
                             str(target["connection"]),
                             str(target["library"]),
                             str(target["item"]),
+                            {
+                                destination: target_value(case, destination)
+                                if written is None
+                                else written[0]
+                            },
                         )
                     ).get(destination)
-                    written_values = dict(
-                        self._repository.written_field_values(review_case_id)
-                    )
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
-                if destination in written_values:
-                    written = (written_values[destination],)
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).
@@ -3288,15 +3456,19 @@ class BrowseReviewLibrary:
         search: str | None,
         limit: int,
         cursor: str | None,
-        library_labels: LibraryLabels = (),
+        library_labels: LibraryLabels | None = None,
         now: int = 0,
         find_offer: FindOffer | None = None,
     ) -> dict[str, object]:
         """One Library page. `now` is the clock the visit boundary is read at:
         a caller with no clock reads the boundary of the visit in progress.
         `find_offer` says whether Find this book is offered on a row; with
-        none, it is offered on no row (#1477).
+        none, it is offered on no row (#1477). `library_labels` is every
+        library the settings name, so a library missing from it is removed,
+        even when it is empty; None names no settings, and every library
+        reads as named.
         """
+        labels: LibraryLabels = () if library_labels is None else library_labels
         normalized = _review_search(search)
         if type(lens) is not str or lens not in _LIBRARY_LENSES:
             raise ReviewWebError("request")
@@ -3308,7 +3480,7 @@ class BrowseReviewLibrary:
                 bounded_limit + 1,
                 offset,
                 _LIBRARY_LENSES[lens],
-                library_labels,
+                labels,
                 self._validated,
                 now,
             )
@@ -3345,6 +3517,16 @@ class BrowseReviewLibrary:
                     # The promise is display-only: a recovery store that cannot
                     # answer withdraws it and never fails the page (#1407).
                     _recovery_schedule_unavailable(type(error).__name__)
+            # The libraries the settings name, for the next step a failed
+            # row gives, known and empty when every library was removed; a
+            # caller that names no settings reads every one as named.
+            configured = (
+                None
+                if library_labels is None
+                else frozenset(
+                    (connection, library) for connection, library, _label in labels
+                )
+            )
             for index, (row, scope, match_reason) in enumerate(visible):
                 (
                     case_document,
@@ -3378,6 +3560,7 @@ class BrowseReviewLibrary:
                         report_facts=unavailable.get(index),
                         link=_library_link(links[index], terminal_document is not None),
                         find_offer=find_offer,
+                        configured=configured,
                     )
                 )
         except Exception as error:
@@ -3734,9 +3917,14 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     retained report through the same rule, so the case an owner opens and the
     evidence view behind it can never state different things about one
     recording. A report with nothing wrong with it, or nothing audio about it,
-    states an empty list rather than an absent member.
+    states an empty list rather than an absent member. The kinds still awaiting
+    the owner's qualification are derived but not stated here.
     """
-    return [value.to_data() for value in derive_audio_health(recorded)]
+    return [
+        value.to_data()
+        for value in derive_audio_health(recorded)
+        if value.kind not in AWAITING_OWNER_QUALIFICATION
+    ]
 
 
 def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:
@@ -3932,7 +4120,7 @@ def _report_title(report: dict[str, object]) -> str:
 # value it disagrees with is not offered, such as one in another language
 # (#1497).
 _UNOFFERED_DISSENT_TEXT = (
-    "Another source gave a value that isn\u2019t offered here. "
+    "Another source gave a value that is not offered here. "
     "Choose whether to use this one."
 )
 
@@ -3948,10 +4136,22 @@ def _lone_candidate_for_empty(field: Mapping[str, Any]) -> bool:
 
 # The comparison condition a withheld reason already states. Library leaves out
 # the notice with that code rather than comparing the two sentences, so either
-# can be reworded alone (#1519, #1802).
+# can be reworded alone (#1519, #1802). A subtitle split's two refusals state
+# the condition of the same code (#1818).
 AutomaticWithheldCondition = Literal[
-    "isbn_title_material_conflict", "competing_evidence"
+    "isbn_title_material_conflict",
+    "competing_evidence",
+    "subtitle_segment_provider_dissent",
+    "subtitle_segment_decorated_consensus",
 ]
+# The refusal reasons that are their own comparison condition, by code.
+_REASON_CONDITIONS: Final[Mapping[str, AutomaticWithheldCondition]] = MappingProxyType(
+    {
+        "isbn_title_material_conflict": "isbn_title_material_conflict",
+        "subtitle_segment_provider_dissent": "subtitle_segment_provider_dissent",
+        "subtitle_segment_decorated_consensus": "subtitle_segment_decorated_consensus",
+    }
+)
 
 
 def _withheld_by_owner_band(
@@ -3981,6 +4181,13 @@ def _withheld_by_owner_band(
     )
 
 
+# Why Automatic leaves a field whose value changed in Audiobookshelf since
+# the product last set it (ADR-0085, Amendment 7).
+LIBRARY_EDIT_HELD_TEXT = (
+    "This value was changed in Audiobookshelf, so it is left to you."
+)
+
+
 def _automatic_withheld(
     field: Mapping[str, Any],
     outcome: ShadowFieldOutcome | None,
@@ -3999,7 +4206,7 @@ def _automatic_withheld(
     if owner_band:
         message = _OWNER_BAND_TEXT
     elif outcome is None:
-        message = "No recorded automatic evaluation is available for this field."
+        message = "Automatic has no record for this field."
     elif (
         destination == "language"
         and "language_display_name" in field.get("notices", ())
@@ -4026,13 +4233,18 @@ def _automatic_withheld(
         # header leaves it to that note rather than say no reason is known
         # (#2321).
         message = None
+    elif outcome.reason_code == "bibliographic_combination_unresolved":
+        # Title, subtitle and series are not settled together, and the field
+        # keeps its own words (#2326).
+        message = None
+    elif outcome.reason_code == "unsupported_destination":
+        message = _NARRATORS_UNCONFIRMED_TEXT if destination == "narrators" else None
     else:
         message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
             "No value was chosen for you, and no more specific reason is known.",
         )
-        if outcome.reason_code == "isbn_title_material_conflict":
-            condition = "isbn_title_material_conflict"
+        condition = _REASON_CONDITIONS.get(outcome.reason_code)
     if paused:
         message = "Changes made for you are paused for this field." + (
             "" if message is None else " " + message
@@ -4153,10 +4365,7 @@ def _owner_control(
             "max_items": OWNER_NAMES_MAXIMUM,
             "max_characters": OWNER_TEXT_MAXIMUM,
             "previous": previous
-            if type(previous) is list
-            and previous != current
-            and 1 <= len(previous) <= OWNER_NAMES_MAXIMUM
-            and all(owner_text(item) for item in previous)
+            if previous != current and owner_names(previous)
             else None,
         }
     if (
@@ -4683,7 +4892,7 @@ def _review_unselectable_evidence(
                         recording_variant_conflict(
                             candidate,
                             report.local_claims,
-                            report.target.current_title or "",
+                            report.target.work_title,
                             report.library_languages,
                             echoed_target_values(
                                 report.audio,
@@ -4714,7 +4923,7 @@ def _review_unselectable_evidence(
                     recording_variant_conflict(
                         candidate,
                         report.local_claims,
-                        report.target.current_title or "",
+                        report.target.work_title,
                         report.library_languages,
                         echoed_target_values(
                             report.audio,
@@ -5072,6 +5281,38 @@ def _kept_cover(proposal: dict[str, object]) -> bool:
     return proposal["destination"] == "cover" and "current_cover_verified" in reasons
 
 
+def _offer_reason(
+    context: _ReviewCaseReadContext,
+    proposal: dict[str, object],
+    offer: OfferRule | None,
+) -> OfferReason | None:
+    """The sentence an offer rule's field reads by (#2252).
+
+    The facts store a one-source subtitle that only restates the series as
+    `subtitle_single_source`, because they read no report; the page holds the
+    case's report and proposal set, so it says which, by the same test the
+    automatic subtitle guard reads (`subtitle_restates_series`).
+    """
+    if offer != "subtitle_single_source":
+        return offer
+    result = proposal["result"]
+    assert type(result) is dict
+    alternatives = result["alternatives"]
+    assert type(alternatives) is list
+    values = [
+        alternative["value"].get("value")
+        for alternative in alternatives
+        if alternative["assessment"] != "preserves_target"
+        and type(alternative["value"]) is dict
+    ]
+    if len(values) == 1 and subtitle_restates_series(
+        values[0],
+        case_series_names(context.report, context.case.proposal_set),
+    ):
+        return "subtitle_restates_series"
+    return offer
+
+
 def _single_source_choice(proposal: dict[str, object]) -> bool:
     """One uncorroborated source proposes the only alternative (#1310).
 
@@ -5102,6 +5343,7 @@ def _needs_attention(
     policy_attention_destinations: tuple[str, ...] = (),
     settled_choice_destinations: tuple[str, ...] = (),
     cover_suggested: bool = False,
+    offer_rule: OfferRule | None = None,
 ) -> bool:
     """Whether one proposal is the owner's to answer rather than settled.
 
@@ -5115,7 +5357,10 @@ def _needs_attention(
     a populated subjective value a fill-only option keeps and tags while their
     option is off; the facts read those options, so the detail passes their
     settled destinations (#1310). A value only one uncorroborated source
-    proposes is not queued either (#1310).
+    proposes is not queued either (#1310), nor is a choice an offer rule
+    names, as its facts read it; a subtitle that only repeats the title also
+    leaves the title, subtitle and series combination's manual review
+    (#2252, ADR-0097).
     """
     result = proposal["result"]
     assert type(result) is dict
@@ -5131,10 +5376,22 @@ def _needs_attention(
             and not _single_source_choice(proposal)
             and proposal["destination"] not in settled_choice_destinations
             and not cover_suggested
+            and offer_rule is None
         )
-        or proposal["manual_required"] is True
-        or "no_safe_bibliographic_combination" in reasons
+        or (
+            (
+                proposal["manual_required"] is True
+                or "no_safe_bibliographic_combination" in reasons
+            )
+            and offer_rule != "subtitle_repeats_title"
+        )
     )
+
+
+def library_work_id(connection: str, library: str, item: str) -> str:
+    """The id a Library row names its work by, which a Library search opens."""
+    material = f"review-library-work-v1\0{connection}\0{library}\0{item}"
+    return "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 def _report_authors(target: TargetFacts) -> list[str]:
@@ -5165,7 +5422,7 @@ _NON_LIMITING_PROVIDER_STATUSES = frozenset(
 _PROVIDER_OUTCOME_REASONS: dict[str, str] = {
     "candidates": "Returned possible matches to compare.",
     "no_match": "Returned no matching metadata.",
-    "disabled": "Not enabled, so this source was never asked.",
+    "disabled": "Turned off, so this source was never asked.",
     "insufficient_input": "This work lacks the identifiers this source needs.",
     "authentication": (
         "Nothing was recorded from it. Check it in Settings → Metadata sources."
@@ -5265,7 +5522,7 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
             else _COMPANION_ISBN_REASONS[lane.status]
             if lane.companion_isbn and lane.status in _COMPANION_ISBN_REASONS
             else _PROVIDER_OUTCOME_REASONS.get(
-                lane.status, "Ended in a way this version cannot name."
+                lane.status, "Ended, and no more detail can be shown."
             ),
             # Its own status, so Sources never labels it unavailable (#1498).
             "status": "adapter_fault" if lane.adapter_fault else lane.status,
@@ -5296,6 +5553,34 @@ def _provider_comparison_notices(report: MetadataReport) -> list[str]:
 # instead.
 _SCAN_AGAIN = "Scan this library again to retry it."
 _NO_LIBRARY_STEP = "Library has no step that fixes this."
+# A library the settings no longer name has no Scan now, and its failed works
+# wait for no scan (#2208), so a step that ends in a scan of it, or promises
+# an automatic one, is not true there (#2603). Adding the library back scans
+# it, and that scan queues the failed work again.
+_REMOVED_LIBRARY_STEP = (
+    "Its library is not in Settings → Libraries, so it is not tried again. "
+    "Add the library there to retry it."
+)
+
+
+def _configured_recovery(
+    recovery: str,
+    connection: object,
+    library: object,
+    configured: frozenset[tuple[str, str]] | None,
+) -> str:
+    """The next step a failed work gives, read against the libraries the
+    settings name: a removed library's work is told to add the library back
+    (#2603). None for `configured` reads every library as named."""
+    if (
+        configured is not None
+        and recovery != _NO_LIBRARY_STEP
+        and (connection, library) not in configured
+    ):
+        return _REMOVED_LIBRARY_STEP
+    return recovery
+
+
 _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     "provider": ("A source stopped without a usable answer.", _SCAN_AGAIN),
     "configuration": (
@@ -5307,7 +5592,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Check it in Settings → Metadata sources, then scan this library again.",
     ),
     "stale": (
-        "The book changed while it was being prepared.",
+        "This work changed while it was being prepared.",
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "transient": ("Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -5321,7 +5606,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "persistence": (
-        "Mechanical Librarian could not save its progress on this book.",
+        "Mechanical Librarian could not save its progress on this work.",
         _SCAN_AGAIN,
     ),
     "unsupported_media": (
@@ -5329,7 +5614,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace it with a supported file, then scan this library again.",
     ),
     "unreadable_media": (
-        "A file of this book could not be read.",
+        "One of this work’s files could not be read.",
         "Replace it with a readable copy, then scan this library again.",
     ),
     "parser_refused": (
@@ -5337,15 +5622,21 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
+    # Slow storage or a busy machine, not the size of the item (#2597).
+    "multi_file_time_exceeded": (
+        "Mechanical Librarian could not read this audiobook’s files within ten minutes.",
+        "Check the storage they are on and how busy the machine running "
+        "Mechanical Librarian is, then scan this library again.",
+    ),
     "missing_required_input": (
-        "Something this book needs for preparation is missing.",
-        "Check the book’s files in Audiobookshelf, then scan this library again.",
+        "Something this work needs for preparation is missing.",
+        "Check this work’s files in Audiobookshelf, then scan this library again.",
     ),
     "malformed_retained_data": (
-        "Saved preparation data for this book could not be read.",
+        "Saved preparation data for this work could not be read.",
         _NO_LIBRARY_STEP,
     ),
     "internal_failure": (
@@ -5354,17 +5645,16 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     # #2013: Audiobookshelf listed the book but could not give it usably.
     "item_no_media": (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     ),
     "item_unreadable": (
-        "Mechanical Librarian could not read this book’s details from Audiobookshelf.",
-        "Check this book in Audiobookshelf, then scan this library again.",
+        "Mechanical Librarian could not read this work’s details from Audiobookshelf.",
+        "Check this work in Audiobookshelf, then scan this library again.",
     ),
     "item_oversized": (
-        "This book’s details from Audiobookshelf are over the Audiobookshelf "
-        "response limit.",
-        "Raise it in Settings → Background work, or check this book in "
+        "This work’s details are over the Audiobookshelf response limit.",
+        "Raise it in Settings → Background work, or check this work in "
         "Audiobookshelf, then scan this library again.",
     ),
     "unknown": (
@@ -5372,15 +5662,28 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         _SCAN_AGAIN,
     ),
 }
+# A failure whose recorded root names its cause gives that cause and its own
+# next step instead of the pair its status gives (#1343, #2430).
+_CAUSE_PREPARATION_GUIDANCE: dict[tuple[str, str | None], tuple[str, str]] = {
+    ("multi_file_budget_exceeded", "file_count"): (
+        f"This audiobook has more than {MAX_AUDIO_TRACKS} audio files.",
+        "Split its files into smaller works, then scan this library again.",
+    ),
+    ("unsupported_media", "encrypted"): (
+        "This EPUB is protected by DRM.",
+        "Replace it with an edition sold without DRM, then scan this library again.",
+    ),
+}
 # The terminal statuses one file of a composed audiobook can end a whole item
-# on. Their recorded root is a track ordinal rather than a provider name, so it
-# is read into the owner's reason and never into the provider field.
+# on. Their recorded root is a track ordinal or a cause rather than a provider
+# name, so it is read into the owner's reason and never into the provider field.
 _TRACK_ROOT_STATUSES = frozenset(
     (
         "unsupported_media",
         "unreadable_media",
         "parser_refused",
         "multi_file_budget_exceeded",
+        "multi_file_time_exceeded",
     )
 )
 # The writer's own grammar, transcribed: `review_pipeline_stages` records
@@ -5392,8 +5695,11 @@ _TRACK_ROOT_STATUSES = frozenset(
 # observation agree by construction.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
 # Statuses whose recorded track is only where reading stopped, not the cause:
-# an oversized audiobook is too large as a whole, so no track is named.
-_UNNAMED_TRACK_STATUSES = frozenset(("multi_file_budget_exceeded",))
+# an audiobook too large, or too slow to read, is so as a whole, so no track is
+# named.
+_UNNAMED_TRACK_STATUSES = frozenset(
+    ("multi_file_budget_exceeded", "multi_file_time_exceeded")
+)
 
 
 def _refusing_track_sentence(status: str, root: str | None) -> str:
@@ -5414,6 +5720,19 @@ def _refusing_track_sentence(status: str, root: str | None) -> str:
     if matched is None:
         return ""
     return f" It is track {matched.group(1)} of its audio files."
+
+
+def _failure_guidance(status: str, root: str | None) -> tuple[str, str] | None:
+    """The reason a failed work gives and its next step, or None for a status
+    this build does not know."""
+    cause = _CAUSE_PREPARATION_GUIDANCE.get((status, root))
+    if cause is not None:
+        return cause
+    guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+    if guidance is None:
+        return None
+    reason, recovery = guidance
+    return reason + _refusing_track_sentence(status, root), recovery
 
 
 def _terminal_media_health(status: str, root: str | None) -> list[dict[str, object]]:
@@ -5450,10 +5769,14 @@ _NOT_MATCHED_STATES = frozenset(
 )
 
 
-def _terminal_library_item(document: str) -> dict[str, object] | None:
+def _terminal_library_item(
+    document: str, configured: frozenset[tuple[str, str]] | None = None
+) -> dict[str, object] | None:
     """The Library row of a work that stopped before a report.
 
     None for any other document, which is a report and is read as one.
+    `configured` is the libraries the settings name; None reads every library
+    as named.
     """
     try:
         terminal = json.loads(document)
@@ -5470,11 +5793,13 @@ def _terminal_library_item(document: str) -> dict[str, object] | None:
                 or (root is not None and type(root) is not str)
             ):
                 raise ValueError
-            guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+            guidance = _failure_guidance(status, root)
             if guidance is None:
                 raise ValueError
             reason, recovery = guidance
-            reason += _refusing_track_sentence(status, root)
+            recovery = _configured_recovery(
+                recovery, terminal.get("connection"), terminal["library"], configured
+            )
             # Set by the store on a case's row whose Book matching check
             # gave up, by the rule Policy counts it with (#1355).
             check_given_up = terminal.get("check_given_up", False)
@@ -5659,7 +5984,11 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": _link_identifier(target),
+            # A whole book's link names the number it was read by only to say
+            # that it is not an ISBN (#2452).
+            "identifier": target.identity
+            if state.reason == "not_an_isbn"
+            else _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,
@@ -5679,15 +6008,17 @@ def _link_identifier(target: OwnerLinkTarget) -> str | None:
 
 
 def _link_pending(
-    pending: tuple[OwnerLinkTarget | None, str | None] | None,
+    pending: tuple[OwnerLinkTarget | None, tuple[str, str | None] | None] | None,
 ) -> dict[str, object] | None:
     """A case's `link_pending`: the link no preparation has read, null where
     it was withdrawn, and the next step its Library row gives when the latest
-    preparation could not finish, null otherwise."""
+    preparation could not finish, null otherwise. That step is read against
+    the configured libraries by `InspectCurrentReviewCase.run`, which knows
+    them."""
     if pending is None:
         return None
     target, failure = pending
-    guidance = None if failure is None else _TERMINAL_PREPARATION_GUIDANCE.get(failure)
+    guidance = None if failure is None else _failure_guidance(*failure)
     if failure is not None and guidance is None:
         raise ReviewWebError("unavailable")
     return {
@@ -5748,9 +6079,10 @@ def _library_item(
     report_facts: LibraryReportFacts | None = None,
     link: dict[str, object] | None = None,
     find_offer: FindOffer | None = None,
+    configured: frozenset[tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     if case_document is None:
-        stopped = _terminal_library_item(report_document)
+        stopped = _terminal_library_item(report_document, configured)
         if stopped is not None:
             return stopped
     case: CaseBrowseFacts | None
@@ -5820,11 +6152,9 @@ def _library_item(
             }
         )
     )
-    material = (
-        f"review-library-work-v1\0{report.target.connection}\0"
-        f"{report.target.library}\0{report.target.item}"
+    work_id = library_work_id(
+        report.target.connection, report.target.library, report.target.item
     )
-    work_id = "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
     current_attention_count = (
         len(attention) if attention_count is None else attention_count
     )
@@ -5892,7 +6222,9 @@ def _library_item(
         "work_id": work_id,
         "preparation": None
         if terminal_document is None
-        else _library_item(None, terminal_document, ())["preparation"],
+        else _library_item(None, terminal_document, (), configured=configured)[
+            "preparation"
+        ],
         "preparation_outcomes": _provider_outcomes(report.providers),
         # A work with no current review case has no case identity to open, so
         # its current values were unreachable from Library. The bounded target
@@ -5942,8 +6274,14 @@ def _field_inventory_role(
 
 
 def _omitted_for_epub(destination: str, media_kind: str) -> bool:
-    """Keep EPUB-inapplicable fields out of every owner-facing projection."""
-    return media_kind == "epub" and destination in {"narrators", "explicit"}
+    """Keep ebook-inapplicable fields out of every owner-facing projection.
+
+    An AZW3 or MOBI file is an ebook as an EPUB is (#751).
+    """
+    return media_kind in PREPARED_EBOOK_FORMATS and destination in {
+        "narrators",
+        "explicit",
+    }
 
 
 def _attention_item(

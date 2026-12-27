@@ -153,6 +153,9 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             raise MetadataReportError(
                 "proposal publication precondition failed"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def derived_epoch(self) -> int:

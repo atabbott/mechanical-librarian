@@ -19,8 +19,8 @@ const count = (value: number) => value.toLocaleString('en-US')
 
 const leadText = (total: number) =>
   total === 1
-    ? '1 change is prepared so far. Permission also covers changes prepared after you allow writes.'
-    : `${count(total)} changes are prepared so far. Permission also covers changes prepared after you allow writes.`
+    ? '1 change is prepared so far. Permission also covers changes prepared after you give it.'
+    : `${count(total)} changes are prepared so far. Permission also covers changes prepared after you give it.`
 
 type DownloadState =
   | { readonly kind: 'idle' }

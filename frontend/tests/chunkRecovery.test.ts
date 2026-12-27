@@ -1,13 +1,14 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { Component, Suspense, createElement } from 'react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ChunkRecoveryError,
   configureChunkRecovery,
   loadRouteChunk,
   recoverableLazy,
+  refreshPreloadsThenReload,
   reloadCurrentApplication,
 } from '../src/chunkRecovery'
 
@@ -153,6 +154,108 @@ describe('route chunk recovery', () => {
     reloadCurrentApplication(build, runtime)
 
     expect(attempted).toBe(build)
+    expect(reload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the recovery attempt kept across a reload', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const missing = () => Promise.reject(new TypeError('missing chunk'))
+  const freshRuntime = () => ({
+    attemptedBuild: () => undefined,
+    markAttempt: vi.fn(),
+    reload: vi.fn(),
+  })
+
+  it('remembers the build it reloaded for beside what the history entry already holds', async () => {
+    window.history.replaceState({ key: 'entry-1', index: 3 }, '', '/library?lens=all')
+    configureChunkRecovery(build)
+    const reload = vi.fn()
+    const { href } = window.location
+    vi.stubGlobal('location', { href, reload })
+    await expect(loadRouteChunk(missing)).rejects.toMatchObject({ exhausted: false })
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    // The router finds its own entry again after the reload.
+    expect(window.history.state).toMatchObject({ key: 'entry-1', index: 3 })
+    vi.unstubAllGlobals()
+    expect(window.location.search).toBe('?lens=all')
+
+    // The reloaded page starts over from the same history entry.
+    configureChunkRecovery(build)
+    const reloaded = freshRuntime()
+    await expect(loadRouteChunk(missing, undefined, reloaded)).rejects.toMatchObject({
+      exhausted: true,
+    })
+    expect(reloaded.reload).not.toHaveBeenCalled()
+  })
+
+  it('starts on a history entry that holds nothing and still has its one reload', async () => {
+    window.history.replaceState(null, '', '/')
+    configureChunkRecovery(build)
+    const runtime = freshRuntime()
+    await expect(loadRouteChunk(missing, undefined, runtime)).rejects.toMatchObject({
+      exhausted: false,
+    })
+    expect(runtime.reload).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['no build identity', undefined],
+    ['an identity longer than a build’s', 'a'.repeat(65)],
+  ])('asks for a manual reload when the page names %s', async (_name, identity) => {
+    window.history.replaceState({}, '', '/')
+    configureChunkRecovery(identity)
+    const runtime = freshRuntime()
+    // Without a build to remember, reloading by itself could repeat forever.
+    await expect(loadRouteChunk(missing, undefined, runtime)).rejects.toMatchObject({
+      exhausted: true,
+    })
+    expect(runtime.reload).not.toHaveBeenCalled()
+  })
+})
+
+describe('reloading after a failed page file', () => {
+  it('asks for every preloaded script file afresh, then reloads, even when one fails', async () => {
+    // Safari's engine would otherwise answer the failed file from memory (#2596).
+    const links = [
+      '/assets/review-app/assets/ActivityPage-a.js',
+      '/assets/review-app/assets/x-b.js',
+    ]
+    for (const href of links) {
+      const link = document.createElement('link')
+      link.rel = 'modulepreload'
+      link.href = href
+      document.head.append(link)
+    }
+    const order: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const href = input instanceof Request ? input.url : input.toString()
+      order.push(`fetch ${href}`)
+      if (href.includes('ActivityPage')) throw new TypeError('offline')
+      return new Response('')
+    })
+    try {
+      await refreshPreloadsThenReload(() => order.push('reload'), fetcher)
+      expect(order).toEqual([
+        `fetch ${new URL(links[0] ?? '', document.baseURI).href}`,
+        `fetch ${new URL(links[1] ?? '', document.baseURI).href}`,
+        'reload',
+      ])
+      for (const [, init] of fetcher.mock.calls) {
+        expect(init?.cache).toBe('reload')
+        // A request that hangs cannot hold the reload.
+        expect(init?.signal).toBeInstanceOf(AbortSignal)
+      }
+    } finally {
+      document.head.querySelectorAll('link[rel="modulepreload"]').forEach((link) => link.remove())
+    }
+  })
+
+  it('reloads at once when nothing was preloaded', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    const reload = vi.fn()
+    await refreshPreloadsThenReload(reload, fetcher)
+    expect(fetcher).not.toHaveBeenCalled()
     expect(reload).toHaveBeenCalledOnce()
   })
 })

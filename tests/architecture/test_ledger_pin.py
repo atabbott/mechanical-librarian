@@ -23,6 +23,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,7 +33,12 @@ from mechanical_librarian.adapters.persistence import (
     schema,
 )
 from mechanical_librarian.domain import field_effect, metadata_policy
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 from tests.support import ledger_documents
+from tests.support.ledger_chain import chain
 
 ROOT = Path(__file__).parents[2]
 
@@ -45,6 +51,10 @@ PINNED: dict[int, tuple[str, int]] = {
     5: ("deccc9f4b08a07e552e80adef29d283c1a15dbc09be684504bc64010fd8927d0", 2155),
     6: ("c7c40d244cafddf99c1822b9e95db1360e3cbd2f53824516cd621868acadcd36", 2188),
     7: ("d17f7a2417efcca195fe804d900f668cbe40829e9b416aca763029bfab93b369", 2184),
+    8: ("8d7c26303547d80bebc146ad61aff86c5431c83db473b38fd169af32fb72d81f", 2367),
+    9: ("a9820894656b389aa99f8cce387fb739ebac5299b95154cf971ae849e2db73bb", 2418),
+    10: ("910df22756a91c14a34fc2d916ffb8b9a9ec71dc76861bfac48ea617ba116d73", 2373),
+    11: ("eee82e449b455e03892a3930cd5155aeae5671821ed9bf409f8dc2104deaeb6a", 2773),
 }
 
 
@@ -273,4 +283,328 @@ def test_a_migrated_format_needs_the_ledger_migration_marker(
         (5, "Clean rebuild required", 2155),
         (6, "Clean rebuild required", 2188),
         (7, "Clean rebuild required", 2184),
+        (8, "Clean rebuild required", 2367),
+        (9, "Clean rebuild required", 2418),
+        (10, "Clean rebuild required", 2373),
+        (11, "Clean rebuild required", 2773),
     ]
+
+
+# --- What a reset may name (#2156) --------------------------------------------
+
+# The run's own record: each run writes its audit row, its set-aside list
+# and the owner's dismissal of its notice.
+_RUN_RECORD = frozenset(
+    {
+        "derived_regenerations",
+        "regeneration_set_aside",
+        "regeneration_notice_dismissals",
+    }
+)
+
+
+def _seeded() -> frozenset[str]:
+    """The ledger tables a fresh database already holds rows in."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._create_schema(connection)
+        ledger = {
+            name
+            for kind, name, _, _ in schema.build_partition().ledger_objects
+            if kind == "table"
+        }
+        return frozenset(
+            name
+            for name in ledger
+            if connection.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone()
+        )
+    finally:
+        connection.close()
+
+
+def _parents(version: int, current: int) -> dict[str, set[str]]:
+    """Each ledger table of format `version` and the tables it references,
+    read from that format's own DDL."""
+    objects = ledger_migrations.ledger_objects_at(
+        version, current, schema.build_partition().ledger_objects
+    )
+    connection = sqlite3.connect(":memory:")
+    try:
+        for kind, _, _, sql in objects:
+            if kind == "table" and sql is not None:
+                connection.execute(sql)
+        return {
+            name: {
+                row[2]
+                for row in connection.execute(f'PRAGMA foreign_key_list("{name}")')
+            }
+            - {name}
+            for kind, name, _, _ in objects
+            if kind == "table"
+        }
+    finally:
+        connection.close()
+
+
+def _referencing(parents: dict[str, set[str]], roots: set[str]) -> set[str]:
+    found = set(roots)
+    while more := {name for name, refs in parents.items() if refs & found} - found:
+        found |= more
+    return found
+
+
+def reset_faults(
+    steps: tuple[ledger_migrations.LedgerMigration, ...], current: int
+) -> list[str]:
+    """What keeps each reset step from emptying only what it may: tables of
+    its source format, at least one and each once, with words, none blank
+    or over its length, and at most `RESET_WORDS_MAX` in the chain; never
+    the ledger's record, a seeded table, the run's own record, what every
+    reset keeps, consent or the resolutions its carry reads, the write
+    holds and their steps, or write history; every table that references a
+    named one named before it; and no kept table replaced or created."""
+    faults = []
+    if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
+        faults.append(f"the chain names more than {RESET_WORDS_MAX} reset words")
+    seeded = _seeded()
+    for step in steps:
+        if not step.resets and not step.reset_words:
+            continue
+        source = step.source
+        parents = _parents(source, current)
+        named = list(step.resets)
+        if not named or not step.reset_words:
+            faults.append(f"step {source} resets without both tables and words")
+        if not all(
+            type(word) is str
+            and word.strip()
+            and len(word) <= RESET_WORD_CHARACTERS_MAX
+            for word in step.reset_words
+        ):
+            faults.append(f"step {source} has a blank or overlong reset word")
+        if len(set(named)) != len(named):
+            faults.append(f"step {source} names a table twice")
+        if unknown := sorted(set(named) - set(parents)):
+            faults.append(f"step {source} names {unknown}, not its format's tables")
+        never = (
+            {"ledger_meta", *seeded, *_RUN_RECORD, *ledger_migrations.RESET_KEPT}
+            | {"field_effect_consents", "metadata_policy_resolutions"}
+            | {"field_effect_suspensions", "field_effect_hold_steps"}
+            | {"field_effect_authorities", "field_effect_no_changes"}
+            | _referencing(parents, {"field_effects"})
+        )
+        if forbidden := sorted(set(named) & never):
+            faults.append(f"step {source} resets {forbidden}, which no reset may")
+        for position, name in enumerate(named):
+            children = {child for child, refs in parents.items() if name in refs}
+            if unnamed := sorted(children - set(named[:position])):
+                faults.append(f"step {source} empties {name} before {unnamed}")
+        touched = {key[1] for key in step.created} | {
+            value[1] for value in step.replaced
+        }
+        if kept := sorted(touched & set(ledger_migrations.RESET_KEPT)):
+            faults.append(f"step {source} resets and changes {kept}")
+    return faults
+
+
+def test_this_builds_chain_resets_nothing_it_may_not() -> None:
+    assert (
+        reset_faults(ledger_migrations.LEDGER_MIGRATIONS, schema.LEDGER_FORMAT_VERSION)
+        == []
+    )
+    # This build's chain resets nothing: the mechanism has no production step.
+    assert all(
+        not step.resets and not step.reset_words
+        for step in ledger_migrations.LEDGER_MIGRATIONS
+    )
+
+
+# Reset steps go from this build's ledger format to the next.
+_SOURCE = schema.LEDGER_FORMAT_VERSION
+
+
+def _reset(
+    *tables: str, words: tuple[str, ...] = ("Links to sources",), **step: Any
+) -> ledger_migrations.LedgerMigration:
+    """A step from this build's format that resets `tables`; `step` adds its
+    objects."""
+    return ledger_migrations.LedgerMigration(
+        _SOURCE,
+        lambda _connection: None,
+        resets=tables,
+        reset_words=words,
+        **step,
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        _reset("reviewer_task_requests"),
+        _reset("cover_taste_profile_versions", "cover_taste_builds"),
+        _reset("carry_outcomes"),
+        _reset("owner_links", "identifier_import_events", "identifier_imports"),
+        _reset("carry_outcomes", words=("x" * RESET_WORD_CHARACTERS_MAX,)),
+        _reset(
+            "carry_outcomes",
+            words=tuple(f"word {n}" for n in range(RESET_WORDS_MAX)),
+        ),
+    ],
+    ids=[
+        "reviewer_tasks",
+        "cover_taste",
+        "carry_outcomes",
+        "identifier_links",
+        "longest_word",
+        "most_words",
+    ],
+)
+def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
+    monkeypatch: pytest.MonkeyPatch, step: ledger_migrations.LedgerMigration
+) -> None:
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        step,
+        current=_SOURCE + 1,
+    )
+    assert reset_faults(ledger_migrations.LEDGER_MIGRATIONS, _SOURCE + 1) == []
+
+
+@pytest.mark.parametrize(
+    ("step", "fault"),
+    [
+        (_reset("planted_table"), "not its format's tables"),
+        (_reset("owner_cover_pointers", "planted"), "not its format's tables"),
+        (_reset(), "without both tables and words"),
+        (_reset("reviewer_task_requests", words=()), "without both tables and words"),
+        (_reset("carry_outcomes", words=("",)), "a blank or overlong reset word"),
+        (_reset("carry_outcomes", words=(" \t\n",)), "a blank or overlong reset word"),
+        (
+            _reset("carry_outcomes", words=("Links to sources", " ")),
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset("carry_outcomes", words=(1,)),  # type: ignore[arg-type]  # reason: a word that is not text
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset("carry_outcomes", words=("x" * (RESET_WORD_CHARACTERS_MAX + 1),)),
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset(
+                "carry_outcomes",
+                words=tuple(f"word {n}" for n in range(RESET_WORDS_MAX + 1)),
+            ),
+            f"more than {RESET_WORDS_MAX} reset words",
+        ),
+        (_reset("carry_outcomes", "carry_outcomes"), "names a table twice"),
+        (_reset("ledger_meta"), "which no reset may"),
+        (_reset("automatic_safety_state"), "which no reset may"),
+        (_reset("regeneration_set_aside"), "which no reset may"),
+        (_reset("owner_setting_secrets"), "which no reset may"),
+        (_reset("field_effect_consents"), "which no reset may"),
+        (_reset("metadata_policy_resolutions"), "which no reset may"),
+        (_reset("field_effect_suspensions"), "which no reset may"),
+        (_reset("field_effect_hold_steps"), "which no reset may"),
+        (_reset("field_effect_authorities"), "which no reset may"),
+        (_reset("field_effect_no_changes"), "which no reset may"),
+        (_reset("retained_cover_listings"), "which no reset may"),
+        (_reset("identifier_imports"), "empties identifier_imports before"),
+        (
+            _reset("identifier_imports", "identifier_import_events", "owner_links"),
+            "empties identifier_imports before",
+        ),
+        (
+            _reset(
+                "carry_outcomes",
+                created=frozenset({("table", "reviewer_access")}),
+            ),
+            "resets and changes ['reviewer_access']",
+        ),
+    ],
+    ids=[
+        "not_a_ledger_table",
+        "one_not_a_ledger_table",
+        "no_table",
+        "no_words",
+        "empty_word",
+        "blank_word",
+        "one_blank_word",
+        "not_text",
+        "overlong_word",
+        "too_many_words",
+        "twice",
+        "ledger_meta",
+        "seeded",
+        "run_record",
+        "kept",
+        "consent",
+        "policy_resolutions",
+        "safety_holds",
+        "hold_steps",
+        "authority",
+        "no_change",
+        "write_history",
+        "child_not_named",
+        "parent_first",
+        "changes_a_kept_table",
+    ],
+)
+def test_a_reset_that_names_what_it_may_not_is_found(
+    monkeypatch: pytest.MonkeyPatch, step: ledger_migrations.LedgerMigration, fault: str
+) -> None:
+    """Negative control: each rule `reset_faults` checks, on an injected
+    chain."""
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        step,
+        current=_SOURCE + 1,
+    )
+    faults = reset_faults(ledger_migrations.LEDGER_MIGRATIONS, _SOURCE + 1)
+    assert any(fault in found for found in faults), faults
+
+
+def test_the_seeded_and_write_history_tables_are_the_ones_named() -> None:
+    """The fault list reads both from the code; these are what it found at
+    this build's format, so a move shows here."""
+    assert _seeded() == {
+        "automatic_safety_state",
+        "field_effect_control",
+        "ledger_meta",
+        "metadata_policy_drafts",
+        "metadata_policy_state",
+        "metadata_policy_transitions",
+        "owner_answer_ordinal",
+        "review_preparation_owner_control",
+    }
+    parents = _parents(schema.LEDGER_FORMAT_VERSION, schema.LEDGER_FORMAT_VERSION)
+    assert _referencing(parents, {"field_effects"}) == {
+        "field_effects",
+        "field_effect_events",
+        "field_effect_actions",
+        "field_effect_cleanups",
+        "retained_cover_bindings",
+        "retained_cover_removals",
+        "retained_cover_listings",
+    }
+
+
+def test_the_owner_password_lives_in_the_same_table_at_every_format() -> None:
+    """Every reset keeps `owner_setting_secrets`, the owner password's
+    table; it is the same object at every pinned format."""
+    build = schema.build_partition().ledger_objects
+    (current,) = (
+        value for value in build if value[:2] == ("table", "owner_setting_secrets")
+    )
+    for version in PINNED:
+        objects = ledger_migrations.ledger_objects_at(
+            version, schema.LEDGER_FORMAT_VERSION, build
+        )
+        assert [
+            value
+            for value in objects
+            if value[:2] == ("table", "owner_setting_secrets")
+        ] == [current], version

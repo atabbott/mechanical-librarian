@@ -92,7 +92,9 @@ def _copy_workspace(source_root: Path, destination: Path) -> None:
     shutil.copytree(
         source_root / "frontend",
         destination / "frontend",
-        ignore=shutil.ignore_patterns("node_modules", "dist", "generated"),
+        ignore=shutil.ignore_patterns(
+            "node_modules", "dist", "build-notices", "generated"
+        ),
     )
     reference = destination / "docs" / "reference"
     reference.mkdir(parents=True)

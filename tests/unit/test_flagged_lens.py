@@ -524,10 +524,26 @@ def test_a_connection_without_the_flag_function_writes_and_validates_nothing(
         unflagged.create_function(
             "ml_casefold", 1, schema._review_casefold, deterministic=True
         )
+        unflagged.create_function(
+            "ml_offer_rule", 5, schema._offer_rule, deterministic=True
+        )
         with pytest.raises(sqlite3.OperationalError, match="ml_value_flags"):
             schema._validate_review_field_facts(unflagged)
     finally:
         unflagged.close()
+    # Nor does it validate without the offer rule function (#2252).
+    unruled = sqlite3.connect(database)
+    try:
+        unruled.create_function(
+            "ml_casefold", 1, schema._review_casefold, deterministic=True
+        )
+        unruled.create_function(
+            "ml_value_flags", 2, schema._review_value_flags, deterministic=True
+        )
+        with pytest.raises(sqlite3.OperationalError, match="ml_offer_rule"):
+            schema._validate_review_field_facts(unruled)
+    finally:
+        unruled.close()
 
 
 @pytest.mark.parametrize("argument", (None, 1, b"[]"))

@@ -43,8 +43,8 @@ from mechanical_librarian.domain.reviewer_access import (
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _preview, _source
 from tests.support.lab_reviewers import LabCase
+from tests.support.unicode_versions import other_unicode
 from tests.unit.test_anthropic_reviewer import ANTHROPIC
-from tests.unit.test_database_copy import other_unicode
 from tests.unit.test_openai_reviewer import OPENAI
 
 KEY = "sk-or-synthetic-key-0123456789"

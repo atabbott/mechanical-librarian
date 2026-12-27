@@ -55,7 +55,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
 )
-from tests.unit.test_remote_cover import (
+from tests.support.cover_transport import (
     _AGENT,
     _COVER_URL,
     _HOP1,
@@ -996,6 +996,65 @@ def test_every_connections_first_four_come_before_hardcovers_extra_covers() -> N
     )
     assert {CoverTruncationReason.GALLERY_LIMIT} == _reasons(truncations, "hardcover")
     assert set() == _reasons(truncations, "zeta")
+
+
+def _listings(provider: str, count: int) -> tuple[ProviderCoverDescriptor, ...]:
+    """An audiobook's iTunes covers, offered in the reverse of the store's order."""
+    return tuple(
+        _descriptor(
+            provider,
+            f"{9 - index}",
+            CoverDesignation.RELATED_EDITION,
+            kind=CoverSourceKind.ITUNES_SEARCH,
+            order=index,
+        )
+        for index in reversed(range(count))
+    )
+
+
+def test_an_itunes_connection_takes_the_stores_first_four_listings() -> None:
+    admitted, truncations = _admit(
+        (_connection("itunes"),), (_book_observation("itunes"),), _listings("itunes", 5)
+    )
+
+    assert [0, 1, 2, 3] == [value.order for value in admitted["itunes"]]
+    assert {CoverTruncationReason.PROVIDER_LIMIT} == _reasons(truncations, "itunes")
+
+
+def test_further_itunes_covers_take_only_the_room_every_other_cover_leaves() -> None:
+    """An audiobook's second listing onward displaces nothing (#2640)."""
+    names = ("audible", "hardcover", "itunes", "zeta")
+
+    def admit(listings: int, hardcover: int) -> dict[str, int]:
+        admitted, truncations = _admit(
+            tuple(_connection(name) for name in names),
+            tuple(_book_observation(name) for name in names),
+            (
+                _descriptor(
+                    "audible",
+                    "product",
+                    CoverDesignation.EXACT_EDITION,
+                    kind=CoverSourceKind.AUDIBLE_CATALOG,
+                ),
+                *(_descriptor("hardcover", f"listed-{i}") for i in range(hardcover)),
+                *_listings("itunes", listings),
+                _descriptor(
+                    "zeta",
+                    "work",
+                    CoverDesignation.WORK,
+                    kind=CoverSourceKind.OPEN_LIBRARY,
+                ),
+            ),
+        )
+        assert (len(admitted["itunes"]) < listings) == (
+            _reasons(truncations, "itunes") == {CoverTruncationReason.GALLERY_LIMIT}
+        )
+        return {name: len(admitted[name]) for name in names}
+
+    alone = {"audible": 1, "hardcover": 8, "itunes": 1, "zeta": 1}
+    assert alone == admit(1, 8)
+    assert {**alone, "itunes": 2} == admit(4, 8)
+    assert {**alone, "hardcover": 2, "itunes": 4} == admit(4, 2)
 
 
 def test_an_adapter_truncation_passes_through_without_a_slot_or_work_match() -> None:

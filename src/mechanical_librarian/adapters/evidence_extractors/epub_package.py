@@ -48,6 +48,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_code,
     validate_projection_text,
+    validate_text,
 )
 from mechanical_librarian.domain.identifiers import (
     CompatibilityVersion,
@@ -267,6 +268,13 @@ def _valid_member_name(raw: bytes, flags: int, limits: EpubPackageLimits) -> str
         raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     if unicodedata.normalize("NFC", name) != name:
         raise _Rejected(EpubInspectionOutcome.MALFORMED)
+    if not name.endswith("/"):
+        try:
+            # The text rule each file member's resource identity applies
+            # later; folders get no identity.
+            validate_text(name, "member name", 1_024)
+        except EvidenceValueError:
+            raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     parts = name[:-1].split("/") if name.endswith("/") else name.split("/")
     if (
         not name
@@ -339,6 +347,13 @@ def _central_directory(request: EpubPackageRequest) -> tuple[_Entry, ...]:
         if disk or central_disk or disk_entries != entries:
             raise _Rejected(EpubInspectionOutcome.MALFORMED)
         central_boundary = zip64_offset
+    elif eocd_offset >= 20 and _read_exact(request, eocd_offset - 20, 4) == (
+        b"PK\x06\x07"
+    ):
+        # ``zipfile`` follows a ZIP64 locator in this position whether or not
+        # the end record asks for one. Following it only here when asked would
+        # leave ``zipfile`` reading a directory this function never saw.
+        raise _Rejected(EpubInspectionOutcome.MALFORMED)
     if entries == 0 or entries > limits.archive_entries:
         raise _Rejected(
             EpubInspectionOutcome.RESOURCE_LIMIT
@@ -637,6 +652,33 @@ def _parse_xml(
     return root, usage
 
 
+def _require_validated_directory(
+    archive: zipfile.ZipFile, entries: tuple[_Entry, ...]
+) -> None:
+    """Refuse an archive whose listed members are not the validated entries.
+
+    Every later read goes through ``archive``, by name. The validated entries
+    bound those reads only while the archive lists the same members, in the
+    same order, at the same places and under the same names.
+    """
+
+    listed = archive.infolist()
+    if len(listed) != len(entries):
+        raise _Rejected(EpubInspectionOutcome.MALFORMED)
+    for info, entry in zip(listed, entries, strict=True):
+        if (
+            info.filename != entry.name
+            or info.orig_filename != entry.name
+            or info.header_offset != entry.local_offset
+            or info.flag_bits != entry.flags
+            or info.compress_type != entry.method
+            or info.CRC != entry.crc
+            or info.compress_size != entry.compressed_size
+            or info.file_size != entry.expanded_size
+        ):
+            raise _Rejected(EpubInspectionOutcome.MALFORMED)
+
+
 def _member_bytes(
     request: EpubPackageRequest,
     archive: zipfile.ZipFile,
@@ -901,7 +943,8 @@ def _valid_language(value: str) -> bool:
 
 
 def _valid_group_position(value: str) -> bool:
-    return re.fullmatch(r"[0-9]+", value) is not None and int(value) >= 1
+    # At least 1, read from the digits: `int` refuses past 4,300 of them.
+    return re.fullmatch(r"[0-9]+", value) is not None and value.strip("0") != ""
 
 
 def _compatibility(version: str) -> CompatibilityVersion:
@@ -3082,6 +3125,9 @@ class EpubPackageExtractor:
             with (
                 cast(zipfile.ZipFile, archive) if own_archive else nullcontext(archive)
             ):
+                _require_validated_directory(
+                    cast(zipfile.ZipFile, archive), entries_tuple
+                )
                 marker = entries[_MIMETYPE]
                 noncanonical_mimetype = (
                     entries_tuple[0].name != _MIMETYPE

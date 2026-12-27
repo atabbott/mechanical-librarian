@@ -70,8 +70,14 @@ class _JudgeOpenRouter:
         )
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.requests.append(request)
         answer = self.answer(request)
         if isinstance(answer, BaseException):
@@ -398,8 +404,14 @@ class _JudgeLab(_JudgeOpenRouter):
         return None
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.profiles.append(profile)
         return super().run_taste_judge(profile, request)
 

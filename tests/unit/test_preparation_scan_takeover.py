@@ -10,6 +10,7 @@ work that changes scan must leave the presentation valid.
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
+    retry_description_preparations,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -24,6 +26,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     request_matching_check,
+    requeue_case_projection,
+)
+from mechanical_librarian.adapters.persistence.review_scans import (
+    SQLiteReviewScanRepository,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_policy import PolicyNotebook
@@ -1125,6 +1131,186 @@ def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times
 
 
 @pytest.mark.parametrize(
+    "cause", ("matching", "policy", "stranded"), ids=("matching", "policy", "stranded")
+)
+def test_scan_now_rediscovers_a_closed_scan_opened_again_for_requeued_work(
+    tmp_path: Path, cause: str
+) -> None:
+    """A closed scan opened again for requeued work has made none of the
+    three rediscoveries a run may make (#2062): those were its closed
+    run's. So a Scan now asked for while it is open queues it for
+    discovery once the work is done, wherever the reopen came from: a
+    Book matching check (`_reopen_latest_scan`), a policy activation, or
+    the claim pass taking over stranded work. It was absorbed instead: the
+    scan completed with no discovery.
+
+    Negative control: with `refresh_count=0` dropped from
+    `_REOPEN_LATEST_SCAN_SQL` (matching), from the activation's reopen in
+    `metadata_policy.py` (policy) or from `recover_stranded_preparation_work`
+    (stranded), that case's scan completes."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    repository = library.repository
+    connection = repository._connection
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _item_2_waits(library)
+    assert repository.claim_review_pipeline_action(33) is None
+    # B's run rediscovered the library three times before it closed.
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    connection.commit()
+    assert _scan_states(library)[SCAN_B] == "completed"
+    if cause == "matching":
+        _change_matching(library, 35)
+    elif cause == "policy":
+        _activate_policy(library, 35)
+    else:
+        connection.execute(
+            "UPDATE review_preparation_work SET stage='projection',state='queued',"
+            "outcome=NULL WHERE item_id='item-1'"
+        )
+        connection.commit()
+    action = _claim(library, 40)
+    assert action.scan_id == SCAN_B
+    assert _scan_states(library)[SCAN_B] == "processing"
+    repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "lib-1",
+        PRODUCER,
+        41,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    if cause == "policy":
+        current = repository.current_resolved_metadata_policy("ebooks")
+        assert current is not None
+        successor = evaluate_report(
+            library.report, current.resolved_id, dict(current.destinations)
+        )
+        repository.publish_proposal(successor)
+        repository.advance_review_pipeline_action(action, successor.proposal_set_id, 42)
+        action = _claim(library, 43)
+        admitted = json.loads(repository.admit_review_case(successor))
+        repository.advance_review_pipeline_action(
+            action, admitted["review_case_id"], 44
+        )
+        action = _claim(library, 45)
+    assert action.stage == "projection"
+    repository.advance_review_pipeline_action(action, None, 46)
+    assert repository.claim_review_pipeline_action(48) is None
+    assert connection.execute(
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("queued", 0, 0)
+    _discover_b(library, 50)
+    library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ("failed", "polled", "rediscovered", "discovery_failed"),
+    ids=("failed", "polled", "rediscovered", "discovery_failed"),
+)
+def test_a_scan_opened_again_within_the_second_it_closed_keeps_its_time(
+    tmp_path: Path, ending: str
+) -> None:
+    """A closed scan opened again with no trigger within the second it
+    closed is written one second on, past its finished enrollment, so the
+    finished cycle is history and its works may differ from the
+    authoritative ones. Every later write in that second keeps that time:
+    the poll's scan requests, the projection's failure, the settle that
+    closes the scan or queues it for a rediscovery, and that discovery's
+    claim, qualification, completion or failure. Each once wrote the second
+    itself, back to the enrollment's, and the next open refused the store
+    as incompatible.
+
+    Negative control: with `MAX(?,updated_at)` dropped from the settle's
+    close in `_settle_finished_scans`, the failed case is refused; dropped
+    from the request's write to an open or a queued scan in
+    `_request_review_scan_unpaused`, the polled case is; dropped from the
+    stale work's write in `fail_review_pipeline_action` or the discovery
+    claim, the rediscovered and discovery_failed cases are, and from the
+    settle's requeue those and the polled case; dropped from
+    `qualify_review_discovery`, the discovery's completion or its failure,
+    that case is."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    connection = library.repository._connection
+    (at,) = connection.execute(
+        "SELECT updated_at FROM review_preparation_scans"
+    ).fetchone()
+    assert connection.execute(
+        "SELECT cycle_state,updated_at FROM review_preparation_presentation "
+        "WHERE row_kind='enrollment'"
+    ).fetchone() == ("completed", at)
+    scan = "SELECT state,updated_at FROM review_preparation_scans"
+
+    def poll() -> tuple[str, int]:
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, at
+        )
+        library.reopen()
+        return library.repository._connection.execute(scan).fetchone()
+
+    # Resume's requeue, in the second the scan closed.
+    connection.execute("BEGIN IMMEDIATE")
+    requeue_case_projection(connection, library.case_id, at)
+    connection.execute("COMMIT")
+    library.reopen()
+    if ending == "polled":
+        assert poll() == ("processing", at + 1)
+    action = _claim(library, at)
+    assert (action.item_id, action.stage) == ("item-1", "projection")
+    library.repository.fail_review_pipeline_action(
+        action,
+        "stale" if ending in {"rediscovered", "discovery_failed"} else "failed",
+        False,
+        at,
+    )
+    library.reopen()
+    assert library.repository.claim_review_pipeline_action(at) is None
+    library.reopen()
+    if ending == "failed":
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "completed",
+            at + 1,
+        )
+    elif ending == "polled":
+        # The poll asked for a scan while the scan was open.
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "queued",
+            at + 1,
+        )
+        assert poll() == ("queued", at + 1)
+    else:
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "queued",
+            at + 1,
+        )
+        discovery = _claim(library, at)
+        assert discovery.stage == "discovery"
+        library.reopen()
+        if ending == "rediscovered":
+            assert library.repository.qualify_review_discovery(discovery, at)
+            library.reopen()
+            library.repository.complete_review_discovery(
+                discovery, 1, "a" * 64, _entries(library.report), at
+            )
+            state = "processing"
+        else:
+            library.repository.fail_review_pipeline_action(
+                discovery, "library_unavailable", False, at
+            )
+            state = "completed_with_failures"
+        library.reopen()
+        assert library.repository._connection.execute(scan).fetchone() == (
+            state,
+            at + 1,
+        )
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
     "absent_on", ("third_discovery", "none"), ids=("third_discovery", "none")
 )
 def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
@@ -1226,3 +1412,119 @@ def test_a_description_request_asks_only_the_librarys_latest_scan(
     ).fetchone() == ("processing", PRODUCER, 1)
     library.reopen()
     library.repository.close()
+
+
+def test_a_cover_settings_scan_in_the_second_a_scan_closed_leaves_a_store_that_opens(
+    tmp_path: Path,
+) -> None:
+    """A Current covers change asks each library with a prepared cover for a
+    scan with no trigger. Asked in the second the library's last scan closed,
+    the closed scan is queued again one second on, past its finished
+    enrollment, so the finished cycle is history and the store still opens.
+
+    Negative control: with the closed scan's requeue in
+    `_request_review_scan_unpaused` writing `MAX(?,updated_at)` (the close's
+    second), the next open refuses the store as incompatible."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    assert library.repository.claim_review_pipeline_action(35) is None
+    # A Scan now of the library at rest enrols B's next run, which completes.
+    library.repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "lib-1",
+        PRODUCER,
+        40,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    for claim_at in range(41, 60):
+        claimed = library.repository.claim_review_pipeline_action(claim_at)
+        if claimed is None:
+            break
+        if claimed.stage == "discovery":
+            library.repository.complete_review_discovery(
+                claimed, 3, "c" * 64, _entries(library.report), claim_at
+            )
+        else:
+            assert (claimed.item_id, claimed.stage) == ("item-2", "extraction")
+            library.repository.fail_review_pipeline_action(
+                claimed, "failed", False, claim_at
+            )
+    connection = library.repository._connection
+    (at,) = connection.execute(
+        "SELECT updated_at FROM review_preparation_scans WHERE scan_id=?", (SCAN_B,)
+    ).fetchone()
+    assert connection.execute(
+        "SELECT cycle_state,updated_at FROM review_preparation_presentation "
+        "WHERE row_kind='enrollment' AND scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("completed", at)
+
+    # `request_cover_preparation`'s request, in the settings' transaction.
+    connection.execute("BEGIN IMMEDIATE")
+    SQLiteReviewScanRepository(connection).request_review_scan(
+        "primary", "ebooks", "lib-1", PRODUCER, at, waiting_work=True
+    )
+    connection.execute("COMMIT")
+    library.reopen()
+    assert library.repository._connection.execute(
+        "SELECT state,updated_at FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("queued", at + 1)
+    library.repository.close()
+
+
+def test_retrying_many_descriptions_asks_each_librarys_scan_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a day at its limit or a paused service every description left out
+    is asked again; the time grows with their number, not its square (#2773)."""
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        """
+        CREATE TABLE current_review_case_lineages(
+            review_case_id, connection_name, library_name);
+        CREATE TABLE review_preparation_scans(
+            scan_id, connection_name, library_name, library_id,
+            producer_fingerprint, requested_at);
+        CREATE TABLE review_preparation_work(
+            review_case_id, connection_name, library_name, report_id,
+            proposal_set_id, stage, state);
+        CREATE TABLE current_description_advice(review_case_id, binding_document);
+        CREATE TABLE description_preparation_pending(
+            review_case_id PRIMARY KEY, retry, requested_at);
+        CREATE TABLE review_preparation_owner_control(singleton, paused);
+        INSERT INTO review_preparation_owner_control VALUES (1, 0);
+        INSERT INTO review_preparation_scans VALUES
+            ('scan-1', 'primary', 'audio', 'library-1', 'producer', 1),
+            ('scan-2', 'primary', 'ebooks', 'library-2', 'producer', 1);
+        """
+    )
+    cases = [f"case-{index}" for index in range(6)]
+    connection.executemany(
+        "INSERT INTO current_review_case_lineages VALUES (?, 'primary', ?)",
+        [
+            (case, "audio" if index % 2 else "ebooks")
+            for index, case in enumerate(cases)
+        ],
+    )
+    asked: list[tuple[str, int]] = []
+
+    def request(
+        _self: object, _target: str, library: str, *_: object, **__: object
+    ) -> None:
+        (waiting,) = connection.execute(
+            "SELECT count(*) FROM description_preparation_pending WHERE retry=1"
+        ).fetchone()
+        asked.append((library, waiting))
+
+    monkeypatch.setattr(SQLiteReviewScanRepository, "request_review_scan", request)
+    retry_description_preparations(connection, 9, cases)
+    # Every case is recorded before the first scan is asked for.
+    assert asked == [("audio", 6), ("ebooks", 6)]
+    asked.clear()
+    connection.execute("UPDATE review_preparation_owner_control SET paused=1")
+    retry_description_preparations(connection, 10, cases[:1])
+    assert asked == []
+    connection.close()

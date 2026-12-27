@@ -77,7 +77,7 @@ describe('Book matching', () => {
       ),
     ).toBeVisible()
     expect(
-      within(scope).getByText('Unsaved. Activating the policy does not save it.'),
+      within(scope).getByText('Unsaved. Activating the policy does not save this.'),
     ).toBeVisible()
     await user.click(save)
 
@@ -157,7 +157,7 @@ describe('Book matching', () => {
     renderRoute('/policy?section=curation', http)
     const scope = await region()
     expect(
-      await within(scope).findByText('Book matching is set in the deployment configuration.'),
+      await within(scope).findByText('Book matching is set in /data/config.json.'),
     ).toBeVisible()
     expect(option(scope, 'Same title and every author')).toHaveAttribute('aria-pressed', 'true')
     expect(option(scope, 'Confirmed matches only')).toBeDisabled()
@@ -167,11 +167,11 @@ describe('Book matching', () => {
   it.each([
     [
       1,
-      '1 work could not be checked against the new setting. Its changes wait for that check. Restart the Mechanical Librarian service to retry.',
+      '1 work could not be checked against the new setting. Its changes wait for that check. Restart Mechanical Librarian to retry.',
     ],
     [
       2,
-      '2 works could not be checked against the new setting. Their changes wait for those checks. Restart the Mechanical Librarian service to retry.',
+      '2 works could not be checked against the new setting. Their changes wait for those checks. Restart Mechanical Librarian to retry.',
     ],
   ])('shows %i stuck work(s) in file mode, retried by a restart (#1355)', async (failed, line) => {
     const http = createHttp()

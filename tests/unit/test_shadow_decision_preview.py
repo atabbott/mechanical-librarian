@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,12 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.application.decision_preview import preview_shadow_decision
 from mechanical_librarian.bootstrap import composition
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import (
     ShadowDecisionSet,
     decide_shadow_packet,
@@ -25,6 +31,7 @@ from mechanical_librarian.domain.shadow_review import (
     ShadowReviewPacket,
     ShadowReviewValueError,
 )
+from tests.support.decision_books import decide, generated_book, policy_profile
 from tests.support.review_cases import _report
 
 
@@ -218,7 +225,7 @@ def test_invalid_shadow_packet_becomes_a_report_error_on_both_previews() -> None
     `MetadataReportError`. This regression test exercises the handler.
     """
 
-    def _invalid(review_case_id: str) -> ShadowReviewPacket:
+    def _invalid(review_case_id: str, **_: object) -> ShadowReviewPacket:
         raise ShadowReviewValueError("shadow-review packet is invalid")
 
     with tempfile.TemporaryDirectory() as temporary:
@@ -243,3 +250,65 @@ def test_invalid_shadow_packet_becomes_a_report_error_on_both_previews() -> None
         finally:
             preview.close()
         assert isinstance(preview_failure.value.__cause__, ShadowReviewValueError)
+
+
+def test_the_preview_decides_a_title_beside_an_ignored_series_as_stored() -> None:
+    """With Series on Ignore the preview decides on the ignored series too, as
+    the stored decision does, so its title is the one Ask me gives (#2722).
+
+    On this book the ordinary packet, which drops the series and every
+    combination naming it, decides the title differently.
+    """
+    book = generated_book(15, "ebook")
+    ignored = decide(replace(book, destinations=(("series", "ignore"),)))
+    asked = decide(replace(book, destinations=(("series", "ask"),)))
+    assert ignored.proposal.policy_withheld
+    profile = policy_profile(replace(book, destinations=(("series", "ignore"),)))
+    library = ignored.report.target.library
+    resolved = resolve_policy(profile, library)
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "reports.sqlite"
+        repository = open_repository(path)
+        try:
+            repository.enter_shadow_preview(1, ())
+            repository.create_metadata_policy_draft(profile.canonical_json)
+            repository.activate_metadata_policy(
+                profile.policy_id,
+                MetadataPolicyProfile.builtin().policy_id,
+                ((library, resolved.resolved_id, resolved.canonical_json),),
+                2,
+                expected_active_generation=1,
+            )
+            repository.publish(ignored.report, lambda: True)
+            repository.publish_proposal(ignored.proposal)
+            case_id = json.loads(repository.admit_review_case(ignored.proposal))[
+                "review_case_id"
+            ]
+            ordinary = decide_shadow_packet(repository.preview_shadow_packet(case_id))
+        finally:
+            repository.close()
+        preview = open_shadow_preview_repository(path)
+        try:
+            previewed = preview_shadow_decision(preview, case_id)
+        finally:
+            preview.close()
+
+    def title(decisions: ShadowDecisionSet) -> tuple[str, str | None, str]:
+        (value,) = (d for d in decisions.decisions if d.destination == "title")
+        return value.recommendation, value.candidate_id, value.reason_code
+
+    case = ReviewCase.create(ignored.proposal, ignored.report)
+    stored = decide_shadow_packet(
+        ShadowReviewPacket.create(
+            case, ignored.proposal, ignored.report, include_policy_ignored=True
+        )
+    )
+    asked_case = ReviewCase.create(asked.proposal, asked.report)
+    asked_decisions = decide_shadow_packet(
+        ShadowReviewPacket.create(
+            asked_case, asked.proposal, asked.report, include_policy_ignored=True
+        )
+    )
+    assert previewed == stored
+    assert title(previewed) == title(asked_decisions)
+    assert title(ordinary) != title(previewed)

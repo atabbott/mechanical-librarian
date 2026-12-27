@@ -6,6 +6,7 @@ from hypothesis import strategies as st
 
 from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.metadata_report import (
+    MAX_DESCRIPTION_CHARACTERS,
     ReportValueError,
     TargetDestination,
     TargetFacts,
@@ -52,6 +53,15 @@ def test_incumbent_description_retains_exact_text(value: str) -> None:
         # A decoded no-break space is read as the space it shows.
         ("Text&nbsp;more", "Text more"),
         ("&nbsp;Text", " Text"),
+        # A reference left unended decodes with the character after it.
+        pytest.param(
+            "Caf&eacute, then home", "Café, then home", id="unended_reference"
+        ),
+        pytest.param(
+            "Fish &amp; " + "a" * (MAX_DESCRIPTION_CHARACTERS - 11),
+            "Fish & " + "a" * (MAX_DESCRIPTION_CHARACTERS - 11),
+            id="at_the_length_bound",
+        ),
     ),
 )
 def test_incumbent_description_markup_is_admitted_as_its_visible_text(
@@ -85,12 +95,19 @@ def test_incumbent_description_markup_is_admitted_as_its_visible_text(
         ('<p class="lead">A lead.</p>', False),
         ("<p><u>Underlined</u> text.</p>", False),
         ("<!-- note --><p>Text.</p>", False),
+        # So is a declaration or a processing instruction (ADR-0107).
+        pytest.param("<!DOCTYPE html><p>Text.</p>", False, id="declaration"),
+        pytest.param("<?xml version='1.0'?><p>Text.</p>", False, id="instruction"),
+        pytest.param("<![CDATA[note]]><p>Text.</p>", False, id="character_data"),
         # Written back, admitted text carrying a bracket or a reference is not
         # the text the library showed, so it is never restored from here.
         ("&lt;b&gt;bold text", False),
         ("Already &amp;amp; escaped.", False),
         ("&lt;img src=x onerror=alert(1)&gt;Hi", False),
         ("Fish &amp; chips &lt;3", False),
+        pytest.param("Day 1 -> Day 2", False, id="closing_bracket"),
+        # Text that shows nothing is kept as stored, never read as blank.
+        pytest.param("&nbsp;", False, id="shows_nothing"),
     ),
 )
 def test_a_description_is_restorable_only_when_writing_its_text_keeps_it(
@@ -533,3 +550,70 @@ def test_no_reading_of_a_description_carries_a_tag_or_decodes_again(
             assert reading == shown
             assert re.search(r"<[A-Za-z/!?]", reading) is None
             assert decoded_description(reading) == reading
+
+
+def test_a_stated_description_that_is_not_text_is_not_marked_as_rendered() -> None:
+    # A candidate records the transformation only where markup was rendered.
+    from mechanical_librarian.adapters.providers.visible_text import (
+        UNPROJECTABLE_DESCRIPTION,
+        projected_description,
+    )
+
+    assert projected_description(7, "A teaser.", strict_primary=True) == (
+        UNPROJECTABLE_DESCRIPTION,
+        False,
+        None,
+    )
+
+
+_UNDECODABLE = "A story. &#" + "1" * 5000 + ";"
+
+
+def test_a_description_whose_reference_cannot_be_decoded_is_refused() -> None:
+    """Every reading refuses it rather than raising (#2491)."""
+    from mechanical_librarian.adapters.providers.visible_text import (
+        UNPROJECTABLE_DESCRIPTION,
+        decoded_description,
+        projected_description,
+        read_description,
+        shown_description,
+    )
+
+    assert read_description(_UNDECODABLE) == (None, False, None, False)
+    assert shown_description(_UNDECODABLE) == (None, False)
+    assert decoded_description(_UNDECODABLE) is None
+    assert projected_description(_UNDECODABLE) == (
+        UNPROJECTABLE_DESCRIPTION,
+        False,
+        None,
+    )
+    # Encoded once more, it is refused when the reader checks the decoded text.
+    assert read_description(_UNDECODABLE.replace("&#", "&amp;#"))[0] is None
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param(_UNDECODABLE, id="plain"),
+        pytest.param(_UNDECODABLE.removesuffix(";"), id="plain_without_semicolon"),
+        pytest.param(_UNDECODABLE.replace("&#", "&amp;#"), id="plain_escaped_again"),
+        pytest.param(
+            f"<p>{_UNDECODABLE.replace('&#', '&amp;#')}</p>",
+            id="markup_escaped_again",
+        ),
+        pytest.param(
+            _UNDECODABLE.replace("A story.", "2 &lt; 3").replace("&#", "&amp;#"),
+            id="escaped_beside_an_escaped_bracket",
+        ),
+    ],
+)
+def test_a_stored_description_whose_reference_cannot_be_decoded_stays_malformed(
+    stored: str,
+) -> None:
+    snapshot = target_snapshot({"title": "Title", "description": stored})
+    field = next(
+        field
+        for field in snapshot.fields
+        if field.destination is TargetDestination.DESCRIPTION
+    )
+    assert (field.state, field.value) == (TargetFieldState.MALFORMED, None)

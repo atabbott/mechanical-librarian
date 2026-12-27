@@ -13,7 +13,9 @@
     "pep621",
     "custom.regex"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "timezone": "Europe/London",
   "schedule": [
     "before 6am on Monday"

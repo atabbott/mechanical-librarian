@@ -226,7 +226,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> str | None: ...
+    ) -> tuple[str, bool] | None: ...
 
     def fail(
         self,
@@ -437,18 +437,26 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
-            judgement_id = repository.claim(
+            claimed = repository.claim(
                 due.consideration_id,
                 active.version,
                 self._clock(),
                 model,
                 self._daily_limit,
             )
-            if judgement_id is None:
+            if claimed is None:
                 return
+            judgement_id, first = claimed
             failure, stop_day = "unknown_charge", True
             try:
-                reply = client.run_taste_judge(profile, request)
+                # The pair's first question is counted for the upgrade
+                # notice once it is sent; the owner's Try again is not
+                # (#2189).
+                reply = client.run_taste_judge(
+                    profile,
+                    request,
+                    sent=self._access.counting("cover_taste_judge") if first else None,
+                )
             except TasteChargeUnknownError:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
@@ -505,9 +513,10 @@ class CoverTasteJudgeService:
 
 
 class CoverTasteBackground:
-    """The taste profile's background work on lane 1, one step per wake: a
-    due build; else retiring or admitting a taste switch (#1372 PR 5); else
-    at most one judgement (J6)."""
+    """The taste profile's background work on lane 1, one step per wake:
+    revoking stale unwritten taste switches (K6, #2382); else a due build;
+    else admitting a taste switch (#1372 PR 5); else at most one judgement
+    (J6)."""
 
     def __init__(
         self,
@@ -520,9 +529,12 @@ class CoverTasteBackground:
         self._switching = switching
 
     def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
+        if self._switching.retire(now):
+            changed()
+            return True
         if self._build.wake(now, changed):
             return True
-        if self._switching.wake(now):
+        if self._switching.admit(now):
             changed()
             return True
         return self._judge.wake(now, changed)

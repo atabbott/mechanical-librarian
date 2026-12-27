@@ -26,12 +26,12 @@ const ledgerStateLabels: Readonly<Record<string, string>> = {
 }
 // A change stopped only by a lost connection is still waiting to be prepared
 // again, so it reads as waiting rather than as a stopped stale (#1402). One
-// that closed because the item changed says so, without claiming nothing was
+// that closed because the work changed says so, without claiming nothing was
 // written: an earlier attempt may have landed (#1542). A cover chosen under
 // another Book matching level closes saying that (#1355).
 const staleLabels: Readonly<Record<string, string>> = {
   connection: 'Waiting to retry',
-  target_changed: 'Closed because the item changed',
+  target_changed: 'Closed because the work changed',
   matching_changed: 'Closed because Book matching changed',
 }
 export const stateLabel = (
@@ -48,9 +48,9 @@ export const stateLabel = (
       }[state]
     : advice === 'cover'
       ? {
-          completed: 'Cover advice completed',
-          unavailable: 'Cover advice unavailable',
-          failed: 'Cover advice failed',
+          completed: 'Cover review completed',
+          unavailable: 'Cover review unavailable',
+          failed: 'Cover review failed',
           selected: 'Your cover choice recorded',
           retry: 'Cover retried by you',
         }[state]
@@ -65,7 +65,7 @@ export const categoryLabel: Record<ActivityCategory, string> = {
   owner: 'Your choice',
   automatic: 'Automatic choice',
   policy: 'Policy change',
-  recovery: 'Recovery',
+  recovery: 'Hold or retry',
 }
 // What current state adds beside a row's recorded result (#1711). The result
 // stays true history; the note says what the owner needs to know now. The
@@ -88,6 +88,7 @@ export const noteLabel: Record<ActivityNote, string> = {
   retry_waiting: 'Waiting to retry',
   waiting_for_check: 'Waiting for check',
   waiting_for_link: 'Waiting for book link',
+  waiting_for_preparation: 'Waiting for preparation',
 }
 // The record's answer the work's current case asks again says why (#2039):
 // each reason has its sentence; `asked_again` is any other reason.
@@ -102,26 +103,28 @@ export const noteSentence: Record<ActivityNote, string> = {
   asked_again_retired:
     'This choice was not written before the upgrade, so the field asks you again.',
   asked_again_matching:
-    'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again.',
+    'Book matching changed what this field offers, so this choice no longer counts. The field needs your choice again.',
   // The server names a choice it had already written and verified (#1355).
   asked_again_matching_written:
-    'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again. Audiobookshelf keeps the value already written.',
-  held: 'Your earlier decision holds this field, so this is not written until you choose Resume automatic handling.',
+    'Book matching changed what this field offers, so this choice no longer counts. The field needs your choice again, and Audiobookshelf keeps the value already written.',
+  held: 'Your earlier choice holds this field, so this is not written until you choose Resume automatic handling.',
   held_back: 'Automatic is off, so this is not written until you turn it on again.',
   // A cover is never tried again; it waits to be chosen again (#2245).
   cover_stopped:
-    "Mechanical Librarian stopped writing this cover. Choose the cover again from the book's page.",
+    'Mechanical Librarian stopped writing this cover. Choose the cover again from the work’s page.',
   // A stopped write is tried again within a day, at most 12 times (#2245).
   retry_waiting: 'Mechanical Librarian tries this change again within a day.',
   retry_stopped:
     'Mechanical Librarian tried this change 12 times and stopped. Try it again, or choose the field again.',
   // Its history has no room for another try, so only choosing again plans it.
   retry_spent:
-    "Mechanical Librarian stopped trying this change. Choose the field again from the book's page.",
+    'Mechanical Librarian stopped trying this change. Choose the field again from the work’s page.',
   waiting_for_check:
     'Book matching changed, so this change waits until this work is checked again.',
   waiting_for_link:
     'The book link changed, so this change waits until this work is prepared again.',
+  waiting_for_preparation:
+    'This work was read again, so this change waits until this work is prepared again.',
 }
 // Details' sentence for a row's note. The row is the decision's own event, so
 // its state is the decision's outcome; whether the choice was written and

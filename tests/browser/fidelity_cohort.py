@@ -7,6 +7,7 @@ import hashlib
 import struct
 import time
 import zlib
+from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
@@ -22,9 +23,24 @@ from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
 from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
+from mechanical_librarian.application.file_health import (
+    FileHealthPage,
+    FileHealthWork,
+    read_file_health,
+)
 from mechanical_librarian.application.metadata_policy import (
     PREVIEW_OUTCOME_SAMPLE_SCHEMA,
     rich_qualification,
+)
+from mechanical_librarian.application.name_variants import (
+    HeldNameForm,
+    HeldNameGroup,
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameVariants,
+    NameWork,
+    NameWorksPage,
 )
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
@@ -39,13 +55,20 @@ from mechanical_librarian.application.review_web import (
     REVIEW_LIBRARY_SCHEMA,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audio_health import (
+    AudioHealthKind,
+    AudioHealthObservation,
+)
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+from mechanical_librarian.domain.metadata_report import creator_name_key
+from mechanical_librarian.domain.name_variants import name_form_digest
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_NOTEBOOK_SCHEMA,
@@ -559,7 +582,7 @@ def _field(
         else "nothing_to_decide"
     )
     inferred_reason = (
-        "This field needs your review."
+        "This field needs your choice."
         if needs_attention
         else "Automatic decided this field. You can change it here."
         if automatic_decision is not None and (decision_actions or owner_control)
@@ -667,6 +690,7 @@ def _field(
         "no_change_required": False,
         "restore_unavailable": False,
         "change_written": False,
+        "cover_choice_written": False,
         "uncertainty": [],
         # Absent members the lenient reader took as none.
         "cover_consideration": None,
@@ -683,6 +707,7 @@ def _case(case_id: str) -> dict[str, object]:
             "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
             "recording_identity_basis": None,
             "recording_admission_basis": None,
+            "recording_match_basis": None,
             "audiobook_review_scope": None,
             "media_health": [],
             "sidecars_set_aside": [],
@@ -991,7 +1016,7 @@ def _case(case_id: str) -> dict[str, object]:
             classification_reason=(
                 "Nothing to decide for this field."
                 if current_only
-                else "Your library service cannot change this field."
+                else "Audiobookshelf cannot change this field."
             ),
             editable=False,
             navigation_role="inspect",
@@ -1007,7 +1032,7 @@ def _case(case_id: str) -> dict[str, object]:
             ],
             classification="unsupported",
             classification_cause="unsupported",
-            classification_reason="Your library service cannot change this field.",
+            classification_reason="Audiobookshelf cannot change this field.",
             editable=False,
             navigation_role="inspect",
             inventory_role="primary",
@@ -1332,6 +1357,7 @@ def _case(case_id: str) -> dict[str, object]:
         "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
         "recording_identity_basis": None,
         "recording_admission_basis": None,
+        "recording_match_basis": None,
         "audiobook_review_scope": None,
         "media_health": [],
         "sidecars_set_aside": [],
@@ -1362,21 +1388,23 @@ def _clear(item: dict[str, object]) -> bool:
 
 def _library(query: dict[str, list[str]]) -> dict[str, object]:
     lens = query.get("lens", ["all"])[0]
-    needle = query.get("q", [""])[0].casefold().strip()
+    needle = search_fold(query.get("q", [""])[0]).strip()
     # Like the server, counts cover the search but not the lens or the page.
     matched = [
         item
         for item in LIBRARY_WORKS
         if not needle
         or needle
-        in " ".join(
-            [
-                str(item["title"]),
-                *[str(author) for author in item["authors"]],
-                str(item["library"]),
-                str(item["media_kind"]),
-            ]
-        ).casefold()
+        in search_fold(
+            " ".join(
+                [
+                    str(item["title"]),
+                    *[str(author) for author in item["authors"]],
+                    str(item["library"]),
+                    str(item["media_kind"]),
+                ]
+            )
+        )
     ]
     works = matched
     if lens == "needs_attention":
@@ -1441,7 +1469,7 @@ def _attention() -> dict[str, object]:
                     "item": work["item"],
                     "detail_url": f"/review/{work['review_case_id']}?field={destination}",
                     "asked_again": None,
-                    "classification_reason": "This field needs your review.",
+                    "classification_reason": "This field needs your choice.",
                     "notices": ["Conflicting retained evidence"],
                     "provenance": [
                         "catalogue observation",
@@ -1696,8 +1724,8 @@ _COHORT_POLICY_CHANGES = [
     {
         "field": "Description",
         "setting": "Option",
-        "previous": "Fill empty with safe plain text",
-        "next": "Visible Google text",
+        "previous": "Fill empty with plain text",
+        "next": "Google Books text",
     },
     {
         "field": "Cover",
@@ -1812,7 +1840,7 @@ _COHORT_WRITE_PLAN_SMALL: dict[str, object] = {
                     "gone and a ledger of ships that never arrived. Over one "
                     "long winter she pieces together what happened, and why "
                     "the town would rather forget.",
-                    "Description: Fill empty with safe plain text",
+                    "Description: Fill empty with plain text",
                     ("Hardcover",),
                 ),
                 _plan_row(
@@ -1908,7 +1936,7 @@ def _large_write_plan(total: int) -> dict[str, object]:
                         "Sam Okafor",
                         "Not set",
                         "A short novel about a radio operator on a lonely station.",
-                        "Description: Fill empty with safe plain text",
+                        "Description: Fill empty with plain text",
                         ("Hardcover",),
                     ),
                     _plan_row(
@@ -1916,7 +1944,7 @@ def _large_write_plan(total: int) -> dict[str, object]:
                         "R. Almeida",
                         "Not set",
                         "A naturalist's year among the mosses of a northern valley.",
-                        "Description: Fill empty with safe plain text",
+                        "Description: Fill empty with plain text",
                         ("Open Library",),
                     ),
                 ],
@@ -1977,7 +2005,12 @@ def _planned_by_kind(library: str | None = None) -> dict[str, int]:
     for group in _plan_groups():
         if library is None or group["library"] == library:
             counts[cast("str", group["kind"])] += cast("int", group["count"])
-    return {**counts, "total": counts["automatic"] + counts["human"]}
+    # No cohort decision was made under an earlier qualification (#1261).
+    return {
+        **counts,
+        "total": counts["automatic"] + counts["human"],
+        "stale_manifest": 0,
+    }
 
 
 # Each library: (connection, library, state, fields), each field being
@@ -2258,6 +2291,7 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         "example": None,
         "lapsed_consents": [],
         "last_failure": "readback",
+        "writes_failing": False,
         "ledger": {
             "event_type": query.get("event_type", ["all"])[0],
             "page": int(query.get("page", ["1"])[0]),
@@ -2690,10 +2724,350 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
 _TARGET_FIELD_KEYS = frozenset({"destination", "state", "value"})
 
 
+# Library → Names (#1522). Synthetic forms only, grouped by the real
+# `creator_name_key` and answered through the real `NameVariants` read model,
+# so the folds, composition marks, tokens and cursors are the server's. One
+# library has author and narrator groups; the second has none.
+_NAME_LIBRARIES = {
+    ("primary", "audiobooks"): "Spoken stories",
+    ("primary", "ebooks"): "Household ebooks",
+}
+_NAME_GIVEN = (
+    "Mara",
+    "Tomas",
+    "Petra",
+    "Lena",
+    "Hal",
+    "June",
+    "Iris",
+    "Owen",
+    "Nell",
+    "Ravi",
+)
+_NAME_FAMILY = ("Venn", "Reyes", "Lund", "Moreau", "Okafor")
+# 23 titles: one form's works take two pages of 20.
+_NAME_TITLES = (
+    "A Map of Small Harbours",
+    "Brine and Ballast",
+    "Cold Light at Fenwick",
+    "Driftwood Accounts",
+    "Estuary",
+    "Ferryman's Almanac",
+    "Gulls Over Hollin",
+    "Harbour Lights",
+    "Iron Tide",
+    "Juniper Quay",
+    "Keel and Compass",
+    "Lantern Weather",
+    "Mooring Lines",
+    "North of the Breakwater",
+    "Oyster Season",
+    "Pilot Waters",
+    "Quiet Soundings",
+    "Rope and Reckoning",
+    "Salt and Signal",
+    "The Tidewater Letters",
+    "Under the Lighthouse",
+    "Voyage Notes",
+    "Winter Anchorage",
+)
+
+
+def _name_forms() -> dict[tuple[str, str, NameRole], dict[str, list[NameWork]]]:
+    """Each library and role's stored forms, and the works holding each one."""
+    serial = iter(range(1, 10_000))
+
+    def works(form: str, titles: list[str], *also: str) -> list[NameWork]:
+        held = []
+        for title in titles:
+            n = next(serial)
+            held.append(
+                NameWork(
+                    item_id=f"name-item-{n}",
+                    title=title,
+                    authors=(form, *also),
+                    # Every other work has a review case; the rest open by row.
+                    review_case_id=None
+                    if n % 2
+                    else "review_case_"
+                    + hashlib.sha256(f"name-{n}".encode()).hexdigest(),
+                )
+            )
+        return held
+
+    authors: dict[str, list[NameWork]] = {
+        # 23 works: a form's works take two pages.
+        "Ada O'Hara": works("Ada O'Hara", list(_NAME_TITLES)),
+        "Ada O\u2019Hara": works(
+            "Ada O\u2019Hara", ["The Lantern Keeper", "Harbour Lights"]
+        ),
+        # A co-author stored with a doubled space, shown as stored.
+        "O'Hara, Ada": works("O'Hara, Ada", ["Night Ferry"], "Ben  Rowe"),
+    }
+    # One name under 19 forms: three dashes, two apostrophes, two name orders,
+    # a doubled space and a no-break space, so the group lists 16 and counts
+    # 3 more.
+    big = [
+        form
+        for dash in ("-", "\u2013", "\u2014")
+        for apostrophe in ("'", "\u2019")
+        for form in (
+            f"Anne{dash}Marie D{apostrophe}Arcy",
+            f"D{apostrophe}Arcy, Anne{dash}Marie",
+            f"Anne{dash}Marie  D{apostrophe}Arcy",
+        )
+    ]
+    big.append("Anne-Marie\u00a0D'Arcy")
+    for index, form in enumerate(sorted(big)):
+        authors[form] = works(form, [f"Cartographies {index + 1}"])
+    # Fifty more names under two orders each: the groups take two pages.
+    for given in _NAME_GIVEN:
+        for family in _NAME_FAMILY:
+            authors[f"{given} {family}"] = works(
+                f"{given} {family}", [f"{given}'s Almanac"]
+            )
+            authors[f"{family}, {given}"] = works(
+                f"{family}, {given}", [f"{family} Field Notes"]
+            )
+    narrators: dict[str, list[NameWork]] = {
+        "Reader One": works("Reader One", ["The Lantern Keeper", "Night Ferry"]),
+        "READER ONE": works("READER ONE", ["Harbour Lights"]),
+        "One, Reader": works("One, Reader", ["Tide Tables"]),
+        # One name stored composed and decomposed: the two look the same.
+        "Zo\u00eb Brandt": works("Zo\u00eb Brandt", ["Paper Moons"]),
+        "Zoe\u0308 Brandt": works("Zoe\u0308 Brandt", ["Quiet Engine"]),
+    }
+    return {
+        ("primary", "audiobooks", "authors"): authors,
+        ("primary", "audiobooks", "narrators"): narrators,
+    }
+
+
+class _CohortNameStore:
+    """The name variants store over `_name_forms`, as the SQL groups them."""
+
+    def __init__(self) -> None:
+        self._forms = _name_forms()
+
+    def _groups(
+        self, connection: str, library: str, role: NameRole
+    ) -> list[HeldNameGroup]:
+        keyed: dict[str, list[str]] = {}
+        held = self._forms.get((connection, library, role), {})
+        for form in held:
+            keyed.setdefault(creator_name_key(form), []).append(form)
+        return [
+            HeldNameGroup(
+                works=len({work.item_id for form in forms for work in held[form]}),
+                forms=tuple(
+                    HeldNameForm(form, name_form_digest(form), len(held[form]))
+                    for form in sorted(forms)
+                ),
+            )
+            for _key, forms in sorted(keyed.items())
+            if len(forms) > 1
+        ]
+
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        counts = []
+        for connection, library, role in self._forms:
+            groups = self._groups(connection, library, role)
+            counts.append(
+                NameVariantCount(
+                    connection, library, role, len(groups), sum(g.works for g in groups)
+                )
+            )
+        return tuple(counts)
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        groups = self._groups(connection, library, role)
+        return NameGroupsPage(
+            total_groups=len(groups),
+            total_works=sum(group.works for group in groups),
+            groups=tuple(groups[offset : offset + limit]),
+        )
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        held = self._forms.get((connection, library, role), {})
+        form = next((f for f in held if name_form_digest(f) == form_digest), None)
+        if form is None:
+            return NameWorksPage(form=None, total=0, works=())
+        works = sorted(held[form], key=lambda work: (work.title or "", work.item_id))
+        return NameWorksPage(
+            form=form, total=len(works), works=tuple(works[offset : offset + limit])
+        )
+
+
+def _names(path: str, query: dict[str, list[str]]) -> dict[str, object]:
+    """`GET /api/v1/library/names`, `/groups` and `/works` (#1522), with only
+    the parameters each route names, each once."""
+    names = NameVariants(_CohortNameStore())
+    allowed = {
+        "/api/v1/library/names": set(),
+        "/api/v1/library/names/groups": {"connection", "library", "role", "cursor"},
+        "/api/v1/library/names/works": {
+            "connection",
+            "library",
+            "role",
+            "form",
+            "cursor",
+        },
+    }[path]
+    assert set(query) <= allowed and all(len(v) == 1 for v in query.values()), query
+    one = {key: values[0] for key, values in query.items()}
+    if path == "/api/v1/library/names":
+        return names.summary(_NAME_LIBRARIES)
+    if path == "/api/v1/library/names/groups":
+        return names.groups(
+            _NAME_LIBRARIES,
+            one["connection"],
+            one["library"],
+            one["role"],
+            one.get("cursor"),
+        )
+    return names.works(
+        _NAME_LIBRARIES,
+        one["connection"],
+        one["library"],
+        one["role"],
+        one["form"],
+        one.get("cursor"),
+    )
+
+
+# Library → File health (#1343). Synthetic works answered through the real read
+# model, so the bounds, reasons, next steps and links are the server's: every
+# source of a finding, a work with two, one with a hostile title and enough
+# works for a second page.
+def _file_health_work(
+    item: str, title: str, authors: tuple[str, ...] = ("Mara Venn",), **found: object
+) -> FileHealthWork:
+    library = "ebooks" if item in {"locked", "pdf", "shape"} else "audiobooks"
+    return FileHealthWork(
+        "primary",
+        library,
+        item,
+        title,
+        authors,
+        "observations" in found,
+        None,
+        **found,  # type: ignore[arg-type]
+    )
+
+
+def _file_health_works() -> tuple[FileHealthWork, ...]:
+    gap = AudioHealthObservation(
+        AudioHealthKind.TRACK_SEQUENCE_GAP,
+        ("track 7 declares sequence 9", "track 6 declares sequence 7"),
+        (7,),
+    )
+    short = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER,
+        ("audible-product-B000000001",),
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than this edition",
+        expected="9 h 41 min stated by this edition",
+    )
+    every = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
+        ("audible-product-B000000001",),
+        observed="6 h 2 min of local audio, 3 h 39 min shorter than the edition",
+        expected="9 h 41 min stated by the only edition compared",
+    )
+    longer = AudioHealthObservation(
+        AudioHealthKind.RUNTIME_LONGER_THAN_EVERY_EDITION,
+        ("audible-product-B000000003",),
+        observed="11 h 20 min of local audio, 2 h 5 min longer than the edition",
+        expected="9 h 15 min stated by the only edition compared",
+    )
+    listed = [
+        _file_health_work("short", "Harbour Lights", observations=(every, short, gap)),
+        _file_health_work("longer", "Winter Signals", observations=(longer,)),
+        _file_health_work("hostile", HOSTILE_TEXT, observations=(gap,)),
+        _file_health_work(
+            "wide",
+            "The Collected Lectures",
+            ("June Asare", "Iris Vale"),
+            stopped=("work-wide", "multi_file_budget_exceeded", "file_count"),
+        ),
+        _file_health_work(
+            "locked",
+            "Paper Moons",
+            stopped=("work-locked", "unsupported_media", "encrypted"),
+        ),
+        _file_health_work(
+            "pdf", "A Field Guide", excluded=("format_not_prepared", "pdf", False)
+        ),
+        _file_health_work(
+            "flac", "Night Ferry", excluded=("format_not_prepared", "flac", True)
+        ),
+        _file_health_work(
+            "elsewhere", "Low Water", excluded=("files_not_located", None, False)
+        ),
+        _file_health_work(
+            "shape", "Two Editions", excluded=("ebook_shape_not_prepared", None, False)
+        ),
+        _file_health_work(
+            "untitled", "Untitled", excluded=("title_unreadable", None, True)
+        ),
+    ]
+    listed += (
+        _file_health_work(f"gap-{n}", f"Volume {n:02}", observations=(gap,))
+        for n in range(1, 48)
+    )
+    return tuple(listed)
+
+
+class _CohortFileHealthStore:
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        listed = _file_health_works()
+        kinds = [
+            {value.kind.value for value in work.observations}
+            | {work.stopped[1] if work.stopped else None}
+            | {work.excluded[0] if work.excluded else None}
+            for work in listed
+        ]
+        counts = Counter(value for of in kinds for value in of if value is not None)
+        kept = [
+            work
+            for work, of in zip(listed, kinds, strict=True)
+            if kind is None or kind in of
+        ]
+        return FileHealthPage(
+            counts, len(listed), len(kept), tuple(kept[offset : offset + limit])
+        )
+
+
+def _file_health(query: dict[str, list[str]]) -> dict[str, object]:
+    assert set(query) <= {"kind", "page"}, query
+    return read_file_health(
+        _CohortFileHealthStore(),
+        _NAME_LIBRARIES,
+        query["kind"][0] if "kind" in query else None,
+        int(query.get("page", ["1"])[0]),
+    )
+
+
 def with_formatted_copies(payload: object) -> object:
     """Give every target field the `formatted` copy and every review field the
     `proposed_formatted` list the server always sends (#1995): null here,
-    since no cohort description carries a copy."""
+    since no cohort description carries a copy. A review field also always says
+    whether its current identifier is not a valid one (#2429); none here is."""
     if isinstance(payload, dict):
         if set(payload) == _TARGET_FIELD_KEYS:
             payload["formatted"] = None
@@ -2701,6 +3075,8 @@ def with_formatted_copies(payload: object) -> object:
             payload["proposed_formatted"] = [None] * len(
                 cast("list[object]", payload["proposed_values"])
             )
+        if "proposed_values" in payload:
+            payload.setdefault("current_not_valid", False)
         for item in payload.values():
             with_formatted_copies(item)
     elif isinstance(payload, list):
@@ -2802,16 +3178,17 @@ def _covers(query: dict[str, list[str]]) -> dict[str, object]:
     view = query.get("view", ["decide"])[0]
     # The server echoes the search with its spaces folded, as it read it.
     search = " ".join(query.get("q", [""])[0].split())
-    text = search.casefold()
+    text = search_fold(search)
     show = query.get("show", [None])[0]
     works = [
         work
         for work in map(_cover_work, _COVER_TABS[view])
         if (
             not text
-            or text in str(work["title"]).casefold()
+            or text in search_fold(str(work["title"]))
             or any(
-                text in author.casefold() for author in cast(list[str], work["authors"])
+                text in search_fold(author)
+                for author in cast(list[str], work["authors"])
             )
         )
         and (
@@ -2966,6 +3343,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "entries": _throttling_entries(),
                 "answered": [],
             },
+            "reviewer_pauses": [],
+            "reviewer_limits": [],
         }
     if path == "/api/v1/library":
         return _library(query)
@@ -2973,6 +3352,10 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _owner_link_view(query)
     if path == "/api/v1/library/duplicates":
         return _duplicates(query)
+    if path == "/api/v1/library/file-health":
+        return _file_health(query)
+    if path.startswith("/api/v1/library/names"):
+        return _names(path, query)
     if path == "/api/v1/covers":
         return _covers(query)
     if path == "/api/v1/covers/taste":
@@ -3363,6 +3746,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 _shadow_outcome_set("preview-2", ("series",)),
             ],
             "next_cursor": None,
+            "none_decided": True,
         }
     if path == "/api/v1/metadata-policy/transition":
         return {
@@ -3403,6 +3787,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "capabilities",
                     "configured_libraries",
                     "lapsed_consents",
+                    "paused",
                     "waiting",
                 )
             },

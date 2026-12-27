@@ -208,6 +208,21 @@ def test_a_verified_switch_prepares_its_work_afresh_on_the_next_scan(
     )
 
 
+def test_a_switch_confirmed_by_a_later_read_prepares_its_work_afresh(
+    effects: _EffectEnvironment,
+) -> None:
+    """A send whose answer was lost is confirmed by reading the cover back;
+    the work is then prepared afresh as after any verified switch."""
+    rescans: list[tuple[str, str]] = []
+    application = _application(effects, rescans)
+    planned = _switch(effects, application)
+    effects.target.ambiguous_next = "desired"
+
+    assert application.apply(planned.plan.plan_id).state == "verified"
+
+    assert rescans == [("primary", "books")]
+
+
 def _refresh_requested(effects: _EffectEnvironment) -> int:
     connection = sqlite3.connect(effects.database_path)
     try:

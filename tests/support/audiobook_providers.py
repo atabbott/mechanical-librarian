@@ -44,6 +44,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
     default_target_fields,
+    normalize_title,
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
@@ -187,7 +188,7 @@ def target_title_claim(title: str = "Ember Tide Protocol") -> LocalClaim:
     return LocalClaim.create(
         kind=ClaimKind.TITLE,
         observed=title,
-        canonical=title,
+        canonical=normalize_title(title),
         excerpt=title,
         applicability="not_applicable",
         basis="target_metadata",
