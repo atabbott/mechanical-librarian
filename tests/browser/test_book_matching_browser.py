@@ -170,7 +170,7 @@ def test_a_level_offer_names_same_title_and_author_beside_its_source(
             # Offered, not confirmed: no "sources confirm" line counts it.
             expect(evidence.get_by_text("Confirms this value")).to_have_count(0)
             # The library's own value never carries it.
-            expect(evidence.get_by_text("Local library record")).to_have_count(0)
+            expect(evidence.get_by_text("Audiobookshelf record")).to_have_count(0)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), (scheme, width)
 
 

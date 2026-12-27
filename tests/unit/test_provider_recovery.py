@@ -10,6 +10,7 @@ import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Literal, cast
@@ -5634,6 +5635,8 @@ def test_every_call_site_names_the_set_it_wrapped_before() -> None:
         "_complete": [["ProviderRecoveryError"]],
         "_record": [["ProviderRecoveryError"]],
         "_observe_failure": [["ProviderRecoveryError"]],
+        # The wake on a source's answer (#2676).
+        "_observe_answer": [["ProviderRecoveryError"]],
         "_claim_one": [["ProviderRecoveryError"]],
         "complete_exhausted_scope": [["ProviderRecoveryError"]],
         "complete_canary_failure": [["ProviderRecoveryError"]],
@@ -7448,3 +7451,491 @@ def test_throttling_snapshot_failure_is_a_store_error(tmp_path: Path) -> None:
     store._connection.close()
     with pytest.raises(ProviderRecoveryStoreError, match="unavailable"):
         store.throttling_snapshot()
+
+
+def _scoped(member: str, scope: str = "books") -> ProviderRecoveryJob:
+    return replace(_job(member), scope=scope, library=scope)
+
+
+def _refuse(
+    store: SQLiteProviderRecoveryStore,
+    now: int,
+    *,
+    scope: str = "books",
+    failure: str = "authentication",
+    connection: str = "google",
+    adapter: str = "google_books",
+    generation: int = 1,
+) -> None:
+    store.observe_failure(
+        connection=connection,
+        adapter=adapter,
+        scope=scope,
+        generation=generation,
+        failure=failure,
+        now=now,
+    )
+
+
+def _answer(
+    store: SQLiteProviderRecoveryStore, answered_at: int, now: int | None = None
+) -> None:
+    store.observe_answer(
+        connection="google",
+        adapter="google_books",
+        generation=1,
+        answered_at=answered_at,
+        now=answered_at if now is None else now,
+    )
+
+
+def _scope_health(store: SQLiteProviderRecoveryStore) -> list[tuple[object, ...]]:
+    return store._connection.execute(
+        "SELECT scope,state,attempt,next_eligible_at FROM provider_recovery_health "
+        "ORDER BY connection,adapter,scope"
+    ).fetchall()
+
+
+def _check(
+    store: SQLiteProviderRecoveryStore, now: int, failure: str | None
+) -> tuple[str, int]:
+    """Run one check at ``now``; how it ended and how many lookups it sent."""
+    sent: list[str] = []
+
+    def retry(_health: object, job: ProviderRecoveryJob, _renew: object) -> None:
+        sent.append(job.member_id)
+        if failure is not None:
+            raise RuntimeError(failure)
+
+    run = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=retry,
+        classify_failure=lambda error: (str(error), None),
+    ).run_one(now=now)
+    return run.state, len(sent)
+
+
+@pytest.mark.parametrize("failure", ("authentication", "authorization"))
+def test_an_answer_wakes_every_library_its_source_had_refused(
+    tmp_path: Path, failure: str
+) -> None:
+    """One key serves every library of the connection (#2676)."""
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 10, failure=failure)
+    _refuse(store, 20, scope="comics", failure=failure)
+    store.enqueue_jobs((_scoped("a"), _scoped("b", "comics")), enqueued_at=20)
+    jobs = store._connection.execute("SELECT * FROM provider_recovery_jobs").fetchall()
+    assert store.claim_one(generation=1, now=30, token="early") is None
+
+    _answer(store, 21, now=30)
+
+    assert [
+        ("books", "waiting", 0, 30),
+        ("comics", "waiting", 0, 30),
+    ] == _scope_health(store)
+    assert (
+        jobs
+        == store._connection.execute("SELECT * FROM provider_recovery_jobs").fetchall()
+    )
+    assert [
+        ("books", 1, "waiting", 0, 30, 30, None),
+        ("comics", 1, "waiting", 0, 30, 30, None),
+    ] == _scope_events(store)[-2:]
+    # The refusal stays the reason shown until a check ends it.
+    assert [failure, failure] == [row["reason"] for row in store.throttling_snapshot()]
+    assert ("recovered", 2) == _check(store, 30, None)
+    store.close()
+
+
+def test_an_answer_wakes_only_the_refused_key_that_was_answered(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0, scope="settings", failure="configuration")
+    _refuse(store, 0, connection="google-2")
+    _refuse(store, 0, adapter="hardcover")
+    _refuse(store, 0, scope="later", generation=2)
+    # Refused, woken, then stopped by a setting: the answer says nothing of it.
+    _refuse(store, 0, scope="mixed")
+    _answer(store, 1)
+    _refuse(store, 2, scope="mixed", failure="configuration")
+    before = store._connection.execute(
+        "SELECT * FROM provider_recovery_health"
+    ).fetchall()
+    events = len(_scope_events(store))
+
+    _answer(store, 100)
+
+    assert (
+        before
+        == store._connection.execute(
+            "SELECT * FROM provider_recovery_health"
+        ).fetchall()
+    )
+    assert events == len(_scope_events(store))
+    assert {"dormant"} == {row[4] for row in before}
+    store.close()
+
+
+def test_an_answer_asked_no_later_than_the_last_refusal_wakes_nothing(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 10)
+    _refuse(store, 20, scope="comics")
+    for answered_at in (9, 10, 15, 20):
+        _answer(store, answered_at, now=50)
+        assert {"dormant"} == {row[1] for row in _scope_health(store)}
+    _answer(store, 21, now=50)
+    assert {"waiting"} == {row[1] for row in _scope_health(store)}
+    store.close()
+
+
+def test_a_refusal_repeated_while_dormant_outdates_an_earlier_answer(
+    tmp_path: Path,
+) -> None:
+    """It writes no event, and two lanes prepare at once."""
+    path = tmp_path / "recovery.sqlite"
+    store = SQLiteProviderRecoveryStore.open(path)
+    _refuse(store, 10)
+    _refuse(store, 30)
+    assert 1 == len(_scope_events(store))
+    _answer(store, 20, now=31)
+    _answer(store, 30, now=31)
+    assert [("books", "dormant", 0, None)] == _scope_health(store)
+    _answer(store, 31)
+    assert [("books", "waiting", 0, 31)] == _scope_health(store)
+    store.close()
+
+
+def test_the_recorded_refusal_still_outdates_an_answer_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "recovery.sqlite"
+    store = SQLiteProviderRecoveryStore.open(path)
+    _refuse(store, 10)
+    _refuse(store, 20, scope="comics")
+    store.close()
+    store = SQLiteProviderRecoveryStore.open(path)
+    _answer(store, 20, now=30)
+    assert {"dormant"} == {row[1] for row in _scope_health(store)}
+    _answer(store, 21, now=30)
+    assert {"waiting"} == {row[1] for row in _scope_health(store)}
+    store.close()
+
+
+def test_a_replayed_answer_wakes_nothing_twice(tmp_path: Path) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 10)
+    _answer(store, 20)
+    woken = (_scope_health(store), _scope_events(store))
+    _answer(store, 20, now=25)
+    assert woken == (_scope_health(store), _scope_events(store))
+    _refuse(store, 30)
+    refused = (_scope_health(store), _scope_events(store))
+    _answer(store, 20, now=35)
+    assert refused == (_scope_health(store), _scope_events(store))
+    assert [("books", "dormant", 0, None)] == refused[0]
+    store.close()
+
+
+def test_a_refused_check_is_followed_by_at_most_one_check_a_day(
+    tmp_path: Path,
+) -> None:
+    """The bound covers the connection, whichever library was checked."""
+    path = tmp_path / "recovery.sqlite"
+    store = SQLiteProviderRecoveryStore.open(path)
+    _refuse(store, 0)
+    _refuse(store, 0, scope="comics")
+    store.enqueue_jobs((_scoped("a"), _scoped("b", "comics")), enqueued_at=0)
+    _answer(store, 100)
+    assert ("waiting", 1) == _check(store, 100, "authentication")
+    assert {"dormant"} == {row[1] for row in _scope_health(store)}
+
+    # The bound is read from the history, so a restart keeps it.
+    store.close()
+    store = SQLiteProviderRecoveryStore.open(path)
+    _answer(store, 200)
+    due = 100 + _DAY
+    assert [("books", "waiting", 0, due), ("comics", "waiting", 0, due)] == (
+        _scope_health(store)
+    )
+    # A library refused for the first time waits for the same day to pass.
+    _refuse(store, 300, scope="poetry")
+    # So does one that preparation refuses again before its check.
+    _refuse(store, 300, scope="comics")
+    _answer(store, 400)
+    assert {("waiting", due)} == {(row[1], row[3]) for row in _scope_health(store)}
+    # A shorter wait the source asks for does not bring the check forward.
+    for scope in ("books", "poetry"):
+        store.observe_failure(
+            connection="google",
+            adapter="google_books",
+            scope=scope,
+            generation=1,
+            failure="burst_throttled",
+            now=500,
+            retry_after=100,
+        )
+    assert ("idle", 0) == _check(store, due - 1, None)
+    assert ("recovered", 2) == _check(store, due, None)
+
+    # The check answered, so the next refusal starts with no bound.
+    _refuse(store, due + 10)
+    _answer(store, due + 20)
+    assert ("books", "waiting", 0, due + 20) in _scope_health(store)
+    store.close()
+
+
+def test_libraries_first_refused_apart_share_the_later_check_s_day(
+    tmp_path: Path,
+) -> None:
+    """A library already waiting moves to the day after the newest check."""
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    # The first check of an ebook is what finds its library refused.
+    store.enqueue_jobs((_scoped("a"),), enqueued_at=0)
+    store.enqueue_jobs((_scoped("b", "comics"),), enqueued_at=100)
+    assert ("waiting", 1) == _check(store, 7_200, "authentication")
+    _answer(store, 7_250)
+    assert ("waiting", 1) == _check(store, 7_300, "authentication")
+    assert [
+        ("books", "waiting", 0, 7_200 + _DAY),
+        ("comics", "dormant", 0, None),
+    ] == _scope_health(store)
+
+    _answer(store, 7_400)
+
+    due = 7_300 + _DAY
+    assert [("books", "waiting", 0, due), ("comics", "waiting", 0, due)] == (
+        _scope_health(store)
+    )
+    assert ("idle", 0) == _check(store, due - 1, None)
+    assert ("recovered", 2) == _check(store, due, None)
+    store.close()
+
+
+def test_a_later_wait_of_a_refused_library_is_not_brought_forward(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0)
+    store.enqueue_jobs((_job("a"),), enqueued_at=0)
+    _answer(store, 1)
+    assert ("waiting", 1) == _check(store, 1, "authentication")
+    _answer(store, 2)
+    # The source asks for a wait that ends after the day does.
+    store.observe_failure(
+        connection="google",
+        adapter="google_books",
+        scope="books",
+        generation=1,
+        failure="quota_exhausted",
+        now=_DAY,
+        retry_after=3_600,
+    )
+    later = ("books", "waiting", 0, _DAY + 3_600)
+    assert [later] == _scope_health(store)
+    _refuse(store, _DAY, scope="comics")
+    events = len(_scope_events(store))
+    _answer(store, _DAY + 1)
+    assert [later, ("comics", "waiting", 0, _DAY + 1)] == _scope_health(store)
+    assert events + 1 == len(_scope_events(store))
+    store.close()
+
+
+def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
+    tmp_path: Path,
+) -> None:
+    """The refused lookup was sent while another library owned the check."""
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    # "a" is checked first and answered; "b" is then refused.
+    store.enqueue_jobs((_scoped("a"), _scoped("b", "comics")), enqueued_at=0)
+    owner = store.claim_one(generation=1, now=7_200, token="owner")
+    assert owner is not None and "books" == owner.scope
+    canary = store.claim_job(recovery=owner, token="owner", now=7_200)
+    assert canary is not None
+    fanout = store.authorize_fanout(
+        job=canary, token="owner", recovery=owner, now=7_200
+    )
+    sibling = store.claim_job(recovery=fanout, token="owner", now=7_210)
+    assert sibling is not None and "comics" == sibling.scope
+    store.interrupt_fanout(
+        job=sibling,
+        token="owner",
+        recovery=fanout,
+        now=7_210,
+        failure="authentication",
+        retry_after=None,
+    )
+    assert [("books", "recovered", 0, None), ("comics", "dormant", 0, None)] == (
+        _scope_health(store)
+    )
+
+    _answer(store, 7_220)
+
+    assert ("comics", "waiting", 0, 7_210 + _DAY) in _scope_health(store)
+    store.close()
+
+
+def test_a_wait_that_ended_before_the_answer_is_due_at_once(tmp_path: Path) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0)
+    store.enqueue_jobs((_job("a"),), enqueued_at=0)
+    _answer(store, 1)
+    assert ("waiting", 1) == _check(store, 1, "authorization")
+    _answer(store, 3 * _DAY)
+    assert [("books", "waiting", 0, 3 * _DAY)] == _scope_health(store)
+    store.close()
+
+
+def test_a_check_that_was_not_refused_starts_no_day(tmp_path: Path) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0)
+    store.enqueue_jobs((_job("a"),), enqueued_at=0)
+    _answer(store, 1)
+    assert ("waiting", 1) == _check(store, 1, "transient")
+    _refuse(store, 2, scope="comics")
+    _answer(store, 3)
+    assert [("books", "waiting", 1, 7_201), ("comics", "waiting", 0, 3)] == (
+        _scope_health(store)
+    )
+    store.close()
+
+
+def test_hourly_answers_send_at_most_one_refused_check_a_day(tmp_path: Path) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    for scope in ("books", "comics"):
+        _refuse(store, 0, scope=scope)
+    store.enqueue_jobs(
+        (_scoped("a"), _scoped("b"), _scoped("c", "comics")), enqueued_at=0
+    )
+    checks: list[int] = []
+    for now in range(3_600, 40 * _DAY, 3_600):
+        _answer(store, now)
+        if _check(store, now, "authentication")[1]:
+            checks.append(now)
+    assert all(after - before >= _DAY for before, after in pairwise(checks))
+    # Each lookup is given up after its five tries, as it always was.
+    assert 15 == len(checks)
+    assert [("failed", 5)] * 3 == store._connection.execute(
+        "SELECT state,attempt FROM provider_recovery_jobs"
+    ).fetchall()
+    store.close()
+
+
+def test_a_woken_library_without_lookups_sends_nothing_and_takes_a_later_one(
+    tmp_path: Path,
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0)
+    _answer(store, 1)
+    assert ("exhausted", 0) == _check(store, 1, None)
+    store.enqueue_jobs((_job("later"),), enqueued_at=2)
+    assert ("recovered", 1) == _check(store, 2, None)
+    store.close()
+
+
+def test_an_answer_leaves_a_check_in_progress_alone(tmp_path: Path) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    _refuse(store, 0)
+    store.enqueue_jobs((_job("a"), _job("b")), enqueued_at=0)
+    _answer(store, 1)
+    claimed = store.claim_one(generation=1, now=1, token="owner")
+    assert claimed is not None
+    canary = store.claim_job(recovery=claimed, token="owner", now=1)
+    assert canary is not None
+
+    def unchanged(state: str) -> None:
+        # A dormant sibling makes the answer read past the first question.
+        _refuse(store, 1, scope="comics")
+        read = "SELECT * FROM provider_recovery_health WHERE scope='books'"
+        before = store._connection.execute(read).fetchall()
+        assert state == before[0][4]
+        _answer(store, 2)
+        assert before == store._connection.execute(read).fetchall()
+
+    unchanged("checking")
+    store.authorize_fanout(job=canary, token="owner", recovery=claimed, now=1)
+    unchanged("fanout")
+    store.close()
+
+
+@pytest.mark.parametrize("write", ("health", "event", "commit"))
+def test_a_wake_that_cannot_be_written_changes_nothing(
+    tmp_path: Path, write: str
+) -> None:
+    path = tmp_path / "recovery.sqlite"
+    prepared = SQLiteProviderRecoveryStore.open(path)
+    _refuse(prepared, 0)
+    _refuse(prepared, 0, scope="comics")
+    before = (_scope_health(prepared), _scope_events(prepared))
+    prepared.close()
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA foreign_keys=ON")
+
+    class _Failing(_CommitFailingConnection):
+        def execute(
+            self, statement: str, parameters: tuple[object, ...] = ()
+        ) -> sqlite3.Cursor:
+            if statement.startswith(
+                {
+                    "health": "UPDATE provider_recovery_health",
+                    "event": "INSERT INTO provider_recovery_events",
+                    "commit": "COMMIT",
+                }[write]
+            ) and (write == "commit" or "comics" in parameters):
+                raise sqlite3.OperationalError("injected write failure")
+            return super().execute(statement, parameters)
+
+    proxy = _Failing(connection, commit_error=None)
+    store = SQLiteProviderRecoveryStore(cast(sqlite3.Connection, proxy))
+    with pytest.raises(ProviderRecoveryStoreError, match="unavailable"):
+        _answer(store, 1)
+    assert not connection.in_transaction
+    store.close()
+    reopened = SQLiteProviderRecoveryStore.open(path)
+    assert before == (_scope_health(reopened), _scope_events(reopened))
+    # The stage that reported the answer runs again and wakes them.
+    _answer(reopened, 1, now=5)
+    assert {("waiting", 5)} == {(row[1], row[3]) for row in _scope_health(reopened)}
+    reopened.close()
+
+
+def test_an_answer_with_nothing_stopped_opens_no_transaction(tmp_path: Path) -> None:
+    path = tmp_path / "recovery.sqlite"
+    SQLiteProviderRecoveryStore.open(path).close()
+    proxy = _CommitFailingConnection(
+        sqlite3.connect(path, isolation_level=None), commit_error=None
+    )
+    store = SQLiteProviderRecoveryStore(cast(sqlite3.Connection, proxy))
+    _answer(store, 1)
+    assert "BEGIN IMMEDIATE" not in proxy.statements
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("answered_at", "now"), ((-1, 5), (True, 5), (5, -1), (5, MAX_TIMESTAMP + 1))
+)
+def test_an_answer_outside_the_timestamp_range_is_refused(
+    tmp_path: Path, answered_at: int, now: int
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    with pytest.raises(ProviderRecoveryStoreError, match="answer is invalid"):
+        _answer(store, answered_at, now=now)
+    store.close()
+
+
+@pytest.mark.parametrize("state", ("waiting", "recovered", "exhausted"))
+def test_only_a_dormant_scope_can_be_answered(state: str) -> None:
+    scope = ProviderRecovery(
+        "google",
+        "google_books",
+        "books",
+        1,
+        state,
+        0,
+        9 if state == "waiting" else None,
+    )
+    with pytest.raises(ProviderRecoveryError, match="answer is invalid"):
+        scope.answered(now=10, refused_check=None)

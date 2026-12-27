@@ -64,7 +64,8 @@ NEEDS_OWNER: Final = frozenset(
         ("authentication_failure", "target_connection"),
         # A failed book with a refused key or setting waits for Scan now.
         ("owner_action_required", "preparation_failure"),
-        # A source's lookups wait for Retry now.
+        # A source's lookups wait for Retry now or, after a refused key, for the
+        # source to answer another lookup (#2676).
         ("authentication_failure", "provider_recovery"),
         ("owner_action_required", "provider_recovery"),
         # A consented field Audiobookshelf will not let the key write. An

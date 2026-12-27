@@ -756,6 +756,8 @@ def _review_rows(library: _Library) -> tuple[object, ...]:
             "SELECT * FROM current_review_packages",
             "SELECT * FROM current_metadata_reports",
             "SELECT * FROM current_metadata_report_lineages",
+            # A search that changes nothing stores no report (#2684).
+            "SELECT report_id FROM metadata_reports",
             "SELECT * FROM review_case_transitions",
             "SELECT * FROM human_decisions",
             "SELECT * FROM automatic_decisions",
@@ -793,7 +795,6 @@ def test_a_scheduled_search_that_changes_nothing_keeps_the_waiting_write(
         case_before,
     )
     assert work[6] == next_research_slot(str(work[0]), at + RESEARCH_INTERVAL_SECONDS)
-    assert library.root.get(again.report_id)
     lane.reconnect()
     assert lane.sent == [waiting_id]
     _reopen_fields(library, tmp_path)
@@ -917,7 +918,6 @@ def test_a_scheduled_search_that_drops_a_matched_record_keeps_the_waiting_write(
         assert work[6] == next_research_slot(
             str(work[0]), at + RESEARCH_INTERVAL_SECONDS
         )
-        assert library.root.get(again.report_id)
         lane.reconnect()
         assert lane.sent == [waiting_id]
         _reopen_fields(library, tmp_path)

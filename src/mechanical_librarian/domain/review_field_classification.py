@@ -66,6 +66,12 @@ _SINGLE_SOURCE_REASON = (
     "Only one source suggests this, and nothing else confirms it, so it is not "
     "used and there is nothing to decide. You can still choose it."
 )
+# Said instead when every row behind that value was read from the book's own
+# files: they count as one source, however many places state it (#1797).
+_OWN_FILES_REASON = (
+    "Only this book's own files suggest this, and nothing else confirms it, so "
+    "it is not used and there is nothing to decide. You can still choose it."
+)
 # Why a field an offer rule names does not ask (#2252), one sentence each. A
 # one-source subtitle that only restates the series is stored as
 # `subtitle_single_source`; the work's page, which holds the case's report,
@@ -155,6 +161,7 @@ def classify_review_field(
     kept_by_fill_policy: bool = False,
     kept_by_tags_off: bool = False,
     single_source: bool = False,
+    own_files_only: bool = False,
     offer_rule: OfferReason | None = None,
     pin: Literal["in_force", "changed"] | None = None,
     repeated_description: bool = False,
@@ -178,7 +185,8 @@ def classify_review_field(
     optional because the owner's setting only fills empty fields and the
     current value passes the floor, `kept_by_tags_off` because the owner's
     tags setting is off, and `single_source` because only one uncorroborated
-    source proposes a value (#1310). `offer_rule` names the rule that offers
+    source proposes a value (#1310); `own_files_only` says that source is the
+    book's own files (#1797). `offer_rule` names the rule that offers
     the choice without asking, and says why in its own sentence (#2252).
     `pin` says the owner pinned the field:
     in force it is recorded and never attention, and changed it asks again
@@ -305,6 +313,12 @@ def classify_review_field(
                 else "Tags are off in your settings, so your tags are left as they are "
                 "and there is nothing to decide. You can still choose proposed tags."
                 if kept_by_tags_off
+                else _OWN_FILES_REASON
+                if own_files_only
+                and (
+                    single_source
+                    or offer_rule in {"single_source", "subtitle_single_source"}
+                )
                 else _SINGLE_SOURCE_REASON
                 if single_source
                 else OFFER_RULE_REASONS[offer_rule]

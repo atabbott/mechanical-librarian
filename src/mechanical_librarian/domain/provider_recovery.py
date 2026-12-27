@@ -121,9 +121,8 @@ class ProviderRecoveryJob:
 
 
 TRANSIENT_RECOVERY_FAILURES = frozenset({"transient", "rate_limited"})
-DORMANT_RECOVERY_FAILURES = frozenset(
-    {"authentication", "authorization", "configuration"}
-)
+REFUSED_RECOVERY_FAILURES = frozenset({"authentication", "authorization"})
+DORMANT_RECOVERY_FAILURES = REFUSED_RECOVERY_FAILURES | {"configuration"}
 DEFERRED_RECOVERY_FAILURES = frozenset({"burst_throttled", "quota_exhausted"})
 RECOVERY_FAILURES = (
     TRANSIENT_RECOVERY_FAILURES | DORMANT_RECOVERY_FAILURES | DEFERRED_RECOVERY_FAILURES
@@ -132,6 +131,8 @@ _BACKOFF = (7_200, 14_400, 28_800, 57_600, 86_400)
 # A scope at this attempt has failed its last checks in a row (#2206).
 MAX_RECOVERY_ATTEMPT = len(_BACKOFF)
 MAX_RECOVERY_DELAY = 90_000
+# A source that refused a check is checked at most once in this time (#2676).
+REFUSED_CHECK_INTERVAL = 86_400
 MAX_TIMESTAMP = 8_640_000_000_000
 
 RECOVERY_OUTCOMES = RECOVERY_FAILURES | frozenset(
@@ -347,6 +348,30 @@ class ProviderRecovery:
             now,
         )
 
+    def answered(self, *, now: int, refused_check: int | None) -> "ProviderRecovery":
+        """Check a refused scope after its source answered another lookup (#2676).
+
+        ``refused_check`` is when the last check that did not end the refusal
+        ran; the next one is due a day after it, or at once without one.
+        """
+        if (
+            self.state != "dormant"
+            or type(now) is not int
+            or not 0 <= now <= MAX_TIMESTAMP
+        ):
+            raise ProviderRecoveryError("provider recovery answer is invalid")
+        return ProviderRecovery(
+            self.connection,
+            self.adapter,
+            self.scope,
+            self.generation,
+            "waiting",
+            0,
+            now
+            if refused_check is None
+            else max(now, refused_check + REFUSED_CHECK_INTERVAL),
+        )
+
     def after_failure(
         self, *, failure: str, now: int, retry_after: int | None
     ) -> "ProviderRecovery":
@@ -401,5 +426,7 @@ __all__ = [
     "ProviderRecoveryError",
     "ProviderRecoveryJob",
     "RECOVERY_FAILURES",
+    "REFUSED_CHECK_INTERVAL",
+    "REFUSED_RECOVERY_FAILURES",
     "TRANSIENT_RECOVERY_FAILURES",
 ]

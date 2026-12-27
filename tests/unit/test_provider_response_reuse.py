@@ -3,7 +3,7 @@
 The session serves a held answer exactly as the live dispatch it replaces,
 minus the pacer wait and the request, and the retaining wrapper keeps an
 observation's answers only when the observation and every lane of it ended
-clean. These drive real sessions and adapters over `httpx.MockTransport`
+clean or found too many results. These drive real sessions and adapters over `httpx.MockTransport`
 against a real store in a temporary directory.
 """
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
@@ -22,6 +23,9 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
     SQLiteProviderResponseStore,
 )
 from mechanical_librarian.adapters.providers import response_reuse
+from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
+    AudibleCatalogMetadataProvider,
+)
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     AudnexusMetadataProvider,
 )
@@ -30,6 +34,19 @@ from mechanical_librarian.adapters.providers.google_books_metadata import (
 )
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
+    HardcoverPacer,
+)
+from mechanical_librarian.adapters.providers.inventaire_metadata import (
+    InventaireMetadataProvider,
+    InventairePacer,
+)
+from mechanical_librarian.adapters.providers.itunes_search_metadata import (
+    ITunesSearchMetadataProvider,
+    ITunesSearchPacer,
+)
+from mechanical_librarian.adapters.providers.open_library_metadata import (
+    OpenLibraryMetadataProvider,
+    OpenLibraryPacer,
 )
 from mechanical_librarian.adapters.providers.response_reuse import (
     ProviderResponseReuse,
@@ -63,10 +80,11 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCauseRecord,
 )
 from mechanical_librarian.domain.metadata_report import (
+    ProviderObservation,
     ProviderStatus,
     provider_access_time,
 )
-from tests.support.audiobook_providers import asin_plan, payload
+from tests.support.audiobook_providers import asin_plan, payload, work_plan
 from tests.support.google_books import (
     discovery_plan,
     identifier_first_plan,
@@ -418,7 +436,7 @@ def test_a_refused_answer_is_never_kept_even_when_its_lane_ends_clean(
     session = _session(_json({"value": 1}), reuse)
     _ask(session, "kept")
     _ask(session, "refused")
-    session.mark_response_attempt("candidate_limit_exceeded")
+    session.mark_response_attempt("response_malformed")
     reuse.settle(True)
     assert _rows(store) == 1
     assert session.attempt_records[-1].outcome == "terminal"
@@ -440,7 +458,7 @@ def test_a_held_answer_its_adapter_now_refuses_is_removed(tmp_path: Path) -> Non
     store, reuse = _held(tmp_path)
     session = _session(_never, reuse)
     _ask(session)
-    session.mark_response_attempt("candidate_limit_exceeded")
+    session.mark_response_attempt("response_malformed")
     assert session.attempt_records[-1].outcome == "terminal"
     assert _rows(store) == 0
     store.close()
@@ -523,34 +541,41 @@ def _book(book_id: int) -> dict[str, object]:
     }
 
 
-def test_a_hardcover_narrowing_retry_keeps_only_the_answer_it_read(
-    tmp_path: Path,
-) -> None:
+def _wide_books(request: httpx.Request) -> httpx.Response:
+    """Six books, one too many, unless the first author alone is asked for."""
+    wide = len(json.loads(request.content)["variables"]["authors"]) > 1
+    books = [_book(index) for index in range(1, 7)] if wide else []
+    return httpx.Response(200, json=hardcover_answer(request, [], books))
+
+
+def test_a_hardcover_narrowing_retry_keeps_both_answers(tmp_path: Path) -> None:
+    """The answer that found too many is kept too, so the replay takes the
+    same path and the observation keeps its date (#2879)."""
+    store = _store(tmp_path)
+    lookup = _lookup(work_lookup(authors=("Ada Example", "Bea Example")))
+    sent: list[dict[str, object]] = []
+    live = _hardcover(_wide_books, store, sent).observe(lookup)
+    assert live.observation.status is ProviderStatus.NO_MATCH
+    assert (len(sent), _rows(store)) == (2, 2)
+
+    reused = _hardcover(_never, store, [], wall=_WALL + 86_400).observe(lookup)
+    _assert_reads_the_same(reused, live)
+    assert _rows(store) == 2
+    store.close()
+
+
+def test_a_narrowing_retry_that_fails_keeps_neither_answer(tmp_path: Path) -> None:
     store = _store(tmp_path)
 
     def answer(request: httpx.Request) -> httpx.Response:
-        authors = json.loads(request.content)["variables"]["authors"]
-        books = [_book(index) for index in range(1, 7)] if len(authors) > 1 else []
-        return httpx.Response(200, json=hardcover_answer(request, [], books))
+        if len(json.loads(request.content)["variables"]["authors"]) > 1:
+            return _wide_books(request)
+        return _json({"errors": [{"message": "declared"}]})(request)
 
     lookup = _lookup(work_lookup(authors=("Ada Example", "Bea Example")))
-    sent: list[dict[str, object]] = []
-    live = _hardcover(answer, store, sent).observe(lookup)
-    # The six-book answer was refused and narrowed; the lookup ended clean.
-    assert live.observation.status is ProviderStatus.NO_MATCH
-    assert (len(sent), _rows(store)) == (2, 1)
-
-    again: list[dict[str, object]] = []
-    later = _hardcover(answer, store, again, wall=_WALL + 86_400).observe(lookup)
-    assert later.observation.status is ProviderStatus.NO_MATCH
-    # Only the refused overflow is asked again. It comes first and is never
-    # kept, so the observation is dated when it was asked: a new report with
-    # the same facts.
-    assert [body["variables"]["authors"] for body in again] == [
-        ["Ada Example", "Bea Example"]
-    ]
-    assert live.evidence.accessed_at == "2023-11-14T22:13:20.123456Z"
-    assert later.evidence.accessed_at == "2023-11-15T22:13:20.123456Z"
+    result = _hardcover(answer, store, []).observe(lookup)
+    assert result.observation.status is ProviderStatus.UNAVAILABLE
+    assert _rows(store) == 0
     store.close()
 
 
@@ -761,7 +786,7 @@ def test_a_research_that_keeps_no_answer_removes_the_held_one(
     else:
         _ask(session)
     if outcome == "refused":
-        session.mark_response_attempt("candidate_limit_exceeded")
+        session.mark_response_attempt("response_malformed")
     assert _rows(store) == 1
     research.settle(True)
     assert _rows(store) == 0
@@ -1086,3 +1111,297 @@ def test_a_session_without_a_store_reads_the_wall_clock_as_before() -> None:
     _ask(session, "one")
     _ask(session, "two")
     assert len(reads) == 1
+
+
+def _assert_reads_the_same(reused: ProviderResult, live: ProviderResult) -> None:
+    assert reused.observation == live.observation
+    assert reused.evidence == live.evidence
+    assert reused.cover_descriptors == live.cover_descriptors
+    assert provider_result_diagnostics(
+        reused.observation, reused.evidence
+    ) == provider_result_diagnostics(live.observation, live.evidence)
+
+
+def _wide_open_library(_: httpx.Request) -> httpx.Response:
+    docs = [
+        {
+            "key": f"/works/OL{index}W",
+            "author_name": ["Ada Example"],
+            "author_key": ["OL7A"],
+            "edition_key": [f"OL{index}M"],
+            "editions": {"docs": [{"key": f"/books/OL{index}M"}]},
+        }
+        for index in range(1, 4)
+    ]
+    return _json({"docs": docs})(_)
+
+
+def _wide_inventaire(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/search":
+        rows = [
+            {"id": f"Q{index}", "type": "works", "uri": f"wd:Q{index}"}
+            for index in range(3)
+        ]
+        return _json({"results": rows})(request)
+    entities = {
+        uri: {
+            "uri": uri,
+            "labels": {"en": "Ada Example"},
+            "claims": {}
+            if uri == "wd:Q42"
+            else {"wdt:P1476": ["Example Book"], "wdt:P50": ["wd:Q42"]},
+        }
+        for uri in request.url.params.get_list("uris")
+    }
+    return _json({"entities": entities, "redirects": {}})(request)
+
+
+def _wide_page(name: str, rows: str, identity: str) -> Callable[..., httpx.Response]:
+    page = payload(name)
+    page[rows] = [
+        {**page[rows][0], identity: value}
+        for value in (
+            [f"B0{index:08d}" for index in range(6)]
+            if identity == "asin"
+            else [page[rows][0][identity] + index for index in range(6)]
+        )
+    ]
+    return _json(page)
+
+
+def _ebook_work_plan() -> MetadataDiscoveryPlan:
+    plan = identifier_first_plan()
+    return MetadataDiscoveryPlan(plan.local_claims, plan.lanes[:1])
+
+
+# Every source that can answer with more than its adapter reads, with an
+# answer that is too wide however the search is narrowed.
+_WIDE: dict[
+    str,
+    tuple[
+        Callable[..., MetadataProvider],
+        Callable[..., ProviderRequestPacer],
+        Callable[[httpx.Request], httpx.Response],
+        Callable[[], MetadataDiscoveryPlan],
+    ],
+] = {
+    "audible_catalog": (
+        AudibleCatalogMetadataProvider,
+        ProviderRequestPacer,
+        _wide_page("audible_search", "products", "asin"),
+        work_plan,
+    ),
+    "google_books": (
+        GoogleBooksMetadataProvider,
+        ProviderRequestPacer,
+        _json(
+            {
+                "totalItems": 6,
+                "items": [volume(f"volume_{index}") for index in range(6)],
+            }
+        ),
+        _ebook_work_plan,
+    ),
+    "hardcover": (
+        HardcoverMetadataProvider,
+        HardcoverPacer,
+        lambda request: httpx.Response(
+            200,
+            json=hardcover_answer(request, [], [_book(index) for index in range(1, 7)]),
+        ),
+        _ebook_work_plan,
+    ),
+    "inventaire": (
+        InventaireMetadataProvider,
+        InventairePacer,
+        _wide_inventaire,
+        _ebook_work_plan,
+    ),
+    "itunes_search": (
+        ITunesSearchMetadataProvider,
+        ITunesSearchPacer,
+        _wide_page("itunes_search", "results", "collectionId"),
+        _ebook_work_plan,
+    ),
+    "open_library": (
+        OpenLibraryMetadataProvider,
+        OpenLibraryPacer,
+        _wide_open_library,
+        _ebook_work_plan,
+    ),
+}
+
+
+def _observe_wide(
+    adapter: str,
+    handler: Callable[[httpx.Request], httpx.Response],
+    store: SQLiteProviderResponseStore,
+    *,
+    wall: float = _WALL,
+    refresh: bool = False,
+) -> tuple[ProviderResult, int]:
+    """One source's observation through a counting transport, and its requests."""
+    construct, pacer, _, plan = _WIDE[adapter]
+    sent: list[httpx.Request] = []
+
+    def counted(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return handler(request)
+
+    reuse = ProviderResponseReuse(store, adapter, refresh)
+    provider = construct(
+        adapter,
+        httpx.Client(transport=httpx.MockTransport(counted)),
+        262_144,
+        pacer=pacer(1.0, clock=lambda: 0.0, sleep=lambda _: None),
+        clock=lambda: 0.0,
+        wall_clock=lambda: wall,
+        sleep=lambda _: None,
+        jitter=lambda: 0.0,
+        responses=reuse,
+    )
+    return RetainingProvider(provider, reuse).observe(plan()), len(sent)
+
+
+@pytest.mark.parametrize("adapter", sorted(_WIDE))
+def test_a_lookup_that_found_too_many_results_is_not_asked_again(
+    tmp_path: Path, adapter: str
+) -> None:
+    """The next scan reaches the same outcome with no request (#2879)."""
+    store = _store(tmp_path)
+    live, asked = _observe_wide(adapter, _WIDE[adapter][2], store)
+    assert live.observation.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+    # A narrowing retry with nothing to narrow repeats its request's name.
+    assert asked >= _rows(store) > 0
+
+    reused, asked = _observe_wide(adapter, _never, store, wall=_WALL + 86_400)
+    assert asked == 0
+    _assert_reads_the_same(reused, live)
+    store.close()
+
+
+@pytest.mark.parametrize("adapter", ("google_books", "hardcover"))
+def test_what_asks_live_asks_again_after_too_many_results(
+    tmp_path: Path, adapter: str
+) -> None:
+    """A scheduled search and a recovery retry both bind the adapter to ask
+    live. One that now finds a readable answer replaces the held one."""
+    store = _store(tmp_path)
+    _, first = _observe_wide(adapter, _WIDE[adapter][2], store)
+    stored = _rows(store)
+    later = _WALL + 90 * 86_400
+
+    def few(request: httpx.Request) -> httpx.Response:
+        if adapter == "google_books":
+            return _volumes(request)
+        return httpx.Response(200, json=hardcover_answer(request, [], [_book(1)]))
+
+    again, asked = _observe_wide(
+        adapter, _WIDE[adapter][2], store, wall=later, refresh=True
+    )
+    assert again.observation.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+    assert again.evidence.accessed_at == provider_access_time(later)
+    assert (asked, _rows(store)) == (first, stored)
+
+    found, asked = _observe_wide(adapter, few, store, wall=later + 1, refresh=True)
+    assert found.observation.status is not ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+    assert asked > 0
+    reused, asked = _observe_wide(adapter, _never, store, wall=later + 2)
+    assert asked == 0
+    _assert_reads_the_same(reused, found)
+    store.close()
+
+
+@pytest.mark.parametrize("other", ("clean", "failed", "malformed", "oversized"))
+def test_too_many_results_beside_another_lane(tmp_path: Path, other: str) -> None:
+    """A lane that found too many keeps its answer beside a clean one, and
+    nothing beside a lane that failed or could not be read."""
+    store = _store(tmp_path)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params["q"].startswith("isbn:"):
+            return _WIDE["google_books"][2](request)
+        return {
+            "clean": _volumes,
+            "failed": lambda _: httpx.Response(503),
+            "malformed": _json({"totalItems": 1, "items": "none"}),
+            "oversized": _json({"totalItems": 0, "x": "x" * 65_536}),
+        }[other](request)
+
+    lanes = _google(answer, store).observe(identifier_first_plan()).observation.lanes
+    assert ProviderStatus.CANDIDATE_LIMIT_EXCEEDED in {lane.status for lane in lanes}
+    assert (_rows(store) > 0) is (other == "clean")
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("names", "ended"),
+    (
+        (_json({"entities": "none", "redirects": {}}), ProviderStatus.MALFORMED),
+        (lambda _: httpx.Response(503), ProviderStatus.UNAVAILABLE),
+    ),
+    ids=("malformed", "http_503"),
+)
+def test_too_many_works_whose_names_could_not_be_read_keep_nothing(
+    tmp_path: Path,
+    names: Callable[[httpx.Request], httpx.Response],
+    ended: ProviderStatus,
+) -> None:
+    """The narrower search decides, and it failed (#2585): with their names
+    read, the works may not be this book's, so nothing is kept."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("uris") == ["wd:Q42"]:
+            return names(request)
+        return _wide_inventaire(request)
+
+    store = _store(tmp_path)
+    result, _ = _observe_wide("inventaire", answer, store)
+    assert [lane.status for lane in result.observation.lanes] == [ended]
+    assert _rows(store) == 0
+    store.close()
+
+
+def test_a_narrowing_retry_our_own_deadline_stopped_keeps_nothing(
+    tmp_path: Path,
+) -> None:
+    """Too many results is the source's answer; running out of time is ours,
+    and may not happen next time."""
+    store = _store(tmp_path)
+    now = iter((0.0,) * 6)
+    reuse = ProviderResponseReuse(store, "google_books", False)
+    provider = GoogleBooksMetadataProvider(
+        "google_books",
+        httpx.Client(transport=httpx.MockTransport(_WIDE["google_books"][2])),
+        65_536,
+        clock=lambda: next(now, 10.0),
+        wall_clock=lambda: _WALL,
+        sleep=lambda _: None,
+        jitter=lambda: 0.0,
+        responses=reuse,
+    )
+    result = RetainingProvider(provider, reuse).observe(
+        _ebook_work_plan(), deadline=5.0
+    )
+    assert result.observation.status is ProviderStatus.INCOMPLETE
+    assert result.observation.request_accounting.initial_dispatches == 1
+    assert _rows(store) == 0
+    store.close()
+
+
+def test_a_plan_with_too_many_lookups_keeps_nothing(tmp_path: Path) -> None:
+    """A lookup over our own request ceiling is not one the source answered."""
+    store = _store(tmp_path)
+    reuse = ProviderResponseReuse(store, "google_books", False)
+    _ask(_session(_json({"value": 1}), reuse))
+    limited = SimpleNamespace(
+        observation=ProviderObservation(
+            "google_books", ProviderStatus.QUERY_LIMIT_EXCEEDED
+        )
+    )
+    RetainingProvider(
+        cast(MetadataProvider, SimpleNamespace(observe=lambda *_, **__: limited)),
+        reuse,
+    ).observe(discovery_plan())
+    assert _rows(store) == 0
+    store.close()
