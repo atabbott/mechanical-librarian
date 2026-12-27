@@ -61,13 +61,15 @@ TASTE_JUDGE_INSTRUCTION: Final = (
 TASTE_JUDGE_INSTRUCTION_SHA256: Final = hashlib.sha256(
     TASTE_JUDGE_INSTRUCTION.encode("utf-8")
 ).hexdigest()
-# The schema states no numeric bounds or uniqueness, so admission checks
-# those (J4).
+# The schema bounds confidence as admission does, so an engine whose rendering
+# keeps the bounds (OpenAI, OpenRouter) never returns, and charges for, a
+# confidence admission must refuse. It states no uniqueness, and Anthropic's
+# rendering drops the bounds, so admission checks both (J4).
 _JUDGE_SCHEMA: Final[dict[str, object]] = {
     "additionalProperties": False,
     "properties": {
         "candidate": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "confidence": {"type": "integer"},
+        "confidence": {"maximum": 100, "minimum": 0, "type": "integer"},
         "decision": {"enum": ["abstain", "choose", "keep_current"], "type": "string"},
         "rules": {
             "items": {"type": "integer"},

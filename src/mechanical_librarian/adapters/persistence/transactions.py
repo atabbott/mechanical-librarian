@@ -20,6 +20,7 @@ import sys
 from _thread import RLock
 from collections.abc import Callable
 from functools import wraps
+from types import TracebackType
 from typing import TYPE_CHECKING, Concatenate, ParamSpec, Protocol, TypeVar, cast
 
 from mechanical_librarian.application.operation_admission import OperationAdmission
@@ -406,6 +407,30 @@ class TransactionScope:
         if failure is not None:
             raise failure from None
         self._started = True
+
+    def __enter__(self) -> TransactionScope:
+        """Begin; the block commits on success and rolls back on any failure."""
+        self.begin()
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        # The hand-written form this replaces: ``try: begin(); ...; commit()``
+        # then ``except BaseException: rollback(); raise``. A failing commit is
+        # rolled back too, and rollback still sees the failure as the exception
+        # being handled, so it never replaces it.
+        if error is not None:
+            self.rollback()
+            return
+        try:
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
 
     def commit(self, *, after_commit: Callable[[], None] | None = None) -> None:
         """Release this scope's writes, committing only when outermost.

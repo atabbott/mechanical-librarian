@@ -104,6 +104,48 @@ def _append_checking(
     )
 
 
+def _append_event(
+    connection: sqlite3.Connection,
+    recovery: ProviderRecovery,
+    occurred_at: int,
+    outcome: str | None = None,
+) -> None:
+    """Append one scope transition to the history, inside the caller's transaction."""
+    connection.execute(
+        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,"
+        "attempt,next_eligible_at,occurred_at,outcome) VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            recovery.connection,
+            recovery.adapter,
+            recovery.scope,
+            recovery.generation,
+            recovery.state,
+            recovery.attempt,
+            recovery.next_eligible_at,
+            occurred_at,
+            outcome,
+        ),
+    )
+
+
+def _settle_health(connection: sqlite3.Connection, recovery: ProviderRecovery) -> int:
+    """Store a scope's settled state and release its claim and cohort; the row count."""
+    return connection.execute(
+        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
+        "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
+        "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
+        (
+            recovery.state,
+            recovery.attempt,
+            recovery.next_eligible_at,
+            recovery.connection,
+            recovery.adapter,
+            recovery.scope,
+            recovery.generation,
+        ),
+    ).rowcount
+
+
 def _append_attempt(
     connection: sqlite3.Connection,
     recovery: ProviderRecovery,
@@ -425,19 +467,7 @@ class SQLiteProviderRecoveryStore:
                             successor.scope,
                         ),
                     )
-                self._connection.execute(
-                    "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        successor.connection,
-                        successor.adapter,
-                        successor.scope,
-                        successor.generation,
-                        successor.state,
-                        successor.attempt,
-                        successor.next_eligible_at,
-                        now,
-                    ),
-                )
+                _append_event(self._connection, successor, now)
             self._connection.execute("COMMIT")
             return len(rows)
 
@@ -601,33 +631,8 @@ class SQLiteProviderRecoveryStore:
                         )
                     ):
                         successor = successor.rearm(now=now)
-                    self._connection.execute(
-                        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
-                        "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
-                        "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
-                        (
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                        ),
-                    )
-                    self._connection.execute(
-                        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                        (
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            now,
-                        ),
-                    )
+                    _settle_health(self._connection, successor)
+                    _append_event(self._connection, successor, now)
                     if scope == recovery.scope:
                         owner_successor = successor
                 if owner_successor is None:
@@ -788,20 +793,7 @@ class SQLiteProviderRecoveryStore:
                         recovery.scope,
                     ),
                 )
-                self._connection.execute(
-                    "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,"
-                    "state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        successor.connection,
-                        successor.adapter,
-                        successor.scope,
-                        successor.generation,
-                        successor.state,
-                        successor.attempt,
-                        successor.next_eligible_at,
-                        now,
-                    ),
-                )
+                _append_event(self._connection, successor, now)
                 self._connection.execute("COMMIT")
                 self._claim_snapshots.pop(
                     (
@@ -918,19 +910,7 @@ class SQLiteProviderRecoveryStore:
                     successor.scope,
                 ),
             )
-            self._connection.execute(
-                "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    successor.connection,
-                    successor.adapter,
-                    successor.scope,
-                    successor.generation,
-                    successor.state,
-                    successor.attempt,
-                    successor.next_eligible_at,
-                    now,
-                ),
-            )
+            _append_event(self._connection, successor, now)
             self._connection.execute("COMMIT")
             return successor
 
@@ -994,19 +974,7 @@ class SQLiteProviderRecoveryStore:
                     ),
                 )
                 if current is None or not same:
-                    self._connection.execute(
-                        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                        (
-                            recovery.connection,
-                            recovery.adapter,
-                            recovery.scope,
-                            recovery.generation,
-                            recovery.state,
-                            recovery.attempt,
-                            recovery.next_eligible_at,
-                            occurred_at,
-                        ),
-                    )
+                    _append_event(self._connection, recovery, occurred_at)
                 self._connection.execute("COMMIT")
             except BaseException:
                 if self._connection.in_transaction:
@@ -1144,20 +1112,7 @@ class SQLiteProviderRecoveryStore:
                     successor.next_eligible_at,
                 ),
             )
-            self._connection.execute(
-                "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at,outcome) VALUES(?,?,?,?,?,?,?,?,?)",
-                (
-                    successor.connection,
-                    successor.adapter,
-                    successor.scope,
-                    successor.generation,
-                    successor.state,
-                    successor.attempt,
-                    successor.next_eligible_at,
-                    now,
-                    failure,
-                ),
-            )
+            _append_event(self._connection, successor, now, failure)
             self._connection.execute("COMMIT")
 
     def claim_one(
@@ -2556,19 +2511,7 @@ class SQLiteProviderRecoveryStore:
                         recovery.scope,
                     ),
                 )
-                self._connection.execute(
-                    "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        successor.connection,
-                        successor.adapter,
-                        successor.scope,
-                        successor.generation,
-                        successor.state,
-                        successor.attempt,
-                        successor.next_eligible_at,
-                        now,
-                    ),
-                )
+                _append_event(self._connection, successor, now)
                 self._connection.execute("COMMIT")
                 self._claim_snapshots.pop(
                     (
@@ -2711,34 +2654,8 @@ class SQLiteProviderRecoveryStore:
                         now=now,
                         retry_after=retry_after,
                     )
-                    self._connection.execute(
-                        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
-                        "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
-                        "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
-                        (
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                        ),
-                    )
-                    self._connection.execute(
-                        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at,outcome) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            now,
-                            failure,
-                        ),
-                    )
+                    _settle_health(self._connection, successor)
+                    _append_event(self._connection, successor, now, failure)
                     if scope == recovery.scope:
                         owner_successor = successor
                 if owner_successor is None:
@@ -2831,19 +2748,7 @@ class SQLiteProviderRecoveryStore:
                     raise ProviderRecoveryStoreError(
                         "provider recovery transition is invalid"
                     )
-                self._connection.execute(
-                    "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        successor.connection,
-                        successor.adapter,
-                        successor.scope,
-                        successor.generation,
-                        successor.state,
-                        successor.attempt,
-                        None,
-                        now,
-                    ),
-                )
+                _append_event(self._connection, successor, now)
                 _append_attempt(
                     self._connection,
                     recovery,
@@ -3010,37 +2915,11 @@ class SQLiteProviderRecoveryStore:
                         attempt=4,
                     ):
                         successor = successor.reopen(now=now)
-                    changed = self._connection.execute(
-                        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
-                        "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
-                        "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
-                        (
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                        ),
-                    ).rowcount
-                    if changed != 1:
+                    if _settle_health(self._connection, successor) != 1:
                         raise ProviderRecoveryStoreError(
                             "provider recovery transition is invalid"
                         )
-                    self._connection.execute(
-                        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-                        (
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            now,
-                        ),
-                    )
+                    _append_event(self._connection, successor, now)
                     if scope == recovery.scope:
                         owner_successor = successor
                 if owner_successor is None:
@@ -3214,34 +3093,8 @@ class SQLiteProviderRecoveryStore:
                                 successor.next_eligible_at or 0
                             ):
                                 successor = deferred
-                    self._connection.execute(
-                        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
-                        "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
-                        "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
-                        (
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                        ),
-                    )
-                    self._connection.execute(
-                        "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at,outcome) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (
-                            successor.connection,
-                            successor.adapter,
-                            successor.scope,
-                            successor.generation,
-                            successor.state,
-                            successor.attempt,
-                            successor.next_eligible_at,
-                            now,
-                            failure,
-                        ),
-                    )
+                    _settle_health(self._connection, successor)
+                    _append_event(self._connection, successor, now, failure)
                     if scope == recovery.scope:
                         owner_successor = successor
                 self._connection.execute(

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from functools import lru_cache
+from itertools import groupby
 from typing import Any, Final, cast
 
 from mechanical_librarian.adapters.persistence import ledger_migrations
@@ -1082,15 +1083,10 @@ def _validate_automatic_no_change(
         ),
         None,
     )
-    proposal = next(
-        (
-            value
-            for value in case.proposals
-            if value.get("proposal_id") == decision.proposal_id
-            and value.get("destination") == record.destination
-        ),
-        None,
-    )
+    # A case holds one proposal for a destination, so the others are not built.
+    proposal = case.proposal(record.destination)
+    if proposal is not None and proposal["proposal_id"] != decision.proposal_id:
+        proposal = None
     result = proposal.get("result") if type(proposal) is dict else None
     alternatives = result.get("alternatives") if type(result) is dict else None
     if type(target) is not dict or target.get("state") not in {
@@ -1275,7 +1271,11 @@ def _validate_no_change(
         raise FieldEffectError("persistence")
 
 
-def _validate_no_changes(connection: sqlite3.Connection, documents: _Documents) -> None:
+def _validate_no_changes(
+    connection: sqlite3.Connection,
+    documents: _Documents,
+    held: Callable[[object], None] | None = None,
+) -> None:
     """Each no-change row is canonical and agrees with the decision it names.
 
     The rows are checked a report at a time, so ``documents`` parses each
@@ -1283,6 +1283,9 @@ def _validate_no_changes(connection: sqlite3.Connection, documents: _Documents) 
     in the table's own order with fresh parsers, and the first refusal of that
     second walk is the one raised: a database with several defects reports the
     same one whatever order the first walk read them in.
+
+    `held` is told each report the first walk has just checked, while
+    ``documents`` still holds it. It must raise nothing.
     """
     rows = connection.execute(
         "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
@@ -1290,8 +1293,14 @@ def _validate_no_changes(connection: sqlite3.Connection, documents: _Documents) 
     try:
         # Sorted here and not by the statement, which would sort through a
         # temporary file; `str` orders whatever a column holds.
-        for row in sorted(rows, key=lambda row: (str(row[2]), str(row[1]))):
-            _validate_no_change(connection, row, documents)
+        for report_id, named in groupby(
+            sorted(rows, key=lambda row: (str(row[2]), str(row[1]))),
+            key=lambda row: row[2],
+        ):
+            for row in named:
+                _validate_no_change(connection, row, documents)
+            if held is not None:
+                held(report_id)
     except Exception:
         documents = _Documents()
         for row in rows:
@@ -1453,21 +1462,42 @@ def _validate_consents(
     return consents
 
 
+def _event_address(event: dict[str, object], document: str) -> str:
+    """The id a write event's content gives it.
+
+    `document` is what `event` was just found to write, so what it writes without
+    its id is that text without the member that holds it, which another member
+    always follows (#2852). Text that does not hold that member exactly once is
+    written out again.
+    """
+    member = f'"event_id":"{event["event_id"]}",'
+    addressed = (
+        document.replace(member, "")
+        if document.count(member) == 1
+        else canonical_effect_json(
+            {key: value for key, value in event.items() if key != "event_id"}
+        )
+    )
+    return "effect_event_" + hashlib.sha256(addressed.encode()).hexdigest()
+
+
 def _validate_field_effect_state(
     connection: sqlite3.Connection,
     *,
     offline: bool = False,
     parse_report: Callable[[str], MetadataReport] | None = None,
+    held: Callable[[object], None] | None = None,
 ) -> None:
     """Fail closed on any non-canonical field-effect envelope or row mismatch.
 
     `offline` relaxes one live-row check for regenerate-derived's ledger-only
     admission (see `_validate_companion_decisions`); nothing else changes.
-    `parse_report` is the root's own report parser, where it has one.
+    `parse_report` is the root's own report parser, where it has one, and `held`
+    is what `_validate_no_changes` tells of each report.
     """
     documents = _Documents(parse_report)
     try:
-        _validate_no_changes(connection, documents)
+        _validate_no_changes(connection, documents, held)
         control = connection.execute(
             "SELECT singleton,paused,updated_at FROM field_effect_control"
         ).fetchall()
@@ -1683,13 +1713,7 @@ def _validate_field_effect_state(
                 or raw["desired_value"] != operation.plan.desired_value
                 or raw["state"] != kind
                 or canonical_effect_json(raw) != document
-                or event_id
-                != "effect_event_"
-                + hashlib.sha256(
-                    canonical_effect_json(
-                        {key: value for key, value in raw.items() if key != "event_id"}
-                    ).encode()
-                ).hexdigest()
+                or event_id != _event_address(raw, document)
             ):
                 raise FieldEffectError("invalid_event")
             next_sequence[plan_id] = expected_sequence + 1

@@ -1242,13 +1242,19 @@ def canonical_json(value: object) -> str:
         raise ReportValueError("report value is not serializable") from error
 
 
-def canonical_texts(data: dict[str, object], identity: str) -> tuple[str, str]:
+def canonical_texts(
+    data: dict[str, object], identity: str, **written: str
+) -> tuple[str, str]:
     """A document's canonical text, and that text without its identity member.
 
     A document that names itself is addressed by the second, so each member is
-    written once for both.
+    written once for both. `written` holds the canonical text of a member the
+    caller has already written; that member's value in `data` is not read.
     """
-    members = {name: f'"{name}":{canonical_json(data[name])}' for name in sorted(data)}
+    members = {
+        name: f'"{name}":{written[name] if name in written else canonical_json(data[name])}'
+        for name in sorted(data)
+    }
     document = "{" + ",".join(members.values()) + "}"
     del members[identity]
     return document, "{" + ",".join(members.values()) + "}"
@@ -6965,7 +6971,13 @@ class MetadataReport:
                 for observation in self.audio.observations
             ):
                 raise ReportValueError("audio observation cites an unknown candidate")
-        document, addressed = canonical_texts(self.to_data(), "report_id")
+        # `_validate_derived_results` has just found the results to be the ones
+        # these claims derive, whose text is remembered.
+        document, addressed = canonical_texts(
+            self._data(()),
+            "report_id",
+            field_results=_field_results_written(_claim_states(self.local_claims))[1],
+        )
         if self.report_id != _report_address(addressed):
             raise ReportValueError("report identity is inconsistent")
         size = len(document.encode("utf-8"))
@@ -8219,6 +8231,9 @@ class MetadataReport:
         )
 
     def to_data(self) -> dict[str, object]:
+        return self._data(self.field_results)
+
+    def _data(self, field_results: tuple[FieldResult, ...]) -> dict[str, object]:
         return _report_data(
             self.report_id,
             self.target,
@@ -8227,7 +8242,7 @@ class MetadataReport:
             self.local_status,
             self.local_reasons,
             self.providers,
-            self.field_results,
+            field_results,
             self.identifier_evidence,
             self.cover_sources,
             self.audio,
@@ -8304,9 +8319,24 @@ def derive_field_results(
 ) -> tuple[FieldResult, ...]:
     """Summarise observed field states without making claims a decision surface."""
     # The results depend only on which states each kind's bases stated.
-    return _field_results(
-        frozenset((claim.kind, claim.basis, claim.state) for claim in local_claims)
-    )
+    return _field_results(_claim_states(local_claims))
+
+
+def _claim_states(
+    local_claims: tuple[LocalClaim, ...],
+) -> frozenset[tuple[ClaimKind, str, FieldState]]:
+    return frozenset((claim.kind, claim.basis, claim.state) for claim in local_claims)
+
+
+# As `_field_results`: at most 256 of one fixed set of kinds, a few KB each.
+@lru_cache(maxsize=256)
+def _field_results_written(
+    local_claims: frozenset[tuple[ClaimKind, str, FieldState]],
+) -> tuple[list[dict[str, object]], str]:
+    """The data and canonical text of what `_field_results` gives. The data is
+    shared, so it is only ever compared with."""
+    data = [value.to_data() for value in _field_results(local_claims)]
+    return data, canonical_json(data)
 
 
 # Remembered across reports: every part of a result is immutable.
@@ -9944,7 +9974,7 @@ def _report_from_data(value: object, read_from: str) -> MetadataReport:
     # A valid report states exactly the results its claims derive, so stored
     # ones are read only when they are something else, to refuse them.
     field_results = derive_field_results(claims)
-    if root["field_results"] != [value.to_data() for value in field_results]:
+    if root["field_results"] != _field_results_written(_claim_states(claims))[0]:
         field_results = tuple(
             _field_result_from_data(item) for item in _list(root["field_results"])
         )

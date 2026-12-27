@@ -2745,7 +2745,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 64
+DERIVED_VERSION = 65
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -4322,10 +4322,18 @@ def _validate_schema_contents_without_attention_facts(
 
     Each consideration's report is parsed once for both of its checks. Given a
     root's ``documents``, what validates is kept there by its exact bytes for
-    the Activity reader (#1231).
+    the Activity reader (#1231), and a report's considerations are first tried
+    while the no-change rows hold that report (#2852). Those that passed are not
+    checked again here; every other one is, in the table's own order, so the
+    first refusal is the one this walk alone would give.
     """
+    tried = (
+        None
+        if documents is None
+        else _HeldReportConsiderations(connection, documents.report)
+    )
     _validate_schema_contents_without_review_field_facts(
-        connection, documents, offline=offline
+        connection, documents, offline=offline, held=tried
     )
     _validate_review_field_facts(connection)
     parse = (
@@ -4333,12 +4341,59 @@ def _validate_schema_contents_without_attention_facts(
         if documents is None
         else documents.report
     )
-    for row in connection.execute(
-        "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id,consideration.currentness_document FROM cover_considerations consideration LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id"
-    ):
-        document = expand_cover_consideration(*row[:5], parse_report=parse)
-        if cover_consideration_currentness_document(document, parse) != row[5]:
-            raise MetadataReportError("database is unavailable or incompatible")
+    for row in connection.execute(_CONSIDERATIONS_SQL):
+        if tried is None or row[6] not in tried.passed:
+            _validate_cover_consideration(row, parse)
+
+
+_CONSIDERATIONS_SQL = "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id,consideration.currentness_document,consideration.rowid FROM cover_considerations consideration LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id"
+
+
+def _validate_cover_consideration(
+    row: tuple[Any, ...], parse: Callable[[str], MetadataReport]
+) -> None:
+    """One row of `_CONSIDERATIONS_SQL` expands, and holds its currentness."""
+    document = expand_cover_consideration(*row[:5], parse_report=parse)
+    if cover_consideration_currentness_document(document, parse) != row[5]:
+        raise MetadataReportError("database is unavailable or incompatible")
+
+
+class _HeldReportConsiderations:
+    """Tries a report's considerations while that report is still parsed.
+
+    It only ever notes a pass, by rowid. A consideration that is refused, or
+    cannot be read, is left out and nothing is raised: this runs before checks
+    that come first, and the walk in the table's order refuses it instead.
+    """
+
+    __slots__ = ("_connection", "_named", "_parse", "passed")
+
+    def __init__(
+        self, connection: sqlite3.Connection, parse: Callable[[str], MetadataReport]
+    ) -> None:
+        self._connection = connection
+        self._parse = parse
+        self._named: dict[object, list[int]] | None = None
+        self.passed: set[int] = set()
+
+    def __call__(self, report_id: object) -> None:
+        try:
+            if self._named is None:
+                self._named = {}
+                for rowid, named in self._connection.execute(
+                    "SELECT rowid,report_id FROM cover_considerations"
+                ):
+                    self._named.setdefault(named, []).append(rowid)
+            for rowid in self._named.get(report_id, ()):
+                _validate_cover_consideration(
+                    self._connection.execute(
+                        _CONSIDERATIONS_SQL + " WHERE consideration.rowid=?", (rowid,)
+                    ).fetchone(),
+                    self._parse,
+                )
+                self.passed.add(rowid)
+        except Exception:
+            return
 
 
 def _validate_schema_contents_without_review_field_facts(
@@ -4346,6 +4401,7 @@ def _validate_schema_contents_without_review_field_facts(
     documents: ActivityDocuments | None = None,
     *,
     offline: bool = False,
+    held: Callable[[object], None] | None = None,
 ) -> None:
     if connection.execute("PRAGMA foreign_key_check").fetchall() or connection.execute(
         "PRAGMA integrity_check"
@@ -4363,10 +4419,11 @@ def _validate_schema_contents_without_review_field_facts(
         connection,
         offline=offline,
         parse_report=None if documents is None else documents.report,
+        held=held,
     )
     if (
         connection.execute(_OWNER_ITEM_KEY_DISAGREES_SQL).fetchone()
-        or connection.execute(_LEDGER_COPY_DISAGREES_SQL).fetchone()
+        or _ledger_copy_disagrees(connection)
         or connection.execute(_OWNER_CONTROL_NOT_ONE_ROW_SQL).fetchone()
         or connection.execute(_DISMISSAL_BEFORE_ITS_REGENERATION_SQL).fetchone()
     ):
@@ -4423,67 +4480,105 @@ _OWNER_ITEM_KEY_DISAGREES_SQL = (
 # Items or not, an owner decision's event names the decision's case and a
 # transition's state is the one its counts give.
 _CASE_FACT_SQL = "json_extract(review.document,'$.{}')"
-_LEDGER_COPY_DISAGREES_SQL = (
-    "SELECT 1 FROM human_decisions decision JOIN review_cases review "
-    "ON review.review_case_id=decision.review_case_id "
-    "JOIN metadata_reports report ON report.report_id=review.report_id "
-    "WHERE (decision.connection_name,decision.library_name,decision.item_id) IS NOT ("
-    + ",".join(
-        _CASE_FACT_SQL.format("target." + key)
-        for key in ("connection", "library", "item")
+
+
+def _ledger_copy_disagrees_sql(reports: str, title: str, authors: str) -> str:
+    """The statement, reading a report's title and authors as named in `reports`."""
+    return (
+        "SELECT 1 FROM human_decisions decision JOIN review_cases review "
+        "ON review.review_case_id=decision.review_case_id "
+        f"JOIN {reports} report ON report.report_id=review.report_id "
+        "WHERE (decision.connection_name,decision.library_name,decision.item_id) IS NOT ("
+        + ",".join(
+            _CASE_FACT_SQL.format("target." + key)
+            for key in ("connection", "library", "item")
+        )
+        + ") OR decision.target_fingerprint IS NOT "
+        + _CASE_FACT_SQL.format("target_fingerprint")
+        + " OR decision.display_title IS NOT "
+        + title
+        + " OR decision.display_authors IS NOT "
+        + authors
+        # The target's field for the destination, the first that names it, as
+        # `decision_copies` reads it; json() renders both texts alike.
+        + " OR json(decision.target_field_document) IS NOT COALESCE((SELECT "
+        "json(field.value) FROM json_each(review.document,'$.target.fields') field "
+        "WHERE json_extract(field.value,'$.destination') IS decision.destination "
+        "ORDER BY field.key LIMIT 1),'null') "
+        "UNION ALL SELECT 1 FROM owner_authored_descriptions authored "
+        "JOIN review_cases review ON review.review_case_id=authored.review_case_id "
+        f"JOIN {reports} report ON report.report_id=review.report_id "
+        "WHERE authored.display_title IS NOT "
+        + title
+        + " OR authored.display_authors IS NOT "
+        + authors
+        + " UNION ALL SELECT 1 FROM field_effect_no_changes named "
+        "JOIN metadata_reports report ON report.report_id=named.report_id "
+        "WHERE named.display_title IS NOT "
+        + _REPORT_TITLE_VALUE_SQL
+        + " OR named.display_authors IS NOT CASE WHEN named.origin='human' THEN "
+        + _REPORT_AUTHORS_VALUE_SQL
+        + " END OR json(named.kept_value_document) IS NOT CASE WHEN "
+        "named.origin='automatic_policy' THEN "
+        + _REPORT_KEPT_VALUE_SQL
+        + " END UNION ALL SELECT 1 FROM field_effects effect"
+        + _PLAN_REPORT_JOIN_SQL.replace(
+            " metadata_reports report ", f" {reports} report "
+        )
+        + " WHERE report.report_id IS NOT NULL AND (effect.display_title IS NOT "
+        + title
+        + " OR effect.display_authors IS NOT CASE WHEN "
+        + _PLAN_OWNER_SQL
+        + " THEN "
+        + authors
+        + " END)"
+        + " UNION ALL SELECT 1 FROM metadata_policy_transitions transition "
+        "JOIN (SELECT transition_id,count(*) AS total,sum(state='complete') AS completed,"
+        "sum(state='failed') AS failed FROM metadata_policy_transition_items "
+        "GROUP BY transition_id) item ON item.transition_id=transition.transition_id "
+        "WHERE (transition.total,transition.completed,transition.failed) "
+        "IS NOT (item.total,item.completed,item.failed) "
+        "UNION ALL SELECT 1 FROM human_decision_events event JOIN human_decisions "
+        "decision ON decision.decision_id=event.decision_id "
+        "WHERE event.review_case_id IS NOT decision.review_case_id "
+        # As `_refresh_metadata_policy_transition` settles it.
+        "UNION ALL SELECT 1 FROM metadata_policy_transitions WHERE state IS NOT CASE "
+        "WHEN completed+failed<total THEN 'processing' "
+        "WHEN failed>0 THEN 'completed_with_failures' ELSE 'completed' END"
+        " LIMIT 1"
     )
-    + ") OR decision.target_fingerprint IS NOT "
-    + _CASE_FACT_SQL.format("target_fingerprint")
-    + " OR decision.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR decision.display_authors IS NOT "
-    + _REPORT_AUTHORS_VALUE_SQL
-    # The target's field for the destination, the first that names it, as
-    # `decision_copies` reads it; json() renders both texts alike.
-    + " OR json(decision.target_field_document) IS NOT COALESCE((SELECT "
-    "json(field.value) FROM json_each(review.document,'$.target.fields') field "
-    "WHERE json_extract(field.value,'$.destination') IS decision.destination "
-    "ORDER BY field.key LIMIT 1),'null') "
-    "UNION ALL SELECT 1 FROM owner_authored_descriptions authored "
-    "JOIN review_cases review ON review.review_case_id=authored.review_case_id "
-    "JOIN metadata_reports report ON report.report_id=review.report_id "
-    "WHERE authored.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR authored.display_authors IS NOT "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " UNION ALL SELECT 1 FROM field_effect_no_changes named "
-    "JOIN metadata_reports report ON report.report_id=named.report_id "
-    "WHERE named.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR named.display_authors IS NOT CASE WHEN named.origin='human' THEN "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " END OR json(named.kept_value_document) IS NOT CASE WHEN "
-    "named.origin='automatic_policy' THEN "
-    + _REPORT_KEPT_VALUE_SQL
-    + " END UNION ALL SELECT 1 FROM field_effects effect"
-    + _PLAN_REPORT_JOIN_SQL
-    + " WHERE report.report_id IS NOT NULL AND (effect.display_title IS NOT "
-    + _REPORT_TITLE_VALUE_SQL
-    + " OR effect.display_authors IS NOT CASE WHEN "
-    + _PLAN_OWNER_SQL
-    + " THEN "
-    + _REPORT_AUTHORS_VALUE_SQL
-    + " END)"
-    + " UNION ALL SELECT 1 FROM metadata_policy_transitions transition "
-    "JOIN (SELECT transition_id,count(*) AS total,sum(state='complete') AS completed,"
-    "sum(state='failed') AS failed FROM metadata_policy_transition_items "
-    "GROUP BY transition_id) item ON item.transition_id=transition.transition_id "
-    "WHERE (transition.total,transition.completed,transition.failed) "
-    "IS NOT (item.total,item.completed,item.failed) "
-    "UNION ALL SELECT 1 FROM human_decision_events event JOIN human_decisions "
-    "decision ON decision.decision_id=event.decision_id "
-    "WHERE event.review_case_id IS NOT decision.review_case_id "
-    # As `_refresh_metadata_policy_transition` settles it.
-    "UNION ALL SELECT 1 FROM metadata_policy_transitions WHERE state IS NOT CASE "
-    "WHEN completed+failed<total THEN 'processing' "
-    "WHEN failed>0 THEN 'completed_with_failures' ELSE 'completed' END"
-    " LIMIT 1"
+
+
+_LEDGER_COPY_DISAGREES_SQL = _ledger_copy_disagrees_sql(
+    "metadata_reports", _REPORT_TITLE_VALUE_SQL, _REPORT_AUTHORS_VALUE_SQL
 )
+# The same statement, with each report's title and authors read once and not
+# again for every decision and plan that names it (#2852).
+_LEDGER_COPY_DISAGREES_ONCE_SQL = (
+    "WITH shown(report_id,title,authors) AS MATERIALIZED (SELECT report.report_id,"
+    + _REPORT_TITLE_VALUE_SQL
+    + ","
+    + _REPORT_AUTHORS_VALUE_SQL
+    + " FROM metadata_reports report) "
+    + _ledger_copy_disagrees_sql("shown", "report.title", "report.authors")
+)
+
+
+def _ledger_copy_disagrees(connection: sqlite3.Connection) -> bool:
+    """Whether a ledger copy disagrees with the derived row it was copied from.
+
+    The once-read statement only ever says that none does. A row it finds, or
+    an error over a report no copy names, is left to the statement that reads
+    each named report alone.
+    """
+    try:
+        if connection.execute(_LEDGER_COPY_DISAGREES_ONCE_SQL).fetchone() is None:
+            return False
+    except sqlite3.Error:
+        pass
+    return connection.execute(_LEDGER_COPY_DISAGREES_SQL).fetchone() is not None
+
+
 # An owner selection whose copy disagrees with its comparison, or with its
 # report's facts, while they are there (ADR-0108).
 _OWNER_SELECTION_COPY_DISAGREES_SQL = (
@@ -4920,10 +5015,11 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         + " UNION SELECT proposal_set_id FROM current_review_case_lineages"
         " UNION SELECT rc.proposal_set_id" + staged_case + ") "
     )
+    if not _review_field_facts_match(connection, review_expected):
+        _require_equal_facts(connection, ((review_expected, review_actual),))
     _require_equal_facts(
         connection,
         (
-            (review_expected, review_actual),
             (shadow_expected, shadow_actual),
             _proposal_browse_fact_pair(" IN (SELECT id FROM participating_proposals)"),
         ),
@@ -4935,6 +5031,42 @@ def _validate_review_field_facts(connection: sqlite3.Connection) -> None:
         participating,
         materialized=True,
     )
+
+
+def _review_field_facts_match(connection: sqlite3.Connection, expected: str) -> bool:
+    """Whether the stored field facts of cases certainly are the `expected` rows.
+
+    It reads the cases once, where the comparison both ways reads them twice, and
+    holds neither side in temporary space (#2852). Each expected row is looked up
+    by the stored primary key and compared as stored. When every one is found, no
+    two name one key, and as many are stored as expected, the two sides are the
+    same rows. False, or an error, says only that it is not certain: the caller
+    then compares them in full, and that refuses or not as it always has.
+    """
+    key, *values = _REVIEW_CASE_FIELD_FACT_COLUMNS.split(",")[1:]
+    # A key column has text affinity, so an expected number or blob is ruled out
+    # first; the values are compared without the stored column's affinity.
+    try:
+        ((expected_rows, found, stored),) = connection.execute(
+            f"WITH expected({_REVIEW_CASE_FIELD_FACT_COLUMNS}) AS ({expected}) "
+            "SELECT count(*),count(fact.review_case_id),"
+            "(SELECT count(*) FROM review_case_field_facts) "
+            "FROM expected LEFT JOIN review_case_field_facts fact "
+            "ON fact.review_case_id=expected.review_case_id "
+            f"AND fact.{key}=expected.{key} AND typeof(expected.{key})='text'"
+            + "".join(f" AND +fact.{name} IS expected.{name}" for name in values)
+        )
+        return (
+            expected_rows == found == stored
+            and connection.execute(
+                "SELECT 1 FROM review_cases rc WHERE (SELECT "
+                "count(*)<>count(DISTINCT json_extract(result.value,'$.destination')) "
+                "FROM json_each(rc.document,'$.results') result) LIMIT 1"
+            ).fetchone()
+            is None
+        )
+    except sqlite3.Error:
+        return False
 
 
 def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:

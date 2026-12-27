@@ -92,14 +92,14 @@ The root connection and its dependent writers run with:
 - `synchronous=EXTRA`
 - `busy_timeout=5000` (milliseconds)
 
-The connection that serves owner requests also holds a 64 MiB page cache
-(`cache_size`), so a browse read can reuse pages an earlier read left in it;
+The connection that serves owner requests holds a 64 MiB page cache
+(`cache_size`), so a browse read reuses pages an earlier read left;
 the catalogue, attached for one read, keeps nothing. SQLite discards the cache
 when another connection commits, so it helps between writes, not during
 preparation, and sizes a sort's memory from the same setting, so a sort may
 hold as much again before it spills to `/tmp`. Each generation has its own
-such connection, closed when its requests drain. Every other connection keeps
-SQLite's 2 MiB default.
+until its requests drain. `regenerate-derived` and a start's upgrade hold
+64 MiB too. Others keep SQLite's 2 MiB default.
 
 A sort is not the only use of `/tmp`. In a large library every Covers list
 read, in any of its views, builds its list of works there and frees it when it
@@ -637,9 +637,9 @@ time it was kept in microseconds; no request text, header or credential.
   answer is then admitted exactly as a live reply, and one that fails is
   deleted and asked again.
 - An answer is at most 64 KiB. Each is written in one `BEGIN IMMEDIATE`
-  transaction that never replaces a later one, then removes the answers kept
-  longest ago until the stored bytes are under 512 MiB, through a covering
-  index on time and size. A hit writes nothing.
+  transaction that replaces the held answer, keeping the later time, then
+  removes the oldest until the stored bytes are under 512 MiB, through a
+  covering index on time and size. A hit writes nothing.
 - A store that cannot be opened or used leaves every request sent, and is
   otherwise handled as a provider-response store is.
 

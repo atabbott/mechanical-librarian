@@ -1194,6 +1194,9 @@ class ProposalSet:
 
     def results_set_id(self) -> str:
         """The id a set of these results alone would have."""
+        if not self.bibliographic_combinations and not self.policy_withheld:
+            # It is these results alone, and its id was checked against them.
+            return self.proposal_set_id
         return proposal_set_content_address(
             _proposal_data(
                 self.report_id,

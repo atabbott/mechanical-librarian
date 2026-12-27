@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Literal
+from unicodedata import category
 
 import pytest
 
@@ -12,6 +13,7 @@ from mechanical_librarian.domain.validation import (
     bounded_utf8_text,
     closed_document,
     exact_type,
+    invisible_character,
     list_of,
     literal,
     non_negative_integer,
@@ -106,6 +108,22 @@ def test_shows_visible_character_accepts_one_visible_character(value: str) -> No
     assert shows_visible_character(value)
 
 
+def test_characters_unicode_reserves_as_invisible_are_invisible() -> None:
+    """The unassigned default-ignorable code points draw nothing either
+    (#2771); an unassigned one outside them, and signs beside them, do not
+    count."""
+    reserved = [
+        character
+        for character in map(
+            chr, (0x2065, *range(0xFFF0, 0xFFF9), *range(0xE0000, 0xE1000))
+        )
+        if category(character) == "Cn"
+    ]
+    assert len(reserved) == 3_769
+    assert all(map(invisible_character, reserved))
+    assert not any(map(invisible_character, "\u0378\ufffc\ufffd\U000e1000"))
+
+
 def test_nonempty_text_requires_exact_text_with_content() -> None:
     assert nonempty_text("value")
     assert not nonempty_text("")
@@ -177,6 +195,30 @@ def test_prefixed_hex_identity_requires_exact_lowercase_64_hex_suffix() -> None:
     assert not check("record_" + "A" * 64)
     assert not check("record_" + "a" * 63)
     assert not check(_Text("record_" + "a" * 64))
+
+
+def test_prefixed_hex_identity_reads_the_whole_value_and_its_prefix_literally() -> None:
+    check = prefixed_hex_identity("a.b(")
+    digest = "0123456789abcdef" * 4
+    assert check("a.b(" + digest)
+    for refused in (
+        "a.b(" + digest + "\n",
+        "a.b(" + digest + "0",
+        "\na.b(" + digest,
+        " a.b(" + digest,
+        "axb(" + digest,
+        "A.b(" + digest,
+        digest,
+        "a.b(" + digest[:-1] + "g",
+        "a.b(" + digest[:-1] + "\u0660",
+        "a.b(" + digest[:-1] + "\uff11",
+        "",
+        None,
+        b"a.b(" + digest.encode(),
+        1,
+        ["a.b(" + digest],
+    ):
+        assert not check(refused), refused
 
 
 def test_one_of_accepts_only_exact_text_from_its_closed_set() -> None:
