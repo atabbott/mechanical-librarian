@@ -135,6 +135,14 @@ export const coverSpendingCopy =
   'Mechanical Librarian reached your monthly limit. This comparison waits until it fits a new month or a higher limit.'
 export const descriptionSpendingCopy =
   'Mechanical Librarian reached your monthly limit. This suggestion waits until it fits a new month or a higher limit.'
+// When a taste profile build that failed as `unavailable` can next be tried:
+// while the limit was reached this month, or a question is larger than it,
+// Try again would only be refused (C12).
+export const tasteLimitResumes = (view: ReviewerSpendingView | undefined) =>
+  view?.limit != null && view.reached != null ? view.reached.resumes_at : null
+export const tasteAtLimit = (resumes: number, now: Date) =>
+  `Mechanical Librarian reached your monthly limit. Try again after ${formatWhen(resumes, now)}, or raise the limit in`
+
 export const unpriced = (view: ReviewerSpendingView | undefined, task: ReviewerTask) =>
   view?.limit != null && view.unpriced_tasks.includes(task)
 

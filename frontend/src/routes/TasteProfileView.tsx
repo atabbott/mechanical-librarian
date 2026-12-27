@@ -29,6 +29,7 @@ import {
   tasteQuery,
 } from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
+import { tasteAtLimit, tasteLimitResumes, useReviewerSpending } from '../reviewerSpending'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { tasteSectionHeadings } from '../tasteSections'
@@ -159,6 +160,9 @@ function BuildState({
     },
   })
   const waiting = useWaitsUntil(build?.failure ? build.retry_after : null)
+  const unavailable = build?.failure === 'unavailable'
+  const spending = useReviewerSpending(http, unavailable).data
+  const limitResumes = unavailable ? tasteLimitResumes(spending) : null
   const first = view.profile === null
   // After the 25th pick, Covers opens here with focus on the build's state.
   useEffect(() => {
@@ -215,8 +219,18 @@ function BuildState({
     >
       {heading}
       <div className="taste-failure" role="alert">
-        <p>{failureCopy(build.failure, view, build.retry_after, waiting)}</p>
-        {waiting ? null : (
+        {limitResumes !== null ? (
+          <p>
+            {tasteAtLimit(limitResumes, new Date())}{' '}
+            <Link to="/settings" search={{ group: 'reviewer' }}>
+              Settings
+            </Link>
+            .
+          </p>
+        ) : (
+          <p>{failureCopy(build.failure, view, build.retry_after, waiting)}</p>
+        )}
+        {waiting || limitResumes !== null ? null : (
           <button
             type="button"
             aria-disabled={retry.isPending || undefined}
