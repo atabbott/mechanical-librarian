@@ -4712,8 +4712,19 @@ def _isbn_record_states(
     claims: tuple[ProviderClaim, ...],
 ) -> bool:
     """Whether the record stating these claims is one the book's own ISBN
-    found, through a lane `_target_backed_lookup_contains` accepts."""
+    found, through a lane `_target_backed_lookup_contains` accepts.
+
+    The owner's edition link names the book's ISBN, so only the linked record
+    counts while it stands: the file's ISBN may be another book's (#2893).
+    """
     references = {claim.reference for claim in claims}
+    link = report.owner_link
+    if link is not None and link.stands and link.scope == "edition":
+        return any(
+            references <= {claim.reference for claim in candidate.claims}
+            and owner_link_holds(report, provider.provider, candidate)
+            for candidate in provider.candidates
+        )
     return any(
         references <= {claim.reference for claim in candidate.claims}
         and any(

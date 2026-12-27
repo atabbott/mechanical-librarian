@@ -968,6 +968,36 @@ def test_a_linked_edition_with_no_author_still_describes_the_work(
 
 
 _FILE_ISBN = "9780140328721"
+_FILE_ISBN_CLAIM = LocalClaim.create(
+    kind=ClaimKind.ISBN,
+    observed=_FILE_ISBN,
+    canonical=_FILE_ISBN,
+    excerpt=_FILE_ISBN,
+    applicability="ebook",
+    checksum="valid_isbn_13",
+    applicability_basis="ebook",
+)
+
+
+def _google_volumes(*rows: tuple[str, str, str]) -> ProviderBinding:
+    """Google Books holding one volume for each ISBN, title and author."""
+
+    def answer(query: str) -> object:
+        for isbn, title, author in rows:
+            if isbn in query:
+                found: Any = _volume(title, author)
+                volume = found["items"][0]
+                volume["id"] = f"volume_{isbn}"
+                volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
+                return found
+        return {"totalItems": 0}
+
+    return ProviderBinding(
+        "google_books",
+        True,
+        lambda: prep._google([], answer),
+        authority="google_books",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1014,19 +1044,10 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
             else hardcover_answer(request, [], [])
         )
 
-    def google(query: str) -> object:
-        for isbn, title, author in (
-            (_FILE_ISBN, file_title, prep.LOCAL_AUTHOR),
-            *(((prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),) if anchored else ()),
-        ):
-            if isbn in query:
-                answer: Any = _volume(title, author)
-                volume = answer["items"][0]
-                volume["id"] = f"volume_{isbn}"
-                volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
-                return answer
-        return {"totalItems": 0}
-
+    google = _google_volumes(
+        (_FILE_ISBN, file_title, prep.LOCAL_AUTHOR),
+        *(((prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),) if anchored else ()),
+    )
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", EDITION_LINK)
     report = prep._prepare_ebook(
@@ -1044,12 +1065,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
                 ),
                 authority="hardcover",
             ),
-            ProviderBinding(
-                "google_books",
-                True,
-                lambda: prep._google([], google),
-                authority="google_books",
-            ),
+            google,
             ProviderBinding(
                 "open_library",
                 True,
@@ -1057,17 +1073,7 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
                 authority="open_library",
             ),
         ),
-        (
-            LocalClaim.create(
-                kind=ClaimKind.ISBN,
-                observed=_FILE_ISBN,
-                canonical=_FILE_ISBN,
-                excerpt=_FILE_ISBN,
-                applicability="ebook",
-                checksum="valid_isbn_13",
-                applicability_basis="ebook",
-            ),
-        ),
+        (_FILE_ISBN_CLAIM,),
         title=file_title,
     )
     link = report.owner_link
@@ -1091,3 +1097,65 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
         if anchored
         else ("keep", {(prep.LOCAL_AUTHOR,)})
     )
+
+
+@pytest.mark.parametrize(
+    ("isbn", "outcome", "written"),
+    [
+        pytest.param(
+            prep.ISBN, "propose_change", (prep.LOCAL_AUTHOR,), id="linked-record"
+        ),
+        pytest.param(_FILE_ISBN, "unresolved_choice", None, id="file-isbn-record"),
+    ],
+)
+def test_one_record_turns_a_name_round_only_when_the_link_found_it(
+    tmp_path: Path, isbn: str, outcome: str, written: tuple[str, ...] | None
+) -> None:
+    """The book's own ISBN record may turn a name round alone (#2901). While
+    an edition link stands that is the linked record, not the file's ISBN's."""
+    stored = ("Author, Local",)
+    path = prep._store(tmp_path)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    report = prep._prepare_ebook(
+        path,
+        (
+            _google_volumes((isbn, prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)),
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library([], "eBook"),
+                authority="open_library",
+            ),
+        ),
+        (
+            _FILE_ISBN_CLAIM,
+            LocalClaim.create(
+                kind=ClaimKind.CREATOR,
+                observed=stored[0],
+                canonical=stored[0],
+                excerpt=stored[0],
+                applicability="not_applicable",
+                scope=ClaimScope.WORK,
+                role="author",
+                basis="package_metadata",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+            ),
+        ),
+        fields=tuple(
+            replace(field, value=stored)
+            if field.destination is TargetDestination.AUTHORS
+            else field
+            for field in prep._fields()
+        ),
+    )
+    assert report.owner_link is not None
+    assert report.owner_link.outcome == "admitted"
+    (authors,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.AUTHORS
+    )
+    assert authors.outcome.value == outcome
+    offered = {value.value.value for value in authors.alternatives}
+    assert offered == ({stored, (prep.LOCAL_AUTHOR,)} if written is None else {written})
