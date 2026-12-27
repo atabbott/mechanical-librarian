@@ -18,7 +18,6 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from argon2 import PasswordHasher
@@ -1662,11 +1661,9 @@ def test_nothing_a_revival_reads_in_an_open_transaction_is_kept(
 
 
 def _running_time(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Put the kept answer's running time under the test's hand."""
+    """Put the clock a kept answer is timed by under the test's hand."""
     running = [50_000.0]
-    monkeypatch.setattr(
-        field_effects, "time", SimpleNamespace(monotonic=lambda: running[0])
-    )
+    monkeypatch.setattr(field_effects, "_elapsed", lambda: running[0])
     return running
 
 

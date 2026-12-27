@@ -46,13 +46,13 @@ import hashlib
 import json
 import math
 import sqlite3
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import (
     _FULL_CHECK_SECONDS,
+    _elapsed,
     _LinuxDatabaseBinding,
 )
 from mechanical_librarian.adapters.persistence.consent_libraries import (
@@ -2385,9 +2385,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
         A kept answer reads no stored write, so it cannot notice one that was
         damaged where it lies. It therefore answers for `_FULL_CHECK_SECONDS`
-        of running time at most, the time a full check answers for the writes
-        after it (ADR-0039, #2654); the pass after that reads them all again
-        and refuses as it always has.
+        at most, the time a full check answers for the writes after it
+        (ADR-0039, #2654), by the same clock, `_elapsed`; the pass after that
+        reads them all again and refuses as it always has.
         """
         if (
             type(now) is not int
@@ -2401,12 +2401,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         if (
             kept is not None
             and now <= kept[1]
-            and 0 <= time.monotonic() - kept[2] < _FULL_CHECK_SECONDS
+            and 0 <= _elapsed() - kept[2] < _FULL_CHECK_SECONDS
             and database_revision(self._connection) == kept[0]
         ):
             return 0
         self._no_retry_due = None
-        read_at = time.monotonic()
+        read_at = _elapsed()
         transaction = self._transaction("revive_due_field_effect_retries")
         try:
             transaction.begin()
