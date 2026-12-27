@@ -1641,11 +1641,16 @@ class ContinuousGuardedApplication:
             # A later answer for the field replaced this decision while it was
             # read and checked: its plan's record refuses it and nothing plans
             # (#2663, #2664). Or the plan does not match what the decision
-            # binds now, which is a fact about that decision too. One still
-            # pending is named, as a decision that cannot bind is, so the
-            # queue behind it still moves. A storage fault, like any other
-            # code, propagates.
-            if error.code not in {"authority", "authority_binding"}:
+            # binds now, or cannot carry its value, which are facts about that
+            # decision too. One still pending is named, as a decision that
+            # cannot bind is, so the queue behind it still moves. A storage
+            # fault, like any other code, propagates.
+            if error.code not in {
+                "authority",
+                "authority_binding",
+                "invalid_value",
+                "plan_too_large",
+            }:
                 raise
             if not self._withdrawn(decision):
                 self._name_decision_failure(decision, error.code)

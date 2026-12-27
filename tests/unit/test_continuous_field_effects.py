@@ -3810,11 +3810,17 @@ def test_a_case_that_failed_twice_is_checked_again_where_it_failed_last() -> Non
 
 
 @pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))
-def test_a_plan_that_no_longer_binds_is_named_and_the_walk_goes_on(error) -> None:
-    """A plan refused for what its decision binds is that decision's failure,
-    whichever step refuses it: the decisions behind it plan (#2875)."""
+@pytest.mark.parametrize(
+    "code", ("authority_binding", "invalid_value", "plan_too_large")
+)
+def test_a_plan_refused_for_its_decision_is_named_and_the_walk_goes_on(
+    error, code
+) -> None:
+    """A plan refused for what its decision binds, or for a value no write
+    carries, is that decision's failure, whichever step refuses it: the
+    decisions behind it plan (#2875, #2110)."""
     decisions = _decisions(3)
-    refusals = [error("authority_binding")]
+    refusals = [error(code)]
 
     def refused_once():
         if refusals:
@@ -3830,7 +3836,7 @@ def test_a_plan_that_no_longer_binds_is_named_and_the_walk_goes_on(error) -> Non
     assert planners[("primary", "beta")].planned == [
         value.decision_id for value in decisions
     ]
-    assert service._failed_decision == (decisions[0].decision_id, "authority_binding")
+    assert service._failed_decision == (decisions[0].decision_id, code)
 
 
 @pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))

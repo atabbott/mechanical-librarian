@@ -367,6 +367,11 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- A write limited each author, narrator, genre, tag or series name to 1,024
+  bytes, which a name of about 342 Chinese or Japanese characters passes. If
+  you accepted such a value, no write went out for any book. Every name of up
+  to 512 characters is now written, in any script. A value too large to write
+  at all is left unwritten, and holds back no other change (#2110).
 
 ## 0.39.0 — Owner trust (in progress)
 
