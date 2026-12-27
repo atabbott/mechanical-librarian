@@ -485,15 +485,29 @@ def test_every_run_builds_the_bundle_as_its_script_asks() -> None:
     assert '"mechanical-librarian-$VERSION-bundle.tar.gz")' in publish
 
 
-def test_every_run_adds_the_ffmpeg_source_the_image_is_built_from(
-    tmp_path: Path,
+FFMPEG_ARCHIVE = b"an FFmpeg release"
+
+
+@pytest.mark.parametrize(
+    ("sha256", "passes", "output"),
+    [
+        pytest.param(
+            hashlib.sha256(FFMPEG_ARCHIVE).hexdigest(),
+            True,
+            "archive=ffmpeg-9.9.9.tar.xz\n",
+            id="the-archive-the-image-is-built-from",
+        ),
+        pytest.param("0" * 64, False, "", id="another-file"),
+    ],
+)
+def test_the_ffmpeg_source_step_accepts_only_the_pinned_archive(
+    tmp_path: Path, sha256: str, passes: bool, output: str
 ) -> None:
     (step,) = [
         body for name, body in workflow_steps(SOURCE) if name == "Add the FFmpeg source"
     ]
     # Run the step as written, with a stand-in for the download alone.
     script = textwrap.dedent(step[step.index("run: |\n") + len("run: |\n") :])
-    archive = b"an FFmpeg release"
     tools, workspace, release = (
         tmp_path / name for name in ("tools", "workspace", "release")
     )
@@ -503,45 +517,44 @@ def test_every_run_adds_the_ffmpeg_source_the_image_is_built_from(
         "#!/bin/sh\n"
         'echo "$@" > "$CALLED"\n'
         'while [ "$1" != --output ]; do shift; done\n'
-        f"printf %s '{archive.decode()}' > \"$2\"\n"
+        f"printf %s '{FFMPEG_ARCHIVE.decode()}' > \"$2\"\n"
     )
     (tools / "curl").chmod(0o755)
-
-    def run_step(sha256: str) -> tuple[int, str]:
-        (workspace / "Dockerfile").write_text(
-            f"ARG FFMPEG_VERSION=9.9.9\nARG FFMPEG_SHA256={sha256}\n"
-        )
-        output = tmp_path / f"output-{sha256[:8]}"
-        output.touch()
-        completed = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-            cwd=release,
-            env={
-                "PATH": f"{tools}:{os.environ['PATH']}",
-                "GITHUB_WORKSPACE": str(workspace),
-                "GITHUB_OUTPUT": str(output),
-                "CALLED": str(tmp_path / "called"),
-            },
-            capture_output=True,
-            check=False,
-        )
-        return completed.returncode, output.read_text()
-
-    assert run_step(hashlib.sha256(archive).hexdigest()) == (
-        0,
-        "archive=ffmpeg-9.9.9.tar.xz\n",
+    (workspace / "Dockerfile").write_text(
+        f"ARG FFMPEG_VERSION=9.9.9\nARG FFMPEG_SHA256={sha256}\n"
     )
+    written = tmp_path / "output"
+    written.touch()
+    completed = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=release,
+        env={
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "GITHUB_WORKSPACE": str(workspace),
+            "GITHUB_OUTPUT": str(written),
+            "CALLED": str(tmp_path / "called"),
+        },
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is passes
+    assert written.read_text() == output
+    # Either way it was this archive that was fetched, under its own name.
     called = (tmp_path / "called").read_text()
     assert "https://ffmpeg.org/releases/ffmpeg-9.9.9.tar.xz" in called
-    assert (release / "ffmpeg-9.9.9.tar.xz").read_bytes() == archive
-    # Another file than the one the image was built from stops the run.
-    status, output = run_step("0" * 64)
-    assert status != 0
-    assert output == ""
-    # The Dockerfile names each pin once, as the step reads it.
+    assert (release / "ffmpeg-9.9.9.tar.xz").read_bytes() == FFMPEG_ARCHIVE
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [r"^ARG FFMPEG_VERSION=[0-9.]+$", r"^ARG FFMPEG_SHA256=[0-9a-f]{64}$"],
+    ids=["version", "sha256"],
+)
+def test_the_dockerfile_names_each_ffmpeg_pin_once_as_the_step_reads_it(
+    pin: str,
+) -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert len(re.findall(r"^ARG FFMPEG_VERSION=[0-9.]+$", dockerfile, re.M)) == 1
-    assert len(re.findall(r"^ARG FFMPEG_SHA256=[0-9a-f]{64}$", dockerfile, re.M)) == 1
+    assert len(re.findall(pin, dockerfile, re.MULTILINE)) == 1
 
 
 def test_the_ffmpeg_source_is_checksummed_and_attached() -> None:

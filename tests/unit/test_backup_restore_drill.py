@@ -474,6 +474,12 @@ def test_a_rollback_through_a_restore_point_undoes_the_candidates_answer(
     assert verdict["passed"], verdict
     assert verdict["restore_point"] is True
     assert posted == ["resume", "waited for any", "restore point put back"]
+
+
+def test_a_candidates_answer_that_survives_a_restore_point_fails_the_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    later = {LINKS: {"a"}, DECISIONS: {"x", "y"}}
     verdict, _ = _rolled_back(
         monkeypatch, upgraded=later, after=later, restore_point=True, derived=(1, 2)
     )
