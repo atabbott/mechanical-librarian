@@ -2546,16 +2546,20 @@ class ReviewerAccessOperations:
     def suggestions_cleared(self, due: int) -> bool:
         """Whether the cover suggestions due may be asked at this wake: no
         limit, an open window, the press, or their estimate fits; else they
-        wait and join the questions waiting (ADR-0120 decision 16)."""
+        wait and join the questions waiting (ADR-0120 decision 16). Unread,
+        they are held, the safe side."""
         now = int(self._clock())
-        document, _engines = cast(
-            "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
-            self._serialized(self._repository.read),
-        )
-        group = cast(
-            "SpendingGroup",
-            self._serialized(lambda: self._repository.spending_group(now)),
-        )
+        try:
+            document, _engines = cast(
+                "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+                self._serialized(self._repository.read),
+            )
+            group = cast(
+                "SpendingGroup",
+                self._serialized(lambda: self._repository.spending_group(now)),
+            )
+        except ReviewerAccessRepositoryError:
+            return False
         limit = group.limit.limit
         cleared = (
             limit is None

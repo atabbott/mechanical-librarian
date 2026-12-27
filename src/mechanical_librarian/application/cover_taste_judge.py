@@ -390,7 +390,11 @@ class CoverTasteJudgeService:
         candidates: tuple[JudgeCandidate, ...],
     ) -> None:
         try:
-            engine, model, profile, client = self._access.open_taste_judge()
+            # The due suggestions are weighed once a wake against the monthly
+            # limit; held, the judgement is deferred and stays due (S11).
+            engine, model, profile, client = self._access.open_taste_judge(
+                cleared=self._access.suggestions_cleared(len(self._queue) + 1)
+            )
         except ReviewerAccessApplicationError:
             # Nothing was sent or recorded: the engine is out for now.
             self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS

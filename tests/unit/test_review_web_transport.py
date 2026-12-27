@@ -4128,6 +4128,7 @@ _REVIEWER_MUTATIONS = (
     ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
     ("put", "/api/v1/reviewer-spending/limit"),
+    ("post", "/api/v1/reviewer-spending/ask"),
 )
 
 
@@ -4513,6 +4514,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/reviewer-access/labs"),
         ("get", "/api/v1/reviewer-spending"),
         ("put", "/api/v1/reviewer-spending/limit"),
+        ("post", "/api/v1/reviewer-spending/ask"),
         ("put", "/api/v1/reviewer-access/anthropic"),
         ("delete", "/api/v1/reviewer-access/anthropic"),
         ("put", "/api/v1/reviewer-access/openai"),
@@ -6399,9 +6401,74 @@ def test_the_spending_routes_without_reviewer_access_are_spending_unavailable(
             headers=headers,
             json={"limit": 30, "expected_revision": 0},
         ),
+        web.client.post(
+            "/api/v1/reviewer-spending/ask",
+            headers=headers,
+            json={"expected_revision": 0},
+        ),
     ):
         assert response.status_code == 503, response.text
         assert response.json()["error"]["code"] == "spending_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/api/v1/reviewer-spending/ask", {"expected_revision": 0}),
+        *(
+            (
+                "put",
+                f"/api/v1/reviewer-access/{engine}",
+                {
+                    "expected_revision": 1,
+                    "api_key": "synthetic-key",
+                    "spending": "ask",
+                    **({"model": "example/vision"} if engine == "openrouter" else {}),
+                },
+            )
+            for engine in ("openrouter", "anthropic", "openai")
+        ),
+        (
+            "put",
+            "/api/v1/reviewer-access/selection",
+            {"expected_revision": 1, "engine": None, "spending": "ask"},
+        ),
+    ],
+)
+def test_an_answer_that_lets_questions_be_asked_needs_the_session_and_its_token(
+    web: ReviewWebContext[FakeReviewRepository],
+    tmp_path: Path,
+    method: str,
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """The press and each reviewer save carrying `spending` need the owner
+    session and its request token (ADR-0120 decision 21); refused, nothing
+    is answered and nothing is released."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        store.set_spending_limit(30, 0, 100)
+        assert (
+            client.request(method, path, headers=web.origin, json=body).status_code
+            == 401
+        )
+        web.login()
+        # A save without the header at all is refused as invalid before it
+        # is read, as every reviewer save is.
+        for token, status in (
+            ({}, 403 if "spending" in path else 422),
+            ({"x-csrf-token": "bad"}, 403),
+        ):
+            refused = client.request(
+                method, path, headers={**web.origin, **token}, json=body
+            )
+            assert refused.status_code == status, refused.text
+        assert store._connection.execute(
+            "SELECT answer,pressed FROM reviewer_spending_limit"
+        ).fetchall() == [(None, 0)]
+    finally:
+        client.close()
+        repository.close()
 
 
 def test_the_monthly_limit_needs_the_session_and_its_token_and_echoes_no_amount(

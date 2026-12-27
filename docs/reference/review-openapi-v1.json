@@ -2113,6 +2113,14 @@
         "additionalProperties": false,
         "description": "The reviewer's month in nanodollars and its limit in whole dollars,\nread with the owner session only (ADR-0120).",
         "properties": {
+          "estimates": {
+            "items": {
+              "$ref": "#/components/schemas/SpendingEstimateView"
+            },
+            "maxItems": 32,
+            "title": "Estimates",
+            "type": "array"
+          },
           "left": {
             "anyOf": [
               {
@@ -2170,6 +2178,9 @@
             "title": "Revision",
             "type": "integer"
           },
+          "taste": {
+            "$ref": "#/components/schemas/SpendingTasteView"
+          },
           "unconfirmed": {
             "$ref": "#/components/schemas/SpendingUnconfirmedView"
           },
@@ -2197,6 +2208,16 @@
             "minimum": 0.0,
             "title": "Used",
             "type": "integer"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingWaitingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2209,7 +2230,10 @@
           "unpriced_questions",
           "unpriced_tasks",
           "reached",
-          "read"
+          "read",
+          "waiting",
+          "estimates",
+          "taste"
         ],
         "title": "ReviewerSpendingView",
         "type": "object"
@@ -2431,6 +2455,84 @@
         "title": "SettingsView",
         "type": "object"
       },
+      "SpendingEstimateView": {
+        "additionalProperties": false,
+        "description": "A model's rough number at a click (decision 12): the works, the\nquestions they need, one question's estimate and the whole.",
+        "properties": {
+          "engine": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "openrouter"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "model": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "per_question": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Question"
+          },
+          "questions": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Questions",
+            "type": "integer"
+          },
+          "task": {
+            "enum": [
+              "cover_observation",
+              "description_rewrite"
+            ],
+            "title": "Task",
+            "type": "string"
+          },
+          "works": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task",
+          "engine",
+          "model",
+          "works",
+          "questions",
+          "per_question",
+          "estimate"
+        ],
+        "title": "SpendingEstimateView",
+        "type": "object"
+      },
       "SpendingReachedView": {
         "additionalProperties": false,
         "description": "Where the monthly limit stopped questions this month: when the first\ndid not fit (null when only a question larger than the whole limit was\nrefused), the UTC month start they resume at, how many wait, and the\nlargest worst case refused as more than the whole limit.",
@@ -2507,6 +2609,51 @@
         "title": "SpendingReadView",
         "type": "object"
       },
+      "SpendingTasteView": {
+        "additionalProperties": false,
+        "description": "One taste profile build's estimate, the suggestions due and theirs.",
+        "properties": {
+          "build": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build"
+          },
+          "suggestions": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestions"
+          },
+          "suggestions_due": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Suggestions Due",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "build",
+          "suggestions_due",
+          "suggestions"
+        ],
+        "title": "SpendingTasteView",
+        "type": "object"
+      },
       "SpendingUnconfirmedView": {
         "additionalProperties": false,
         "description": "The month's questions whose cost the service did not confirm, each\ncounted at its worst case, and their amount.",
@@ -2529,6 +2676,74 @@
           "amount"
         ],
         "title": "SpendingUnconfirmedView",
+        "type": "object"
+      },
+      "SpendingWaitingView": {
+        "additionalProperties": false,
+        "description": "The questions that wait for the press or a changed limit (ADR-0120\ndecision 13): covers and descriptions, the cover suggestions due that\nwere not cleared, whether all were left out at the limit rather than\nheld for a read's end, their estimate and whether it fits, and the\nowner's answer 'without' while it holds them.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "const": "without",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "at_limit": {
+            "title": "At Limit",
+            "type": "boolean"
+          },
+          "cover_observation": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Cover Observation",
+            "type": "integer"
+          },
+          "cover_taste_judge": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Cover Taste Judge",
+            "type": "integer"
+          },
+          "description_rewrite": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Description Rewrite",
+            "type": "integer"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "fits": {
+            "title": "Fits",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cover_observation",
+          "description_rewrite",
+          "cover_taste_judge",
+          "at_limit",
+          "estimate",
+          "fits",
+          "answer"
+        ],
+        "title": "SpendingWaitingView",
         "type": "object"
       },
       "TargetSettings": {
@@ -3830,6 +4045,21 @@
               }
             ],
             "title": "Family"
+          },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
           },
           "task": {
             "anyOf": [
@@ -11379,6 +11609,21 @@
             ],
             "title": "Family"
           },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
+          },
           "task": {
             "anyOf": [
               {
@@ -11472,6 +11717,21 @@
               }
             ],
             "title": "Model"
+          },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
           },
           "task": {
             "default": "cover_observation",
@@ -16550,6 +16810,21 @@
             "title": "Expected Revision",
             "type": "integer"
           },
+          "spending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ask",
+                  "without"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spending"
+          },
           "task": {
             "default": "cover_observation",
             "enum": [
@@ -17114,6 +17389,23 @@
           "files"
         ],
         "title": "_SidecarsDisagree",
+        "type": "object"
+      },
+      "_SpendingAskRequest": {
+        "additionalProperties": false,
+        "description": "The press, Ask until the limit, at the limit revision the owner saw\n(ADR-0120 decision 13).",
+        "properties": {
+          "expected_revision": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "_SpendingAskRequest",
         "type": "object"
       },
       "_SpendingLimitRequest": {
@@ -29655,6 +29947,131 @@
           }
         ],
         "summary": "Reviewer Spending"
+      }
+    },
+    "/api/v1/reviewer-spending/ask": {
+      "post": {
+        "description": "The press: ask the waiting questions until the limit (ADR-0120).",
+        "operationId": "ask_until_the_limit_api_v1_reviewer_spending_ask_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_SpendingAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerSpendingView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Ask Until The Limit"
       }
     },
     "/api/v1/reviewer-spending/limit": {

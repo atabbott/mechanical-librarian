@@ -1,18 +1,25 @@
 {
   "body": {
+    "estimates": [],
     "left": null,
     "limit": null,
     "month": "2026-12",
     "reached": null,
     "read": null,
     "revision": 0,
+    "taste": {
+      "build": null,
+      "suggestions": null,
+      "suggestions_due": 0
+    },
     "unconfirmed": {
       "amount": 0,
       "questions": 0
     },
     "unpriced_questions": 0,
     "unpriced_tasks": [],
-    "used": 0
+    "used": 0,
+    "waiting": null
   },
   "method": "GET",
   "path": "/api/v1/reviewer-spending",
