@@ -410,7 +410,7 @@ def test_a_changed_rule_makes_the_row_differ_from_the_stored_flags_and_open_refu
     database = tmp_path / "application.sqlite3"
     with monkeypatch.context() as patched:
         # Capitals stop counting, in-process, under the same version.
-        patched.setattr(rules, "single_case", lambda _value: None)
+        patched.setattr(rules, "title_single_case", lambda _value: None)
         with pytest.raises(
             MetadataReportError, match="^database is unavailable or incompatible$"
         ):
@@ -426,7 +426,7 @@ def test_a_changed_rule_names_different_row_findings_than_the_stored_rows(
         stored = _stored(repository._connection)
         assert stored["work-0000"] == [("title", "title_all_capitals")]
         with monkeypatch.context() as patched:
-            patched.setattr(rules, "single_case", lambda _value: None)
+            patched.setattr(rules, "title_single_case", lambda _value: None)
             page = BrowseReviewLibrary(repository).library(
                 lens="flagged", search=None, limit=50, cursor=None
             )

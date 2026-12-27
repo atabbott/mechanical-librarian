@@ -1913,6 +1913,19 @@ brackets are GitHub issues.
   build, holds saved choices the check itself refuses, or is held by another
   container, nothing is changed, the earlier restore point stays and the
   start stops as before (#2462).
+- A start that cannot use the database because of its owner or mode, as when a
+  backup was copied back as root, shows a page that says so and how to put it
+  right, instead of advising to restore the backup again. The log reason is
+  `no_access`, and `regenerate-derived` has the same line. A `/data` mounted
+  read-only stops with one line instead of a traceback (#2285).
+- Stopping the container while it starts always stops it, with exit status 0.
+  A stop at some moments of a start was lost, so the server ran on until Docker
+  killed it, or ended the container with exit status 1 (#2860).
+- A newer build tries that rebuild once more also when it has the same
+  version number as the build before it, as every build has until 1.0.0. If
+  this build already rebuilt the database, a start on a full volume says at
+  once that the database could not be checked or upgraded, instead of first
+  asking you to free space (#2679).
 - A container start that finds the database needs a regeneration, a ledger
   migration or an index update now logs
   `{"event":"derived_regeneration","outcome":"checking"}` before it checks
@@ -2516,6 +2529,16 @@ brackets are GitHub issues.
   (#2797).
 - **Derived regeneration required.** Automatic no longer moves an article behind
   a title, as in "Tower, The", because a source lists it that way (#2796).
+- **Derived regeneration required.** An audiobook your library names as a
+  dramatisation, such as a radio play or a GraphicAudio recording, now matches
+  its own store listing. Stores call such recordings unabridged, and that alone
+  refused them. The listing must say that it is a dramatisation, in its
+  publisher, title or subtitle (#2787).
+- **Derived regeneration required.** A title that sources spell with different
+  capitals is offered as most of them spell it. One of several words is not
+  offered all in capitals while a source spells it otherwise. Before, one
+  source's "SALT ROADS" was offered and could be written over "Salt Roads"
+  from three others (#2728).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
@@ -2643,6 +2666,16 @@ brackets are GitHub issues.
   synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
   121 seconds of processor time in the container. It looks at the same things
   and refuses the same damaged databases with the same messages (#2852).
+- A link you chose from a search now says the same after a source recovers as
+  it would have at once. When Audible failed, another source's copy of the
+  recording ran more than 90 seconds longer or shorter than your files, and
+  Audible then had no record of it, the link said it needed replacing. It now
+  says the running time does not match (#2349).
+- A source that fails is no longer recorded as having no match. An Audible or
+  iTunes answer with no list of results, and one from Google Books to your own
+  search that gives no count, now counts as unreadable. An Inventaire search
+  that finds the book but gets no answer when it reads the author ends with that
+  failure, and is tried again as other unanswered searches are (#2585).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

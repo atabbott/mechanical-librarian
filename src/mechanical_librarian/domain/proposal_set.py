@@ -76,6 +76,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     with_library_spelling,
     without_format_characters,
 )
+from mechanical_librarian.domain.letter_case import single_case, title_single_case
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
@@ -175,7 +176,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v62"
+POLICY_VERSION = "fixed-conservative-v63"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -6873,6 +6874,38 @@ def _respelled_people(
     return proposal_value, respelled
 
 
+def _title_spelling(values: Sequence[_Observed]) -> ProposalValue:
+    """The spelling one title is offered in, of all that its evidence gives.
+
+    The article belongs to the title as read, so a form that carries it is the
+    title; the bare form is never offered (#1496). Of spellings that differ
+    only by small and capital letters the one most distinct sources give
+    stands, a tie going to one that uses both; a title all in capitals stands
+    only when nothing spells it otherwise (#2728).
+    """
+    spelled: dict[str, tuple[ProposalValue, set[str]]] = {}
+    for value in values:
+        title = cast("str", value.value.value)
+        spelled.setdefault(title, (value.value, set()))[1].add(value.correlation)
+    titles = [title for title in spelled if title_has_leading_article(title)]
+    titles = titles or list(spelled)
+    titles = [title for title in titles if title_single_case(title) != "Lu"] or titles
+
+    def order(title: str) -> str:
+        return canonical_json(spelled[title][0].to_data())
+
+    first = min(titles, key=order).casefold()
+    chosen = min(
+        (title for title in titles if title.casefold() == first),
+        key=lambda title: (
+            -len(spelled[title][1]),
+            single_case(title) is not None,
+            order(title),
+        ),
+    )
+    return spelled[chosen][0]
+
+
 def _alternatives(
     destination: TargetDestination,
     target: TargetField,
@@ -6934,17 +6967,10 @@ def _alternatives(
             )
             if isbn13_values:
                 proposal_values = isbn13_values
-        proposal_value = min(
-            proposal_values,
-            # The article belongs to the title as read, so a grouped form
-            # that carries it is the title; the bare form is never offered
-            # (#1496).
-            key=lambda value: (
-                destination is TargetDestination.TITLE
-                and type(value.value) is str
-                and not title_has_leading_article(value.value),
-                canonical_json(value.to_data()),
-            ),
+        proposal_value = (
+            _title_spelling(values)
+            if destination is TargetDestination.TITLE
+            else min(proposal_values, key=lambda value: canonical_json(value.to_data()))
         )
         article_kept = False
         if (

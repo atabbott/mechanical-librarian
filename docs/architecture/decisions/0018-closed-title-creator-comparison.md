@@ -392,6 +392,20 @@ and a "(Full Cast)" title, match as before. Any other value, such as
 `original_recording`, states no cut and is not kept. One source's statement
 never counts for another's record.
 
+## A dramatised recording and its own listing (#2787)
+
+- Status: accepted (2026-12-27, by the owner)
+
+Stores list dramatised recordings as unabridged, so `unabridged` or `abridged`
+alone does not say that a product is a plain reading. A local dramatised claim
+no longer refuses such a product when the product itself says that it is a
+dramatisation: its publisher is in the closed producer table, or its title or
+subtitle holds, as whole words, `dramatized`, `dramatised`, `dramatization`,
+`dramatisation`, `radio drama`, `audio drama` or `hörspiel`, or ends in a label
+that says so in another language read above. A product that says neither is still
+refused, and a local unabridged or abridged claim still refuses a dramatised
+product. The running time and every other check are unchanged.
+
 ## #2452 amendment (2026-12-25)
 
 - Status: accepted (accepted by the owner on 2026-12-25, #2452).

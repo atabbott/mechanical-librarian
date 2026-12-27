@@ -28,7 +28,6 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_owner_field_record import _regenerated
 from tests.integration.test_screens_across_regeneration import _AFTER as _SCREENS_AFTER
 from tests.integration.test_screens_across_regeneration import (
     _B_AGAIN,
@@ -39,7 +38,9 @@ from tests.integration.test_screens_across_regeneration import (
     _client as _screens_client,
 )
 from tests.integration.test_screens_across_regeneration import _store as _screens_store
+from tests.support.automatic_title import title_store as _store
 from tests.support.level_offers import field_of
+from tests.support.owner_field_writes import _regenerated
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
@@ -47,7 +48,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_owner_answer_holds import _store
 
 _ORIGIN = "https://review.test"
 # `regenerate` finishes the run at 1_700_000_000; the owner

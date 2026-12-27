@@ -712,7 +712,7 @@ def test_installed_cover_commands_persist_explicit_confirmation_and_revision(
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
     )
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     recovery_path = tmp_path / "private" / "provider-recovery.sqlite"
     recovery_path.parent.mkdir(mode=0o700)

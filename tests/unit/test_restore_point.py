@@ -55,7 +55,7 @@ from mechanical_librarian.application.regenerate_derived import (
     RegenerationRefusal,
     RestorePointChanged,
 )
-from tests.unit.test_regenerate_derived import _another_build, _fresh, _run
+from tests.support.regenerated_stores import _another_build, _fresh, _run
 
 _CASES = [
     "absent",

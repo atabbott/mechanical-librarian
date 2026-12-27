@@ -21,12 +21,12 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import field_effect_activity as activity
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from tests.support.activity_seed import SEED_NOW
-from tests.unit.test_activity_fact_witness import (  # noqa: F401
+from tests.support.activity_fact_witness import (  # noqa: F401
     _bypassing_triggers,
     _Ledger,
     ledger,
 )
+from tests.support.activity_seed import SEED_NOW
 
 PREDICATES = (
     ("occurred_at>=?", (0,)),

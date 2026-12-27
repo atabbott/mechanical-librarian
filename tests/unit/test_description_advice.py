@@ -393,64 +393,65 @@ def test_rewrite_addresses_and_invisible_characters_need_a_source(
     assert adds_unsourced_address(text, _SOURCES) is adds
 
 
-def test_reading_addresses_takes_linear_time() -> None:
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param("a.", id="a_dot"),
+        pytest.param("a-", id="a_dash"),
+        pytest.param("a.b-", id="a_dot_b_dash"),
+        pytest.param("a--", id="a_dash_dash"),
+        pytest.param("a__", id="a_underscore_underscore"),
+        pytest.param("a-_", id="a_dash_underscore"),
+        pytest.param("a--b.", id="a_dash_dash_b_dot"),
+        pytest.param("](", id="close_bracket_paren"),
+        pytest.param("]:", id="close_bracket_colon"),
+        pytest.param("a@", id="a_at"),
+        pytest.param("a+@", id="a_plus_at"),
+        pytest.param("\u0301.", id="accent_dot"),
+        pytest.param("a\u0301", id="a_accent"),
+        pytest.param("a-\u0301.", id="a_dash_accent_dot"),
+        pytest.param("-\u0301", id="dash_accent"),
+        pytest.param('"@', id="quote_at"),
+        pytest.param("(@", id="paren_at"),
+        pytest.param("[::1]", id="bracket_colon_colon_1_close_bracket"),
+        pytest.param("[", id="bracket"),
+        pytest.param("](\n", id="close_bracket_paren_newline"),
+        pytest.param("a.com한.", id="a_dot_com_hangul_dot"),
+        pytest.param("詳", id="han"),
+        pytest.param("1:2::", id="1_colon_2_colon_colon"),
+        pytest.param("a.中国", id="a_dot_han_han"),
+        pytest.param("a.bc-", id="a_dot_bc_dash"),
+        pytest.param(".a://", id="dot_a_colon_slash_slash"),
+        pytest.param("1a://", id="1a_colon_slash_slash"),
+        pytest.param("-mailto:", id="dash_mailto_colon"),
+        pytest.param("-//1", id="dash_slash_slash_1"),
+        pytest.param("//x.", id="slash_slash_x_dot"),
+        pytest.param("www.", id="www_dot"),
+        pytest.param("éwww.a", id="e_acute_www_dot_a"),
+        pytest.param("a@b1.", id="a_at_b1_dot"),
+        pytest.param("a\u2603", id="a_snowman"),
+        pytest.param("a.co\u2603", id="a_dot_co_snowman"),
+        pytest.param("a@b.co\u2603", id="a_at_b_dot_co_snowman"),
+        pytest.param("\u2603", id="snowman"),
+        pytest.param(".abé.", id="dot_ab_e_acute_dot"),
+        pytest.param(".ab_", id="dot_ab_underscore"),
+        pytest.param(".abé", id="dot_ab_e_acute"),
+        pytest.param(".bc_d", id="dot_bc_underscore_d"),
+        pytest.param("1.2.3.4詳", id="1_dot_2_dot_3_dot_4_han"),
+        pytest.param("1.", id="1_dot"),
+        pytest.param(".com™", id="dot_com_trademark"),
+    ],
+)
+def test_reading_addresses_takes_linear_time(shape: str) -> None:
     """The longest description, in the shapes that once took seconds, reads
     in under a second each (#2771, review rounds 1 and 2)."""
     import time
 
-    shapes = (
-        "a.",
-        "a-",
-        "a.b-",
-        "a--",
-        "a__",
-        "a-_",
-        "a--b.",
-        "](",
-        "]:",
-        "a@",
-        "a+@",
-        "\u0301.",
-        "a\u0301",
-        "a-\u0301.",
-        "-\u0301",
-        '"@',
-        "(@",
-        "[::1]",
-        "[",
-        "](\n",
-        "a.com한.",
-        "詳",
-        "1:2::",
-        "a.中国",
-        "a.bc-",
-        ".a://",
-        "1a://",
-        "-mailto:",
-        "-//1",
-        "//x.",
-        "www.",
-        "éwww.a",
-        "a@b1.",
-        "a\u2603",
-        "a.co\u2603",
-        "a@b.co\u2603",
-        "\u2603",
-        ".abé.",
-        ".ab_",
-        "a--",
-        ".abé",
-        ".bc_d",
-        "1.2.3.4詳",
-        "1.",
-        ".com™",
-    )
-    for shape in shapes:
-        text = (shape * (16_384 // len(shape)))[:16_384]
-        # Processor time, so other work on the machine does not count.
-        started = time.process_time()
-        adds_unsourced_address(text, (text[:4096],) * 4)
-        assert time.process_time() - started < 1, shape
+    text = (shape * (16_384 // len(shape)))[:16_384]
+    # Processor time, so other work on the machine does not count.
+    started = time.process_time()
+    adds_unsourced_address(text, (text[:4096],) * 4)
+    assert time.process_time() - started < 1
 
 
 @pytest.mark.parametrize(
@@ -465,10 +466,19 @@ def test_reading_addresses_takes_linear_time() -> None:
     ],
     ids=["attribute", "paragraph", "line_break", "dash", "japanese", "redirect"],
 )
-def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) -> None:
-    for text in ("More at https://example.com/book.", "More at example.com/book."):
-        assert adds_unsourced_address(text, (source,)) is False
-    assert adds_unsourced_address("More at example.com/other.", (source,)) is True
+@pytest.mark.parametrize(
+    ("text", "adds"),
+    [
+        ("More at https://example.com/book.", False),
+        ("More at example.com/book.", False),
+        ("More at example.com/other.", True),
+    ],
+    ids=["with_scheme", "without_scheme", "another_path"],
+)
+def test_a_source_address_beside_markup_or_other_text_is_sourced(
+    text: str, adds: bool, source: str
+) -> None:
+    assert adds_unsourced_address(text, (source,)) is adds
 
 
 @pytest.mark.parametrize(

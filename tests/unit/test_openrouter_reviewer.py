@@ -952,7 +952,7 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
         TAXONOMY,
         observe_cover_packet,
     )
-    from tests.unit.test_cover_packets import _packet_case
+    from tests.support.cover_packet_cases import _packet_case
 
     packet, images = _packet_case(2)
     posted = []

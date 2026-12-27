@@ -27,6 +27,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from os import geteuid
 from pathlib import Path
 from urllib.parse import parse_qsl
 
@@ -77,6 +78,13 @@ COPY: dict[str, str] = {
         "Mechanical Librarian could not check or upgrade the database, so "
         "nothing was changed. Restart the container to try again. If this page "
         "comes back, restore your backup of /data."
+    ),
+    # `{uid}` is the user the container runs as (#2285).
+    Waiting.NO_ACCESS: (
+        "User {uid} cannot use the database in /data, so Mechanical Librarian "
+        "did not start. Do not restore a backup. Make that user the owner of "
+        "everything in /data and set application.sqlite3 to mode 600, then "
+        "restart the container. Upgrades has the steps."
     ),
     Waiting.SET_ASIDE_UNFINISHED: (
         "A database was partly moved to /data/set-aside/. Do not restore a "
@@ -222,7 +230,8 @@ def _page(title: str, heading: str, body: str, head: str = "") -> str:
 
 def waiting_html(reason: Waiting) -> str:
     """The fixed page for one reason: the sign-in page's header and card."""
-    return _page("title", "heading", f"<p>{_reason_markup(COPY[reason])}</p>")
+    words = COPY[reason].replace("{uid}", str(geteuid()))
+    return _page("title", "heading", f"<p>{_reason_markup(words)}</p>")
 
 
 class FinishUpdate:

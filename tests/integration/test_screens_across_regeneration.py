@@ -44,7 +44,8 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
-from tests.integration.test_owner_field_record import _regenerated
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import title_profile as _profile
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.level_offers import field_of
 from tests.support.owner_field_record import (
@@ -52,10 +53,10 @@ from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
     request_resume,
 )
+from tests.support.owner_field_writes import _regenerated
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_owner_answer_holds import _activate, _profile
 
 _ORIGIN = "https://review.test"
 _PASSWORD = "correct horse"

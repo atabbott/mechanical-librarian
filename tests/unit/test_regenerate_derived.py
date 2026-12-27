@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import dataclasses
 import errno
-import hashlib
 import io
 import json
 import os
 import random
 import socket
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -78,9 +77,11 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
 )
 from mechanical_librarian.interfaces.cli import regenerate as cli
+from tests.support import regenerated_stores
 from tests.support.field_effects import effects  # noqa: F401  # reason: the companion pair's fixture asks for it.
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain, identity
+from tests.support.ledger_fixture import _copy
 from tests.support.ledger_partition import (
     _derived_setup,
     copied_store,
@@ -88,14 +89,36 @@ from tests.support.ledger_partition import (
     rewrite,
     strip_derived_rows,
 )
-from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.owner_field_record import assert_record_recomputes
 from tests.support.owner_values import OwnerStore
-from tests.support.prepared_library import accept, prepared, regenerate
+from tests.support.regenerated_stores import (
+    _PLAIN_ONLY,
+    GENRES,
+    _another_build,
+    _change,
+    _closed,
+    _derived,
+    _fails_in_the_transaction,
+    _fails_with,
+    _fresh,
+    _ledger,
+    _no_scratch_left,
+    _objects,
+    _refuses_unchanged,
+    _regenerations,
+    _resume_after_a_regeneration,
+    _run,
+    _scratch_entries,
+    _sha,
+    _sqlite_full,
+    _stage,
+    _store_mode,
+)
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
-from tests.unit.test_ledger_fixture import _copy
 
-GENRES = {"kind": "list", "value": ["Fantasy"]}
+owner = regenerated_stores.owner
+
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
 # This build's ledger format: a fresh store is written at it.
 _FORMAT = schema.LEDGER_FORMAT_VERSION
@@ -105,98 +128,6 @@ _WRITTEN_BY_THE_RUN = {
     "derived_regenerations",
     "field_effect_authorities",
 }
-
-
-def _store_mode() -> Any:
-    raise FileNotFoundError
-
-
-def _run(
-    path: Path,
-    *,
-    retire_pending: bool = False,
-    configuration: Callable[[], Any] = _store_mode,
-) -> tuple[int, list[str], Outcome]:
-    outcome = regenerate_derived(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
-        retire_pending=retire_pending,
-        configuration=configuration,
-    )
-    out = io.StringIO()
-    status = cli.render(outcome, out.write)
-    return status, out.getvalue().splitlines(), outcome
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _fresh(root: Path) -> Path:
-    root.mkdir(mode=0o700)
-    path = root / "application.sqlite3"
-    open_repository(path).close()
-    return path
-
-
-def _another_build(path: Path) -> None:
-    """The ledger names a derived partition this build did not make."""
-    assert (
-        rewrite(
-            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
-        )
-        == 1
-    )
-
-
-def _ledger(
-    path: Path, *, but: frozenset[str] | set[str] = frozenset()
-) -> dict[str, list[object]]:
-    connection = sqlite3.connect(path)
-    try:
-        return {
-            table: connection.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
-            for table in sorted(schema.LEDGER_TABLES - but)
-        }
-    finally:
-        connection.close()
-
-
-def _derived(path: Path) -> dict[str, list[tuple[object, ...]]]:
-    connection = sqlite3.connect(path)
-    try:
-        return {
-            table: connection.execute(f"SELECT * FROM {table}").fetchall()
-            for table in _derived_setup()
-        }
-    finally:
-        connection.close()
-
-
-def _refuses_unchanged(path: Path, **arguments: Any) -> tuple[int, list[str], Outcome]:
-    """Run the command and require it changed nothing on the volume."""
-    before = (_sha(path), sorted(os.listdir(path.parent)))
-    result = _run(path, **arguments)
-    assert result[0] == 1, result
-    assert (_sha(path), sorted(os.listdir(path.parent))) == before
-    return result
-
-
-@pytest.fixture
-def owner(tmp_path: Path) -> Iterator[OwnerStore]:
-    root = tmp_path / "owner"
-    root.mkdir(mode=0o700)
-    store = OwnerStore(root, genre_report())
-    try:
-        yield store
-    finally:
-        store.close()
-
-
-def _closed(store: OwnerStore) -> Path:
-    store.close()
-    path = store.root / "owner.sqlite"
-    _another_build(path)
-    return path
 
 
 # --- The three argument vectors ---------------------------------------------
@@ -497,35 +428,6 @@ def test_the_free_space_refusal_names_an_earlier_restore_point(
     assert lines[0].endswith(" " + cli.NO_SPACE_HELD)
 
 
-# Steps admission's dry run calls first, on its private copy, before the
-# transaction calls them again (ADR-0108 step 1).
-_DRY_RUN_TOO = frozenset({"_recreate_derived", "migrate_ledger"})
-
-
-def _fails_in_the_transaction(
-    monkeypatch: pytest.MonkeyPatch,
-    phase: str,
-    error: BaseException,
-    *,
-    after_the_step: bool = True,
-) -> None:
-    """The transaction's call of ``phase`` raises ``error``, after doing its
-    work unless ``after_the_step`` is false; the dry run's call, if any,
-    runs as it is."""
-    real = getattr(regeneration, phase)
-    calls: list[None] = []
-
-    def failing(*arguments: Any) -> Any:
-        calls.append(None)
-        if phase in _DRY_RUN_TOO and len(calls) == 1:
-            return real(*arguments)
-        if after_the_step:
-            real(*arguments)
-        raise error
-
-    monkeypatch.setattr(regeneration, phase, failing)
-
-
 def _held_after_a_stopped_run(path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A run that took its restore point and then stopped inside the
     transaction, leaving the database as it was and `epoch-0` held: the
@@ -780,21 +682,6 @@ def test_a_folder_under_the_held_copys_name_refuses_for_space(
     assert lines == [_no_space_line(outcome)]
 
 
-def _scratch_entries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record each scratch copy the run starts; the copy is still made."""
-    real = regeneration._scratch
-    entered: list[str] = []
-
-    @contextmanager
-    def scratch(binding: Any) -> Iterator[tuple[int, Path]]:
-        entered.append("scratch")
-        with real(binding) as value:
-            yield value
-
-    monkeypatch.setattr(regeneration, "_scratch", scratch)
-    return entered
-
-
 def _scratch_meets_a_full_volume(monkeypatch: pytest.MonkeyPatch) -> None:
     """Admission's scratch copy cannot grow: SQLite's own SQLITE_FULL, met on
     the copy's first write, as on a volume with no room left. The scratch
@@ -814,10 +701,6 @@ def _no_space_line(outcome: Outcome) -> str:
         free=cli._size(outcome.free), needed=cli._size(outcome.needed)
     )
     return line + (" " + cli.NO_SPACE_HELD if outcome.backup_held else "")
-
-
-def _no_scratch_left(path: Path) -> bool:
-    return not [n for n in os.listdir(path.parent) if n.startswith(".metadata")]
 
 
 def test_a_volume_without_room_for_one_copy_refuses_before_admission_copies(
@@ -842,19 +725,6 @@ def test_a_volume_without_room_for_one_copy_refuses_before_admission_copies(
     assert lines == [_no_space_line(outcome)]
     assert entered == []
     assert _no_scratch_left(path)
-
-
-def _fails_with(error: BaseException) -> Callable[..., Any]:
-    def failing(*_arguments: Any, **_keywords: Any) -> Any:
-        raise error
-
-    return failing
-
-
-def _sqlite_full() -> sqlite3.OperationalError:
-    error = sqlite3.OperationalError("database or disk is full")
-    error.sqlite_errorcode = sqlite3.SQLITE_FULL
-    return error
 
 
 def _enospc() -> OSError:
@@ -1110,37 +980,6 @@ def test_the_regeneration_recreates_derived_state_and_keeps_the_ledger(
 
 # --- The index update (#2149) --------------------------------------------------
 
-_PLAIN_ONLY = "DROP INDEX review_cases_report"
-
-
-def _change(path: Path, script: str) -> None:
-    connection = sqlite3.connect(path)
-    try:
-        connection.executescript(script)
-    finally:
-        connection.close()
-
-
-def _regenerations(path: Path) -> int:
-    connection = sqlite3.connect(path)
-    try:
-        (count,) = connection.execute(
-            "SELECT count(*) FROM derived_regenerations"
-        ).fetchone()
-    finally:
-        connection.close()
-    return int(count)
-
-
-def _objects(path: Path) -> list[tuple[str, str, str | None]]:
-    connection = sqlite3.connect(path)
-    try:
-        return connection.execute(
-            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-        ).fetchall()
-    finally:
-        connection.close()
-
 
 def test_a_plain_index_difference_is_updated_in_place(
     owner: OwnerStore, capsys: pytest.CaptureFixture[str]
@@ -1333,19 +1172,6 @@ def test_an_earlier_restore_point_is_kept_until_something_is_saved(
     ]
     if "epoch-0" in kept:
         assert (directory / "epoch-0.sqlite3").read_bytes() == earlier
-
-
-def _resume_after_a_regeneration(root: Path) -> Path:
-    """A store regenerated once, then read again, where the owner asks
-    Resume over their answer and the request is still open."""
-    with prepared(root, automatic=True, library_model="publication") as library:
-        library.root.record_human_decision(
-            accept(library.case(), "authors", "owner-answers-authors", 11)
-        )
-        regenerate(library, 20)
-        assert request_resume(library.root, library.case_id(), "authors", 30)
-        library.close()
-    return root / "application.sqlite3"
 
 
 def test_the_index_update_sorts_in_temporary_files(
@@ -1635,27 +1461,6 @@ _STARTED_LINE = '{"event":"derived_regeneration","outcome":"started"}\n'
 # needed (#2574).
 _CHECKING = {"event": "derived_regeneration", "outcome": "checking"}
 _CHECKING_LINE = '{"event":"derived_regeneration","outcome":"checking"}\n'
-
-
-def _stage(owner: OwnerStore, plan_id: str, state: str) -> None:
-    """Move a planned write to `state` through the real writer, as the
-    applier leaves it when the server stops."""
-    if state == "planned":
-        return
-    if state == "connection":
-        owner.repository.transition_field_effect(
-            plan_id, "planned", "stale", owner.clock(), "connection"
-        )
-        return
-    owner.repository.claim_field_effect(plan_id, "planned", "c" * 64, owner.clock())
-    if state in {"applying", "reconciling"}:
-        owner.repository.transition_field_effect(
-            plan_id, "claimed", state, owner.clock()
-        )
-    elif state == "retryable":
-        owner.repository.transition_field_effect(
-            plan_id, "claimed", "retryable", owner.clock(), "not_sent"
-        )
 
 
 def _counts(path: Path) -> dict[str, int]:

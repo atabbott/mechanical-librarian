@@ -103,6 +103,11 @@ def _closing_kind(title: str) -> str | None:
     return None
 
 
+def closing_dramatisation(title: str) -> bool:
+    """Whether a title's closing label says, by the same words, a dramatisation."""
+    return _closing_kind(title) == DRAMATIZED
+
+
 def edition_cut(text: str) -> str | None:
     """Whether a phrase in another language says abridged or unabridged.
 
@@ -128,6 +133,7 @@ __all__ = [
     "ABRIDGED",
     "DRAMATIZED",
     "UNABRIDGED",
+    "closing_dramatisation",
     "closing_edition_cut",
     "edition_cut",
     "edition_kind",

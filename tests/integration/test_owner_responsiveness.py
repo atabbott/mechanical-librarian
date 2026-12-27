@@ -2059,7 +2059,7 @@ def test_dormant_preparation_classifies_startup_and_recovery_as_background(
 def test_active_cover_acquisition_has_collection_detail_attention_parity(tmp_path):
     from dataclasses import replace
 
-    from tests.unit.test_provider_recovery import _job
+    from tests.support.provider_recovery_rail import _job
 
     fixture = OwnerResponsivenessFixture(tmp_path, 1)
     try:
@@ -2279,7 +2279,7 @@ def test_retained_incumbent_readiness_preserves_admitted_actions(
     from mechanical_librarian.application.review_web import ReviewWebError
     from mechanical_librarian.domain.cover_evidence import CoverSourceKind
     from tests.support import owner_responsiveness
-    from tests.unit.test_cover_packets import _typed_discovery_identity_case
+    from tests.support.cover_packet_cases import _typed_discovery_identity_case
 
     original = owner_responsiveness._qualified_cover_report
 

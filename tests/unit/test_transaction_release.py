@@ -32,7 +32,7 @@ from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.integration.test_book_matching_fields import _change, _check, _marker
 from tests.integration.test_book_matching_fields import _store as _level_store
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_provider_recovery import _job
+from tests.support.provider_recovery_rail import _job
 
 _FAULTS = (RuntimeError, MemoryError, KeyboardInterrupt)
 
