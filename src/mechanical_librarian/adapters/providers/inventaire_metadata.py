@@ -92,6 +92,7 @@ from mechanical_librarian.domain.metadata_report import (
     isbn_family,
     normalize_date_value,
     provider_candidate_work_identity_contradiction,
+    title_key,
     validate_observed_title,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -181,6 +182,8 @@ class InventaireMetadataProvider(SchemaRejections):
         self._schema_rejections = 0
         self._pacer = active_pacer
         self._cover_descriptors: tuple[ProviderCoverDescriptor, ...] = ()
+        # The names the last labels read asked for and failed to read.
+        self._unread_names: dict[str, ProviderStatus] = {}
 
     def observe(
         self,
@@ -523,7 +526,9 @@ class InventaireMetadataProvider(SchemaRejections):
             RecursionError,
         ):
             return self._result(lookup, ProviderStatus.MALFORMED)
-        return self._candidates_result(lookup, (candidate,))
+        return self._unless_names_unread(
+            lookup, self._candidates_result(lookup, (candidate,)), (work,), labels
+        )
 
     def _observe_work_query(
         self,
@@ -584,7 +589,13 @@ class InventaireMetadataProvider(SchemaRejections):
             RecursionError,
         ):
             return self._result(lookup, ProviderStatus.MALFORMED)
-        return self._candidates_result(lookup, candidates, dispatch_lineage=lineage)
+        return self._unless_names_unread(
+            lookup,
+            self._candidates_result(lookup, candidates, dispatch_lineage=lineage),
+            works,
+            labels,
+            lineage,
+        )
 
     def _edition_candidates(
         self,
@@ -636,6 +647,54 @@ class InventaireMetadataProvider(SchemaRejections):
         self._cover_descriptors = merged
         return tuple(value for value, _ in pairs)
 
+    def _unless_names_unread(
+        self,
+        lookup: MetadataLookup,
+        answer: ProviderObservation,
+        works: tuple[dict[str, Any], ...],
+        labels: dict[str, str],
+        lineage: WorkDispatchLineage | None = None,
+    ) -> ProviderObservation:
+        """The answer, or the failure that alone kept a work from matching.
+
+        A work whose authors could not be read has nobody to compare, so it is
+        refused. Where it would match were they the book's own, the lookup
+        failed; it found no "no match" (#2585).
+        """
+        failure = next(
+            (
+                self._unread_names[uri]
+                for work in works
+                for uri in _claim_strings(work, "wdt:P50")
+                if uri in self._unread_names
+            ),
+            None,
+        )
+
+        def matches(value: ProviderObservation) -> bool:
+            return (
+                qualify_provider_observation(value, lookup).status
+                is ProviderStatus.CANDIDATES
+            )
+
+        if failure is None or matches(answer):
+            return answer
+        named = (
+            _work_candidate(
+                self._name,
+                work,
+                lookup.local_claims,
+                _named_as_the_book(work, labels, lookup.authors),
+            )
+            for work in works
+        )
+        if any(
+            matches(self._candidates_result(lookup, (value,), dispatch_lineage=lineage))
+            for value in named
+        ):
+            return self._result(lookup, failure)
+        return answer
+
     def _resolve_labels(
         self,
         entities: tuple[dict[str, Any], ...],
@@ -657,12 +716,17 @@ class InventaireMetadataProvider(SchemaRejections):
             ),
             maximum=_MAX_ENTITY_BATCH * _MAX_ENTITY_BATCH,
         )
+        self._unread_names = {}
         for offset in range(0, len(references), _MAX_ENTITY_BATCH):
+            batch = references[offset : offset + _MAX_ENTITY_BATCH]
             try:
                 optional_entities = self._optional_label_entities(
-                    references[offset : offset + _MAX_ENTITY_BATCH], deadline=deadline
+                    batch, deadline=deadline
                 )
-            except ProviderFailure:
+            except ProviderFailure as error:
+                # A source that has none of them answered.
+                if error.status is not ProviderStatus.NO_MATCH:
+                    self._unread_names.update(dict.fromkeys(batch, error.status))
                 continue
             for entity in optional_entities:
                 label = _optional_entity_label(entity, self._reject_schema_members)
@@ -705,8 +769,12 @@ class InventaireMetadataProvider(SchemaRejections):
             type(entities) is not dict
             or len(entities) > _MAX_ENTITY_BATCH
             or type(redirects) is not dict
-            or redirects
         ):
+            self._reject_schema_members()
+            raise ProviderFailure(
+                ProviderStatus.MALFORMED, category="response_malformed"
+            )
+        if redirects:
             self._reject_schema_members()
             return ()
         requested = frozenset(uris)
@@ -1478,6 +1546,17 @@ def _work_candidate(
     return finalize_candidate_comparisons(
         ProviderCandidate(identity, identity, tuple(claims)), local_claims, provider
     )
+
+
+def _named_as_the_book(
+    work: dict[str, Any], labels: dict[str, str], authors: tuple[str, ...]
+) -> dict[str, str]:
+    """The labels, with the book's other authors for the work's nameless ones."""
+    credited = _claim_strings(work, "wdt:P50")
+    read = {title_key(labels[uri]) for uri in credited if uri in labels}
+    rest = [value for value in authors if title_key(value) not in read]
+    nameless = [uri for uri in dict.fromkeys(credited) if uri not in labels]
+    return labels | dict(zip(nameless, rest, strict=False))
 
 
 def _normalized_isbn(value: str) -> str | None:

@@ -601,7 +601,7 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
             )
             self._cover_descriptors = _cover_descriptors(
                 self._name,
-                payload.get("products", []),
+                payload.get("products"),
                 ProviderQueryKind.WORK,
                 self._cover_wait,
             )
@@ -714,7 +714,7 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
                 deadline=deadline,
                 session=session,
             )
-            return owner_search_page(payload.get("products", []), project)
+            return owner_search_page(payload.get("products"), project)
 
         return run_owner_search(session, search)
 
@@ -993,10 +993,12 @@ def _candidates(
     """Project one whole search page, refusing it before projection if longer.
 
     `limit` is the page size this search asked for, so a provider that answers
-    with more products than requested is `malformed` rather than truncated.
+    with more products than requested is `malformed` rather than truncated. An
+    empty search states an empty list, so an answer with none is `malformed`
+    too, never a no-match (#2585).
     """
     schema_rejections(len(set(payload) - _SEARCH_TOP_LEVEL))
-    products = payload.get("products", [])
+    products = payload.get("products")
     if type(products) is not list or len(products) > limit:
         raise ValueError("provider candidate list is malformed")
     admitted = [

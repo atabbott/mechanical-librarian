@@ -4,9 +4,8 @@ No answer may leave its adapter as an unexpected error, stop the book's report
 or its proposals, or read as "no match" when the service failed. A failing case
 is repeated from its id: the source, and the seed it names.
 
-Two known gaps are left out until they are settled: the invisible characters of
-#2581, and what #2585 lists, a 200 answer with no result list and a failed read
-of only the author's name.
+One known gap is left out until it is settled: the invisible characters of
+#2581.
 """
 
 from __future__ import annotations
@@ -421,6 +420,35 @@ def test_an_undamaged_answer_is_a_match(name: str) -> None:
 def test_a_failed_service_is_never_a_match_or_no_match(name: str, kind: str) -> None:
     source = _SOURCES[name]
     statuses = _statuses(_observed(source, failing(source.answer, kind)))
+    assert not statuses & {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+
+
+@pytest.mark.parametrize("body", [{}, {"error": "down"}], ids=["empty", "error"])
+@pytest.mark.parametrize("name", _SOURCES)
+def test_an_answer_that_states_no_result_is_never_a_no_match(
+    name: str, body: object
+) -> None:
+    """A search that finds nothing says so; this body says nothing (#2585)."""
+    source = _SOURCES[name]
+    # Audnexus and AudioSilo search only what an ASIN names.
+    by_title = replace(source, local=_LENGTH if source.audio else ())
+    for asked in (source,) if name in {"audnexus", "audiosilo"} else (source, by_title):
+        statuses = _statuses(_observed(asked, lambda _: httpx.Response(200, json=body)))
+        assert not statuses & {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+
+
+@pytest.mark.parametrize("kind", FAILED_ANSWERS)
+def test_a_work_whose_author_could_not_be_read_is_never_a_no_match(kind: str) -> None:
+    """Inventaire names the work, then fails to name who wrote it (#2585)."""
+    source = replace(_SOURCES["inventaire"], local=())
+    failed = failing(source.answer, kind)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("attributes") == ["labels"]:
+            return failed(request)
+        return httpx.Response(200, json=source.answer(request))
+
+    statuses = _statuses(_observed(source, handler))
     assert not statuses & {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
 
 

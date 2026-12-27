@@ -2624,6 +2624,13 @@ brackets are GitHub issues.
   recording ran more than 90 seconds longer or shorter than your files, and
   Audible then had no record of it, the link said it needed replacing. It now
   says the running time does not match (#2349).
+- A source that fails is no longer recorded as having no match. An answer from
+  Audible or iTunes with no list of results, and one from Google Books to your
+  own search that does not say how many it found, now counts as unreadable. An
+  Inventaire search that finds the book but fails to read who wrote it ends with
+  that failure, so it is tried again under the usual rules instead of at the
+  next scheduled search. A search that finds nothing still says "no match"
+  (#2585).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

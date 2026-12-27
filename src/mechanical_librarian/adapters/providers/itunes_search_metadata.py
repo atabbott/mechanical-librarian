@@ -464,7 +464,7 @@ class ITunesSearchMetadataProvider(SchemaRejections):
                 ),
             )
             self._cover_descriptors = _cover_descriptors(
-                self._name, payload.get("results", []), self._cover_wait
+                self._name, payload.get("results"), self._cover_wait
             )
             if lookup.audio is not None:
                 # The cover observer takes four, so the store's order decides.
@@ -613,9 +613,11 @@ def _candidates(
     | None = None,
 ) -> tuple[ProviderCandidate, ...]:
     """Read one page. `matching` picks an audiobook's listings out of it, so
-    its length refuses nothing (#2640); without it a wide page is refused."""
+    its length refuses nothing (#2640); without it a wide page is refused. An
+    empty search states an empty list, so an answer with none is malformed
+    (#2585)."""
     schema_rejections(len(set(payload) - _SEARCH_TOP_LEVEL))
-    results = payload.get("results", [])
+    results = payload.get("results")
     if type(results) is not list:
         raise ValueError("provider candidate list is malformed")
     if matching is None and len(results) > _MAX_RETURNED_RESULTS:
