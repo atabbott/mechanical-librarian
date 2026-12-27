@@ -135,10 +135,10 @@ class _Library(_Volume):
         )
         dispatch = operations.dispatch_cover_observation
 
-        def dispatched() -> Any:
+        def dispatched(*, owner: bool = False) -> Any:
             if self.dispatch_fails:
                 raise RuntimeError("synthetic dispatch fault")
-            return dispatch()
+            return dispatch(owner=owner)
 
         cast(Any, operations).dispatch_cover_observation = dispatched
         return operations
