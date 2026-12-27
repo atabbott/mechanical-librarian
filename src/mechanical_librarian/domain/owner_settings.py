@@ -262,6 +262,25 @@ PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+# Where a value the library holds itself was read, by claim basis: the
+# browser's `claimBasisLabels` says the same words (#1797).
+LOCAL_SOURCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "opening_matter": "Opening pages",
+        "package_metadata": "EPUB metadata",
+        "target_metadata": "Audiobookshelf record",
+        "embedded_tag": "Audio file tags",
+        "sidecar": "Sidecar file",
+        "path": "Folder and file name",
+        "prior_admission": "Earlier matched edition",
+        "kindle_header": "Kindle file metadata",
+    }
+)
+# The two covers the library holds itself, by cover source kind.
+LOCAL_COVER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {"abs": LOCAL_SOURCE_LABELS["target_metadata"], "epub": "EPUB file"}
+)
+
 
 def provider_label(authority: str | None) -> str:
     """Name one provider adapter, or say that its name is unavailable."""
@@ -651,6 +670,8 @@ def file_field_metadata(
 
 
 __all__ = [
+    "LOCAL_COVER_LABELS",
+    "LOCAL_SOURCE_LABELS",
     "PROVIDER_LABELS",
     "AudibleCatalogProviderSettings",
     "AudioSiloProviderSettings",

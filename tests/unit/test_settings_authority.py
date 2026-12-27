@@ -27,6 +27,7 @@ from mechanical_librarian.domain.field_outcomes import (
 )
 from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACES
 from mechanical_librarian.domain.owner_settings import (
+    LOCAL_SOURCE_LABELS,
     OWNER_SETTINGS_SCHEMA,
     PROVIDER_LABELS,
     AudibleCatalogProviderSettings,
@@ -530,9 +531,12 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         )
     assert provider_label(None) == "Unnamed source"
     assert provider_label("unknown_adapter") == "Unnamed source"
-    assert _choice_source_label({"provider": None, "source": "local"}) == (
-        "Local library record"
-    )
+    # A book's own file is named by where the value was read (#1797).
+    for basis, label in LOCAL_SOURCE_LABELS.items():
+        assert (
+            _choice_source_label({"provider": None, "source": "local", "basis": basis})
+            == label
+        )
     assert _choice_source_label({"provider": None, "source": "provider"}) == (
         "Unnamed source"
     )

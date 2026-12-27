@@ -69,8 +69,8 @@ rebuild removes them with the rest of the store
 ([ADR-0104](decisions/0104-owner-identity-links.md)).
 
 **Provider answers.** `/data/private/provider-responses.sqlite` keeps each
-success body a provider returned for an observation that ended clean, so a
-later preparation reuses it instead of asking again
+success body a provider returned for an observation that ended clean or found
+too many results, so a later preparation reuses it instead of asking again
 ([ADR-0101](decisions/0101-reuse-stored-provider-answers.md)). A body is kept
 with a digest of its request and when it was fetched, never the request text,
 a header or a credential. The bodies name the owner's books, and a request

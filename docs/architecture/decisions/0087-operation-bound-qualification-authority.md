@@ -8,7 +8,8 @@
   source ownership only; ADR-0076's semantic source closure
 - Superseded by: none
 - Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
-  2026-11-26: automatic decisions are derived state)
+  2026-11-26: automatic decisions are derived state); Amendment 1 below
+  (#1261, accepted by the owner on 2026-12-27)
 
 ## Context
 
@@ -144,7 +145,7 @@ load, and #1396 would close with nothing to delete.
 - `AutomaticDecision.from_json` rejects a decision carrying any digest other
   than the current one.
 
-## Amendment 1 (proposed): a decision an earlier digest qualified is still history (2026-12-25, #1261)
+## Amendment 1: a decision an earlier digest qualified is still history (2026-12-25, #1261)
 
 The Decision's "rejected as invalid" is about authority. Automatic decisions
 are derived state (ADR-0108), but until a regeneration replaces them, a

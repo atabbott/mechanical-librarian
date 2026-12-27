@@ -193,10 +193,11 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   question. It goes back by the steps in
   [The restore point](upgrades.md#the-restore-point). Everything from before
   the upgrade must be back and the later answer gone, as that section says.
-  When the two builds do not differ in what a start regenerates (neither the
-  derived-state version nor the ledger format moved), there is nothing to
-  roll back, and the verdict marks this case not applicable instead of
-  failing.
+  When that start regenerates nothing, because neither the derived-state
+  version nor the ledger format moved, there is no restore point: the verdict
+  says so, the drill goes back by starting the previous
+  build on the same volume, and nothing may be lost, the later answer
+  included.
 
 The result is one JSON verdict on standard output and, with `--output`, in a
 new file only you can read; an existing file is not overwritten. It holds only

@@ -654,7 +654,7 @@ def _field(
                         "language": None,
                         "observation": "Your current value.",
                         "role": "local_presence",
-                        "source": "Local library record",
+                        "source": "Audiobookshelf record",
                     }
                 ],
                 "limitations": notices or [],
@@ -1295,7 +1295,7 @@ def _case(case_id: str) -> dict[str, object]:
                             "selection": "current",
                             "evidence": [
                                 {
-                                    "source": "Local library record",
+                                    "source": "Audiobookshelf record",
                                     "role": "local_presence",
                                     "language": None,
                                     "observation": "Your current cover.",
@@ -1947,7 +1947,7 @@ _COHORT_WRITE_PLAN_SMALL: dict[str, object] = {
                     "Tidal atlas",
                     "Tidal Atlas",
                     "You chose this value",
-                    ("Local library record",),
+                    ("EPUB metadata",),
                 ),
             ],
         },

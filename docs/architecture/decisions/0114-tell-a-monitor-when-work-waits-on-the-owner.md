@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer), #2676 (a source that answers again ends its own wait; accepted 2026-12-27, the owner's own answer), #2852 (while a start checks the database; accepted 2026-12-27, the owner's own answer)
 
 ## Context
 
@@ -48,7 +48,9 @@ the product sends nothing.
    - a book failed on a refused key or setting and waits for Scan now or
      Retry;
    - a metadata source whose key, permission or setting was refused, or
-     whose lookups ended with books still waiting, waits for Retry now;
+     whose lookups ended with books still waiting, waits for Retry now or,
+     after a refused key or permission, for the source to answer another lookup
+     (#2676, accepted by the owner on 2026-12-27);
    - Audiobookshelf's key no longer has permission to write a field the
      owner consented to;
    - Automatic suspended itself because it could not record a decision,
@@ -177,10 +179,12 @@ would be `needs_owner` almost always and a monitor would be ignored.
 - Status: accepted (accepted by the owner on 2026-12-24)
 
 This amends "a metadata source whose key, permission or setting was refused,
-or whose lookups ended with books still waiting, waits for Retry now" in
-decision 1. A refused source counts only while at least one of its lookups
-waits on it, as the second half already says for lookups that ended. With none
-waiting it does not make the monitor report `needs_owner`.
+or whose lookups ended with books still waiting, waits for Retry now or, after
+a refused key or permission, for the source to answer another lookup" in
+decision 1; its words from "or, after" on came later (#2676, accepted by
+the owner on 2026-12-27). A refused source counts only while at least one of its
+lookups waits on it, as the second half already says for lookups that ended.
+With none waiting it does not make the monitor report `needs_owner`.
 
 This has been so since the monitor was built (#2209, 2026-12-15). The record
 changes because the rule above it counts a condition only when it stops some

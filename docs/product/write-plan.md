@@ -17,13 +17,14 @@ by the sources that support it. An empty value reads "Not set". A cover is
 named in words, "Current cover" and "Selected cover", never by its image or
 identity.
 
-Sources are provider names only. A value you chose names the providers of
-the evidence behind it, and an automatic one the providers its outcome cites.
-A cover names only the sources its chosen image was found in: each provider
-that supplied it, or "Local library record" for the library's own cover; the
-evidence that matched the image to the book is not named. A value you entered or
-restored names none, and neither does description advice, which keeps no
-evidence of its own.
+Sources are named as Evidence names them. A value you chose names the sources
+of the evidence behind it, and an automatic one those its outcome cites: a
+provider, or the kind of file evidence, such as "Audio file tags". A cover
+names only the sources its chosen image was found in: each provider that
+supplied it, "EPUB file" for the cover inside the book's file, or
+"Audiobookshelf record" for the current cover; the evidence that matched the
+image to the book is not named. A value you entered or restored names none, and
+neither does description advice, which keeps no evidence of its own.
 
 Up to 25 prepared changes, every change is listed and each group starts open;
 one missing from a group could not be read, and the file leaves it out too.

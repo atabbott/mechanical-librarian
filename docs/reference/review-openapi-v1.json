@@ -18614,7 +18614,7 @@
               "maxLength": 128,
               "type": "string"
             },
-            "maxItems": 19,
+            "maxItems": 27,
             "title": "Sources",
             "type": "array"
           },

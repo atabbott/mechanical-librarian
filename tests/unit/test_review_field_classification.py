@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import get_args
+from typing import Any, get_args
 from unittest.mock import patch
 
 import pytest
@@ -308,6 +308,44 @@ def test_a_choice_the_policy_settles_says_the_value_is_kept(
     assert optional.needs_attention is False
     assert optional.reason == reason
     assert not re.search(r"verified|confirmed", optional.reason, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "own_files"),
+    (
+        ({"single_source": True}, True),
+        ({"offer_rule": "single_source"}, True),
+        ({"offer_rule": "subtitle_single_source"}, True),
+        # Every other rule has a sentence of its own.
+        ({"offer_rule": "subtitle_restates_series"}, False),
+        ({"offer_rule": "date_year_kept"}, False),
+        ({"kept_by_fill_policy": True}, False),
+    ),
+)
+def test_only_a_single_sources_reason_names_the_books_own_files(
+    inputs: dict[str, Any], own_files: bool
+) -> None:
+    """The three places that say one source suggests it say it of files too (#1797)."""
+
+    def reason(own_files_only: bool) -> str:
+        return classify_review_field(
+            **_BASE_INPUTS,
+            current_value="Title",
+            proposed_values=("Other",),
+            owner_choosable=True,
+            own_files_only=own_files_only,
+            **inputs,
+        ).reason
+
+    if own_files:
+        assert reason(True) == (
+            "Only this book's own files suggest this, and nothing else confirms "
+            "it, so it is not used and there is nothing to decide. You can still "
+            "choose it."
+        )
+        assert reason(False).startswith("Only one source suggests this,")
+    else:
+        assert reason(True) == reason(False)
 
 
 @pytest.mark.parametrize(
