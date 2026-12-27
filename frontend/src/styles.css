@@ -2691,12 +2691,16 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .genres-answer-actions .button-secondary[aria-disabled='true'] { color:color-mix(in srgb,var(--ink) 55%,var(--surface)); cursor:not-allowed; }
 .genres-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; padding:.65rem .8rem; border:1px solid var(--line-strong); border-radius:.65rem; background:var(--surface); }
 .genres-confirm p { flex:1 1 16rem; color:var(--ink); }
-.genres-editor { display:grid; gap:.85rem; min-width:0; }
-.genres-editor-head { display:grid; gap:.6rem; }
+/* One column no wider than the detail, so a long name or a wide field wraps
+   inside it rather than widening the page. */
+.genres-editor { display:grid; grid-template-columns:minmax(0,1fr); gap:.85rem; min-width:0; }
+.genres-editor-head { display:grid; grid-template-columns:minmax(0,1fr); gap:.6rem; }
 .genres-names { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
-.genres-names li { display:flex; align-items:center; gap:.6rem; min-height:2.9rem; padding:.3rem .5rem .3rem .7rem; }
+.genres-names li { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; min-height:2.9rem; padding:.3rem .5rem .3rem .7rem; }
 .genres-names li + li { border-top:1px solid var(--line); }
-.genres-name-text { display:grid; flex:1 1 auto; gap:.05rem; min-width:0; overflow-wrap:anywhere; font-size:.9rem; }
+/* A name keeps 10rem before its action moves below it, so it never breaks
+   letter by letter. */
+.genres-name-text { display:grid; flex:1 1 10rem; gap:.05rem; min-width:0; overflow-wrap:anywhere; font-size:.9rem; }
 .genres-name-text small { color:var(--soft); font-size:.78rem; }
 .genres-name-open { justify-self:start; min-height:1.6rem; padding:0; border:0; background:transparent; color:var(--accent-strong); font-size:.9rem; font-weight:650; text-align:left; overflow-wrap:anywhere; }
 .genres-name-action { flex:none; min-height:2.5rem; padding:.35rem .7rem; border-color:transparent; background:transparent; color:var(--accent-strong); font-weight:650; text-decoration:underline; text-underline-offset:.2em; }
@@ -2710,14 +2714,12 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .genres-works { display:grid; gap:.45rem; margin-top:.6rem; max-width:34rem; }
 @media (max-width:760px) {
   .genres-answer-pick { grid-template-columns:minmax(0,1fr); }
-  /* Targets of 2.75rem that keep a name next to its count: the extra height
-     reaches into the row's padding rather than pushing the count down. */
+  /* Targets of 2.75rem, whose extra height reaches into the row's padding. */
   .genres-name-action { min-height:2.75rem; }
   .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
-  .genres-name-open { display:inline-flex; align-items:center; min-height:2.75rem; margin-block:-.6rem; }
-  /* A work's title can wrap to two lines above its authors, so its link
-     reaches only up into the row's padding and ends with the title. */
-  .genres-works .names-work-list a { display:block; margin-top:-.6rem; padding-top:.6rem; }
+  /* A name or a work's title can wrap above its count or its authors, so its
+     target reaches only up into the row's padding and ends with the text. */
+  .genres-name-open, .genres-works .names-work-list a { display:block; margin-top:-.6rem; padding-top:.6rem; }
 }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
