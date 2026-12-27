@@ -21,7 +21,8 @@
           "cached_input": "0.01",
           "input": "0.10",
           "output": "0.50"
-        }
+        },
+        "prices_checked": "2026-12-27"
       },
       {
         "engine": "anthropic",
@@ -38,7 +39,8 @@
           "cached_input": "0.10",
           "input": "2",
           "output": "10"
-        }
+        },
+        "prices_checked": "2026-12-27"
       },
       {
         "engine": "anthropic",
@@ -55,7 +57,8 @@
           "cached_input": "0.20",
           "input": "4",
           "output": "20"
-        }
+        },
+        "prices_checked": "2026-12-27"
       },
       {
         "engine": "openai",
@@ -74,7 +77,8 @@
           "cached_input": "0.01",
           "input": "0.10",
           "output": "0.50"
-        }
+        },
+        "prices_checked": "2026-12-27"
       },
       {
         "engine": "openai",
@@ -93,7 +97,8 @@
           "cached_input": "0.05",
           "input": "1",
           "output": "5"
-        }
+        },
+        "prices_checked": "2026-12-27"
       },
       {
         "engine": "openai",
@@ -112,7 +117,8 @@
           "cached_input": "0.10",
           "input": "2",
           "output": "10"
-        }
+        },
+        "prices_checked": "2026-12-27"
       }
     ],
     "keys_configured": {

@@ -472,15 +472,32 @@ _FAILED_ANSWER_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _OWNER_DECIDED_COVER_SQL
 )
-# Whether a failed answer was refused for credit or a spending limit (#2279).
+# Whether a failed answer was refused for credit or a spending limit
+# (#2279), or by the pause of a service that left its charges unconfirmed
+# (ADR-0120 decision 10).
 _CREDIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') "
-    "IN ('quota_exhausted','spend_limit_reached')"
+    "IN ('quota_exhausted','spend_limit_reached','unconfirmed_charges')"
 )
 # Whether a failed answer was refused unsent at the cover comparisons' daily
 # limit (#2773).
 _DAILY_LIMIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') IS 'daily_limit'"
+)
+# Whether a failed answer was left out at the monthly limit or held for its
+# read's end (ADR-0120): it is never due by its pace, and counts toward none.
+_SPENDING_FAILURE_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code') "
+    "IN ('spending_held','spending_limit')"
+)
+# Whether a question was refused for not fitting the monthly limit in the UTC
+# month of `:now` under the live limit revision (ADR-0120): no failed answer
+# is due until a release, a new month or another limit.
+_SPENDING_CAPPED_SQL = (
+    "EXISTS (SELECT 1 FROM reviewer_spending_state state "
+    "WHERE state.reached_month=strftime('%Y-%m',:now,'unixepoch') "
+    "AND state.reached_revision=coalesce((SELECT revision "
+    "FROM reviewer_spending_limit WHERE singleton=1),0))"
 )
 # Whether the cover comparisons' daily limit refused a question on the UTC day
 # of `:now` (#2773): no failed answer is asked again that day.
@@ -535,6 +552,7 @@ _FAILED_ANSWER_RUN_SQL = (
     "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _CREDIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND NOT " + _DAILY_LIMIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
+    "AND NOT " + _SPENDING_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND json_extract(earlier.document,'$.reviewer_engine') "
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
@@ -563,8 +581,10 @@ _CHECKED_ANSWER_SQL = "consideration.consideration_id IS :check"
 # refused for credit, was refused at the daily limit on an earlier UTC day,
 # or is due by its pace. A failure that recorded no revision is due by its
 # pace alone, so it cannot be asked again at every discovery. While the cover
-# comparisons' daily limit refuses questions today (#2773), no failed answer
-# is due. While the ready reviewer's service is paused (#2279), no failed
+# comparisons' daily limit refuses questions today (#2773), or the monthly
+# limit refused one this month under its live revision (ADR-0120), no failed
+# answer is due; one left out at the monthly limit or held is never due by its
+# pace, only by a release or the owner's Scan now or Retry (`cover_reask`). While the ready reviewer's service is paused (#2279), no failed
 # answer is due but its check (`:check`), once the pause lets one question
 # through. With no live reference or no ready reviewer that half is false,
 # and so it is when the live access revision, read in the same statement, is
@@ -576,6 +596,8 @@ _FAILED_ANSWER_DUE_SQL = (
     + _FAILED_ANSWER_SQL
     + " AND NOT "
     + _COVER_CAPPED_SQL
+    + " AND NOT "
+    + _SPENDING_CAPPED_SQL
     + " AND CASE WHEN "
     + _ANSWER_HOLD_SQL
     + " IS NOT NULL THEN ("
@@ -591,6 +613,8 @@ _FAILED_ANSWER_DUE_SQL = (
     + _ATTEMPT_AT_SQL
     + "<:now/86400*86400) OR (NOT "
     + _DAILY_LIMIT_FAILURE_SQL
+    + " AND NOT "
+    + _SPENDING_FAILURE_SQL
     + " AND "
     + _FAILED_ANSWER_PACE_SQL
     + ")) END)"
@@ -704,8 +728,8 @@ _PAUSED_ANSWERS_SQL = (
 # attempts since the check fell due at `:due` count, each by its first
 # comparison, so a later copy of an earlier one does not (#2835). No row for
 # an answer that is no such check: one given at another access revision than
-# `:ready`, refused for credit or at the daily limit, or whose attempt came
-# before the check fell due. A check that was sent moved `:due` past its
+# `:ready`, refused for credit, at the daily or monthly limit or held, or
+# whose attempt came before the check fell due. A check that was sent moved `:due` past its
 # answer (`claim_hold`).
 _UNSENT_CHECK_SQL = (
     "SELECT ("
@@ -724,6 +748,8 @@ _UNSENT_CHECK_SQL = (
     + _CREDIT_FAILURE_SQL
     + " AND NOT "
     + _DAILY_LIMIT_FAILURE_SQL
+    + " AND NOT "
+    + _SPENDING_FAILURE_SQL
     + " AND "
     + _ATTEMPT_AT_SQL
     + ">=:due"
@@ -742,11 +768,17 @@ def _library_check(
     answers: list[tuple[str, str | None, int]],
     ready: int,
     due: int,
+    held_at: int | None = None,
 ) -> tuple[str, int] | None:
     """The check among one library's failed ``answers``, oldest first, and
     when it is asked: the latest one that failed before it was sent since the
     check fell ``due``, by its own pace (`_UNSENT_CHECK_SQL`), or else the
-    oldest, once due."""
+    oldest, once due. A pause for unconfirmed charges, ``held_at``, asks one
+    attempted since it began while one waits: not one of the questions whose
+    cost went unconfirmed (ADR-0120 decision 10)."""
+    if held_at is not None:
+        since = [answer for answer in answers if answer[2] >= held_at]
+        answers = since or answers
     for consideration_id, proposal_set_id, occurred_at in reversed(answers):
         if occurred_at < due:
             break
@@ -787,7 +819,7 @@ def paused_service_next_check(
         return None
     ready, engine = ready_reviewer
     hold = connection.execute(
-        "SELECT next_check_at FROM reviewer_service_holds "
+        "SELECT next_check_at,held_at FROM reviewer_service_holds "
         "WHERE engine=? AND access_revision=?",
         (engine, ready),
     ).fetchone()
@@ -805,7 +837,7 @@ def paused_service_next_check(
                 (str(consideration_id), proposal_set_id, int(occurred_at))
             )
     checks = (
-        _library_check(connection, each, ready, int(hold[0]))
+        _library_check(connection, each, ready, int(hold[0]), hold[1])
         for each in answers.values()
     )
     return min(
@@ -903,11 +935,53 @@ def make_failed_cover_answers_due(
     be read afresh after a cover write is not projected now: each is marked,
     so the projection it reaches asks, a running one's next projection if it
     has already passed its comparison."""
-    condition = (
+    _ask_failed_again(
+        connection,
         "w.connection_name=:connection AND w.library_name=:library AND "
-        + _FAILED_ANSWER_SQL
+        + _FAILED_ANSWER_SQL,
+        {"connection": connection_name, "library": library},
+        updated_at,
     )
-    parameters: dict[str, object] = {"connection": connection_name, "library": library}
+
+
+def release_spending_covers(connection: sqlite3.Connection, updated_at: int) -> None:
+    """Ask again, as a new month starts or the monthly limit is raised or
+    removed, each current cover left out at the limit that the owner has not
+    decided, whatever its pace, as Scan now does (ADR-0120)."""
+    _ask_failed_again(
+        connection,
+        _FAILED_ANSWER_SQL
+        + " AND json_extract(consideration.document,'$.reviewer_failure.code')"
+        "='spending_limit'",
+        {},
+        updated_at,
+    )
+
+
+def spending_left_out_covers(connection: sqlite3.Connection) -> int:
+    """How many current covers the owner has not decided wait, left out at
+    the monthly limit (ADR-0120)."""
+    return int(
+        connection.execute(
+            "SELECT count(*) FROM current_cover_considerations pointer "
+            "JOIN cover_considerations consideration "
+            "ON consideration.consideration_id=pointer.consideration_id WHERE "
+            + _FAILED_ANSWER_SQL
+            + " AND json_extract(consideration.document,'$.reviewer_failure.code')"
+            "='spending_limit'"
+        ).fetchone()[0]
+    )
+
+
+def _ask_failed_again(
+    connection: sqlite3.Connection,
+    condition: str,
+    parameters: dict[str, object],
+    updated_at: int,
+) -> None:
+    """Project again each work under ``condition``, asking its failed cover
+    answer whatever its pace, and mark each queued, running or waiting to be
+    read afresh, so the projection it reaches asks."""
     _requeue_cover_comparisons(
         connection, condition, parameters, updated_at, None, ask_failed=True
     )

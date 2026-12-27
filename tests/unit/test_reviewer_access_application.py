@@ -29,6 +29,8 @@ from mechanical_librarian.domain.reviewer_access import (
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
+from tests.support.cover_taste import judge_request
+from tests.support.openrouter_answers import _taste_request
 from tests.support.question_charges import charged
 from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
 
@@ -1879,7 +1881,7 @@ def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -
         # refused unsent.
         for asking in (
             lambda: beside.runner(beside.profile, b"i", b"{}", b"{}", ()),
-            lambda: opened.run_taste_build(profile, cast("Any", None)),
+            lambda: opened.run_taste_build(profile, _taste_request()),
         ):
             with pytest.raises(
                 ReviewerAccessApplicationError, match="^quota_exhausted$"
@@ -1920,9 +1922,9 @@ def _taste(operations: ReviewerAccessOperations, task: str) -> object:
     else:
         _engine, _name, profile, question = operations.open_taste_judge()
     return (
-        question.run_taste_build(profile, cast("Any", None))
+        question.run_taste_build(profile, _taste_request())
         if task == "build"
-        else question.run_taste_judge(profile, cast("Any", None))
+        else question.run_taste_judge(profile, judge_request())
     )
 
 
@@ -1971,9 +1973,9 @@ def test_a_taste_credit_refusal_pauses_its_service_and_its_check_ends_it(
     assert holds() == [(engine, "spend_limit_reached", 2, 11_800)]
     with pytest.raises(ReviewerAccessApplicationError):
         if task == "build":
-            opened.run_taste_build(profile, cast("Any", None))
+            opened.run_taste_build(profile, _taste_request())
         else:
-            opened.run_taste_judge(profile, cast("Any", None))
+            opened.run_taste_judge(profile, judge_request())
     assert sent() == 3
     # Opened and never sent, it leaves the check for the next question.
     now[0] = 11_800
@@ -1998,7 +2000,7 @@ def test_an_owners_taste_build_goes_early_and_leaves_the_pace_alone() -> None:
 
     def build() -> object:
         _model, profile, question = operations.open_taste_build(owner=True)
-        return question.run_taste_build(profile, cast("Any", None))
+        return question.run_taste_build(profile, _taste_request())
 
     def holds() -> list[tuple[int, int]]:
         return [
@@ -2034,14 +2036,14 @@ def test_a_taste_question_reads_the_pause_when_it_asks() -> None:
     with pytest.raises(OpenRouterReviewerError):
         _ask(operations)
     with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
-        opened.run_taste_build(profile, cast("Any", None))
+        opened.run_taste_build(profile, _taste_request())
     # Only the cover question was sent.
     assert [call[0] for call in calls if call[0] != "close"] == ["run"]
     now[0] = 4_600
     _model, profile, opened = operations.open_taste_build()
     refusal[0] = None
     assert _ask(operations) == "{}"
-    assert cast("object", opened.run_taste_build(profile, cast("Any", None))) == "{}"
+    assert cast("object", opened.run_taste_build(profile, _taste_request())) == "{}"
 
 
 def test_a_taste_refusal_pauses_covers_and_descriptions_on_the_same_service() -> None:
@@ -2529,7 +2531,7 @@ def test_the_background_wake_resumes_limited_descriptions_first(
     """The wrapped wake says a resume changed something, and a resume that
     fails never holds up the work after it; it is retried next wake."""
     from mechanical_librarian.application.reviewer_access import (
-        resuming_after_daily_limits,
+        resuming_after_reviewer_limits,
     )
 
     operations, _calls, now, _seen = _limited_operations(tmp_path, description=1)
@@ -2543,7 +2545,7 @@ def test_the_background_wake_resumes_limited_descriptions_first(
         woken.append(at)
         return False
 
-    resuming = resuming_after_daily_limits(operations, wake)
+    resuming = resuming_after_reviewer_limits(operations, wake)
     store = cast("Any", operations._repository)
     real = store.resume_limited_descriptions
 

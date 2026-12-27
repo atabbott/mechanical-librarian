@@ -18,15 +18,20 @@ from mechanical_librarian.adapters.persistence.regeneration_notice import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     paused_service_next_check,
+    release_spending_covers,
+    spending_left_out_covers,
 )
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
+    HoldReason,
     LimitedTask,
     OpenedQuestion,
     QuestionRefusal,
     ReviewerAccessRepositoryError,
     ReviewerDailyLimit,
     ReviewerHold,
+    SpendingLimit,
+    SpendingMonth,
 )
 from mechanical_librarian.application.reviewer_spending import (
     MAX_QUESTION_COST,
@@ -57,6 +62,22 @@ _DAILY_LIMITED = ("cover_observation", "description_rewrite")
 ReviewerKeys = dict[ReviewerEngine, str]
 # The live access revision; a pause at any other is no pause (#2279).
 _LIVE_REVISION = "COALESCE((SELECT revision FROM reviewer_access WHERE singleton=1),1)"
+# Nanodollars in a dollar of the monthly limit (ADR-0120).
+_NANO = 1_000_000_000
+# What the month ``?`` used, in nanodollars: its settled charges, reported
+# and unconfirmed, and the worst case of each charge still open (ADR-0120).
+_USED_SQL = (
+    "SELECT COALESCE((SELECT SUM(reported+unconfirmed) FROM reviewer_spending "
+    "WHERE month=:month),0)+COALESCE((SELECT SUM(COALESCE(worst_case,0)) "
+    "FROM reviewer_open_charges WHERE month=:month),0)"
+)
+# Whether preparation is busy: a scan or a work under way (ADR-0120).
+_BUSY_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM review_preparation_scans "
+    "WHERE state IN ('queued','discovering','processing')) OR EXISTS "
+    "(SELECT 1 FROM review_preparation_work "
+    "WHERE state IN ('queued','running','delayed'))"
+)
 
 
 def _month(now: int) -> str:
@@ -279,7 +300,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                         "ON CONFLICT(engine) DO UPDATE SET reason=excluded.reason,"
                         "access_revision=excluded.access_revision,"
                         "refusals=excluded.refusals,"
-                        "next_check_at=excluded.next_check_at",
+                        "next_check_at=excluded.next_check_at,held_at=NULL",
                         (
                             engine,
                             reason,
@@ -295,15 +316,42 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
         self._serialized(record)
 
-    def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+    def release_hold(
+        self,
+        engine: ReviewerEngine,
+        revision: int,
+        now: int,
+        *,
+        confirmed: bool = True,
+        checked: bool = False,
+    ) -> bool:
         """End the service's pause after an answer at ``revision``, and ask
         once more each current case whose description failed on it (#2279);
-        whether a pause ended."""
+        whether a pause ended. An answer whose cost went unconfirmed leaves a
+        pause for unconfirmed charges, and when it was that pause's
+        ``checked`` question paces it on (ADR-0120 decision 10)."""
 
         def release() -> bool:
             transaction = self._transaction("release_reviewer_hold")
             try:
                 transaction.begin()
+                if not confirmed and (
+                    self._paused(
+                        "SELECT 1 FROM reviewer_service_holds WHERE engine=? "
+                        "AND reason='unconfirmed_charges' AND access_revision="
+                        + _LIVE_REVISION,
+                        (engine,),
+                    ).fetchone()
+                    is not None
+                ):
+                    if checked:
+                        self._paused(
+                            "UPDATE reviewer_service_holds SET refusals=refusals+1,"
+                            "next_check_at=? WHERE engine=?",
+                            (now + _hold_pace(self._refusals(engine) + 1), engine),
+                        )
+                    transaction.commit()
+                    return False
                 released = (
                     self._paused(
                         "DELETE FROM reviewer_service_holds WHERE engine=? "
@@ -450,6 +498,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         worst_case: int | None,
         early: bool,
     ) -> OpenedQuestion | QuestionRefusal:
+        """The gate's frozen order: the daily limit, a paused service, then
+        the monthly limit; a refusal writes only its own mark (ADR-0120)."""
         if self._capped(task, now, limit):
             return "daily_limit"
         hold = self._paused(
@@ -459,13 +509,22 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             (engine, revision),
         ).fetchone()
         checked = hold is not None and hold[2] <= now
+        if hold is not None and not checked and not early:
+            return cast("HoldReason", hold[0])
+        if self._over_the_limit(now, worst_case):
+            return "spending_limit"
         if checked:
             self._paused(
                 "UPDATE reviewer_service_holds SET next_check_at=? WHERE engine=?",
                 (now + _hold_pace(hold[1]), engine),
             )
-        elif hold is not None and not early:
-            return cast("CreditRefusal", hold[0])
+        if worst_case is not None:
+            self._paused(
+                "INSERT INTO reviewer_question_bounds(task,engine,model,worst_case) "
+                "VALUES(?,?,?,?) ON CONFLICT(task,engine,model) DO UPDATE SET "
+                "worst_case=max(worst_case,excluded.worst_case)",
+                (task, engine, model, worst_case),
+            )
         self._paused(
             "INSERT INTO reviewer_task_requests(task,day,requests) VALUES(?,?,1) "
             "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
@@ -478,16 +537,102 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         )
         return OpenedQuestion(cast(int, cursor.lastrowid), checked)
 
-    def settle_question(self, charge_id: int, cost: int | None) -> None:
+    def _over_the_limit(self, now: int, worst_case: int | None) -> bool:
+        """Whether a monthly limit is set and refuses this question: one with
+        no usable price; one whose worst case is more than the whole limit,
+        recorded as the month's largest; or one that does not fit what is
+        left, recording the first such refusal of the month and limit."""
+        limit = self._limit()
+        if limit.limit is None:
+            return False
+        if worst_case is None:
+            return True
+        month = _month(now)
+        ceiling = limit.limit * _NANO
+        if worst_case > ceiling:
+            self._state()
+            self._paused(
+                "UPDATE reviewer_spending_state SET too_large=CASE WHEN "
+                "too_large_month IS :month AND too_large_revision IS :revision "
+                "THEN max(too_large,:worst) ELSE :worst END,"
+                "too_large_month=:month,too_large_revision=:revision",
+                {"month": month, "revision": limit.revision, "worst": worst_case},
+            )
+            return True
+        if self._used(month) + worst_case <= ceiling:
+            return False
+        self._state()
+        self._paused(
+            "UPDATE reviewer_spending_state SET reached_at=:now,"
+            "reached_month=:month,reached_revision=:revision "
+            "WHERE reached_month IS NOT :month OR reached_revision IS NOT :revision",
+            {"now": now, "month": month, "revision": limit.revision},
+        )
+        return True
+
+    def _limit(self) -> SpendingLimit:
+        row = self._paused(
+            "SELECT limit_dollars,revision FROM reviewer_spending_limit "
+            "WHERE singleton=1",
+            (),
+        ).fetchone()
+        return SpendingLimit(None, 0) if row is None else SpendingLimit(*row)
+
+    def _used(self, month: str) -> int:
+        return int(self._paused(_USED_SQL, {"month": month}).fetchone()[0])
+
+    def _state(self) -> None:
+        """The limit's derived state row, every default until written."""
+        self._paused(
+            "INSERT INTO reviewer_spending_state(singleton) VALUES(1) "
+            "ON CONFLICT(singleton) DO NOTHING",
+            (),
+        )
+
+    def _refusals(self, engine: ReviewerEngine) -> int:
+        return int(
+            self._paused(
+                "SELECT refusals FROM reviewer_service_holds WHERE engine=?",
+                (engine,),
+            ).fetchone()[0]
+        )
+
+    def settle_question(
+        self,
+        charge_id: int,
+        cost: int | None,
+        *,
+        question: str | None = None,
+        now: int | None = None,
+    ) -> None:
         """Close an open charge into its month's total: the reported
         ``cost``, or its worst case when the service confirmed none or
         reported more than ten of them or than any question costs; a charge
-        already closed is left."""
-        if type(charge_id) is not int or (
-            cost is not None and (type(cost) is not int or cost < 0)
+        already closed is left. The read's count and cost take it, and,
+        while a monthly limit is set, the digest of ``question`` joins its
+        service's run of unconfirmed charges (ADR-0120)."""
+        if (
+            type(charge_id) is not int
+            or (cost is not None and (type(cost) is not int or cost < 0))
+            or (
+                question is not None
+                and (
+                    type(question) is not str
+                    or len(question) != 64
+                    or question.strip("0123456789abcdef")
+                )
+            )
+            or (now is not None and (type(now) is not int or now < 0))
         ):
             raise ReviewerAccessStoreError("reviewer access is invalid")
-        self._close("settle_reviewer_charge", charge_id, cost, settle=True)
+        self._close(
+            "settle_reviewer_charge",
+            charge_id,
+            cost,
+            settle=True,
+            question=question,
+            now=int(time.time()) if now is None else now,
+        )
 
     def release_question(self, charge_id: int) -> None:
         """Close an open charge for a question that cost nothing."""
@@ -513,7 +658,14 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         self._serialized(settle)
 
     def _close(
-        self, name: str, charge_id: int, cost: int | None, *, settle: bool
+        self,
+        name: str,
+        charge_id: int,
+        cost: int | None,
+        *,
+        settle: bool,
+        question: str | None = None,
+        now: int = 0,
     ) -> None:
         def close() -> None:
             transaction = self._transaction(name)
@@ -526,7 +678,16 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 ).fetchone()
                 if row is not None and settle:
                     month, task, engine, model, worst_case = row
-                    self._add_to_month(month, task, engine, model, worst_case, cost)
+                    counted, confirmed = self._add_to_month(
+                        month, task, engine, model, worst_case, cost
+                    )
+                    self._state()
+                    self._paused(
+                        "UPDATE reviewer_spending_state SET "
+                        "read_questions=read_questions+1,read_cost=read_cost+?",
+                        (counted,),
+                    )
+                    self._unconfirmed_run(engine, question, confirmed, now)
                 transaction.commit()
             except BaseException:
                 transaction.rollback()
@@ -542,7 +703,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         model: str,
         worst_case: int | None,
         cost: int | None,
-    ) -> None:
+    ) -> tuple[int, bool]:
+        """Add the charge to its month; what it counted and whether the
+        service confirmed it."""
         if cost is not None and (
             cost > MAX_QUESTION_COST
             or (worst_case is not None and cost > REPORT_CEILING * worst_case)
@@ -551,6 +714,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         reported = 0 if cost is None else cost
         unconfirmed = int(cost is None and worst_case is not None)
         unpriced = int(cost is None and worst_case is None)
+        counted = reported + unconfirmed * (worst_case or 0)
         self._paused(
             "INSERT INTO reviewer_spending(month,task,engine,model,questions,"
             "reported,unconfirmed_questions,unconfirmed,unpriced_questions) "
@@ -572,6 +736,240 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 unpriced,
             ),
         )
+        return counted, cost is not None
+
+    def _unconfirmed_run(
+        self, engine: ReviewerEngine, question: str | None, confirmed: bool, now: int
+    ) -> None:
+        """A confirmed answer ends its service's run of unconfirmed charges.
+        While a monthly limit is set and no pause for them stands, an
+        unconfirmed one adds its question's digest, once; the third
+        different one in a row pauses the service at the live access
+        revision, from ``now``, and ends the run (ADR-0120 decision 10)."""
+        if confirmed:
+            self._paused(
+                "DELETE FROM reviewer_unconfirmed_runs WHERE engine=?", (engine,)
+            )
+            return
+        if (
+            question is None
+            or self._limit().limit is None
+            or self._paused(
+                "SELECT 1 FROM reviewer_service_holds WHERE engine=? "
+                "AND reason='unconfirmed_charges' AND access_revision="
+                + _LIVE_REVISION,
+                (engine,),
+            ).fetchone()
+            is not None
+        ):
+            return
+        run = self._paused(
+            "SELECT first,second FROM reviewer_unconfirmed_runs WHERE engine=?",
+            (engine,),
+        ).fetchone()
+        if run is None:
+            self._paused(
+                "INSERT INTO reviewer_unconfirmed_runs(engine,first) VALUES(?,?)",
+                (engine, question),
+            )
+        elif question in run:
+            return
+        elif run[1] is None:
+            self._paused(
+                "UPDATE reviewer_unconfirmed_runs SET second=? WHERE engine=?",
+                (question, engine),
+            )
+        else:
+            self._paused(
+                "INSERT INTO reviewer_service_holds(engine,reason,access_revision,"
+                "refusals,next_check_at,held_at) VALUES(?,'unconfirmed_charges',"
+                + _LIVE_REVISION
+                + ",1,?,?) ON CONFLICT(engine) DO UPDATE SET "
+                "reason=excluded.reason,access_revision=excluded.access_revision,"
+                "refusals=1,next_check_at=excluded.next_check_at,"
+                "held_at=excluded.held_at",
+                (engine, now + _hold_pace(1), now),
+            )
+            self._paused(
+                "DELETE FROM reviewer_unconfirmed_runs WHERE engine=?", (engine,)
+            )
+
+    # --- The monthly limit (ADR-0120) ------------------------------------------
+
+    def spending_limit(self) -> SpendingLimit:
+        """The monthly limit and its revision; none and 0 before one is set."""
+        return self._serialized(self._limit)
+
+    def set_spending_limit(
+        self, limit: int | None, expected_revision: int, now: int
+    ) -> SpendingLimit:
+        """Set, change or remove the limit at the next revision, refused when
+        ``expected_revision`` is no longer current. Nothing else changes: no
+        pause ends, no answer goes stale and no scan starts (decision 1)."""
+        if (
+            (limit is not None and (type(limit) is not int or not 1 <= limit <= 10_000))
+            or type(expected_revision) is not int
+            or expected_revision < 0
+            or type(now) is not int
+            or now < 0
+        ):
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+
+        def write() -> SpendingLimit:
+            transaction = self._transaction("set_reviewer_spending_limit")
+            try:
+                transaction.begin()
+                if self._limit().revision != expected_revision:
+                    raise ReviewerAccessStoreError("reviewer spending limit is stale")
+                self._paused(
+                    "INSERT INTO reviewer_spending_limit(singleton,limit_dollars,"
+                    "revision,changed_at) VALUES(1,?,?,?) ON CONFLICT(singleton) "
+                    "DO UPDATE SET limit_dollars=excluded.limit_dollars,"
+                    "revision=excluded.revision,changed_at=excluded.changed_at",
+                    (limit, expected_revision + 1, now),
+                )
+                transaction.commit()
+                return SpendingLimit(limit, expected_revision + 1)
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(write)
+
+    def spending_used_up(self, now: int) -> bool:
+        """Whether a monthly limit is set and already used up: a question was
+        refused for not fitting it this month, or the month used all of it.
+        Read only (decision 2, before any lookup)."""
+
+        def read() -> bool:
+            limit = self._limit()
+            if limit.limit is None:
+                return False
+            month = _month(now)
+            reached = self._paused(
+                "SELECT 1 FROM reviewer_spending_state WHERE reached_month=? "
+                "AND reached_revision=?",
+                (month, limit.revision),
+            ).fetchone()
+            return reached is not None or self._used(month) >= limit.limit * _NANO
+
+        return self._serialized(read)
+
+    def spending_month(self, now: int) -> SpendingMonth:
+        """The month of ``now``: its figures and where the limit stands."""
+
+        def read() -> SpendingMonth:
+            limit = self._limit()
+            month = _month(now)
+            totals = self._paused(
+                "SELECT COALESCE(SUM(unconfirmed_questions),0),"
+                "COALESCE(SUM(unconfirmed),0),COALESCE(SUM(unpriced_questions),0) "
+                "FROM reviewer_spending WHERE month=?",
+                (month,),
+            ).fetchone()
+            state = self._paused(
+                "SELECT CASE WHEN reached_month IS :month AND reached_revision "
+                "IS :revision THEN reached_at END,CASE WHEN too_large_month IS "
+                ":month AND too_large_revision IS :revision THEN too_large END,"
+                "read_questions,read_cost FROM reviewer_spending_state",
+                {"month": month, "revision": limit.revision},
+            ).fetchone()
+            reached_at, too_large, questions, cost = (
+                (None, None, 0, 0) if state is None else state
+            )
+            left_out = spending_left_out_covers(self._connection) + int(
+                self._paused(
+                    "SELECT count(*) FROM current_description_advice p "
+                    "JOIN description_advice_attempts a "
+                    "ON a.attempt_id=p.attempt_id "
+                    "WHERE a.state='failed' AND a.failure='spending_limit'",
+                    (),
+                ).fetchone()[0]
+            )
+            busy = bool(self._paused(_BUSY_SQL, ()).fetchone()[0])
+            return SpendingMonth(
+                limit,
+                month,
+                self._used(month),
+                int(totals[0]),
+                int(totals[1]),
+                int(totals[2]),
+                reached_at,
+                too_large,
+                left_out,
+                (questions, cost) if busy and questions else None,
+            )
+
+        return self._serialized(read)
+
+    def resume_after_spending(self, now: int) -> bool:
+        """At each background wake: a read that begins starts its count and
+        cost again; and when the month or the limit revision moved since the
+        questions left out at the limit were last weighed, a new month, or a
+        limit raised or removed, asks each of them once more in one
+        transaction. A lowered or newly set limit asks none. Whether any
+        was asked (ADR-0120)."""
+
+        def resume() -> bool:
+            transaction = self._transaction("resume_after_spending")
+            try:
+                transaction.begin()
+                self._state()
+                busy, was_busy, month, revision, earlier = self._paused(
+                    "SELECT (" + _BUSY_SQL + "),busy,evaluated_month,"
+                    "evaluated_revision,evaluated_limit FROM reviewer_spending_state",
+                    (),
+                ).fetchone()
+                if busy and not was_busy:
+                    self._paused(
+                        "UPDATE reviewer_spending_state SET read_questions=0,"
+                        "read_cost=0",
+                        (),
+                    )
+                self._paused(
+                    "UPDATE reviewer_spending_state SET busy=?", (int(bool(busy)),)
+                )
+                limit = self._limit()
+                released = month is not None and (
+                    month != _month(now)
+                    or (
+                        revision != limit.revision
+                        and (
+                            limit.limit is None
+                            or (earlier is not None and limit.limit > earlier)
+                        )
+                    )
+                )
+                if released:
+                    release_spending_covers(self._connection, now)
+                    retry_description_preparations(
+                        self._connection,
+                        now,
+                        [
+                            case_id
+                            for (case_id,) in self._paused(
+                                "SELECT p.review_case_id FROM "
+                                "current_description_advice p "
+                                "JOIN description_advice_attempts a "
+                                "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
+                                "AND a.failure='spending_limit' "
+                                "ORDER BY p.review_case_id",
+                                (),
+                            )
+                        ],
+                    )
+                self._paused(
+                    "UPDATE reviewer_spending_state SET evaluated_month=?,"
+                    "evaluated_revision=?,evaluated_limit=?",
+                    (_month(now), limit.revision, limit.limit),
+                )
+                transaction.commit()
+                return released
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(resume)
 
     def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:
         """Each limited task that refused a request on the UTC day of

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import calendar
+import hashlib
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -142,6 +144,10 @@ ReviewerAccessFailure = Literal[
     "reviewer_access_invalid",
     # A question refused unsent at its task's daily limit (#2773).
     "daily_limit",
+    # A service paused after 3 questions in a row whose cost it did not
+    # confirm, and a question refused unsent at the monthly limit (ADR-0120).
+    "unconfirmed_charges",
+    "spending_limit",
 ]
 
 
@@ -163,16 +169,20 @@ class ReviewerAccessRepositoryError(RuntimeError):
 
 
 CreditRefusal = Literal["quota_exhausted", "spend_limit_reached"]
+# Why a service is paused: it refused for credit, or, while a monthly limit
+# is set, did not confirm what 3 different questions in a row cost (ADR-0120
+# decision 10).
+HoldReason = CreditRefusal | Literal["unconfirmed_charges"]
 
 
 @dataclass(frozen=True, slots=True)
 class ReviewerHold:
     """A service paused for every task after it refused for credit or a
-    spending limit (#2279): how many checks it has refused, and when the next
-    question may go through."""
+    spending limit (#2279), or left its charges unconfirmed: how many checks
+    it has refused, and when the next question may go through."""
 
     engine: ReviewerEngine
-    reason: CreditRefusal
+    reason: HoldReason
     refusals: int
     next_check_at: int
 
@@ -181,8 +191,15 @@ class ReviewerHold:
 # is sent (#2773, ADR-0120): every reviewer task.
 LimitedTask = ReviewerTask
 # Why a question is refused unsent as it would be sent: its task's daily
-# limit, or the pause of its service while the check is not due (#2279).
-QuestionRefusal = Literal["daily_limit", "quota_exhausted", "spend_limit_reached"]
+# limit, the pause of its service while the check is not due (#2279), or the
+# monthly limit (ADR-0120).
+QuestionRefusal = Literal[
+    "daily_limit",
+    "quota_exhausted",
+    "spend_limit_reached",
+    "unconfirmed_charges",
+    "spending_limit",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +209,36 @@ class OpenedQuestion:
 
     charge_id: int
     checked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SpendingLimit:
+    """The monthly limit in whole US dollars, None for none, and its revision,
+    0 before any was set (ADR-0120)."""
+
+    limit: int | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class SpendingMonth:
+    """The UTC month's figures, in nanodollars, and where the limit stands
+    (ADR-0120): what the month used, settled and open; what of it the services
+    did not confirm; the questions to a model that lists no price; the first
+    refusal for not fitting and the largest question refused as more than the
+    whole limit, each under this month and limit revision; and, while
+    preparation is busy and has sent one, its read's questions and cost."""
+
+    limit: SpendingLimit
+    month: str
+    used: int
+    unconfirmed_questions: int
+    unconfirmed: int
+    unpriced_questions: int
+    reached_at: int | None
+    too_large: int | None
+    left_out: int
+    read: tuple[int, int] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +289,15 @@ class ReviewerAccessRepository(Protocol):
         checked: bool,
     ) -> None: ...
 
-    def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
+    def release_hold(
+        self,
+        engine: ReviewerEngine,
+        revision: int,
+        now: int,
+        *,
+        confirmed: bool = True,
+        checked: bool = False,
+    ) -> bool: ...
 
     # The daily limits (#2773), per task and UTC day, in the ledger.
     def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool: ...
@@ -265,11 +320,31 @@ class ReviewerAccessRepository(Protocol):
         early: bool,
     ) -> OpenedQuestion | QuestionRefusal: ...
 
-    def settle_question(self, charge_id: int, cost: int | None) -> None: ...
+    def settle_question(
+        self,
+        charge_id: int,
+        cost: int | None,
+        *,
+        question: str | None = None,
+        now: int | None = None,
+    ) -> None: ...
 
     def release_question(self, charge_id: int) -> None: ...
 
     def settle_open_charges(self) -> None: ...
+
+    # The monthly limit (ADR-0120), in the ledger, and where it stands.
+    def spending_limit(self) -> SpendingLimit: ...
+
+    def set_spending_limit(
+        self, limit: int | None, expected_revision: int, now: int
+    ) -> SpendingLimit: ...
+
+    def spending_used_up(self, now: int) -> bool: ...
+
+    def spending_month(self, now: int) -> SpendingMonth: ...
+
+    def resume_after_spending(self, now: int) -> bool: ...
 
 
 class OpenRouterClient(Protocol):
@@ -365,17 +440,41 @@ class TasteJudgeClient(Protocol):
     def close(self) -> None: ...
 
 
+def question_digest(
+    task: ReviewerTask,
+    instruction: bytes,
+    packet: bytes,
+    schema: bytes,
+    images: tuple[bytes, ...],
+) -> str:
+    """What makes two questions the same, for a run of unconfirmed charges
+    (ADR-0120 decision 10): its task, instruction, packet and schema, and
+    each image's digest, never kept with a charge."""
+    digest = hashlib.sha256()
+    for part in (
+        task.encode("ascii"),
+        instruction,
+        packet,
+        schema,
+        *(hashlib.sha256(image).digest() for image in images),
+    ):
+        digest.update(len(part).to_bytes(8, "big"))
+        digest.update(part)
+    return digest.hexdigest()
+
+
 class _QuestionCharge:
     """One question's charge, bound to its task, identity and whether it may
     go early (ADR-0120). Opened once; settled or released at most once,
-    never raising. Whether it took a paused service's check is read when the
-    answer is recorded."""
+    never raising. Whether it took a paused service's check, and whether the
+    service confirmed its cost, are read when the answer is recorded; its
+    ``question`` digest, set before it is asked, goes with its settlement."""
 
     def __init__(
         self,
         identity: tuple[int, str, str, bytes],
         opening: Callable[[int | None], OpenedQuestion | QuestionRefusal],
-        closing: Callable[[int, int | None, bool], None],
+        closing: Callable[[int, int | None, bool, str | None], None],
     ) -> None:
         self._identity = identity
         self._opening = opening
@@ -383,6 +482,8 @@ class _QuestionCharge:
         self._charge_id: int | None = None
         self._opened = False
         self.checked = False
+        self.question: str | None = None
+        self.confirmed: bool | None = None
 
     def open(self, worst_case: int | None) -> None:
         if self._opened:
@@ -401,6 +502,8 @@ class _QuestionCharge:
         self._charge_id, self.checked = opened.charge_id, opened.checked
 
     def settle(self, cost: int | None) -> None:
+        if self._charge_id is not None:
+            self.confirmed = cost is not None
         self._close(cost, settled=True)
 
     def release(self) -> None:
@@ -409,7 +512,7 @@ class _QuestionCharge:
     def _close(self, cost: int | None, *, settled: bool) -> None:
         charge_id, self._charge_id = self._charge_id, None
         if charge_id is not None:
-            self._closing(charge_id, cost, settled)
+            self._closing(charge_id, cost, settled, self.question)
 
 
 class TasteQuestion:
@@ -431,6 +534,7 @@ class TasteQuestion:
         self, profile: bytes, request: AdmittedTasteBuildRequest
     ) -> TasteBuildReply:
         client = cast("TasteBuildClient", self._client)
+        self._charge.question = _admitted_digest("cover_taste_build", request)
         return cast(
             "TasteBuildReply",
             self._settled(
@@ -447,6 +551,7 @@ class TasteQuestion:
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         client = cast("TasteJudgeClient", self._client)
+        self._charge.question = _admitted_digest("cover_taste_judge", request)
         return cast(
             "TasteJudgeReply",
             self._settled(
@@ -459,6 +564,19 @@ class TasteQuestion:
 
     def close(self) -> None:
         self._client.close()
+
+
+def _admitted_digest(
+    task: ReviewerTask,
+    request: AdmittedTasteBuildRequest | AdmittedTasteJudgeRequest,
+) -> str:
+    return question_digest(
+        task,
+        request.instruction.encode("utf-8"),
+        request.packet_document.encode("utf-8"),
+        request.output_schema.encode("utf-8"),
+        tuple(image for _reference, image in request.images),
+    )
 
 
 class _Closed(BaseModel):
@@ -564,6 +682,8 @@ class LabFamilyView(_Closed):
     engine: LabEngine
     model: StrictStr
     prices: FamilyPrices
+    # The day the table's prices were last checked (ADR-0120 decision 7).
+    prices_checked: Annotated[StrictStr, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
     long_prompt: LongPromptPrices | None
     image_tokens: TileImageTokens | UnknownImageTokens = Field(discriminator="kind")
 
@@ -602,6 +722,90 @@ class ReviewerLabAccessView(_Closed):
     families: tuple[LabFamilyView, ...] = Field(max_length=6)
     recommendations: LabRecommendationsView = LabRecommendationsView(
         **LAB_RECOMMENDATIONS
+    )
+
+
+_Amount = Annotated[StrictInt, Field(ge=0, le=2**53 - 1)]
+
+
+class SpendingUnconfirmedView(_Closed):
+    """The month's questions whose cost the service did not confirm, each
+    counted at its worst case, and their amount."""
+
+    questions: _Amount
+    amount: _Amount
+
+
+class SpendingReachedView(_Closed):
+    """Where the monthly limit stopped questions this month: when the first
+    did not fit (null when only a question larger than the whole limit was
+    refused), the UTC month start they resume at, how many wait, and the
+    largest worst case refused as more than the whole limit."""
+
+    at: _Amount | None
+    resumes_at: _Amount
+    left_out: _Amount
+    too_large: _Amount | None
+
+
+class SpendingReadView(_Closed):
+    """The questions the read under way has sent, and what they cost."""
+
+    questions: _Amount
+    cost: _Amount
+
+
+class ReviewerSpendingView(_Closed):
+    """The reviewer's month in nanodollars and its limit in whole dollars,
+    read with the owner session only (ADR-0120)."""
+
+    revision: _Amount
+    limit: Annotated[StrictInt, Field(ge=1, le=10_000)] | None
+    month: Annotated[StrictStr, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+    used: _Amount
+    left: _Amount | None
+    unconfirmed: SpendingUnconfirmedView
+    unpriced_questions: _Amount
+    reached: SpendingReachedView | None
+    read: SpendingReadView | None
+
+
+def _next_month(now: int) -> int:
+    """The UTC start of the month after ``now``."""
+    day = time.gmtime(now)
+    year, month = (
+        (day.tm_year + 1, 1) if day.tm_mon == 12 else (day.tm_year, day.tm_mon + 1)
+    )
+    return calendar.timegm((year, month, 1, 0, 0, 0, 0, 0, 0))
+
+
+def _spending_view(month: SpendingMonth, now: int) -> ReviewerSpendingView:
+    limit = month.limit.limit
+    return ReviewerSpendingView(
+        revision=month.limit.revision,
+        limit=limit,
+        month=month.month,
+        used=month.used,
+        left=None if limit is None else max(limit * 1_000_000_000 - month.used, 0),
+        unconfirmed=SpendingUnconfirmedView(
+            questions=month.unconfirmed_questions, amount=month.unconfirmed
+        ),
+        unpriced_questions=month.unpriced_questions,
+        reached=(
+            None
+            if month.reached_at is None and month.too_large is None
+            else SpendingReachedView(
+                at=month.reached_at,
+                resumes_at=_next_month(now),
+                left_out=month.left_out,
+                too_large=month.too_large,
+            )
+        ),
+        read=(
+            None
+            if month.read is None
+            else SpendingReadView(questions=month.read[0], cost=month.read[1])
+        ),
     )
 
 
@@ -1141,6 +1345,7 @@ class ReviewerAccessOperations:
                     prices=FamilyPrices.model_validate(
                         entry.prices.model_dump(exclude={"stored_input"})
                     ),
+                    prices_checked=entry.prices_checked,
                     long_prompt=(
                         None
                         if entry.long_prompt is None
@@ -1531,6 +1736,13 @@ class ReviewerAccessOperations:
                 return self._answer(
                     task,
                     identity,
+                    question_digest(
+                        task,
+                        instruction,
+                        packet,
+                        schema,
+                        tuple(image for _name, _kind, image in images),
+                    ),
                     lambda charge: (
                         client.run_description(
                             profile,
@@ -1637,7 +1849,7 @@ class ReviewerAccessOperations:
         engine: ReviewerEngine,
         identity: tuple[int, str, str, bytes],
         early: bool = False,
-    ) -> CreditRefusal | None:
+    ) -> HoldReason | None:
         """Why the service is paused, while its check is due; None while it
         is not paused. Before its check is due the question is refused
         without being sent, and nothing is built for it, unless it may go
@@ -1696,9 +1908,15 @@ class ReviewerAccessOperations:
                 ),
             )
 
-        def closing(charge_id: int, cost: int | None, settled: bool) -> None:
+        def closing(
+            charge_id: int, cost: int | None, settled: bool, question: str | None
+        ) -> None:
             self._best_effort(
-                (lambda: self._repository.settle_question(charge_id, cost))
+                (
+                    lambda: self._repository.settle_question(
+                        charge_id, cost, question=question, now=int(self._clock())
+                    )
+                )
                 if settled
                 else (lambda: self._repository.release_question(charge_id))
             )
@@ -1709,11 +1927,12 @@ class ReviewerAccessOperations:
         self,
         task: LimitedTask,
         identity: tuple[int, str, str, bytes],
+        question: str,
         ask: Callable[[QuestionCharge], str],
     ) -> str:
-        """One question's answer. At its task's daily limit it is refused
-        before any lookup; its charge counts it just before it is sent
-        (#2773, ADR-0120)."""
+        """One question's answer. At its task's daily limit, or with the
+        monthly limit already used up, it is refused before any lookup; its
+        charge counts it just before it is sent (#2773, ADR-0120)."""
         now = int(self._clock())
         try:
             capped = cast(
@@ -1724,13 +1943,20 @@ class ReviewerAccessOperations:
                     )
                 ),
             )
+            used_up = not capped and cast(
+                "bool",
+                self._serialized(lambda: self._repository.spending_used_up(now)),
+            )
         except Exception:
             raise ReviewerAccessApplicationError(
                 "reviewer_access_invalid", identity
             ) from None
         if capped:
             raise ReviewerAccessApplicationError("daily_limit", identity)
+        if used_up:
+            raise ReviewerAccessApplicationError("spending_limit", identity)
         charge = self._charge(task, identity)
+        charge.question = question
         return self._settled(identity, charge, lambda: ask(charge))
 
     def _settled[Answer](
@@ -1761,7 +1987,13 @@ class ReviewerAccessOperations:
                 )
             raise
         self._best_effort(
-            lambda: self._repository.release_hold(engine, revision, int(self._clock()))
+            lambda: self._repository.release_hold(
+                engine,
+                revision,
+                int(self._clock()),
+                confirmed=charge.confirmed is not False,
+                checked=charge.checked,
+            )
         )
         return answer
 
@@ -1856,6 +2088,42 @@ class ReviewerAccessOperations:
             self._serialized(lambda: self._repository.resume_limited_descriptions(now)),
         )
 
+    # --- The monthly limit (ADR-0120) ------------------------------------------
+
+    def spending(self) -> ReviewerSpendingView:
+        """The month's figures and where the limit stands, on this clock."""
+        now = int(self._clock())
+        return _spending_view(
+            cast(
+                "SpendingMonth",
+                self._serialized(lambda: self._repository.spending_month(now)),
+            ),
+            now,
+        )
+
+    def set_monthly_limit(
+        self, limit: int | None, expected_revision: int
+    ) -> ReviewerSpendingView:
+        """Set, change or remove the limit, refused on a moved revision. It
+        changes nothing else; a limit raised or removed asks again at once
+        what was left out at the old one, best effort, as the next wake
+        does (decisions 1 and 15)."""
+        now = int(self._clock())
+        self._serialized(
+            lambda: self._repository.set_spending_limit(limit, expected_revision, now)
+        )
+        self._best_effort(lambda: self._repository.resume_after_spending(now))
+        return self.spending()
+
+    def resume_after_spending(self) -> bool:
+        """At a new month, or after the limit was raised or removed, ask
+        again what was left out at the limit; whether anything was."""
+        now = int(self._clock())
+        return cast(
+            "bool",
+            self._serialized(lambda: self._repository.resume_after_spending(now)),
+        )
+
     def revision_is_current(self, revision: int) -> bool:
         return cast(
             "bool",
@@ -1940,6 +2208,13 @@ class ReviewerAccessOperations:
                 return self._answer(
                     task,
                     identity,
+                    question_digest(
+                        task,
+                        instruction,
+                        packet,
+                        schema,
+                        tuple(image for _name, _kind, image in images),
+                    ),
                     lambda charge: (
                         client.run_description(
                             profile,
@@ -1975,18 +2250,24 @@ class ReviewerAccessOperations:
         )
 
 
-def resuming_after_daily_limits(
+def resuming_after_reviewer_limits(
     access: ReviewerAccessOperations,
     wake: Callable[[int, Callable[[], object]], bool],
 ) -> Callable[[int, Callable[[], object]], bool]:
     """Preparation's background wake, first asking once more the
-    descriptions a passed day's limit left without advice (#2773). The
-    resume is retried at the next wake when it fails, and never holds up
-    the work after it."""
+    descriptions a passed day's limit left without advice (#2773), then
+    what the monthly limit left out once a month starts or the limit is
+    raised or removed (ADR-0120). Each resume is retried at the next wake
+    when it fails, and never holds up the work after it."""
 
     def resuming(now: int, changed: Callable[[], object] = lambda: None) -> bool:
         try:
             if access.resume_after_daily_limits():
+                changed()
+        except Exception:  # noqa: BLE001 - retried at the next wake
+            pass
+        try:
+            if access.resume_after_spending():
                 changed()
         except Exception:  # noqa: BLE001 - retried at the next wake
             pass
@@ -2043,6 +2324,10 @@ __all__ = [
     "QuestionRefusal",
     "ReviewerDailyLimit",
     "ReviewerHold",
+    "ReviewerSpendingView",
+    "SpendingLimit",
+    "SpendingMonth",
+    "question_digest",
     "ReviewerAccessApplicationError",
     "ReviewerAccessOperations",
     "ReviewerAccessFailure",
@@ -2054,7 +2339,7 @@ __all__ = [
     "ReviewerLabAccessView",
     "ReviewerEngineStatus",
     "recognised_engine",
-    "resuming_after_daily_limits",
+    "resuming_after_reviewer_limits",
     "OpenRouterRecommendation",
     "TasteJudgeClient",
 ]

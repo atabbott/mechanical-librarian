@@ -817,6 +817,8 @@ def readable_activity_event(
                     "label": "Retry",
                     "value": "It was left out at the daily limit. It is asked for again when the limit resets."
                     if failure == "daily_limit"
+                    else "It was left out at the monthly limit. It waits until it fits a new month or a higher limit."
+                    if failure == "spending_limit"
                     else "Request it again from Description in Library. It is not retried on its own.",
                 }
             )

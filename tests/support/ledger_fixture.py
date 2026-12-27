@@ -383,8 +383,13 @@ def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
     )
     store.release_question(ask("cover_observation", 3 * day + 10, 7_000))
     ask("description_rewrite", 3 * day + 20, 9_000)
-    # A $30 monthly limit at its second revision, with the owner's answer to
-    # asking first given under it, as format 14 stores them (ADR-0120).
+
+
+def _set_spending_limit(repository: SQLiteMetadataReportRepository) -> None:
+    """A $30 monthly limit at its second revision, with the owner's answer to
+    asking first given under it, as format 14 stores them (ADR-0120). Set
+    last, as the later unpriced questions would meet it."""
+    day = 86_400
     connection = repository._connection
     with connection:
         connection.execute(
@@ -762,6 +767,7 @@ def generate(root: Path) -> Path:
         )
         assert request_resume(library.root, library.case_id(), "authors", 904)
         _check_the_policy_again(library, 905)
+        _set_spending_limit(library.root)
         assert_record_recomputes(library.root._connection)
         database = library.database
     assert database is not None

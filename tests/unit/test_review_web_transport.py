@@ -4126,6 +4126,7 @@ _REVIEWER_MUTATIONS = (
     ("put", "/api/v1/reviewer-access/openai"),
     ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
+    ("put", "/api/v1/reviewer-spending/limit"),
 )
 
 
@@ -4509,6 +4510,8 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),
         ("put", "/api/v1/reviewer-access/selection"),
         ("get", "/api/v1/reviewer-access/labs"),
+        ("get", "/api/v1/reviewer-spending"),
+        ("put", "/api/v1/reviewer-spending/limit"),
         ("put", "/api/v1/reviewer-access/anthropic"),
         ("delete", "/api/v1/reviewer-access/anthropic"),
         ("put", "/api/v1/reviewer-access/openai"),

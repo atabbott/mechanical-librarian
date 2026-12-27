@@ -55,7 +55,14 @@ def _store() -> sqlite3.Connection:
     )
     connection.execute(
         "CREATE TABLE reviewer_service_holds(engine TEXT PRIMARY KEY,"
-        "access_revision INTEGER,next_check_at INTEGER)"
+        "access_revision INTEGER,next_check_at INTEGER,held_at INTEGER)"
+    )
+    connection.execute(
+        "CREATE TABLE reviewer_spending_limit(singleton INTEGER,revision INTEGER)"
+    )
+    connection.execute(
+        "CREATE TABLE reviewer_spending_state(reached_month TEXT,"
+        "reached_revision INTEGER)"
     )
     connection.execute(
         "CREATE TABLE reviewer_task_requests(task TEXT,day INTEGER,"
@@ -462,7 +469,7 @@ def test_a_paused_services_check_waits_while_the_cover_limit_holds() -> None:
     day = 3
     oldest = _fail(connection, day * _DAY, 7, code="quota_exhausted")
     connection.execute(
-        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,?)",
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,?)",
         (day * _DAY + 10,),
     )
     assert _due(connection, oldest, day * _DAY + 100)
@@ -492,7 +499,9 @@ def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_c
     elsewhere = _fail(
         connection, 1_300, 7, code="quota_exhausted", engine="anthropic", case="case-e"
     )
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     paused = (oldest, other_revision, credit)
     for now in (1_300, 4_999):
         assert [_due(connection, value, now) for value in paused] == [False] * 3
@@ -528,7 +537,9 @@ def test_a_pause_of_a_service_covers_left_leaves_its_answers_to_the_cover_servic
     timed_out = _fail(
         connection, 1_200, None, code="timed_out", engine="anthropic", case="case-c"
     )
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('anthropic',7,9000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('anthropic',7,9000)"
+    )
     assert paused_service_check(connection, (7, "openai"), 1_300) is None
     assert [_due(connection, value, 1_300, "openai") for value in refused] == [
         True,
@@ -558,7 +569,9 @@ def test_a_projection_reads_the_check_only_when_it_can_decide_the_answer(
         "INSERT INTO current_cover_considerations VALUES('case-c','answered')"
     )
     _work(connection, "case-c", "case-c")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     connection.execute(
         "ALTER TABLE review_preparation_work ADD COLUMN cover_reask INTEGER DEFAULT 0"
     )
@@ -687,7 +700,9 @@ def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
         connection, 500, 6, code="timed_out", case="earlier-case", item=_ITEM
     )
     current = _fail(connection, 1_000, 7, code="quota_exhausted", case="current-case")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     change(connection, _kept_cases)
     assert not _due(connection, current, 4_999)
     assert [_due(connection, value, 5_000) for value in (earlier, current)] == [
@@ -717,7 +732,9 @@ def test_a_librarys_check_is_its_own_oldest_failed_answer() -> None:
             f"UPDATE {table} SET library_name='old'"  # noqa: S608 - fixed table names
         )
     listed = _fail(connection, 1_000, 7, code="quota_exhausted", case="listed-case")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     connection.execute(
         "ALTER TABLE review_preparation_work ADD COLUMN cover_reask INTEGER DEFAULT 0"
     )
@@ -748,7 +765,9 @@ def test_a_check_that_failed_unsent_waits_for_its_own_pace() -> None:
     connection = _store()
     _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
     waiting = _fail(connection, 1_100, 7, code="quota_exhausted", case="case-b")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     ready = (7, "openrouter")
     at = 5_000
     for hours in (1, 2, 4, 8, 16, 24, 24):
@@ -789,7 +808,9 @@ def test_an_answer_that_is_no_unsent_check_delays_no_check(
     connection = _store()
     oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
     _fail(connection, at, revision, code=code, case="case-b")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     assert paused_service_next_check(connection, (7, "openrouter"), 5_000) == (
         oldest,
         5_000,
@@ -809,7 +830,9 @@ def test_a_copied_or_kept_failure_is_no_unsent_check(_kept_cases: set[str]) -> N
         _fail(connection, at, 7, code="timed_out", case="case-b", attempt="one")
     _fail(connection, 5_200, 7, code="unreachable", case="case-c")
     _kept_cases.add("proposal-case-c")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     assert paused_service_next_check(connection, (7, "openrouter"), 5_300) == (
         oldest,
         5_000,
@@ -826,7 +849,9 @@ def test_failures_from_before_the_check_fell_due_lengthen_no_unsent_wait() -> No
     for at in range(1_000, 1_500, 100):
         _fail(connection, at, 7, code="timed_out", case="case-a")
     unsent = _fail(connection, 5_000, 7, code="unreachable", case="case-a")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     assert paused_service_next_check(connection, (7, "openrouter"), 5_000) == (
         unsent,
         5_000 + _HOUR,
@@ -846,7 +871,9 @@ def test_a_copy_since_the_check_fell_due_counts_no_unsent_check(unsent: int) -> 
     connection = _store()
     for at in (2_000, 5_100):
         _fail(connection, at, 7, code="timed_out", attempt="one")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     at = 5_100
     for _check in range(unsent):
         at += 100
@@ -886,7 +913,9 @@ def test_the_next_check_of_several_libraries_is_the_earliest_of_theirs() -> None
 
     fail(1_000, "ebooks", "quota_exhausted")
     comics = fail(1_100, "comics", "quota_exhausted")
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,access_revision,next_check_at) VALUES('openrouter',7,5000)"
+    )
     ebooks = fail(5_000, "ebooks", "unreachable")
     for libraries in (both, None):
         assert paused_service_next_check(connection, ready, 5_000, libraries) == (

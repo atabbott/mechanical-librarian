@@ -2,7 +2,8 @@
 
 Each release ships `reviewer-model-families-v1`: for every family of the two
 labs, its exact current model ID, its standard prices per million tokens (input
-stored for reuse included) and its image-token rule, plus the effort and thinking pins its adapter sends. A
+stored for reuse included), the day they were last checked, and its
+image-token rule, plus the effort and thinking pins its adapter sends. A
 family resolves to its model ID at dispatch; nothing else names a lab model.
 The table is read lazily, bounded and closed: exactly the six families, each
 under its own lab.
@@ -10,6 +11,7 @@ under its own lab.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from importlib.resources import files
@@ -114,17 +116,30 @@ class UnknownImageTokens(_Closed):
     kind: Literal["unknown"]
 
 
+def _checked(value: str) -> str:
+    try:
+        date.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("invalid price check date") from error
+    return value
+
+
 class ModelFamilyEntry(_Closed):
     family: ModelFamily
     engine: LabEngine
     model: LabModelId
     prices: TablePrices
+    # The UTC day its prices were last checked against the lab's page
+    # (ADR-0120 decision 7), as YYYY-MM-DD.
+    prices_checked: Annotated[StrictStr, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
     long_prompt: LongTablePrices | None
     image_tokens: TileImageTokens | UnknownImageTokens = Field(discriminator="kind")
     # The lowest effort the model accepts (ADR-0109 s4).
     effort: Literal["none", "low"]
     # Anthropic only: how thinking is kept to the least the model allows.
     thinking: Literal["disabled", "between_tools", "omitted"] | None
+
+    _prices_checked = field_validator("prices_checked")(_checked)
 
     @model_validator(mode="after")
     def lab_pins(self) -> ModelFamilyEntry:

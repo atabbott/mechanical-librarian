@@ -328,10 +328,11 @@ class DescriptionAdviceService:
             )
         except ReviewerAccessApplicationError as error:
             # Refused unsent, so never counted (#2189). At its daily limit
-            # (#2773) it says so: it is asked once more by itself, and there
-            # is nothing to check in Settings (#2798).
-            if error.code == "daily_limit":
-                failure = "daily_limit"
+            # (#2773) or the monthly limit (ADR-0120) it says so: it is asked
+            # once more by itself, and there is nothing to check in Settings
+            # (#2798).
+            if error.code in {"daily_limit", "spending_limit"}:
+                failure = error.code
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None
