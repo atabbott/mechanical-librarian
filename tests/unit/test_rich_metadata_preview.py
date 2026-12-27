@@ -5,10 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain import (
+    audiobook_decision_qualification,
+    rich_metadata_preview,
+)
 from mechanical_librarian.domain.cover_evidence import CoverSourceState
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -1645,11 +1649,18 @@ def _list_preview(field, option, current, alternatives=1, state=None):
         resolved_policy_id=policy.resolved_id,
         bibliographic_combinations=base.bibliographic_combinations,
     )
-    return next(
-        value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
-        if value.field == field
-    )
+    # Automatic projects genres from the sources' own names (#1347), so the
+    # result made up here stands for that reading too.
+    with patch.object(
+        rich_metadata_preview,
+        "source_named_genre_result",
+        lambda _report, _level=None: result,
+    ):
+        return next(
+            value
+            for value in compile_rich_metadata_preview(policy, report, proposal).fields
+            if value.field == field
+        )
 
 
 def test_exact_pair_compiles_all_eight_fields_in_closed_order() -> None:

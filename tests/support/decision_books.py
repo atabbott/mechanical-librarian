@@ -84,6 +84,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     evaluate_report,
+    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -696,9 +697,10 @@ def decide(book: Book) -> Decided:
     outcome = ShadowOutcomeSet.create(
         case, decisions, policy, 1, report, proposal, media_kind=case.media_kind
     )
+    # Automatic decides genres from the sources' own names (#1347).
     alternatives = {
         alternative.alternative_id: alternative
-        for result in proposal.results
+        for result in (*proposal.results, source_named_genre_result(report))
         for alternative in result.alternatives
     }
     fields = {}
