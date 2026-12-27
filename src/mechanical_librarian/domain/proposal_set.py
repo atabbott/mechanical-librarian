@@ -3702,7 +3702,7 @@ def _record_carries_book_authors(
         return False
     authors = tuple(cast("str", claim.value) for claim in claims)
     credited = tuple(
-        cast("str", claim.value)
+        claim.value
         for claim in candidate.claims
         if claim.kind in {ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR}
         and claim.role not in {None, "author"}
@@ -4003,7 +4003,7 @@ def _one_work_entered_twice(
             return False
         records.append(
             (
-                cast("str", titles[0]),
+                titles[0],
                 tuple(cast("str", claim.value) for claim in authors),
             )
         )
