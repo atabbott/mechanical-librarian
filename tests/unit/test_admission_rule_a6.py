@@ -224,10 +224,11 @@ def test_candidate_and_field_states_are_not_checks() -> None:
     ]
 
 
-def test_the_checkout_engine_is_mirrored_by_the_v30_table() -> None:
+def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
-    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v30"
+    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v38"
+    assert a6.table_for("deterministic-shadow-decision-policy-v37") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v22") == "v22"
     assert a6.table_for("deterministic-shadow-decision-policy-v23") == "v23"
