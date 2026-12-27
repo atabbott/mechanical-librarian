@@ -23,7 +23,8 @@ from argon2 import PasswordHasher
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
-from tests.browser.test_review_browser import _PASSWORD, _certificate, _report
+from tests.support.browser_session import _PASSWORD, _certificate
+from tests.support.review_server import _report
 from tests.support.review_web_doubles import FakeActivityApplication
 from tests.unit.review_app_fixture import create_transport_test_app
 

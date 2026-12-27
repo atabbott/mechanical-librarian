@@ -24,14 +24,14 @@ import pytest
 from argon2 import PasswordHasher
 from playwright.sync_api import Page, Route, ViewportSize, expect, sync_playwright
 
-from tests.browser.test_review_browser import (
+from tests.support.browser_session import (
     _PASSWORD,
     _certificate,
     _closing_context,
     _login,
-    _server,
 )
 from tests.support.ports import ReservedPort
+from tests.support.review_server import _server
 
 _NEXT_BUILD = "0" * 64
 

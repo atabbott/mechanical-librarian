@@ -26,16 +26,15 @@ from playwright.sync_api import Page, Request, Response, Route, expect, sync_pla
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
 )
-from tests.browser.test_review_browser import (
+from tests.support.browser_session import (
     _PASSWORD,
-    _POLICY_CLIPPED,
-    _POLICY_MID_WORD,
     _certificate,
     _closing_context,
     _login,
-    _server,
 )
+from tests.support.page_measures import _POLICY_CLIPPED, _POLICY_MID_WORD
 from tests.support.ports import ReservedPort
+from tests.support.review_server import _server
 from tests.support.widened_text import _ROW_PROMISES, _widen_text
 
 

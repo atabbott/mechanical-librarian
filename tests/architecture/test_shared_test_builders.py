@@ -28,7 +28,7 @@ TESTS = Path(__file__).parents[1]
 # pair moved (#2270): families that an open pull request edits, a test that a
 # second module runs whole, and three guards in this folder that read another
 # guard's pinned table or digest, which stays with it.
-REMAINING = 20
+REMAINING = 10
 
 
 def imported_test_modules(source: str) -> set[str]:
