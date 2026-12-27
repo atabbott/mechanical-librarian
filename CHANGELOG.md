@@ -338,9 +338,8 @@ brackets are GitHub issues.
   draft changes only Subtitle. What Automatic writes has not changed (#2846).
 - **Derived regeneration required.** With Subtitle on Automatic and "Title and
   subtitle" set to "Ask me before splitting a title", Attention asked about an
-  empty subtitle that one source offered although no title was split. It now
-  asks only about a subtitle that comes from splitting the title. You can still
-  choose the other on the work's page (#2766).
+  empty subtitle that one source offered although no title was split. It no
+  longer does. You can still choose that subtitle on the work's page (#2766).
 - A cover you or Automatic chose no longer says that it is being written when
   no write is under way. It says that the change was written and checked, or
   that you can change it once a cover comparison is ready (#2611).

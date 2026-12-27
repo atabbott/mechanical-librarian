@@ -557,6 +557,8 @@ def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
         for work in first.items
     }
     assert len(sources) == 4
+    assert [work.item for work in first.items if work.ebook_encrypted] == ["kindle"]
+    assert [c.works for c in first.counts if c.kind == "ebook_encrypted"] == [1]
     gone = _FileHealthResponse.model_validate(
         rich_payload("/api/v1/library/file-health?kind=stream_encrypted")
     )

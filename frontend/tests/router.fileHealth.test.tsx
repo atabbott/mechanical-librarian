@@ -156,10 +156,22 @@ describe('Library → File health route (#1343)', () => {
       'href',
       expect.stringContaining('work=review_work_'),
     )
+    for (const [title, reason] of [
+      [
+        'Kindle work',
+        'This ebook is protected by DRM. Its title and other details can still be read.',
+      ],
+      ['Synthetic locked work', 'This EPUB is protected by DRM.'],
+    ] as const) {
+      const row = within(all).getByRole('link', { name: title }).closest('li') as HTMLElement
+      expect(within(row).getByText(reason)).toBeInTheDocument()
+      expect(
+        within(row).getByText(
+          'Replace it with an edition sold without DRM, then scan this library again.',
+        ),
+      ).toBeInTheDocument()
+    }
     for (const text of [
-      'This ebook is protected by DRM. Its title and other details can still be read.',
-      'This EPUB is protected by DRM.',
-      'Replace it with an edition sold without DRM, then scan this library again.',
       'This audiobook has more than 512 audio files.',
       'Split its files into smaller works, then scan this library again.',
       'This ebook is in PDF format, which Mechanical Librarian does not read.',
