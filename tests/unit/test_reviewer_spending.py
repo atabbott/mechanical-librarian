@@ -166,7 +166,7 @@ def test_openrouter_prices_double_the_dearest_of_every_band() -> None:
     assert prices is not None
     # (1,000 + 2,048 + 2 x 3,000) x $0.000008 + 512 x $0.00003
     # + $0.002 + 2 x $0.0096.
-    assert openrouter_worst_case(prices, 1_000, 3_000, 2, 512) == 108_944_000
+    assert openrouter_worst_case(prices, 1_000, 6_000, 2, 512) == 108_944_000
     assert max_price(prices) == {
         "prompt": 8.0,
         "completion": 30.0,

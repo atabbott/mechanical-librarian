@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import base64
 
-from mechanical_librarian.adapters.reviewers.lab import Images, LabReviewer
+from mechanical_librarian.adapters.reviewers.lab import (
+    Images,
+    LabReviewer,
+    token_count,
+)
 from mechanical_librarian.adapters.reviewers.schema_subset import OPENAI_SCHEMA
 from mechanical_librarian.adapters.reviewers.transport import error_object
 from mechanical_librarian.application.reviewer_contracts import OpenRouterFailure
+from mechanical_librarian.application.reviewer_spending import LabUsage
 
 # The 429 codes of a monthly limit the owner set (#2279).
 _SPEND_LIMITS = frozenset(
@@ -18,6 +23,12 @@ _SPEND_LIMITS = frozenset(
     }
 )
 _CREDIT = frozenset({"credit_balance_exhausted", "insufficient_quota"})
+# The tier every request names, standard pricing, and the names a reply may
+# give it (ADR-0120).
+_TIER = "default"
+_STANDARD_TIERS = frozenset({"default", "standard"})
+# The one retention the table's stored-input price is for.
+_PRICED_RETENTION = "ttl_30m_tokens"
 
 
 class OpenAIReviewer(LabReviewer):
@@ -73,6 +84,9 @@ class OpenAIReviewer(LabReviewer):
             "max_output_tokens": max_tokens,
             "model": self._model,
             "reasoning": {"effort": self._entry.effort},
+            # An account's default tier may be dearer; named here, it is the
+            # standard one the table prices.
+            "service_tier": _TIER,
             "store": False,
             "text": {
                 "format": {
@@ -110,6 +124,45 @@ class OpenAIReviewer(LabReviewer):
             return None
         text = content[0].get("text")
         return text if type(text) is str else None
+
+    @staticmethod
+    def usage(response: dict[str, object]) -> LabUsage | None:
+        """`input_tokens` holds the cached and written tokens: the rest is
+        ordinary input. A write kept longer than the priced retention, or a
+        tier other than the standard one, is no report."""
+        usage = response.get("usage")
+        if type(usage) is not dict:
+            return None
+        details = usage.get("input_tokens_details")
+        details = {} if details is None else details
+        tier = response.get("service_tier")
+        if type(details) is not dict or (
+            tier is not None
+            and (type(tier) is not str or tier.casefold() not in _STANDARD_TIERS)
+        ):
+            return None
+        prompt = token_count(usage.get("input_tokens"))
+        output = token_count(usage.get("output_tokens"))
+        cached = token_count(details.get("cached_tokens"), optional=True)
+        written = token_count(details.get("cache_write_tokens"), optional=True)
+        retention = details.get("cache_write_tokens_details")
+        retention = {} if retention is None else retention
+        if (
+            prompt is None
+            or output is None
+            or cached is None
+            or written is None
+            or type(retention) is not dict
+        ):
+            return None
+        for name, count in retention.items():
+            kept = token_count(count, optional=True)
+            if kept is None or (kept > 0 and name != _PRICED_RETENTION):
+                return None
+        ordinary = prompt - cached - written
+        if ordinary < 0:
+            return None
+        return LabUsage(ordinary, cached, written, output, regional=False)
 
 
 __all__ = ["OpenAIReviewer"]

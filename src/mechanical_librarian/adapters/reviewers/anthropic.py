@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import base64
-from typing import Final
+from typing import Final, cast
 
-from mechanical_librarian.adapters.reviewers.lab import Images, LabReviewer
+from mechanical_librarian.adapters.reviewers.lab import (
+    Images,
+    LabReviewer,
+    token_count,
+)
 from mechanical_librarian.adapters.reviewers.schema_subset import ANTHROPIC_SCHEMA
 from mechanical_librarian.adapters.reviewers.transport import error_object
 from mechanical_librarian.application.reviewer_contracts import OpenRouterFailure
+from mechanical_librarian.application.reviewer_spending import LabUsage
 
 # The Messages API version every request names.
 ANTHROPIC_VERSION: Final = "2026-10-21"
 # Content blocks a reply may carry beside its one text: thinking is never
 # read.
 _IGNORED_BLOCKS = frozenset({"thinking", "redacted_thinking"})
+# The usage values the table's prices are for: the standard tier and speed;
+# a request processed only in the US costs a tenth more (ADR-0120).
+_STANDARD = (None, "standard")
+_GLOBAL = (None, "global", "not_available")
 
 
 class AnthropicReviewer(LabReviewer):
@@ -103,6 +112,36 @@ class AnthropicReviewer(LabReviewer):
             elif type(kind) is not str or kind not in _IGNORED_BLOCKS:
                 return None
         return texts[0] if len(texts) == 1 else None
+
+    @staticmethod
+    def usage(response: dict[str, object]) -> LabUsage | None:
+        """Ordinary input, cache reads and the cache writes the table prices
+        (written for an hour, at twice the price, is not); a tier, speed or
+        region it has no price for is no report."""
+        usage = response.get("usage")
+        if type(usage) is not dict:
+            return None
+        counts = (
+            token_count(usage.get("input_tokens")),
+            token_count(usage.get("cache_read_input_tokens"), optional=True),
+            token_count(usage.get("cache_creation_input_tokens"), optional=True),
+            token_count(usage.get("output_tokens")),
+        )
+        creation = usage.get("cache_creation")
+        hour = (
+            creation.get("ephemeral_1h_input_tokens") if type(creation) is dict else 0
+        )
+        geo = usage.get("inference_geo")
+        if (
+            None in counts
+            or (type(hour) is int and hour > 0)
+            or usage.get("service_tier") not in _STANDARD
+            or usage.get("speed") not in _STANDARD
+            or (geo not in _GLOBAL and geo != "us")
+        ):
+            return None
+        ordinary, cached, stored, output = cast("tuple[int, int, int, int]", counts)
+        return LabUsage(ordinary, cached, stored, output, regional=geo == "us")
 
 
 __all__ = ["ANTHROPIC_VERSION", "AnthropicReviewer"]

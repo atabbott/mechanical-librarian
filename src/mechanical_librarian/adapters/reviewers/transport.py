@@ -2,7 +2,9 @@
 
 One fixed origin, the adapter's own headers, no redirects, no proxy or base
 URL from the environment, one connection, bounded response reads and one
-shared deadline per public call; one attempt, never a retry. Failures are the
+shared deadline per public call; one attempt, never a retry. A question is
+sent only through `completion`, which opens its charge first (ADR-0120);
+every other request is a lookup. Failures are the
 closed, value-free `OpenRouterReviewerError` codes, which are engine-neutral
 despite their name.
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 
 import httpx
 
@@ -21,6 +24,7 @@ from mechanical_librarian.application.cover_taste_contract import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
 
 # Transport failures raised before a request could reach the provider.
@@ -49,6 +53,15 @@ _STATUS_FAILURES: dict[int, OpenRouterFailure] = {
     404: "model_unavailable",
     429: "rate_limited",
 }
+
+
+@dataclass(slots=True)
+class _Reached:
+    """How far a completion got: handed to httpx, and the status it was
+    answered with, which decide its settlement."""
+
+    handed: bool = False
+    status: int | None = None
 
 
 def error_object(body: bytes) -> dict[str, object] | None:
@@ -95,27 +108,12 @@ class BoundedTransport:
         return self._monotonic() + self.timeout_seconds
 
     def json_request(
-        self,
-        method: str,
-        path: str,
-        maximum: int,
-        deadline: float,
-        *,
-        json_body: dict[str, object] | None = None,
-        phase_seconds: float | None = None,
-        on_sent: Callable[[], object] | None = None,
+        self, path: str, maximum: int, deadline: float
     ) -> dict[str, object]:
+        """One lookup's GET and its body as a JSON object; it sends no
+        question, so it is never charged."""
         body = bytearray()
-        self.exchange(
-            method,
-            path,
-            maximum,
-            deadline,
-            body.extend,
-            json_body,
-            phase_seconds,
-            on_sent=on_sent,
-        )
+        self.exchange("GET", path, maximum, deadline, body.extend)
         try:
             value = json.loads(bytes(body).decode("utf-8", "strict"))
             if type(value) is not dict:
@@ -124,55 +122,90 @@ class BoundedTransport:
         except (UnicodeError, ValueError, RecursionError) as error:
             raise OpenRouterReviewerError("malformed_response") from error
 
-    def charged_request(
+    def completion(
         self,
         path: str,
         maximum: int,
         deadline: float,
         json_body: dict[str, object],
-        phase_seconds: float,
         *,
-        on_sent: Callable[[], object] | None = None,
+        worst_case: int | None,
+        charge: QuestionCharge,
+        usage: Callable[[dict[str, object]], int | None],
+        phase_seconds: float | None = None,
+        sent: Callable[[], object] | None = None,
+        taste: bool = False,
     ) -> dict[str, object]:
-        """One taste completion's exchange: its 200 body as a JSON object.
+        """The one place a question is sent (ADR-0120): its charge is opened
+        just before, and settled once from the 200 body's `usage`, read
+        before the caller looks at the answer.
 
-        A completion that times out after it was sent, or whose 200 body
-        cannot be read, may still be charged, so it raises
+        A question refused before it reached httpx, unable to connect, or
+        refused with a 4xx other than 408 is released; every other outcome
+        is settled, at the reported cost or as unconfirmed. The time `open`
+        takes is added to the deadline. A `taste` completion that may have
+        been charged without a readable answer raises
         `TasteChargeUnknownError` instead of a provider failure.
         """
-        accepted: list[bool] = []
-        body = bytearray()
+        reached = _Reached()
+        cost: int | None = None
+        released = False
+        opened = False
         try:
-            self.exchange(
-                "POST",
-                path,
-                maximum,
-                deadline,
-                body.extend,
-                json_body,
-                phase_seconds,
-                on_accepted=lambda: accepted.append(True),
-                on_sent=on_sent,
-            )
+            if deadline - self._monotonic() <= 0:
+                raise OpenRouterReviewerError("timed_out")
+            started = self._monotonic()
+            charge.open(worst_case)
+            opened = True
+            deadline += max(0.0, self._monotonic() - started)
+            body = bytearray()
+            try:
+                self.exchange(
+                    "POST",
+                    path,
+                    maximum,
+                    deadline,
+                    body.extend,
+                    json_body,
+                    phase_seconds,
+                    on_sent=sent,
+                    reached=reached,
+                )
+            except OpenRouterReviewerError as error:
+                status = reached.status
+                released = (
+                    not reached.handed
+                    or isinstance(error.__cause__, _UNSENT)
+                    or (status is not None and 400 <= status < 500 and status != 408)
+                )
+                raise
+            try:
+                response = json.loads(bytes(body).decode("utf-8", "strict"))
+            except (UnicodeError, ValueError, RecursionError):
+                response = None
+            if type(response) is not dict:
+                raise OpenRouterReviewerError("malformed_response")
+            cost = usage(response)
+            return response
         except OpenRouterReviewerError as error:
             # Only a failure to connect proves nothing was sent; any other
             # transport loss may follow a request the provider charges for,
             # and a 200 whose body cannot be read reports no usage.
-            unsent = isinstance(error.__cause__, _UNSENT)
-            if (
-                accepted
+            if taste and (
+                reached.status == 200
                 or error.code == "timed_out"
-                or (error.code == "unreachable" and not unsent)
+                or (
+                    error.code == "unreachable"
+                    and not isinstance(error.__cause__, _UNSENT)
+                )
             ):
                 raise TasteChargeUnknownError("taste outcome unknown") from None
             raise
-        try:
-            response = json.loads(bytes(body).decode("utf-8", "strict"))
-        except (UnicodeError, ValueError, RecursionError):
-            raise TasteChargeUnknownError("taste outcome unknown") from None
-        if type(response) is not dict:
-            raise TasteChargeUnknownError("taste outcome unknown")
-        return response
+        finally:
+            if opened and released:
+                charge.release()
+            elif opened:
+                charge.settle(cost)
 
     def exchange(
         self,
@@ -183,13 +216,14 @@ class BoundedTransport:
         consume: Callable[[bytes], object],
         json_body: dict[str, object] | None = None,
         phase_seconds: float | None = None,
-        on_accepted: Callable[[], object] | None = None,
         *,
         on_sent: Callable[[], object] | None = None,
+        reached: _Reached | None = None,
     ) -> None:
         """One request and its bounded response.
 
-        `on_accepted` runs on a 200, before its body is read. `on_sent` runs
+        `reached` records that the request was handed to httpx and the
+        status it was answered with. `on_sent` runs
         at most once, when the request has gone to the provider: once its
         body is written, or, for a transport that reports no trace events,
         when a response or a read failure shows it was. It never runs for a
@@ -220,6 +254,8 @@ class BoundedTransport:
             if event == _BODY_SENT:
                 mark_sent()
 
+        if reached is not None:
+            reached.handed = True
         try:
             with self._client.stream(
                 method,
@@ -236,12 +272,12 @@ class BoundedTransport:
                 # provider can answer early a request whose body failed.
                 if not traced:
                     mark_sent()
+                if reached is not None:
+                    reached.status = response.status_code
                 if response.is_redirect:
                     raise OpenRouterReviewerError("transport")
                 if response.status_code != 200:
                     raise OpenRouterReviewerError(self._refused(response, until[0]))
-                if on_accepted is not None:
-                    on_accepted()
                 for chunk in self._chunks(response, maximum, until[0]):
                     consume(chunk)
         except OpenRouterReviewerError:

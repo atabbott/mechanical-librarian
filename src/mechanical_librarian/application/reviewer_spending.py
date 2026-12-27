@@ -130,7 +130,9 @@ def lab_worst_case(
     ):
         prices = tier
     dearest = max(
-        Decimal(prices.input), Decimal(prices.cached_input), Decimal(prices.stored_input)
+        Decimal(prices.input),
+        Decimal(prices.cached_input),
+        Decimal(prices.stored_input),
     )
     cost = (tokens * dearest + output * Decimal(prices.output)) / _MILLION
     return nanodollars(cost * _REGIONAL)
@@ -205,9 +207,9 @@ def openrouter_worst_case(
     prices: CataloguePrices, prompt: int, image_tokens: int, images: int, output: int
 ) -> int:
     """The most an OpenRouter question may cost at the doubled prices:
-    `prompt` bytes, `images` images of `image_tokens` each and `output`
-    tokens."""
-    cost = (prompt + PROMPT_ALLOWANCE + images * image_tokens) * prices.prompt
+    `prompt` bytes, `images` images taking `image_tokens` together, and
+    `output` tokens."""
+    cost = (prompt + PROMPT_ALLOWANCE + image_tokens) * prices.prompt
     cost += output * prices.completion
     if prices.request is not None:
         cost += prices.request

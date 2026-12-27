@@ -185,6 +185,21 @@ def description_reviewer_identity(
     return model, hashlib.sha256(profile).hexdigest()
 
 
+class QuestionCharge(Protocol):
+    """One paid question's charge (ADR-0120), in whole nanodollars. `open`
+    commits the question's daily count, a paused service's check and its
+    worst case (None without a usable price) just before it is sent, or
+    raises and nothing is sent. Then exactly one of `settle`, with the
+    reported cost or None when the service confirmed none, or `release`,
+    when nothing was charged; neither raises, and each acts once."""
+
+    def open(self, worst_case: int | None) -> None: ...
+
+    def settle(self, cost: int | None) -> None: ...
+
+    def release(self) -> None: ...
+
+
 class ReviewerRunner(Protocol):
     """One dispatched question; `sent` runs once it has gone to the engine,
     never for a lookup before it or a question that could not be sent."""
@@ -234,6 +249,7 @@ __all__ = [
     "OpenRouterPublicFailure",
     "OpenRouterReviewerError",
     "LAB_OUTPUT_TOKENS",
+    "QuestionCharge",
     "ReviewerDispatch",
     "ReviewerRunner",
     "ReviewerStatus",
