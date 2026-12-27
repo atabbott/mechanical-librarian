@@ -33,11 +33,13 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from functools import partial
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Browser, Page, Route, sync_playwright
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+if TYPE_CHECKING:
+    # The release workflow reads this module's report schema without the
+    # development dependencies, so Playwright is imported only where it runs.
+    from playwright.sync_api import Browser, Page, Route
 
 OWNER_LATENCY_REPORT_SCHEMA = "owner-latency-report-v1"
 
@@ -260,6 +262,8 @@ class _Probe:
         page.get_by_role("button", name="Sign in", exact=True).wait_for()
 
     def run(self, cold: int, warm: int, search: str, timeout_ms: int) -> None:
+        from playwright.sync_api import Error as PlaywrightError  # noqa: PLC0415
+
         for start in range(cold):
             with closing(
                 self._browser.new_context(
@@ -391,6 +395,8 @@ def measure(
     timeout_ms: int = 60_000,
 ) -> dict[str, object]:
     """Every interaction's percentiles, from the install at ``origin``."""
+    from playwright.sync_api import sync_playwright  # noqa: PLC0415
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -433,6 +439,11 @@ def main(argv: list[str] | None = None) -> int:
         "--search", default="the", help="a word that finds works in the library"
     )
     arguments = parser.parse_args(argv)
+    from playwright.sync_api import Error as PlaywrightError  # noqa: PLC0415
+    from playwright.sync_api import (  # noqa: PLC0415
+        TimeoutError as PlaywrightTimeoutError,
+    )
+
     try:
         report = measure(
             arguments.origin,

@@ -755,9 +755,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     ) -> None:
         """Record a field sent nothing for: `skipped` when the full report
         makes it ineligible, else `failed` with `failure`; never counted."""
-        transaction = self._transaction("taste_judge_record")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_record"):
             self._insert(
                 consideration_id,
                 version,
@@ -766,10 +764,6 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 None,
                 now,
             )
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def claim(
@@ -832,9 +826,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         *,
         stop_day: bool = False,
     ) -> None:
-        transaction = self._transaction("taste_judge_fail")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_fail"):
             self._connection.execute(
                 "UPDATE cover_taste_judgements SET state='failed',failure=?,"
                 "updated_at=max(?,updated_at) "
@@ -843,10 +835,6 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             )
             if stop_day:
                 self._stop_day(now)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def defer(self, judgement_id: str, now: int) -> None:
@@ -870,9 +858,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     ) -> bool:
         """Store the admitted verdict for a running judgement; False when it
         was no longer running, so nothing is stored."""
-        transaction = self._transaction("taste_judge_succeed")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_succeed"):
             row = self._connection.execute(
                 "SELECT consideration_id,version FROM cover_taste_judgements "
                 "WHERE judgement_id=? AND state='running'",
@@ -897,11 +883,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 )
             if stop_day:
                 self._stop_day(now)
-            transaction.commit()
             return row is not None
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def reuse(
@@ -911,15 +893,12 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         cadence judgement, never counted (ADR-0112). False, storing nothing,
         when a Try again waits for the pair or it was already attempted under
         `version`: the live path then decides."""
-        transaction = self._transaction("taste_judge_reuse")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_reuse"):
             if self._connection.execute(
                 "SELECT 1 FROM cover_taste_judgements "
                 "WHERE consideration_id=? AND version=? LIMIT 1",
                 (consideration_id, version),
             ).fetchone():
-                transaction.commit()
                 return False
             judgement_id = "taste_judgement_" + uuid.uuid4().hex
             self._connection.execute(
@@ -938,11 +917,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                     now,
                 ),
             )
-            transaction.commit()
             return True
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def taste_switching(self) -> bool:
         """Whether Switching is Automatic in this generation (K3)."""
@@ -952,15 +927,9 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     def retire_switches(self, now: int, limit: int) -> int:
         """Revoke up to `limit` unwritten taste switches nothing stands
         behind any more, in one transaction (K6)."""
-        transaction = self._transaction("taste_switch_retire")
-        try:
-            transaction.begin()
+        with self._transaction("taste_switch_retire"):
             retired = self._switches._retire_unwritten_taste_covers(now, limit)
-            transaction.commit()
             return retired
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def switch_candidates(
@@ -977,35 +946,23 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     def admit_switch(self, consideration_id: str, verdict_id: str, now: int) -> bool:
         """Admit one taste verdict as an automatic decision, or nothing, in
         one short transaction (K4)."""
-        transaction = self._transaction("taste_switch_admit")
-        try:
-            transaction.begin()
+        with self._transaction("taste_switch_admit"):
             admitted = self._switches._admit_taste_automatic_cover(
                 consideration_id, verdict_id, now
             )
-            transaction.commit()
             return admitted
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def interrupt_recovered(self, now: int) -> None:
         """A judgement in flight when the process stopped ends `interrupted`;
         a Try again still waiting was never sent, so it stays waiting."""
-        transaction = self._transaction("taste_judge_interrupt")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_interrupt"):
             self._connection.execute(
                 "UPDATE cover_taste_judgements SET state='failed',"
                 "failure='interrupted',updated_at=max(updated_at,?) "
                 "WHERE state='running'",
                 (now,),
             )
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
 
 __all__ = [

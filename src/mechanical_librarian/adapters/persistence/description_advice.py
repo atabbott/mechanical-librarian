@@ -54,6 +54,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
     DescriptionPreferences,
     DescriptionRetry,
+    adds_unsourced_address,
     automatic_description_floor_met,
     description_digest,
     description_document,
@@ -323,9 +324,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         )
         from mechanical_librarian.domain.proposal_set import ProposalSet
 
-        transaction = self._transaction("admit_description_decision")
-        try:
-            transaction.begin()
+        with self._transaction("admit_description_decision"):
             replay = self._connection.execute(
                 _authored_description_sql(
                     "SELECT document FROM {table} WHERE idempotency_digest=?"
@@ -340,7 +339,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     or decision.origin != origin
                 ):
                     raise ValueError("description idempotency conflict")
-                transaction.commit()
                 return decision
             row = self._connection.execute(
                 "SELECT c.document,p.binding_document FROM current_description_advice p JOIN description_advice_candidates c ON c.candidate_id=p.candidate_id WHERE p.review_case_id=? AND p.candidate_id=?",
@@ -369,7 +367,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             choosable = self._description_choosable(case_id)
             if origin == "automatic_policy":
-                if self._automatic_admission_refused(candidate, case_id, choosable):
+                if self._automatic_admission_refused(
+                    candidate, expected_binding, choosable
+                ):
                     raise ValueError("description automatic admission unavailable")
             elif origin != "human":
                 raise ValueError("invalid description authority")
@@ -467,11 +467,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     ),
                 )
                 self._choose(decision)
-            transaction.commit()
             return decision
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _choose(self, decision: AuthoredDescriptionDecision) -> None:
         """Make ``decision`` its case's chosen advice."""
@@ -544,7 +540,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         record_answer(self._connection, "authored_description", decision.decision_id)
 
     def _automatic_admission_refused(
-        self, candidate: DescriptionAdviceCandidate, case_id: str, choosable: bool
+        self,
+        candidate: DescriptionAdviceCandidate,
+        binding: DescriptionAdviceBinding,
+        choosable: bool,
     ) -> bool:
         """Whether automatic advice may not become the case's description
         decision (17b).
@@ -561,6 +560,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         alone does not refuse the decision: a later case records it under
         that answer, and authority_value holds the write.
         """
+        case_id = binding.review_case_id
         safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
         posture = self._connection.execute(
             "SELECT posture FROM metadata_policy_state WHERE singleton=1"
@@ -579,7 +579,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             or not self.current_settings().automatic_application
             or not self._description_field_automatic(case_id)
             or candidate.output.disposition != "ready"
-            or not automatic_floor_met(candidate.output.description)
+            or not self._automatic_floor_met(candidate, binding)
             or self._connection.execute(
                 _OWNER_KEEPS_ADVICE_OUT_SQL, {"case": case_id}
             ).fetchone()
@@ -589,6 +589,40 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             or posture != (AUTOMATIC_POSTURE,)
             or safety is None
             or not automatic_safety_row_permits(safety, "description")
+        )
+
+    def _automatic_floor_met(
+        self, candidate: DescriptionAdviceCandidate, binding: DescriptionAdviceBinding
+    ) -> bool:
+        """Whether Automatic may admit or write the candidate's text: the
+        description floor, and no link, address or invisible character that
+        none of the source descriptions the adviser was given holds, in the
+        text or in the text it writes (#2771, ADR-0115). The sources are read
+        again from the binding's report under the current cleanup choices, the
+        request the candidate is checked against; a report that offers nothing
+        to advise refuses.
+        """
+        text = candidate.output.description
+        if not automatic_floor_met(text):
+            return False
+        row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (binding.report_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            sources = DescriptionAdviceInput.from_report(
+                MetadataReport.from_json(row[0]), self.current_settings().cleanup()
+            ).descriptions
+        except ValueError:
+            return False
+        # The text as stated, and as the description reader writes it: markup
+        # spelled in character references is rendered there, and can join an
+        # address together (`evil&lt;wbr&gt;.com`). The floor has read it.
+        written = advised_description(text)
+        return written is not None and not any(
+            adds_unsourced_address(reading, sources) for reading in (text, written[0])
         )
 
     def _description_field_automatic(self, case_id: str) -> bool:
@@ -865,7 +899,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 not self.current_settings().automatic_application
                 or not self._description_field_automatic(decision.review_case_id)
                 or candidate.output.disposition != "ready"
-                or not automatic_floor_met(candidate.output.description)
+                or not self._automatic_floor_met(candidate, decision.binding)
                 or owner_final is not None
                 or not choosable
                 or not linked
@@ -903,13 +937,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         left in place (#1355). The library's next scan is then asked for, so
         its ordinary projection serves that request (#2062).
         """
-        transaction = self._transaction("description_attempt")
-        try:
-            transaction.begin()
+        with self._transaction("description_attempt"):
             if not case_current() or not self._attempt_is_current(
                 request_identity, binding, engine, model
             ):
-                transaction.commit()
                 return None
             asked_again: DescriptionRetry | None = "owner" if retry else None
             if reuse_only:
@@ -956,7 +987,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         "VALUES(?,0,?)",
                         (binding.review_case_id, now),
                     )
-                transaction.commit()
                 return None
             candidate_row = self._connection.execute(
                 "SELECT c.attempt_id,c.document FROM description_advice_candidates c "
@@ -967,10 +997,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
-                transaction.commit()
                 return candidate_row[0], candidate, None
             if reuse_only:
-                transaction.commit()
                 return None
             attempt_id = "description_attempt_" + uuid.uuid4().hex
             self._connection.execute(
@@ -986,11 +1014,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 ),
             )
             self._bind(binding, attempt_id, None)
-            transaction.commit()
             return attempt_id, None, asked_again
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _bind(
         self,
@@ -1013,15 +1037,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
     ) -> bool:
-        transaction = self._transaction("description_start")
-        try:
-            transaction.begin()
+        with self._transaction("description_start"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=?",
                 (attempt_id,),
             ).fetchone()
             if row is None:
-                transaction.commit()
                 return False
             binding = DescriptionAdviceBinding.model_validate_json(row[1])
             if not case_current() or not self._attempt_is_current(
@@ -1031,17 +1052,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     "UPDATE description_advice_attempts SET state='interrupted',failure='interrupted',updated_at=? WHERE attempt_id=? AND state='requested'",
                     (now, attempt_id),
                 )
-                transaction.commit()
                 return False
             changed = self._connection.execute(
                 "UPDATE description_advice_attempts SET state='running',updated_at=? WHERE attempt_id=? AND state='requested'",
                 (now, attempt_id),
             ).rowcount
-            transaction.commit()
             return changed == 1
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def finish(
@@ -1060,9 +1076,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "daily_limit",
         }:
             raise ValueError("description result failure mismatch")
-        transaction = self._transaction("description_finish")
-        try:
-            transaction.begin()
+        with self._transaction("description_finish"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=? AND state='running'",
                 (attempt_id,),
@@ -1126,17 +1140,11 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         review_case_id=case_id,
                         preserve_pending=True,
                     )
-            transaction.commit()
             return admitted
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def request_retry(self, review_case_id: str, now: int) -> tuple[str, str]:
-        transaction = self._transaction("retry_description_advice")
-        try:
-            transaction.begin()
+        with self._transaction("retry_description_advice"):
             lineage = self._connection.execute(
                 "SELECT connection_name,library_name FROM current_review_case_lineages WHERE review_case_id=?",
                 (review_case_id,),
@@ -1159,11 +1167,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             request_description_preparation(
                 self._connection, now, review_case_id=review_case_id, retry=True
             )
-            transaction.commit()
             return str(lineage[0]), str(lineage[1])
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _task_configured(self) -> bool:
         """Any engine's selection configures the task (ADR-0109)."""
@@ -1180,27 +1184,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
     @local_operation
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None:
-        transaction = self._transaction("cancel_description_preparation")
-        try:
-            transaction.begin()
+        with self._transaction("cancel_description_preparation"):
             if not self._task_configured():
                 self.consume_pending(review_case_id)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def discard_pending(self, review_case_id: str) -> None:
         """Remove the request of a case that has nothing to advise (#2062)."""
-        transaction = self._transaction("cancel_description_preparation")
-        try:
-            transaction.begin()
+        with self._transaction("cancel_description_preparation"):
             self.consume_pending(review_case_id)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def pending_retry(self, review_case_id: str) -> DescriptionRetry | None:

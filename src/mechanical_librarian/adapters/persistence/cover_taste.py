@@ -252,9 +252,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         """Request a cadence build when one is due (#1372 S9); say if one was."""
         if not configured:
             return False
-        transaction = self._transaction("taste_schedule")
-        try:
-            transaction.begin()
+        with self._transaction("taste_schedule"):
             last = self._connection.execute(
                 "SELECT state FROM cover_taste_builds ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
@@ -279,7 +277,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                 or budget["words"] <= 0
                 or budget["characters"] <= 0
             ):
-                transaction.commit()
                 return False
             total = self._usable()
             new = total if counted is None else self._usable(counted[0])
@@ -288,23 +285,16 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             )
             if due:
                 self._insert(now, "cadence", None, daily_limit)
-            transaction.commit()
             return due
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def request_retry(self, build_id: str, now: int, daily_limit: int) -> str | None:
         """Retry the latest failed build once; a repeat returns the same retry."""
-        transaction = self._transaction("taste_retry")
-        try:
-            transaction.begin()
+        with self._transaction("taste_retry"):
             existing = self._connection.execute(
                 "SELECT build_id FROM cover_taste_builds WHERE retry_of=?", (build_id,)
             ).fetchone()
             if existing is not None:
-                transaction.commit()
                 return cast(str, existing[0])
             last = self._connection.execute(
                 "SELECT build_id,state FROM cover_taste_builds ORDER BY rowid DESC LIMIT 1"
@@ -315,14 +305,9 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                 or last[1] != "failed"
                 or self._short_of_choices()
             ):
-                transaction.commit()
                 return None
             retry = self._insert(now, "retry", build_id, daily_limit)
-            transaction.commit()
             return retry
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def pending(self) -> str | None:
@@ -348,9 +333,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None:
         """Start one build and count its request before dispatch, or refuse it."""
-        transaction = self._transaction("taste_claim")
-        try:
-            transaction.begin()
+        with self._transaction("taste_claim"):
             refusal = self._refusal(now, daily_limit)
             changed = self._connection.execute(
                 "UPDATE cover_taste_builds SET state=?,failure=?,model=?,"
@@ -364,7 +347,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                 ),
             ).rowcount
             if changed != 1:
-                transaction.commit()
                 return "interrupted"
             if refusal is None:
                 self._connection.execute(
@@ -373,11 +355,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                     "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
                     (_TASK, _day(now)),
                 )
-            transaction.commit()
             return refusal
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def fail(
@@ -388,9 +366,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         *,
         stop_day: bool = False,
     ) -> None:
-        transaction = self._transaction("taste_fail")
-        try:
-            transaction.begin()
+        with self._transaction("taste_fail"):
             self._connection.execute(
                 "UPDATE cover_taste_builds SET state='failed',failure=?,"
                 "updated_at=max(?,updated_at) "
@@ -399,10 +375,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             )
             if stop_day:
                 self._stop_day(now)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _stop_day(self, now: int) -> None:
         self._connection.execute(
@@ -557,9 +529,7 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         """Apply one owner edit to the newest version, named by `version`, as
         the next version; None when the text is unchanged. Raises
         `TasteEditError` with its closed code, writing nothing (S10)."""
-        transaction = self._transaction("taste_edit")
-        try:
-            transaction.begin()
+        with self._transaction("taste_edit"):
             document, _kept, removed = self._newest()
             current = (
                 None
@@ -568,7 +538,6 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             )
             edited = apply_taste_edit(current, removed, action, number, section, text)
             if edited is None:
-                transaction.commit()
                 return None
             assert document is not None
             profile, listed = edited
@@ -582,27 +551,17 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
                     "source": "edit",
                 },
             )
-            transaction.commit()
             return written
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def interrupt_recovered(self, now: int) -> None:
         """A build running when the process stopped ends `interrupted`, never resent."""
-        transaction = self._transaction("taste_interrupt")
-        try:
-            transaction.begin()
+        with self._transaction("taste_interrupt"):
             self._connection.execute(
                 "UPDATE cover_taste_builds SET state='failed',failure='interrupted',"
                 "updated_at=max(updated_at,?) WHERE state='running'",
                 (now,),
             )
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def decisions(self) -> tuple[TasteDecisionSource, ...]:
@@ -652,17 +611,11 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
     def _request_judge_retry(
         self, authority: tuple[str | None, str | None], version: int, now: int
     ) -> bool:
-        transaction = self._transaction("taste_judge_retry")
-        try:
-            transaction.begin()
+        with self._transaction("taste_judge_retry"):
             requested = request_taste_judge_retries(
                 self._connection, authority, version, now
             )
-            transaction.commit()
             return requested
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def read(self) -> dict[str, object]:

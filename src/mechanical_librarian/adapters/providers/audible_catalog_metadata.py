@@ -29,6 +29,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     _DiscoveryRequestLedger,
     retry_after_seconds,
 )
+from mechanical_librarian.adapters.providers.sdk import UNPROJECTABLE as _UNPROJECTABLE
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
@@ -40,13 +41,19 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
+from mechanical_librarian.adapters.providers.sdk import contributor_names as _names
+from mechanical_librarian.adapters.providers.sdk import lane_asin as _lane_asin
+from mechanical_librarian.adapters.providers.sdk import (
+    retained_cover_descriptors as _retained_cover_descriptors,
+)
+from mechanical_librarian.adapters.providers.sdk import (
+    whole_minute_duration as _duration,
+)
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
-    StatedMembers,
     claim_text,
     formatted_claim,
     projected_description,
-    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -80,10 +87,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
-from mechanical_librarian.domain.evidence_bounds import (
-    EvidenceValueError,
-    validate_projection_text,
-)
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     MAX_SCALAR_CHARACTERS,
@@ -179,10 +183,6 @@ _SEARCH_TOP_LEVEL = frozenset(
     {"product_filters", "products", "response_groups", "total_results"}
 )
 _LOOKUP_TOP_LEVEL = frozenset({"product", "response_groups"})
-# One value the provider stated that this adapter will not project. It is not
-# an absence: the claim keeps a `MALFORMED` state so the report still records
-# that the provider said something here.
-_UNPROJECTABLE = object()
 # Every audiobook candidate this adapter states names a product, never a work:
 # the catalog has no work identifier at all, so the report carries the same
 # unresolved work sentinel on the candidate and on its cover provenance.
@@ -766,27 +766,6 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
         )
 
 
-def _retained_cover_descriptors(
-    descriptors: tuple[ProviderCoverDescriptor, ...],
-    observation: ProviderObservation,
-) -> tuple[ProviderCoverDescriptor, ...]:
-    """Keep only the covers of the candidates this lane's report retains.
-
-    A work search states up to twenty-five products but the work-identity
-    admission retains few of them, so acquiring the rest would spend the cover
-    budget on candidates no reader will ever see.
-    """
-    if observation.status is not ProviderStatus.CANDIDATES:
-        return ()
-    identities = {candidate.identity for candidate in observation.candidates}
-    return tuple(
-        value
-        for value in descriptors
-        if value.provenance is not None
-        and value.provenance.edition_identity in identities
-    )
-
-
 def _cover_descriptors(
     provider: str,
     products: object,
@@ -905,13 +884,6 @@ def _lane_result(
         admission_bases=qualified.admission_bases,
         identity_refused_candidates=qualified.identity_refused_candidates,
     )
-
-
-def _lane_asin(lane: MetadataDiscoveryLane) -> str:
-    """Return one ASIN lane's canonical identifier, which the lane guarantees."""
-    if lane.canonical_asin is None:
-        raise ValueError("provider lookup is invalid")
-    return lane.canonical_asin
 
 
 def _lane_lookup(
@@ -1160,29 +1132,6 @@ def _candidate(
     )
 
 
-def _names(
-    value: object, schema_rejections: Callable[[int], None]
-) -> tuple[object, ...]:
-    """Read a contributor list, keeping every member the projection admits."""
-    if value is None:
-        return ()
-    if type(value) is not list or len(value) > _MAX_VALUES:
-        schema_rejections(1)
-        return (_UNPROJECTABLE,)
-    names = StatedMembers[object]()
-    for item in value:
-        if type(item) is not dict:
-            schema_rejections(1)
-            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-            continue
-        try:
-            names.add(item.get("name"), _text(item.get("name")))
-        except (ValueError, EvidenceValueError):
-            schema_rejections(1)
-            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-    return names.values
-
-
 def _series(
     value: object, schema_rejections: Callable[[int], None]
 ) -> tuple[tuple[object, object], ...]:
@@ -1212,16 +1161,6 @@ def _series(
     return tuple(memberships) or ((None, None),)
 
 
-def _duration(value: object, schema_rejections: Callable[[int], None]) -> object:
-    """Turn a stated whole-minute runtime into canonical decimal seconds."""
-    if value is None:
-        return None
-    if type(value) is not int or isinstance(value, bool) or not 1 <= value <= 10_080:
-        schema_rejections(1)
-        return _UNPROJECTABLE
-    return f"{value * 60}.000"
-
-
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
     if value is None:
         return FieldState.ABSENT, None
@@ -1244,12 +1183,6 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             else FieldState.MALFORMED,
             None,
         )
-
-
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(
-        trimmed_text(value), "provider evidence value", maximum
-    )
 
 
 AudibleCatalogPacer = ProviderRequestPacer

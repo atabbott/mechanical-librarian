@@ -21,6 +21,21 @@ class _FailingCommit:
         return getattr(self._connection, name)
 
 
+class _FailingSavepoint:
+    """Delegate everything but opening a savepoint, which fails."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def execute(self, sql: str) -> sqlite3.Cursor:
+        if sql.startswith("SAVEPOINT"):
+            raise sqlite3.OperationalError("savepoint refused")
+        return self._connection.execute(sql)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._connection, name)
+
+
 class _InterruptingReleaseLock:
     def __init__(self, fault: BaseException, *, before_effect: bool) -> None:
         self.lock = RLock()
@@ -355,3 +370,67 @@ def test_commit_callback_fault_preserves_committed_state_and_balances_release(
     assert lock._recursion_count() == 0
     assert _values(connection) == ["committed"]
     connection.close()
+
+
+def test_a_with_block_commits_when_it_completes() -> None:
+    connection = _connection()
+    with TransactionScope(connection, "block") as scope:
+        assert scope.started
+        connection.execute("INSERT INTO facts(value) VALUES('one')")
+    assert not scope.started and not connection.in_transaction
+    assert _values(connection) == ["one"]
+
+
+def test_a_with_block_rolls_back_and_keeps_its_own_failure() -> None:
+    connection = _connection()
+    failure = ValueError("body failed")
+    with pytest.raises(ValueError) as raised:
+        with TransactionScope(connection, "block") as scope:
+            connection.execute("INSERT INTO facts(value) VALUES('discarded')")
+            raise failure
+    assert raised.value is failure
+    assert not scope.started and not connection.in_transaction
+    assert _values(connection) == []
+
+
+def test_a_with_block_rolls_back_a_commit_that_fails() -> None:
+    connection = _connection()
+    failing = cast(sqlite3.Connection, _FailingCommit(connection))
+    with pytest.raises(sqlite3.OperationalError):
+        with TransactionScope(failing, "block") as scope:
+            connection.execute("INSERT INTO facts(value) VALUES('discarded')")
+    assert not scope.started and not connection.in_transaction
+    assert _values(connection) == []
+
+
+def test_a_with_block_keeps_its_failure_over_a_release_fault() -> None:
+    connection = _connection()
+    original = KeyboardInterrupt("private body interruption")
+    lock = _InterruptingReleaseLock(
+        SystemExit("private release interruption"), before_effect=False
+    )
+    with pytest.raises(KeyboardInterrupt) as raised:
+        with TransactionScope(
+            connection, "block", serialization_lock=cast(RLock, lock)
+        ) as scope:
+            connection.execute("INSERT INTO facts(value) VALUES('discarded')")
+            lock.armed = True
+            raise original
+    # Rollback sees the body's failure as the exception being handled, exactly
+    # as inside the hand-written ``except BaseException`` it replaces.
+    assert raised.value is original
+    assert not scope.started and not connection.in_transaction
+    assert _values(connection) == []
+    _assert_contender_acquires(lock.lock)
+
+
+def test_a_with_block_that_cannot_begin_does_not_roll_back() -> None:
+    connection = _connection()
+    connection.execute("BEGIN")
+    connection.execute("INSERT INTO facts(value) VALUES('outer')")
+    failing = cast(sqlite3.Connection, _FailingSavepoint(connection))
+    with pytest.raises(sqlite3.OperationalError):
+        with TransactionScope(failing, "block"):
+            pytest.fail("the block ran without its scope")
+    assert connection.in_transaction
+    assert _values(connection) == ["outer"]

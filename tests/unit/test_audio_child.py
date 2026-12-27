@@ -26,6 +26,7 @@ import pytest
 
 import mechanical_librarian.bootstrap.audio_child as child
 import mechanical_librarian.bootstrap.probe_shim as shim
+from mechanical_librarian.adapters import child_confinement
 from mechanical_librarian.adapters.evidence_extractors import process
 from mechanical_librarian.adapters.evidence_extractors.process import (
     resolve_probe_path,
@@ -562,17 +563,17 @@ def test_the_interpretation_child_caps_its_own_process_count_on_linux() -> None:
     with (
         patch.object(child.sys, "platform", "linux"),
         patch.object(
-            child.resource,
+            resource,
             "getrlimit",
             return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
         ),
         patch.object(
-            child.resource,
+            resource,
             "setrlimit",
             side_effect=lambda limit, value: applied.append((limit, value)),
         ),
     ):
-        child._apply_limits()
+        child._apply_limits(child._ADDRESS_SPACE)
 
     assert (resource.RLIMIT_NPROC, (1, 1)) in applied
 
@@ -586,20 +587,20 @@ def test_the_interpretation_childs_cpu_limit_leaves_room_to_answer_it() -> None:
     applied: list[tuple[int, tuple[int, int]]] = []
     with (
         patch.object(
-            child.resource,
+            resource,
             "getrlimit",
             return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
         ),
         patch.object(
-            child.resource,
+            resource,
             "setrlimit",
             side_effect=lambda limit, value: applied.append((limit, value)),
         ),
     ):
-        child._apply_limits()
+        child._apply_limits(child._ADDRESS_SPACE)
 
     [(soft, hard)] = [value for limit, value in applied if limit == resource.RLIMIT_CPU]
-    assert soft == child._CPU_SECONDS
+    assert soft == child_confinement._CPU_SECONDS
     assert hard > soft
 
 
@@ -607,8 +608,9 @@ def test_a_child_past_its_cpu_limit_exits_with_the_resource_code() -> None:
     """The real entry point, its limit lowered to one second, never answering."""
     program = (
         "import sys\n"
+        "from mechanical_librarian.adapters import child_confinement\n"
         "from mechanical_librarian.bootstrap import audio_child\n"
-        "audio_child._CPU_SECONDS = 1\n"
+        "child_confinement._CPU_SECONDS = 1\n"
         "def busy(*_arguments):\n"
         "    while True:\n"
         "        pass\n"

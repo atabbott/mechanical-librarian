@@ -55,14 +55,15 @@ SLACK = 10
 ENTRY_POINTS = {
     # The four parser children each gained one import and one call when
     # confinement moved into adapters/child_confinement.py; the cover child
-    # shrank because its own network filter moved there.
-    "audio_child.py": 269,
+    # shrank because its own network filter moved there. The EPUB and audio
+    # children's resource limits and parent guard moved there too (#2369).
+    "audio_child.py": 216,
     # Three lines answer pixels past the address-space limit as oversized.
     "cover_child.py": 119,
-    # 660 since #751 reads a Kindle header as a capability of this child:
-    # two imports, the widened report type and one dispatch to the adapter
-    # reader (straight-line wiring, no decision of its own).
-    "epub_child.py": 660,
+    # Seven lines since #751 reads a Kindle header as a capability of this
+    # child: two imports, the widened report type and one dispatch to the
+    # adapter reader (straight-line wiring, no decision of its own).
+    "epub_child.py": 606,
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
     # question check into the container entry point (owner raised, 2026-11-26).
