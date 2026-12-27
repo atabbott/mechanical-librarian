@@ -2219,7 +2219,34 @@ def _title_result(
     elected, associations = _written_form_title_election(
         report, targets, result, observations
     )
+    if _written_form_drops_volume(report, targets, elected):
+        elected, associations = result, {}
     return elected, associations, None if elected is result else result
+
+
+def _written_form_drops_volume(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    elected: ProposalResult,
+) -> bool:
+    """Whether a written-form election would take the volume number off the
+    current title and keep only the series' name: that stays the owner's
+    choice however many sources agree (#2768)."""
+    current = targets[TargetDestination.TITLE].value
+    selected = next(
+        (
+            alternative.value.value
+            for alternative in elected.alternatives
+            if alternative.alternative_id == elected.selected_alternative_id
+        ),
+        None,
+    )
+    return (
+        elected.outcome is ProposalOutcome.PROPOSE_CHANGE
+        and type(current) is str
+        and type(selected) is str
+        and leaves_only_the_series(current, selected, _stated_series_names(report))
+    )
 
 
 def _isbn_result(
