@@ -83,11 +83,15 @@ def genre_store(
     root: Path,
     works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...],
     extra: tuple[MetadataReport, ...] = (),
+    *,
+    cross_thread: bool = False,
 ) -> tuple[SQLiteMetadataReportRepository, list[tuple[MetadataReport, str | None]]]:
     """A store whose works each finished preparing: with their current case,
     or, where nothing was worth asking, with none (its case id is None)."""
     root.mkdir(mode=0o700)
-    repository = open_repository(root / "application.sqlite3")
+    repository = open_repository(
+        root / "application.sqlite3", cross_thread=cross_thread
+    )
     published = []
     reports = (
         *(
