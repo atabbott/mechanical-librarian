@@ -226,7 +226,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> str | None: ...
+    ) -> tuple[str, bool] | None: ...
 
     def fail(
         self,
@@ -437,18 +437,26 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
-            judgement_id = repository.claim(
+            claimed = repository.claim(
                 due.consideration_id,
                 active.version,
                 self._clock(),
                 model,
                 self._daily_limit,
             )
-            if judgement_id is None:
+            if claimed is None:
                 return
+            judgement_id, first = claimed
             failure, stop_day = "unknown_charge", True
             try:
-                reply = client.run_taste_judge(profile, request)
+                # The pair's first question is counted for the upgrade
+                # notice once it is sent; the owner's Try again is not
+                # (#2189).
+                reply = client.run_taste_judge(
+                    profile,
+                    request,
+                    sent=self._access.counting("cover_taste_judge") if first else None,
+                )
             except TasteChargeUnknownError:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True

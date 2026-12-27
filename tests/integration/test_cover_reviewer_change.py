@@ -76,11 +76,14 @@ _HOUR = 3600
 
 
 class _HookedReviewer(_Reviewer):
-    """The fake whose volume sees each cover request before it is answered."""
+    """The fake whose volume sees each cover request after it is sent and
+    before it is answered."""
 
     answering: Callable[[], None] = staticmethod(lambda: None)
 
-    def run(self, *args: Any) -> str:
+    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
+        if sent is not None:
+            sent()
         self.answering()
         return super().run(*args)
 
@@ -92,8 +95,8 @@ class _Library(_Volume):
 
     covers_fail: bool = False
     # Whether the reviewer cannot be dispatched at all, as a fault that is
-    # no reviewer access refusal leaves it: the comparison records no
-    # access revision.
+    # no reviewer access refusal leaves it: the comparison records the live
+    # reviewer (#2327).
     dispatch_fails: bool = False
     # Whether the reviewer's service cannot be reached: reviewer access
     # refuses the dispatch and names the access revision it refused at.
@@ -1174,17 +1177,8 @@ def test_a_save_and_failed_retry_after_the_readiness_read_ask_nothing_at_once(
         )
 
 
-def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
-    library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S5 (#2292): after Scan now, a dispatch that raises a fault no
-    reviewer access refusal names stores no comparison, as the fence refuses
-    it, but still meets the owner's request, so later discoveries do not
-    prepare the covers again.
-
-    Negative control: with no dispatch fault callback (main before #2292),
-    the marks stay and every poll prepares both covers again."""
-    _failed_twice(library)
+def _count_prepared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The case of every cover observation prepared from now on."""
     prepared: list[str] = []
     prepare = cover_consideration.CoverConsiderationService.prepare_observation
 
@@ -1195,18 +1189,113 @@ def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
     monkeypatch.setattr(
         cover_consideration.CoverConsiderationService, "prepare_observation", counted
     )
+    return prepared
+
+
+def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 (#2292, #2327): after Scan now, a dispatch that raises a fault no
+    reviewer access refusal names is stored as an unavailable answer, which
+    meets the owner's request, so later discoveries before its pace do not
+    prepare the covers again."""
+    _failed_twice(library)
+    prepared = _count_prepared(monkeypatch)
     library.dispatch_fails = True
     library.read(scan_now=True)
-    assert prepared
-    assert _compared(library) == [2, 2]
+    assert len(prepared) == 2
+    assert _compared(library) == [3, 3]
     assert _marks(library) == [0, 0]
     prepared.clear()
     for _poll in range(3):
         library.now += 900
         library.read()
     assert prepared == []
-    assert _compared(library) == [2, 2]
+    assert _compared(library) == [3, 3]
     assert library.asked() == 0
+
+
+def test_a_dispatch_fault_that_is_not_recorded_meets_the_scan_now_request(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 (#2292): after Scan now, a dispatch fault whose comparison then
+    fails to be recorded, as on a busy store, still meets the owner's
+    request, so the covers are not asked again once the store recovers.
+
+    Negative control: with no dispatch fault callback in the pipeline, the
+    marks stay and the retry prepares both covers again."""
+    _failed_twice(library)
+    record = SQLiteCoverConsiderationRepository.record_cover_consideration
+
+    def busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", busy
+    )
+    library.dispatch_fails = True
+    library.read(scan_now=True)
+    assert _marks(library) == [0, 0]
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", record
+    )
+    prepared = _count_prepared(monkeypatch)
+    for _poll in range(3):
+        library.now += 900
+        library.read()
+    assert prepared == []
+    assert _compared(library) == [2, 2]
+
+
+def test_a_reviewer_whose_dispatch_keeps_faulting_is_prepared_at_its_pace(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2327: once a failed answer is due, a dispatch that keeps raising a
+    fault no reviewer access refusal names prepares each cover once at each
+    step of the failed-answer pace, not at every poll, and stops after the
+    fifth attempt in a row. Once the fault clears, a reviewer save asks each
+    cover again.
+
+    Negative control: with the fault bound to no reviewer (main before
+    #2327), the fence refuses each comparison, so from the first hour on
+    every poll prepares both covers again."""
+    _failed_twice(library)
+    prepared = _count_prepared(monkeypatch)
+    library.dispatch_fails = True
+    for attempts, hours in enumerate((1, 2, 4, 8), start=3):
+        library.now += hours * _HOUR - 900
+        library.read()
+        assert prepared == []
+        library.now += 900
+        library.read()
+        assert len(prepared) == 2
+        prepared.clear()
+        for _poll in range(2):
+            library.read()
+        assert prepared == []
+        assert _compared(library) == [attempts, attempts]
+    assert [row[2:4] for row in library.comparisons()] == [
+        (_OTHER_MODEL, "unavailable"),
+        (_OTHER_MODEL, "unavailable"),
+    ]
+    library.now += 16 * _HOUR
+    library.read()
+    assert len(prepared) == 2
+    prepared.clear()
+    library.now += 100 * _HOUR
+    library.read()
+    assert prepared == []
+    assert library.asked() == 0
+
+    library.dispatch_fails = library.covers_fail = False
+    library.save(
+        api_key="synthetic-openrouter-key-1111",
+        model=_OTHER_MODEL,
+        task="cover_observation",
+    )
+    library.read(saved=True)
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
 
 
 def test_an_answer_that_fails_to_be_recorded_after_scan_now_is_recorded_at_the_retry(
@@ -1345,14 +1434,16 @@ def _compared(library: _Library) -> list[int]:
     return [row[4] for row in library.comparisons()]
 
 
-def test_a_reviewer_that_cannot_be_dispatched_adds_no_comparison(
+def test_a_reviewer_that_cannot_be_dispatched_adds_one_comparison(
     library: _Library,
 ) -> None:
-    """A3 bound: a reviewer that cannot be dispatched, by a fault that is no
-    reviewer access refusal, gives an answer with no access revision under
-    another replay reference than the live one. The fence refuses it, so
-    no comparison is stored, none is added at later polls and no request
-    is made."""
+    """A3 bound (#2327): a reviewer that cannot be dispatched, by a fault that
+    is no reviewer access refusal, is stored once for each cover as an
+    unavailable answer of the live reviewer, like an access refusal. None is
+    added at the polls before its pace and no request is made.
+
+    Negative control: with the fault bound to no reviewer (main before
+    #2327), the fence refuses the answer and no comparison is stored."""
     library.dispatch_fails = True
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     assert library.read(saved=True) == 2
@@ -1360,8 +1451,8 @@ def test_a_reviewer_that_cannot_be_dispatched_adds_no_comparison(
         library.now += 900
         library.read()
         assert [row[2:] for row in library.comparisons()] == [
-            ("synthetic/reviewer", "completed", 1),
-            ("synthetic/reviewer", "completed", 1),
+            (_OTHER_MODEL, "unavailable", 2),
+            (_OTHER_MODEL, "unavailable", 2),
         ]
     assert library.asked() == 0
 
@@ -1655,6 +1746,40 @@ def test_a_stored_proposal_that_fails_validation_ends_the_request_unchanged(
         assert connection.execute(
             "SELECT DISTINCT stage,state FROM review_preparation_work"
         ).fetchall() == [("complete", "complete")]
+
+
+def test_a_cover_question_a_save_interrupts_is_counted_as_it_was_sent(
+    library: _Library,
+) -> None:
+    """The upgrade notice counts each cover question the reviewer was sent
+    (#2189): the one a reviewer save interrupts, which the fence then
+    refuses as stale, is counted too, so the count equals the questions
+    sent.
+
+    Negative control: with the count made in the transaction that records
+    the comparison (main before #2189), the interrupted question rolls back
+    with it and the count is one short."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.interrupts = 1
+    library.read(saved=True)
+    sent = library.asked()
+    # The interrupted question, then each cover under the model saved last.
+    assert sent == 3
+    # The fixture's first read asked both covers.
+    assert library.counted()["cover_observation"] == 2 + sent
+
+
+def test_a_failed_cover_answer_asked_again_is_counted_each_time_it_is_sent(
+    library: _Library,
+) -> None:
+    """Each question that fails after it was sent is counted, and so is
+    asking it again, so the count equals the questions sent (#2189)."""
+    _failed_twice(library)
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert [row[3:] for row in library.comparisons()] == [("failed", 3), ("failed", 3)]
+    # Two at the fixture's read, two failed, two asked again.
+    assert library.counted()["cover_observation"] == 6
 
 
 def test_each_due_delayed_work_a_claim_promotes_keeps_its_row_true(
@@ -2001,6 +2126,57 @@ def _pauses(library: _Library) -> tuple[dict[str, object], ...]:
         repository.close()
 
 
+@pytest.mark.parametrize("fault", ["unreachable", "dispatch_fails"])
+def test_a_due_check_that_fails_before_it_is_sent_waits_for_its_own_pace(
+    library: _Library, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """#2831: while the cover service is paused and its check is due, a
+    cover question that fails before it is sent leaves the check untaken and
+    is asked again by its own pace, 1, 2, 4, 8 and 16 hours on and then once
+    a day, and the pages show that time. The other cover waits with it, so
+    each step prepares one cover. Once the fault ends, that check is sent,
+    ends the pause and both covers are answered.
+
+    Negative control: with the oldest failed answer the check whatever came
+    of it (main before #2831), one cover is prepared at every poll."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    [(_engine, _reason, _refusals, check_at)] = _held(library)
+    library.taken()
+    prepared = _count_prepared(monkeypatch)
+    setattr(library, fault, True)
+    library.now = check_at
+    library.read()
+    assert len(prepared) == 1
+    assert sorted(_compared(library)) == [2, 3]
+    for step, hours in enumerate((1, 2, 4, 8, 16, 24, 24), start=4):
+        prepared.clear()
+        assert [pause["next_check_at"] for pause in _pauses(library)] == [
+            library.now + hours * _HOUR
+        ]
+        library.read()
+        library.now += hours * _HOUR - 60
+        library.read()
+        assert prepared == [], hours
+        library.now += 60
+        library.read()
+        assert len(prepared) == 1, hours
+        assert sorted(_compared(library)) == [2, step]
+    assert [row[3] for row in _held(library)] == [check_at]
+    assert library.asked() == 0
+
+    setattr(library, fault, False)
+    library.refusal[0] = None
+    library.now += 24 * _HOUR
+    library.read()
+    assert library.asked() == 1
+    assert _held(library) == []
+    library.read()
+    assert library.asked() == 1
+    assert {row[3] for row in library.comparisons()} == {"completed"}
+
+
 def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2010,7 +2186,7 @@ def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     owner is not told a retry is due that never comes.
 
     Negative control: with `paused_services` showing the cover service's
-    next check whatever `cover_check_waits` says, the kept library shows
+    next check whatever `cover_check_at` says, the kept library shows
     one."""
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     library.taken()

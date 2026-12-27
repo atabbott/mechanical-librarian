@@ -82,8 +82,10 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.audio_health import (
     AUDIO_HEALTH_BOUNDS,
+    AWAITING_OWNER_QUALIFICATION,
     MAX_HEALTH_OBSERVATIONS,
     AudioHealthKind,
+    derive_audio_health,
 )
 from mechanical_librarian.domain.audio_inspection import (
     SIDECAR_FIELDS,
@@ -163,6 +165,7 @@ from mechanical_librarian.interfaces.web.app import (
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
+    numbered_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.proposal_evidence import (
@@ -3496,9 +3499,9 @@ def test_a_recordings_media_health_reaches_the_owner_with_its_bound(
         == (AUDIO_HEALTH_BOUNDS[AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER])
     )
     assert stated["observed"] == (
-        "16 h 11 min of local audio, 3 h 49 min shorter than the matched edition"
+        "16 h 11 min of local audio, 3 h 49 min shorter than this edition"
     )
-    assert stated["expected"] == "20 h stated by the matched edition"
+    assert stated["expected"] == "20 h stated by this edition"
     assert stated["cited"][-1] == "audible-product-B0SYNE7P1K"
     assert stated["tracks"] == []
 
@@ -3545,6 +3548,76 @@ def test_an_audiobook_case_states_its_media_health_beside_its_fields() -> None:
     )
 
 
+def test_the_kinds_awaiting_the_owners_qualification_are_named() -> None:
+    assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
+        "runtime_longer_than_every_edition",
+        "runtime_short_of_every_edition",
+        "track_sequence_disorder",
+        "track_sequence_gap",
+    }
+
+
+def _short_of_the_edition(library: str, item: str) -> MetadataReport:
+    return asserted_asin_report(
+        provider_duration="72000.000",
+        local_asin="B0SYNE7P1K",
+        library=library,
+        item=item,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "held", "shown"),
+    (
+        (
+            numbered_audiobook_report,
+            {"track_sequence_gap", "track_sequence_disorder"},
+            "container_unexpected",
+        ),
+        (
+            _short_of_the_edition,
+            {"runtime_short_of_every_edition"},
+            "runtime_short_of_provider",
+        ),
+    ),
+    ids=("track_sequence", "running_time"),
+)
+def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
+    web: ReviewWebContext[FakeReviewRepository],
+    build: Callable[..., MetadataReport],
+    held: set[str],
+    shown: str,
+) -> None:
+    """Until the owner-run qualification of #1343 passes, a work never states them.
+
+    The derivation still states them, so the file-health listing that reads it
+    keeps them; only the work's own section, on both surfaces that carry it,
+    leaves them out.
+    """
+    recorded = build(library="ebooks", item="item-11")
+    assert {value.kind.value for value in derive_audio_health(recorded)} == {
+        *held,
+        shown,
+    }
+    web.repository.browse_without_cases[:] = [recorded]
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
+    )
+
+    assert response.status_code == 200, response.text
+    assert [value["kind"] for value in response.json()["media_health"]] == [shown]
+    report = build(library="audio", item="item-1")
+    case = ReviewCase.create(evaluate_report(report), report)
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+    assert [
+        value["kind"] for value in cast(list[dict[str, Any]], detail["media_health"])
+    ] == [shown]
+
+
 def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
     tmp_path,
 ) -> None:
@@ -3580,7 +3653,7 @@ def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
 
 
 def test_the_media_health_wire_vocabulary_is_the_closed_domain_vocabulary() -> None:
-    """The wire admits the thirteen kinds the domain states, and nothing else.
+    """The wire admits the kinds the domain states, and nothing else.
 
     A bounded string would let a build widen the vocabulary without the client
     ever being told, so the response model closes it and this pins the two sets

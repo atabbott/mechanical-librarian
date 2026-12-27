@@ -310,6 +310,8 @@ def test_an_owner_keep_states_one_retained_value_and_no_new_one() -> None:
         # Until its write back verifies, it reads in that write's own word.
         ("planned", None, "planned", "Planned"),
         ("applying", None, "applying", "Writing"),
+        # Still being checked, so no failed check is claimed (#2839).
+        ("reconciling", "restart_readback", "reconciling", "Checking"),
         ("stale", "restore_unavailable", "stale", "Closed"),
         ("stale", "connection", "stale", "Waiting to retry"),
         # Not planned yet: recorded, never Kept current.
@@ -350,7 +352,7 @@ def test_a_keep_that_goes_back_on_a_write_reads_as_that_change(
         "Value before your change": "The Dispossessed",
         "Chosen by": "You",
     }
-    assert ("What happened" in facts) is (failure is not None)
+    assert ("What happened" in facts) is (written == "stale")
     assert "Kept" not in str(event) and "Current value" not in str(event)
 
 

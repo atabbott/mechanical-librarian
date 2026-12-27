@@ -27,6 +27,7 @@ from tests.support.lab_reviewers import (  # noqa: F401 - shared tests run here
     refusal_code,
     run_description,
     test_a_call_past_its_deadline_is_timed_out,
+    test_a_question_is_counted_once_when_it_is_sent,
     test_a_reply_past_its_bound_is_too_large_declared_or_streamed,
     test_a_transport_loss_is_one_closed_failure,
     test_an_unknown_model_or_unusable_key_builds_no_client,

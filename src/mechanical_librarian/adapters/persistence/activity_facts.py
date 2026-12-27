@@ -29,9 +29,12 @@ from threading import Lock
 from typing import Any, cast
 
 from mechanical_librarian.adapters.persistence.activity_fact_file import (
+    begin_filling,
     discard,
+    end_filling,
     ledger_binding,
     open_fact_file,
+    sync,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     CHANGE_NUMBER_TRIGGERS,
@@ -114,6 +117,8 @@ _CURRENTNESS = frozenset(
 _DOCUMENT_LIMIT = 12_582_912
 # What a damaged or foreign file can raise from a read of its values.
 _FILE_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, AttributeError)
+# How many shares of a new file's first check are written between two syncs.
+_FILL_SYNC_SHARES = 16
 _NO_GROUP = b"\x00"
 
 
@@ -936,7 +941,7 @@ def _write_witnesses(db: sqlite3.Connection, changes: Changes) -> None:
 def _delete_facts(db: sqlite3.Connection, candidates: set[Candidate]) -> None:
     for candidate in candidates:
         blobs = _candidate_blobs(candidate)
-        for table in ("facts_order", "fact_search", "fact_documents"):
+        for table in ("facts_order", "fact_documents"):
             db.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", blobs)
 
 
@@ -945,12 +950,15 @@ def _insert_facts(db: sqlite3.Connection, facts: dict[Candidate, ActivityFact]) 
         kind, identity = _candidate_blobs(candidate)
         document = fact.event.document
         db.execute(
-            "INSERT INTO facts_order VALUES(?,?,?,?,?)",
-            (fact.occurred_at, _blob(fact.event_id), kind, identity, fact.event_type),
-        )
-        db.execute(
-            "INSERT INTO fact_search VALUES(?,?,?)",
-            (kind, identity, _blob(fact.search)),
+            "INSERT INTO facts_order VALUES(?,?,?,?,?,?)",
+            (
+                fact.occurred_at,
+                _blob(fact.event_id),
+                kind,
+                identity,
+                fact.event_type,
+                _blob(fact.search),
+            ),
         )
         db.execute(
             "INSERT INTO fact_documents VALUES(?,?,?,?)",
@@ -1001,16 +1009,17 @@ def _stored_fact(row: Sequence[object]) -> ActivityFact:
 
 _FACT_COLUMNS = (
     f"CASE WHEN length(d.document)<={_DOCUMENT_LIMIT} THEN d.document END,"
-    "d.digest,s.search,o.occurred_at,o.event_id,o.event_type"
+    "d.digest,o.search,o.occurred_at,o.event_id,o.event_type"
 )
-# A LEFT JOIN keeps this order, so a document is read only for a row that has
-# passed the search and a rare word does not read every stored document; and
-# an order row missing its search or document row is still read, and refused.
-_SEARCH_JOIN = " LEFT JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
-_FACT_JOIN = (
-    " FROM facts_order o"
-    + _SEARCH_JOIN
-    + " LEFT JOIN fact_documents d ON d.kind=o.kind AND d.identity=o.identity"
+# A LEFT JOIN, so an order row missing its document is still read, and refused.
+_DOCUMENT_JOIN = (
+    " LEFT JOIN fact_documents d ON d.kind=o.kind AND d.identity=o.identity"
+)
+_FACT_JOIN = " FROM facts_order o" + _DOCUMENT_JOIN
+# The same for the rows of one page, ``p``, chosen by key first.
+_PAGE_JOIN = (
+    " LEFT JOIN facts_order o ON (o.occurred_at,o.event_id,o.kind,o.identity)="
+    "(p.occurred_at,p.event_id,p.kind,p.identity)" + _DOCUMENT_JOIN
 )
 _ORDER = " ORDER BY o.occurred_at DESC,o.event_id DESC,o.kind,o.identity"
 
@@ -1044,9 +1053,10 @@ class _Check:
 
     ``rows`` compares every source row with its stored digest in reads of at
     most ``_CHECK_ROWS`` rows, rewriting only differing witnesses and making
-    what they reach pending; ``group`` orders the pending candidates; ``final``
-    is one ordinary changed refresh in a single snapshot, with the marks this
-    check saw as its prior marks.
+    what they reach pending; ``group`` orders the pending candidates;
+    ``complete`` makes a file this process created safe against a crash
+    (#2856); ``final`` is one ordinary changed refresh in a single snapshot,
+    with the marks this check saw as its prior marks.
     """
 
     generation: int
@@ -1121,6 +1131,13 @@ class ActivityFactStore:
         self._rebuilt = False
         self._incarnation = object()
         self._version = 0
+        # Whether the file is one this process created and its first start-up
+        # check still fills, without a journal (#2856).
+        self._filling = False
+        self._unsynced = 0
+        # The pending count, and the state of the file it was counted at.
+        self._pending_count = 0
+        self._pending_at: tuple[object, int, int] | None = None
         self._borrowed = 0
         self._checked = 0
         self._check: _Check | None = None
@@ -1167,12 +1184,21 @@ class ActivityFactStore:
                     raise _Busy from error
                 self._fail(damaged=not writing)
                 raise _Unavailable from error
+            except MemoryError:
+                # SQLite ends the transaction itself, so `finally` sees none.
+                if self._filling and writing:
+                    self._fail(damaged=True)
+                raise
             finally:
                 if self._db is db and db.in_transaction:
-                    try:
-                        db.execute("ROLLBACK")
-                    except _FILE_ERRORS:
-                        self._fail()
+                    if self._filling and writing:
+                        # Without a journal the part written stays written.
+                        self._fail(damaged=True)
+                    else:
+                        try:
+                            db.execute("ROLLBACK")
+                        except _FILE_ERRORS:
+                            self._fail()
 
     def _fail(self, *, damaged: bool = False) -> None:
         """Roll back, close and discard the file, under the store lock.
@@ -1219,7 +1245,9 @@ class ActivityFactStore:
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
-            db.execute("BEGIN IMMEDIATE")
+            # Without a journal nothing may stop a transaction half way, so
+            # another process's read is waited for before the first change.
+            db.execute("BEGIN EXCLUSIVE" if self._filling else "BEGIN IMMEDIATE")
             if (
                 db.execute(
                     "UPDATE header SET version=version+1 WHERE version=?", (version,)
@@ -1230,7 +1258,25 @@ class ActivityFactStore:
             result = write(db)
             db.execute("COMMIT")
             self._version = version + 1
-            return result
+        if self._filling:
+            self._unsynced += 1
+            if self._unsynced == _FILL_SYNC_SHARES:
+                self._sync()
+        return result
+
+    def _sync(self) -> None:
+        """Send a file being filled to the disk, holding no lock on it.
+
+        Taken every few shares, so no step has much of the file to wait for
+        (#2856). A failure is a failed write.
+        """
+        self._unsynced = 0
+        try:
+            sync(self._path)
+        except OSError as error:
+            with self._lock:
+                self._fail()
+            raise _Unavailable from error
 
     def _opened(self, connection: sqlite3.Connection) -> bool:
         with self._lock:
@@ -1245,18 +1291,39 @@ class ActivityFactStore:
                 self._disabled = True
                 return False
             try:
-                (version,) = db.execute("SELECT version FROM header").fetchone()
+                version, complete = db.execute(
+                    "SELECT version,complete FROM header"
+                ).fetchone()
                 if type(version) is not int:
                     raise sqlite3.DatabaseError("activity fact header is damaged")
+                if not complete:
+                    begin_filling(db)
             except _FILE_ERRORS:
                 self._db = db
                 self._fail(damaged=True)
                 return False
             self._db, self._version, self._incarnation = db, version, object()
+            self._filling, self._unsynced = not complete, 0
             return True
 
     def _is_checked(self, borrower: int) -> bool:
         return self._check is None and self._checked >= borrower
+
+    def _pending(self, db: sqlite3.Connection) -> int:
+        """How many candidates are pending, outside any file transaction.
+
+        Counted once for each publication: during a build there are as many
+        as events, and a step asks several times. SQLite's own counter moves
+        when another connection writes the file.
+        """
+        (data_version,) = db.execute("PRAGMA data_version").fetchone()
+        at = (self._incarnation, self._version, data_version)
+        if self._pending_at != at:
+            (self._pending_count,) = db.execute(
+                "SELECT count(*) FROM pending"
+            ).fetchone()
+            self._pending_at = at
+        return self._pending_count
 
     def _status(
         self, borrower: int, current: bool, version: int | None = None
@@ -1264,7 +1331,7 @@ class ActivityFactStore:
         with self._held() as db:
             if version is not None and version != self._version:
                 raise _Lost
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
             return ActivityFactStatus(
                 (self._incarnation, self._version),
                 pending,
@@ -1403,6 +1470,8 @@ class ActivityFactStore:
                 self._check_rows(connection, check, version)
             elif check.phase == "group":
                 self._regroup(check, version)
+            elif check.phase == "complete":
+                self._complete(check, version)
             else:
                 return self._refresh(
                     connection, project, borrower, version, None, check
@@ -1542,8 +1611,8 @@ class ActivityFactStore:
             check.inserted += fresh
         if check.index == len(_TABLES):
             with self._held() as db:
-                (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
-            check.phase = "group" if pending > _PROJECT_CANDIDATES else "final"
+                pending = self._pending(db)
+            check.phase = "group" if pending > _PROJECT_CANDIDATES else "complete"
 
     @staticmethod
     def _next_table(check: _Check) -> None:
@@ -1645,9 +1714,29 @@ class ActivityFactStore:
 
         rows = self._publish(version, write)
         if len(rows) < _CHECK_ROWS:
-            check.phase = "final"
+            check.phase = "complete"
         else:
             check.grouped = rows[-1]
+
+    def _complete(self, check: _Check, version: int) -> None:
+        """Mark a filled file complete, journaled and synced from here on.
+
+        The file is sent to the disk first, with neither the borrower's read
+        nor the store lock held, so the transaction has little left to sync.
+        """
+        if self._filling:
+            _release_read()
+            self._sync()
+
+            def write(db: sqlite3.Connection) -> None:
+                db.execute("UPDATE header SET complete=1")
+
+            with self._held(writing=True) as db:
+                end_filling(db)
+            self._publish(version, write)
+            with self._lock:
+                self._filling = False
+        check.phase = "final"
 
     def _refresh(
         self,
@@ -1670,7 +1759,7 @@ class ActivityFactStore:
                 prior = (dict(check.marks), dict(check.change_marks))
             else:
                 prior = (_read_marks(db, "marks"), _read_marks(db, "change_marks"))
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
         if unchanged is not None and unchanged != (self._incarnation, version):
             # Another borrower published first; its facts may be newer than
             # this borrower's snapshot, so this read only skips.
@@ -1977,7 +2066,7 @@ class ActivityFactStore:
                 raise _Lost
             affected = _affected(db, changes) if changes else set()
             graph = _Graph(db, changes)
-            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            pending = self._pending(db)
             queued = {
                 (_text(kind), _text(identity)): cast(bytes, grouping)
                 for kind, identity, grouping in db.execute(
@@ -2008,7 +2097,7 @@ class ActivityFactStore:
             selected = {candidate for candidate, _ in order[:_PROJECT_CANDIDATES]}
         rendered = project(set(selected)) if selected else {}
 
-        def write(db: sqlite3.Connection) -> int:
+        def write(db: sqlite3.Connection) -> None:
             _write_witnesses(db, changes)
             if marks is not None:
                 _write_marks(db, *marks)
@@ -2026,8 +2115,6 @@ class ActivityFactStore:
                 [_candidate_blobs(candidate) for candidate in selected],
             )
             _insert_facts(db, rendered)
-            (remaining,) = db.execute("SELECT count(*) FROM pending").fetchone()
-            return cast(int, remaining)
 
         self._publish(version, write)
         swept, cursor = cursors
@@ -2058,52 +2145,76 @@ class ActivityFactStore:
         None when another publication has replaced ``version`` or the file
         failed; each event is checked against its SHA-256 before it is served.
         """
+        source = " FROM facts_order o"
         where = " WHERE o.occurred_at>=?"
         parameters: list[object] = [occurred_after]
         if event_type != "all":
             where += " AND o.event_type=?"
             parameters.append(event_type)
-        if search is not None:
+        if search is None:
+            source += " INDEXED BY facts_order_unsearched"
+        else:
             # A UTF-8 byte substring is a code point substring, lone
-            # surrogates included, so this is Python's ``in`` on the text. A
-            # missing search row is counted and read, so that it is refused.
-            where += " AND (s.search IS NULL OR instr(s.search,?)>0)"
+            # surrogates included, so this is Python's ``in`` on the text.
+            where += " AND instr(o.search,?)>0"
             parameters.append(_blob(search))
         try:
             with self._held() as db:
                 if (self._incarnation, self._version) != version:
                     return None
+                # The page and its count are of one snapshot, whatever another
+                # process writes; `_held` ends the read.
+                db.execute("BEGIN")
 
                 def read(page: int) -> list[tuple[object, ...]]:
+                    # The page's rows are chosen first, so a document is read
+                    # only for a row that is served, and the whole of that row
+                    # is checked.
                     return db.execute(
-                        "SELECT "
-                        + _FACT_COLUMNS
-                        + _FACT_JOIN
+                        "SELECT " + _FACT_COLUMNS + ",p.kind,p.identity FROM ("
+                        "SELECT o.occurred_at,o.event_id,o.kind,o.identity"
+                        + source
                         + where
                         + _ORDER
-                        + " LIMIT ? OFFSET ?",
+                        + " LIMIT ? OFFSET ?) p"
+                        + _PAGE_JOIN
+                        + _ORDER.replace("o.", "p."),
                         (*parameters, page_size, (page - 1) * page_size),
                     ).fetchall()
 
-                # A first page that is not full is the whole answer, so a
-                # rare search reads the file once rather than twice.
-                rows = read(1) if page == 1 else None
-                if rows is not None and len(rows) < page_size:
-                    total = len(rows)
-                else:
-                    (total,) = db.execute(
-                        "SELECT count(*) FROM facts_order o"
-                        + (_SEARCH_JOIN if search is not None else "")
-                        + where,
-                        parameters,
+                def count(beyond: str = "", *last: object) -> int:
+                    (found,) = db.execute(
+                        "SELECT count(*)" + source + where + beyond,
+                        (*parameters, *last),
                     ).fetchone()
+                    return cast(int, found)
+
+                # A search's count goes on from the last row of a full page, so
+                # the two together read each row once. A count that searches
+                # for nothing reads only the index and is taken whole, as is
+                # one for a page past the last, which is then read again.
+                rows = read(page)
+                if search is not None and len(rows) == page_size:
+                    occurred_at, event_id, _, kind, identity = rows[-1][3:]
+                    total = page * page_size + count(
+                        " AND (o.occurred_at,o.event_id)<=(?,?) AND NOT ("
+                        "o.occurred_at=? AND o.event_id=? "
+                        "AND (o.kind,o.identity)<=(?,?))",
+                        *(occurred_at, event_id) * 2,
+                        kind,
+                        identity,
+                    )
+                elif len(rows) < page_size and (rows or page == 1):
+                    total = (page - 1) * page_size + len(rows)
+                else:
+                    total = count()
                 page_count = max(1, (total + page_size - 1) // page_size)
-                page = min(page, page_count)
-                if rows is None or page != 1:
-                    rows = read(page)
+                if page > page_count:
+                    page = page_count
+                    rows = read(page) if total else []
                 if len(rows) != max(0, min(page_size, total - (page - 1) * page_size)):
                     raise sqlite3.DatabaseError("activity fact is missing")
-                events = [_stored_fact(row).event for row in rows]
+                events = [_stored_fact(row[:6]).event for row in rows]
         except _Unavailable:
             return None
         return events, total, page, page_count

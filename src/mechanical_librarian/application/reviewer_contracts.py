@@ -5,10 +5,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
-from mechanical_librarian.application.cover_observation import Reviewer
 from mechanical_librarian.application.cover_taste_contract import TASTE_OUTPUT_TOKENS
 from mechanical_librarian.application.cover_taste_judge_contract import (
     TASTE_JUDGE_OUTPUT_TOKENS,
@@ -186,14 +185,34 @@ def description_reviewer_identity(
     return model, hashlib.sha256(profile).hexdigest()
 
 
+class ReviewerRunner(Protocol):
+    """One dispatched question; `sent` runs once it has gone to the engine,
+    never for a lookup before it or a question that could not be sent."""
+
+    def __call__(
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        images: tuple[tuple[str, str, bytes], ...],
+        /,
+        *,
+        sent: Callable[[], object] | None = None,
+    ) -> str: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDispatch:
     access_revision: int
     engine: ReviewerEngine
     model: str
     profile: bytes
-    runner: Reviewer
+    runner: ReviewerRunner
     close: Callable[[], None] = lambda: None
+    # Counts the question for the upgrade notice when it is sent (#2189);
+    # a caller passes it as the runner's `sent` only for a first question.
+    count: Callable[[], None] = lambda: None
 
     def __post_init__(self) -> None:
         if type(self.access_revision) is not int or self.access_revision < 1:
@@ -216,6 +235,7 @@ __all__ = [
     "OpenRouterReviewerError",
     "LAB_OUTPUT_TOKENS",
     "ReviewerDispatch",
+    "ReviewerRunner",
     "ReviewerStatus",
     "ReviewerStatusReason",
     "description_reviewer_identity",

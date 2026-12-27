@@ -782,7 +782,7 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
             assert repository._connection.execute(
                 "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
                 (deterministic.review_case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             interval = supervisor._polling_interval_seconds
             assert interval is not None
             supervisor._clock = lambda: 40 + interval
@@ -906,7 +906,7 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
             assert connection.execute(
                 "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
                 (deterministic.review_case_id,),
-            ).fetchall() == [(1,)]
+            ).fetchall() == [(2,)]
             triggers = connection.execute(trigger_sql).fetchone()
             attempts = connection.execute(
                 "SELECT count(*) FROM description_advice_attempts"
@@ -1199,7 +1199,7 @@ def test_interrupted_explicit_attempt_does_not_fall_back_to_older_success_or_ret
         retry=True,
     )
     assert retry is not None and retry[0] != interrupted[0] and retry[1] is None
-    assert retry[2] is True
+    assert retry[2] == "owner"
     assert reopened._connection.execute(
         "SELECT count(*) FROM description_advice_attempts"
     ).fetchone() == (3,)
@@ -1339,29 +1339,41 @@ def test_an_automatic_description_plan_from_before_leaving_automatic_is_stale(
     repository.close()
 
 
-@pytest.mark.parametrize("ask_only_policy", [False, True])
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "dropped"])
 def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_description(
-    tmp_path: Path, ask_only_policy: bool
+    tmp_path: Path, kept: bool
 ) -> None:
     """An automatic description alone reactivates the unchanged policy on
     leaving Automatic, even under a policy with no automatic destination,
-    since its admission does not depend on one (#1574)."""
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path,
-        automatic_policy=("cover_order", "fixed_source_order"),
-        ask_only_policy=ask_only_policy,
-    )
+    since one admitted while an earlier policy set Description to Automatic
+    stays current under the later one (#1574; the #2354 amendment of
+    ADR-0115). The control drops that current description first: nothing is
+    then left to reconcile."""
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.description_advice import _activate_ask_only_policy
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
     decision = store.admit(
         candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
     )
     connection = repository._connection
-    assert connection.execute(
-        "SELECT count(*) FROM automatic_decisions"
-    ).fetchone() == (0,)
-    assert connection.execute(
-        "SELECT count(*) FROM " + ALL_COVER_POINTERS
-    ).fetchone() == (0,)
     assert decision.to_json() in repository.pending_field_effect_decision_documents(100)
+    report = _automatic_no_change_inputs("description_preserved")[0]
+    _activate_ask_only_policy(repository, report)
+    # The later policy sets no automatic destination, so only the description
+    # can count, and its binding names the earlier generation.
+    assert decision.to_json() not in repository.pending_field_effect_decision_documents(
+        100
+    )
+    assert connection.execute(
+        "SELECT count(*) FROM current_description_decisions current "
+        "JOIN automatic_description_decisions automatic "
+        "ON automatic.decision_id=current.decision_id"
+    ).fetchone() == (1,)
+    if not kept:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DELETE FROM current_description_decisions")
+        connection.execute("PRAGMA foreign_keys=ON")
     policy_id, generation, posture = connection.execute(
         "SELECT active_policy_id,generation,posture FROM metadata_policy_state"
     ).fetchone()
@@ -1369,22 +1381,19 @@ def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_d
     assert repository.enter_shadow_preview(20, ("ebooks",)) == "preview"
     assert connection.execute(
         "SELECT active_policy_id,generation FROM metadata_policy_state"
-    ).fetchone() == (policy_id, generation + 1)
-    assert connection.execute(
-        "SELECT count(*) FROM current_review_case_lineages "
-        "WHERE review_case_id IS NOT NULL"
-    ).fetchone() == (0,)
+    ).fetchone() == (policy_id, generation + kept)
     transition = repository.metadata_policy_transition()
-    assert transition is not None
-    assert (
-        transition.from_policy_id,
-        transition.to_policy_id,
-        transition.generation,
-    ) == (policy_id, policy_id, generation + 1)
-    # Its binding names the earlier generation, so it no longer authorizes.
-    assert decision.to_json() not in repository.pending_field_effect_decision_documents(
-        100
-    )
+    if kept:
+        assert connection.execute(
+            "SELECT count(*) FROM current_review_case_lineages "
+            "WHERE review_case_id IS NOT NULL"
+        ).fetchone() == (0,)
+        assert transition is not None
+        assert (
+            transition.from_policy_id,
+            transition.to_policy_id,
+            transition.generation,
+        ) == (policy_id, policy_id, generation + 1)
     repository.close()
 
 
@@ -3304,7 +3313,9 @@ def test_an_automatic_no_change_reopens_after_leaving_automatic(
 
 @pytest.mark.parametrize("descriptions_only", [False, True])
 def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
-    tmp_path: Path, descriptions_only: bool
+    tmp_path: Path,
+    descriptions_only: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An earlier generation's automatic description never waits again (#1573).
 
@@ -3333,7 +3344,11 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
     )
     from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
     from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.description_advice import description_set_to_automatic
 
+    if descriptions_only:
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     captured = {}
 
     def probe(repository, report, deterministic, access, calls):
@@ -3875,6 +3890,73 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
     repository._connection.execute("DELETE FROM description_preparation_pending")
     assert access.release_hold("openrouter", 2, 30) is False
     assert pending() == []
+    repository.close()
+
+
+def test_a_description_the_product_asks_again_is_counted_and_the_owners_is_not(
+    tmp_path,
+):
+    """#2833: once a pause for credit ends, the description the product asks
+    again itself counts for the upgrade notice, as any question it sends
+    does; the owner's Try again of the same description does not."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        retry_description_preparations,
+    )
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from mechanical_librarian.application.reviewer_contracts import (
+        OpenRouterReviewerError,
+    )
+
+    refusing = [True]
+
+    def answer(response):
+        if refusing[0]:
+            raise OpenRouterReviewerError("quota_exhausted")
+        return response
+
+    captured = []
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        output_transform=answer,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    assert candidate is None
+    report, access, calls = captured[0]
+    connection = repository._connection
+
+    def asked() -> int:
+        row = connection.execute(
+            "SELECT requests FROM reviewer_requests WHERE task='description_rewrite'"
+        ).fetchone()
+        return 0 if row is None else row[0]
+
+    def prepare(now: int):
+        return DescriptionAdviceService(
+            store, access, store.current_settings, lambda: now
+        ).prepare(report, binding, lambda: store.binding_is_current(binding))
+
+    # The refused question was sent, so it is counted once.
+    sent, before = len(calls), asked()
+    assert before >= 1
+    refusing[0] = False
+    assert repository.reviewer_access_store().release_hold("openrouter", 2, 20)
+    assert connection.execute(
+        "SELECT retry FROM description_preparation_pending"
+    ).fetchall() == [(1,)]
+    assert prepare(21) is not None
+    assert (len(calls), asked()) == (sent + 1, before + 1)
+    store.request_retry(binding.review_case_id, 30)
+    # The owner's mark is kept when the product asks for the same case too.
+    retry_description_preparations(connection, 30, [binding.review_case_id])
+    assert connection.execute(
+        "SELECT retry FROM description_preparation_pending"
+    ).fetchall() == [(2,)]
+    assert prepare(31) is not None
+    assert (len(calls), asked()) == (sent + 2, before + 1)
     repository.close()
 
 

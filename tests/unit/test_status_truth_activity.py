@@ -92,10 +92,10 @@ def _title_causes(effects: _EffectEnvironment) -> set[tuple[object, object]]:
 def test_a_write_closed_for_good_is_not_planned_in_status(
     effects: _EffectEnvironment, failure: str
 ) -> None:
-    """A write that could not be confirmed after a restart, or closed on
-    another cause nothing retries, reads "Prepared change closed" in its ledger
-    row. Status leaves it out as closed history instead of listing it as
-    planned work (#2608)."""
+    """A write whose later read failed for good, or one closed on another
+    cause nothing retries, reads "Prepared change closed" in its ledger row.
+    Status leaves it out as closed history instead of listing it as planned
+    work (#2608)."""
     operation = _plan(effects, suffix="d")
     _current_case(effects, operation)
     assert ("healthy_activity", "planned") in _title_causes(effects)

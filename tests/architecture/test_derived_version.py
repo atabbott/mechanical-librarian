@@ -6,7 +6,9 @@ for each version, the digest of those and the issue whose CHANGELOG entry
 declared it. A change that moves the digest fails here until it takes a new
 `DERIVED_VERSION`, a new `PINNED` entry and a **Derived regeneration
 required** entry, so a start of the new build asks the owner to run
-`regenerate-derived`. A change of meaning that moves no digest is a manual
+`regenerate-derived`. The digest also covers the media-health kinds that a few
+fixed reports state, because a start compares each stored report's kinds with
+the rule's own (#1343). A change of meaning that moves no digest is a manual
 revision: a new version whose digest is unchanged. Review catches one that
 forgets it; no test can.
 
@@ -34,9 +36,16 @@ import sqlite3
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.domain import audio_health
+from mechanical_librarian.domain.audio_inspection import AudioChapter
 from tests.architecture.test_document_versions import PINS
 from tests.architecture.test_ledger_pin import declares, ledger_digest
 from tests.support import ledger_documents
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    asserted_asin_report,
+    numbered_audiobook_report,
+)
 from tests.support.plain_indexes import another_index_set
 
 # {derived version: (digest, issue whose CHANGELOG entry declares it)}
@@ -164,10 +173,43 @@ PINNED: dict[int, tuple[str, int]] = {
     # ASIN that is not valid is offered a valid one with Automatic held
     # (#2429, #2452; metadata-report-v94, fixed-conservative-v61).
     54: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2429),
+    # A name in full-width letters is not written over the ordinary one, nor
+    # does its width hide a dropped mark (#2823; shadow decision policy v34).
+    55: ("46cc8d5252b69502dc2222d1ec0f30dd14ca1653c75c30747a13b66abdf60e12", 2823),
+    # An edition label, statement or performance tag that holds an invisible mark
+    # is read as the same words without it (#2819; fixed-conservative-v62).
+    56: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2819),
+    # A manual revision: Automatic's description needs Description set to
+    # Automatic, so one admitted under Ask me before the upgrade is retired
+    # (#2354).
+    57: ("2714a5cac47bc1f7516ee877a079fd5381d0700ca772bddf600e9549cbb8d0e4", 2354),
+    # An accent on a one-letter word is not dropped where the source adds words
+    # around it, and a title is decided alone when its subtitle has nothing to
+    # split (#2809, #2810; shadow decision policy v35).
+    58: ("b651605c3d53fc4ec95463786bd58c44c0e4dced7bee27037e0b008e3ea6c951", 2809),
+    # A description waiting to be asked again says whether the product or the
+    # owner asked, so only the owner's is left out of the upgrade notice's
+    # count (#2833).
+    59: ("efc931a6c46dc54b3e5b3fee8cccb058d4b84ec6c0bd7b877b138aafd80e9399", 2833),
+    # Each manifest track states its declared disc, and its sequence is the
+    # declared track number, not the play position (#1343; metadata-report-v95).
+    60: ("1249b24ff67559e135dc2803066c60259d9d7f46e1d1dee3beecae02ad9f1407", 1343),
+    # A source that names every current person counts against a list that leaves
+    # one out (#2824; shadow decision policy v36).
+    61: ("22f592817bc9ed410069d1d22e6c668cb646cf355918dd0a2c131ef78be70d11", 2824),
+    # Each audiobook report states the kinds of file problem it supports, and a
+    # failed preparation names an audiobook of too many files or an EPUB under
+    # DRM (#1343).
+    62: ("ad765b1198fe0d542ff462a7e38bbe487139e7f78cd98e641fcf82eb12edc025", 1343),
+    # The title half of a split is held beside a stored subtitle that says
+    # something else (#2838; shadow decision policy v37).
+    63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
+    # Media health compares a recording with every edition (#1343).
+    64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
     # A manual revision: Automatic never writes an adviser's rewrite holding
     # a link, an address or an invisible character no source holds, so one
     # admitted before the upgrade is retired (#2771).
-    55: ("846b004c0454e997694a53502837ea14f1232ea300af5bb514644c476e858346", 2771),
+    65: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 2771),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -282,6 +324,52 @@ def _value(module: str, constant: str) -> str:
     return str(getattr(current, "value", current))
 
 
+def _media_health() -> list[list[str]]:
+    """The kinds each fixed report states, at both sides of each rule's bound.
+
+    The recording runs 58,244.201 s. Its edition's two chapters run 29,100 s
+    each. A recording of 3,601 s stands beside the last four editions, at ten
+    minutes; the long one stands at a tenth of an edition's running time.
+    """
+    chapters = (
+        tuple(
+            AudioChapter(ordinal, start * 1000, end * 1000)
+            for ordinal, start, end in ((1, 0, first), (2, first, 2 * first))
+        )
+        for first in (29_102, 29_103)
+    )
+    return [
+        [value.kind.value for value in audio_health.derive_audio_health(report)]
+        for report in (
+            *(
+                asserted_asin_report(
+                    provider_duration=duration, local_asin="B0SYNE7P1K"
+                )
+                for duration in ("58334.000", "58335.000")
+            ),
+            *(admitted_audiobook_report(chapters=value) for value in chapters),
+            numbered_audiobook_report(library="audio", item="item-1"),
+            *(
+                asserted_asin_report(
+                    provider_duration=stated,
+                    local_duration=local,
+                    local_asin="B0SYNE7P1K",
+                )
+                for local, stated in (
+                    ("58244.201", "64715.000"),
+                    ("58244.201", "64716.000"),
+                    ("58244.201", "52950.000"),
+                    ("58244.201", "52949.000"),
+                    ("3601.000", "4200.000"),
+                    ("3601.000", "4201.000"),
+                    ("3601.000", "3002.000"),
+                    ("3601.000", "3001.000"),
+                )
+            ),
+        )
+    ]
+
+
 def derived_digest() -> str:
     """The digest of what this build's preparation rebuilds."""
     build = schema.build_partition()
@@ -307,6 +395,7 @@ def derived_digest() -> str:
         "evaluation": sorted(
             [module, constant, _value(module, constant)] for module, constant in DERIVED
         ),
+        "media_health": _media_health(),
     }
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -351,6 +440,42 @@ def test_the_pin_moves_with_an_evaluation_constant(
     before = derived_digest()
     module = importlib.import_module(_DOMAIN + "proposal_set")
     monkeypatch.setattr(module, "POLICY_VERSION", "fixed-conservative-v0")
+    assert derived_digest() != before
+
+
+def test_the_fixed_reports_stand_at_the_media_health_bounds() -> None:
+    assert _media_health() == [
+        [],
+        ["runtime_short_of_provider"],
+        [],
+        ["chapter_structure_mismatch"],
+        ["container_unexpected", "track_sequence_disorder", "track_sequence_gap"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
+        ["runtime_short_of_provider"],
+        ["runtime_short_of_every_edition", "runtime_short_of_provider"],
+        [],
+        ["runtime_longer_than_every_edition"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("module", "constant", "changed"),
+    (
+        ("audio_health", "derive_audio_health", lambda _report: ()),
+        ("audio_health", "RUNTIME_BAND_TIGHT_SECONDS", 91),
+        ("audio_health", "RUNTIME_FAR_SECONDS", 601),
+        ("audio_health", "RUNTIME_FAR_DIVISOR", 9),
+        ("audiobook_corroboration", "CHAPTER_DURATION_TOLERANCE_SECONDS", 3),
+    ),
+)
+def test_the_pin_moves_with_a_media_health_rule(
+    monkeypatch: pytest.MonkeyPatch, module: str, constant: str, changed: object
+) -> None:
+    before = derived_digest()
+    monkeypatch.setattr(importlib.import_module(_DOMAIN + module), constant, changed)
     assert derived_digest() != before
 
 

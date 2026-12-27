@@ -1,8 +1,9 @@
 """Automatic writes the chosen adviser's ready description, whatever the model.
 
 ADR-0115: admission and the automatic write read no list of approved advisers.
-The owner's switch, the description floor and every shared write condition
-still decide both; `test_automatic_safety_sites.py` proves the shared ones.
+The owner's switch, Description set to Automatic (the #2354 amendment), the
+description floor and every shared write condition still decide both;
+`test_automatic_safety_sites.py` proves the shared ones.
 """
 
 from __future__ import annotations
@@ -26,6 +27,14 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
     description_digest,
 )
+from mechanical_librarian.domain.metadata_policy import (
+    DEFAULT_OPTIONS,
+    OPTION_CATALOGUE,
+    MetadataPolicyProfile,
+    human_review_destinations,
+    resolve_policy,
+)
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support import description_advice as support
 from tests.support.description_advice import _prepared
 
@@ -122,6 +131,76 @@ def test_turning_the_switch_on_applies_prepared_advice_without_asking_again(
     action: Any = SimpleNamespace(review_case_id=saved.review_case_id, report_id=None)
     admit_staged_description(repository, action)
     assert _decisions(repository) == 1
+    repository.close()
+
+
+def _activate_description(setting: str) -> Any:
+    """`_activate_ask_only_policy` with Description at `setting`."""
+
+    def activate(repository: Any, report: Any) -> None:
+        active_policy_id, generation = repository._connection.execute(
+            "SELECT active_policy_id,generation FROM metadata_policy_state"
+        ).fetchone()
+        profile = MetadataPolicyProfile.create(
+            "Description " + setting,
+            dict(DEFAULT_OPTIONS),
+            {
+                name: "unsupported"
+                if name == "explicit"
+                else setting
+                if name == "description_fill"
+                else "ask"
+                for name in OPTION_CATALOGUE
+            },
+        )
+        resolved = resolve_policy(profile, report.target.library)
+        repository.create_metadata_policy_draft(profile.canonical_json)
+        repository.activate_metadata_policy(
+            profile.policy_id,
+            active_policy_id,
+            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
+            5,
+            expected_active_generation=generation,
+        )
+        proposal_set = evaluate_report(
+            report, resolved.resolved_id, human_review_destinations(resolved)
+        )
+        repository.publish_proposal(proposal_set)
+        repository.admit_review_case(proposal_set)
+
+    return activate
+
+
+@pytest.mark.parametrize("setting", ["ask", "ignore"])
+def test_ask_me_and_ignore_on_description_hold_against_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """#2354: with the switch on and Automatic on, Description set to Ask me or
+    Ignore records no automatic description decision and gives none write
+    authority. Before the amendment Ask me admitted the adviser's text and
+    would have written it over "Existing description."."""
+    monkeypatch.setattr(
+        support, "_activate_ask_only_policy", _activate_description(setting)
+    )
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        ask_only_policy=True,
+        automatic_policy=("cover_order", "fixed_source_order"),
+    )
+    policy = dict(repository.current_resolved_metadata_policy("ebooks").destinations)
+    assert policy["description_fill"] == setting
+    assert store.current_settings().automatic_application is True
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    assert _decisions(repository) == 0
+    with pytest.raises(ValueError, match=_UNAVAILABLE):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    if setting == "ask":
+        # The owner can still choose the adviser's text under Ask me.
+        decision = store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
+        assert decision.origin == "human"
+        resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
+        assert resolved.decision_value == _WRITTEN
     repository.close()
 
 

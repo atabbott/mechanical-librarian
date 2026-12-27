@@ -36,6 +36,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
+    DescriptionRetry,
     description_digest,
     description_document,
 )
@@ -69,7 +70,9 @@ class DescriptionAdviceRepository(Protocol):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None: ...
+    ) -> (
+        tuple[str, DescriptionAdviceCandidate | None, DescriptionRetry | None] | None
+    ): ...
 
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
@@ -83,7 +86,6 @@ class DescriptionAdviceRepository(Protocol):
         case_current: Callable[[], bool],
         *,
         failure: Literal["unavailable", "invalid_output"] | None = None,
-        asked: bool = False,
     ) -> bool: ...
 
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None: ...
@@ -283,22 +285,23 @@ class DescriptionAdviceService:
         failure: Literal["unavailable", "invalid_output"] | None = (
             None if candidate is not None else "unavailable"
         )
-        # A question with no kept answer, sent live and not as a retry, is
-        # counted for the upgrade notice (#2155).
-        asked = False
         try:
             if candidate is None:
                 # Refused, as access changed, unless it is still the
                 # question this request was prepared for.
                 dispatch = self._access.dispatch_description_rewrite(identity)
                 try:
-                    asked = not retried
+                    # A question with no kept answer is counted for the
+                    # upgrade notice once it is sent, whatever then becomes
+                    # of this attempt; the owner's Try again is not (#2189),
+                    # though one the product asks again itself is (#2833).
                     document = dispatch.runner(
                         profile,
                         request.instruction.encode(),
                         request.input_document.encode(),
                         request.output_schema.encode(),
                         (),
+                        sent=None if retried == "owner" else dispatch.count,
                     )
                 finally:
                     dispatch.close()
@@ -324,8 +327,8 @@ class DescriptionAdviceService:
             )
         except ReviewerAccessApplicationError:
             # Refused unsent, as at its daily limit (#2773): unavailable, and
-            # not counted as asked.
-            asked = False
+            # never counted, since it was never sent (#2189).
+            pass
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None
@@ -335,7 +338,6 @@ class DescriptionAdviceService:
             self._clock(),
             case_current,
             failure=failure,
-            asked=asked,
         )
         return candidate if admitted else None
 

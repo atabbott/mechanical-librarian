@@ -92,14 +92,14 @@ The root connection and its dependent writers run with:
 - `synchronous=EXTRA`
 - `busy_timeout=5000` (milliseconds)
 
-The connection that serves owner requests also holds a 64 MiB page cache
-(`cache_size`), so a browse read can reuse pages an earlier read left in it;
+The connection that serves owner requests holds a 64 MiB page cache
+(`cache_size`), so a browse read reuses pages an earlier read left;
 the catalogue, attached for one read, keeps nothing. SQLite discards the cache
 when another connection commits, so it helps between writes, not during
 preparation, and sizes a sort's memory from the same setting, so a sort may
 hold as much again before it spills to `/tmp`. Each generation has its own
-such connection, closed when its requests drain. Every other connection keeps
-SQLite's 2 MiB default.
+until its requests drain. `regenerate-derived` and a start's upgrade hold
+64 MiB too. Others keep SQLite's 2 MiB default.
 
 A sort is not the only use of `/tmp`. In a large library every Covers list
 read, in any of its views, builds its list of works there and frees it when it
@@ -161,7 +161,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates`, `cover_taste_profile_versions`, `cover_taste_verdicts` |
 | Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events`, `owner_library_edits`, `owner_links`, `identifier_imports`, `identifier_import_events`, `retained_cover_bindings`, `retained_cover_listings`, `derived_regenerations`, `regeneration_set_aside`, `regeneration_notice_dismissals` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
-| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `change_numbers`, `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
+| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `change_numbers`, `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `metadata_report_media_health`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules, marks and counters | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control`, `carry_outcomes`, `cover_automatic_held`, `cover_taste_builds`, `cover_taste_judgements`, `retained_cover_removals`, `reviewer_requests`, `reviewer_task_requests` |
 | Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `field_effect_consent_libraries`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `ledger_meta`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
@@ -260,13 +260,12 @@ canonical documents, not a cache and not an alternate authority.
   project per-destination case and outcome facts after insert. Storing the
   first resolution of a policy, or reconciling a case to another Book matching
   level, deletes and re-derives the affected case facts in that transaction.
-- `metadata_reports_project_browse_facts` projects one browse-fact row per
-  report (folded title, format, provider-limited flag and provider match
-  state), one row per distinct folded author, and one
-  `metadata_report_value_flags` row per Looks wrong finding (destination and
-  rule) on the report's title, authors or narrators, and one
-  `metadata_report_name_forms` row per author or narrator form held as a
-  value, with its key and token.
+- `metadata_reports_project_browse_facts` projects, per report, one browse-fact
+  row (folded title, format, provider-limited flag, provider match state), one
+  row per distinct folded author, one `metadata_report_value_flags` row per
+  Looks wrong finding (destination and rule), one `metadata_report_name_forms`
+  row per author or narrator form, with its key and token, and one
+  `metadata_report_media_health` row per kind of media-health observation.
 - `proposal_sets_project_browse_facts` records each proposal's resolved
   policy id.
 - `review_attention_facts` holds one row per current package, report and field
@@ -391,8 +390,8 @@ deadlock the process. After changing how a shared connection is used, run:
 ### Activity reads
 
 Activity uses its own query-only connection (`query_only=ON` is verified),
-with a 150 ms busy timeout and its own admission coordinator, so a Library
-operation cannot queue an Activity read behind itself. Once a regeneration
+with a 150 ms busy timeout and its own admission coordinator, so no Library
+operation queues an Activity read behind it. Once a regeneration
 removes the derived rows a ledger row was made against, Activity reads that
 row through its display copies
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
@@ -400,19 +399,20 @@ row through its display copies
 Activity's facts live in their own private file
 ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md),
 amending [ADR-0082](decisions/0082-runtime-activity-facts.md)): each rendered
-event with its SHA-256, search text and order key, and the witnesses it was
-rendered from. It grants no authority and feeds no write.
+event with its SHA-256, search text, order key and witnesses. It grants no
+authority and feeds no write.
 
 - It opens like the kept-answer stores; its header names its format, build
-  and the application database's ledger binding, and any other file is
-  discarded and made again.
+  and the application database's ledger binding. Any other file, or one whose
+  first start-up check never ended, is discarded and made again: until that
+  check ends a file has no rollback journal and is synced every few steps.
 - A new reader generation checks every stored witness against its source
   row, in reads of at most 2,048 rows, and renders again only events whose
   witnesses differ. After a restore, witnesses of missing rows are swept out
   the same way. Until then Activity serves the canonical query, and
   each request first takes about a quarter second of those steps. That
-  query reads the history's keys unsorted and keeps only those of the page it
-  shows, so it needs no temporary space however long the history (#2613).
+  query reads the history's keys unsorted and keeps one page's, so it
+  needs no temporary space (#2613).
 - A refresh reads only changes: an insert-only table (whose triggers
   refuse update and delete) above its `max(rowid)` and `count(*)` mark, and a
   table that changes in place where triggers stamped it in the derived
@@ -425,14 +425,13 @@ rendered from. It grants no authority and feeds no write.
 - One refresh projects at most 512 affected candidates and later bounded
   reads the rest; a state with any pending is never served, and a third
   attempt serves the canonical query.
-- Publication compare-and-swaps the file's version; a page and its count are
-  read at that version.
+- Publication compare-and-swaps the file's version, which a page and its count
+  share.
 - Each event is checked against its digest when read; one over 12 MiB is
   refused unread. Damage found while serving discards the file, built again
   in the background once per process; a second damage, a full disk or a
   failed write leaves Activity on the canonical query until restart. A backup
-  or other process locking the file sends only that request to the canonical
-  query.
+  or other process locking the file affects only that request.
 - A background projector takes the same bounded steps, each one read
   transaction under the reader's admission, while no request holds the
   reader, so a request, stop or writer waits for one step at most. It starts
@@ -453,8 +452,8 @@ records on the root binding that its commit alone followed. The reader compares
 the state it reads under its own shared lock. Any other commit, a file whose
 identity moved or a reader with no binding counts again. A refusal is never
 kept. Settings keeps Book matching's counts by the same rule, for one level at
-a time, in a read transaction of their own on the connection that also records
-the visits. A save counts its own uncommitted rows and keeps nothing.
+a time, in their own read transaction on the connection that records the
+visits. A save counts its own uncommitted rows and keeps nothing.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A
@@ -464,8 +463,8 @@ bytes are sent. One bounded read takes the total and the ordered list of
 changes, at most 20,000; each chunk of at most 100 rows, about a quarter of a
 second of work, checks that its changes are still prepared. A commit
 waits at most for one such read. A busy begin is retried for up to 30 seconds
-without holding a lock, so a writer that keeps committing delays the next chunk
-and does not fail the file. The file is not one snapshot: a change no longer
+without holding a lock, so steady commits delay a chunk and do not fail the
+file. The file is not one snapshot: a change no longer
 prepared after the list was read is left out and counted, and one prepared
 later is absent. A fault, a lost browser or a closing application ends the
 file at the next chunk; an unread download stops after a minute, and the page
@@ -507,7 +506,8 @@ Every database but the catalogue, which uses WAL, uses a rollback journal
 application, session and provider-recovery databases use `synchronous=EXTRA`:
 a commit also writes the folder its journal was in, so a power cut cannot undo
 it. The other rollback databases hold only copies and use `synchronous=FULL`:
-a power cut can undo their last commit.
+a power cut can undo their last commit. A new Activity-facts file has neither
+until [its first check](#activity-reads) ends.
 
 [ADR-0058](decisions/0058-settings-authority-and-first-boot.md#amendment-a-stopped-first-start-begins-again-2552-2565)
 says how the application database is created.

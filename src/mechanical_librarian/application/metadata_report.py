@@ -395,10 +395,12 @@ class TargetFile:
     identity: str
     relative_path: str
     format: str
-    # The position the target itself declares for this file, where it declares
-    # one.  It orders nothing -- the service's own list order is the order --
-    # and exists so a set missing a part can be observed rather than assumed.
+    # The track number the target itself parsed for this file, where it read
+    # one, and the disc that number counts within.  They order nothing -- the
+    # service's own list order is the order -- and exist so a set missing a
+    # part can be observed rather than assumed (#1343).
     sequence: int | None = None
+    disc: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -6079,12 +6081,12 @@ def require_report_current(
     if audiobook:
         # An audiobook is bound to its whole ordered track set, so currentness
         # compares the set: its composed identity, its per-track identities and
-        # declared positions in order, and then every track's bytes. A track
+        # declared part numbers in order, and then every track's bytes. A track
         # added, removed, reordered, replaced, or renumbered moves one of
-        # those. The declared position is compared because the report
-        # published it -- as the manifest's `sequence`, and as the gap and
-        # disorder observations composed from it -- so a set renumbered on the
-        # service is a set this report no longer states.
+        # those. The part numbers are compared because the report published
+        # them -- as the manifest's `sequence` and `disc`, and as the gap and
+        # disorder observations composed from them -- so a set renumbered on
+        # the service is a set this report no longer states.
         retained = report.audio
         identities = tuple(value.identity for value in final.files)
         if (
@@ -6095,8 +6097,8 @@ def require_report_current(
             or not retained.tracks
             or len(final.files) != len(retained.tracks)
             or identities != tuple(value.identity for value in retained.tracks)
-            or tuple(value.sequence for value in final.files)
-            != tuple(value.sequence for value in retained.tracks)
+            or tuple((value.sequence, value.disc) for value in final.files)
+            != tuple((value.sequence, value.disc) for value in retained.tracks)
             or _audio_set_identity_or_stale(identities) != report.file.identity
             or final.files[0].format != report.file.format
             or (None if final.companion is None else final.companion.identity)

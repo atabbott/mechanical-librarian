@@ -22,14 +22,12 @@ from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkStoreError,
     owner_link_bound,
 )
-from mechanical_librarian.adapters.persistence.regeneration_notice import (
-    count_reviewer_request,
-)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
     _CASE_AUTHORS_SQL,
     _CASE_TITLE_SQL,
     _authored_description_sql,
+    _description_field_automatic_sql,
     library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
@@ -55,6 +53,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
+    DescriptionRetry,
     adds_unsourced_address,
     automatic_description_floor_met,
     description_digest,
@@ -556,8 +555,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """Whether automatic advice may not become the case's description
         decision (17b).
 
-        Automatic application, ready advice above the floor from whichever
-        adviser the owner chose (ADR-0115), a choosable field, the book link
+        Automatic application, Description set to Automatic in the active
+        policy (the #2354 amendment of ADR-0115), ready advice above the floor from
+        whichever adviser the owner chose (ADR-0115), a choosable field, the
+        book link
         the case's report was prepared with, the Automatic posture and the
         shared safety row must all hold, and no owner answer
         Resume has not taken back, nor a pin, may stand: an owner description
@@ -583,6 +584,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             file_format is None
             or automatic_excluded_format(file_format[0])
             or not self.current_settings().automatic_application
+            or not self._description_field_automatic(case_id)
             or candidate.output.disposition != "ready"
             or not self._automatic_floor_met(candidate, binding)
             or self._connection.execute(
@@ -602,9 +604,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """Whether Automatic may admit or write the candidate's text: the
         description floor, and no link, address or invisible character that
         none of the source descriptions the adviser was given holds, in the
-        text or in the text it writes (#2771, ADR-0115). The sources are read again from the binding's report
-        under the current cleanup choices, the request the candidate is
-        checked against; a report that offers nothing to advise refuses.
+        text or in the text it writes (#2771, ADR-0115). The sources are read
+        again from the binding's report under the current cleanup choices, the
+        request the candidate is checked against; a report that offers nothing
+        to advise refuses.
         """
         text = candidate.output.description
         if not automatic_floor_met(text):
@@ -628,6 +631,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         return written is not None and not any(
             adds_unsourced_address(reading, sources) for reading in (text, written[0])
         )
+
+    def _description_field_automatic(self, case_id: str) -> bool:
+        """Whether Description is Automatic for the case's library, so Ask me
+        and Ignore hold against the advice switch (the #2354 amendment of
+        ADR-0115)."""
+        row = self._connection.execute(
+            "SELECT " + _description_field_automatic_sql("?"), (case_id,)
+        ).fetchone()
+        return bool(row is not None and row[0] == 1)
 
     def _description_choosable(self, case_id: str) -> bool:
         """Whether the description offers the owner a choice with its advice.
@@ -892,6 +904,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 raise FieldEffectError("persistence") from error
             if (
                 not self.current_settings().automatic_application
+                or not self._description_field_automatic(decision.review_case_id)
                 or candidate.output.disposition != "ready"
                 or not self._automatic_floor_met(candidate, decision.binding)
                 or owner_final is not None
@@ -918,12 +931,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None:
+    ) -> tuple[str, DescriptionAdviceCandidate | None, DescriptionRetry | None] | None:
         """Persist before dispatch; an ambiguous predecessor never implies retry.
 
-        The third element says whether the new attempt is a retry, the
-        owner's pending one included, so its preparation asks the reviewer
-        rather than reuse a kept answer (ADR-0112).
+        The third element says whether the new attempt is a retry, and whose,
+        so its preparation asks the reviewer rather than reuse a kept answer
+        (ADR-0112). An explicit `retry` is the owner's; a pending one is the
+        owner's or the product's, as it was recorded (#2833).
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
@@ -938,8 +952,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ):
                 transaction.commit()
                 return None
+            asked_again: DescriptionRetry | None = "owner" if retry else None
             if reuse_only:
-                retry = False
+                asked_again = None
                 if self._connection.execute(
                     "SELECT 1 FROM description_preparation_pending WHERE review_case_id=?",
                     (binding.review_case_id,),
@@ -951,14 +966,14 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         preserve_pending=True,
                     )
             else:
-                retry = retry or self.pending_retry(binding.review_case_id)
+                asked_again = asked_again or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
             prior = self._connection.execute(
                 "SELECT attempt_id,state,binding_document FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
             if prior is not None and (
-                (not retry and prior[1] != "succeeded")
+                (asked_again is None and prior[1] != "succeeded")
                 or prior[1] in {"requested", "running"}
             ):
                 self._bind(binding, prior[0], None)
@@ -979,11 +994,11 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "WHERE c.request_identity=? AND a.state='succeeded' ORDER BY a.rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
-            if candidate_row is not None and not retry:
+            if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
                 transaction.commit()
-                return candidate_row[0], candidate, False
+                return candidate_row[0], candidate, None
             if reuse_only:
                 transaction.commit()
                 return None
@@ -1002,7 +1017,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             )
             self._bind(binding, attempt_id, None)
             transaction.commit()
-            return attempt_id, None, retry
+            return attempt_id, None, asked_again
         except BaseException:
             transaction.rollback()
             raise
@@ -1067,7 +1082,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         case_current: Callable[[], bool],
         *,
         failure: Literal["unavailable", "invalid_output"] | None = None,
-        asked: bool = False,
     ) -> bool:
         if (candidate is None) != (failure is not None) or failure not in {
             None,
@@ -1084,8 +1098,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             if row is None:
                 raise ValueError("description attempt is not running")
-            if asked:
-                count_reviewer_request(self._connection, "description_rewrite")
             binding = DescriptionAdviceBinding.model_validate_json(row[1])
             if candidate is not None:
                 DescriptionAdviceCandidate.from_json(candidate.to_json())
@@ -1220,12 +1232,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             raise
 
     @local_operation
-    def pending_retry(self, review_case_id: str) -> bool:
+    def pending_retry(self, review_case_id: str) -> DescriptionRetry | None:
         row = self._connection.execute(
             "SELECT retry FROM description_preparation_pending WHERE review_case_id=?",
             (review_case_id,),
         ).fetchone()
-        return bool(row == (1,))
+        return _PENDING_RETRY.get(row[0]) if row is not None else None
 
     @local_operation
     def consume_pending(self, review_case_id: str) -> None:
@@ -1435,7 +1447,9 @@ def request_description_preparation(
     retry: bool = False,
     preserve_pending: bool = False,
 ) -> None:
-    """Record intent and request only existing scans in the caller's transaction."""
+    """Record intent and request only existing scans in the caller's transaction.
+
+    A `retry` is the owner's Try again (#2833)."""
     _request_description_scans(
         connection,
         now,
@@ -1443,7 +1457,7 @@ def request_description_preparation(
             connection,
             now,
             review_case_id=review_case_id,
-            retry=retry,
+            retry="owner" if retry else None,
             preserve_pending=preserve_pending,
         ),
     )
@@ -1453,14 +1467,22 @@ def retry_description_preparations(
     connection: sqlite3.Connection, now: int, review_case_ids: Iterable[str]
 ) -> None:
     """Ask again the description of each case in the caller's transaction, and
-    each library's scan once, whatever the number of its cases."""
+    each library's scan once, whatever the number of its cases.
+
+    The product asks these again itself, as a service pause or daily limit
+    ends, so their questions count for the upgrade notice (#2833)."""
     scans: set[_DescriptionScan] = set()
     for review_case_id in review_case_ids:
         scans |= _record_description_preparation(
-            connection, now, review_case_id=review_case_id, retry=True
+            connection, now, review_case_id=review_case_id, retry="product"
         )
     _request_description_scans(connection, now, scans)
 
+
+# The pending row's `retry`: 0 for none, 1 for the product's and 2 for the
+# owner's, so the owner's wins when both wait (#2833).
+_RETRY_CODES: dict[DescriptionRetry | None, int] = {None: 0, "product": 1, "owner": 2}
+_PENDING_RETRY: dict[int, DescriptionRetry] = {1: "product", 2: "owner"}
 
 # Connection, library name, library identity and producer fingerprint.
 type _DescriptionScan = tuple[str, str, str, str]
@@ -1471,7 +1493,7 @@ def _record_description_preparation(
     now: int,
     *,
     review_case_id: str | None,
-    retry: bool,
+    retry: DescriptionRetry | None,
     preserve_pending: bool = False,
 ) -> set[_DescriptionScan]:
     """Record that each case's description is wanted; the scans that write it."""
@@ -1507,7 +1529,7 @@ def _record_description_preparation(
                 if preserve_pending
                 else "ON CONFLICT(review_case_id) DO UPDATE SET retry=max(retry,excluded.retry),requested_at=excluded.requested_at"
             ),
-            (case_id, int(retry), now),
+            (case_id, _RETRY_CODES[retry], now),
         )
         if library_id is not None and producer is not None:
             scans.add((target, library, library_id, producer))

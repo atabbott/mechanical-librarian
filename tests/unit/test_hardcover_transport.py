@@ -991,6 +991,38 @@ def test_a_spent_hardcover_daily_quota_stops_later_lanes_and_work() -> None:
     assert len(requests) == 3
 
 
+@pytest.mark.parametrize("late", (0, 1, 2, 119, 600))
+def test_a_quota_met_just_before_the_reset_is_due_however_late_it_is_read(
+    late: int,
+) -> None:
+    now = [0.0]
+    pacer = HardcoverPacer(clock=lambda: now[0], sleep=lambda _: None)
+    result = HardcoverMetadataProvider(
+        "hardcover",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(429, headers={"ratelimit": '"daily";r=0;t=1'})
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: now[0],
+        wall_clock=lambda: 86_399.0 + now[0],
+    ).observe(identifier_first_plan())
+    now[0] = late
+    assert provider_recovery_decision(
+        replace(
+            result.observation,
+            authority="hardcover",
+            diagnostics=provider_result_diagnostics(
+                result.observation, result.evidence
+            ),
+        ),
+        now=86_399 + late,
+        retry_after_remaining=pacer.retry_after_remaining,
+    ) == ("quota_exhausted", 1)
+
+
 @pytest.mark.parametrize("lane", ("title_authors", "isbn"))
 def test_an_owner_search_that_meets_the_spent_quota_holds_preparation(
     lane: OwnerSearchLane,

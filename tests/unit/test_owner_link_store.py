@@ -55,6 +55,7 @@ from tests.support.metadata_report_schemas import (
     set_pre_2038_schema,
     undo_2038_tables,
     undo_2252_field_facts,
+    undo_2833_pending_retry,
 )
 
 ITEM = OwnerLinkItem("abs", "Books", "item-1")
@@ -845,13 +846,19 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE reviewer_access;"
             # A reviewer service's pause for credit came later (#2279).
             "DROP TABLE reviewer_service_holds;"
-            # Nor did it derive name forms (#1522).
+            # Nor did it derive name forms (#1522) or media health (#1343).
             "DROP TRIGGER metadata_reports_project_browse_facts;"
             "DROP TABLE metadata_report_name_forms;"
+            "DROP TABLE metadata_report_media_health;"
             + schema._REPORT_BROWSE_FACTS_INSERT_SQL.replace(
                 "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
                 "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
                 + schema._report_name_form_values_sql("", "NEW.document"),
+                "",
+            ).replace(
+                "; INSERT INTO metadata_report_media_health(report_id,kind) "
+                "SELECT NEW.report_id,"
+                + schema._report_media_health_values_sql("", "NEW.document"),
                 "",
             )
             + ";"
@@ -869,6 +876,7 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             + "".join(sql + ";" for (sql,) in kept)
         )
         undo_2252_field_facts(connection)
+        undo_2833_pending_retry(connection)
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"

@@ -97,6 +97,13 @@ result that has a copy to keep, on every page. The line above the copy button,
 which reads for example "Copy 3 paths", says how many of the selected works are
 on other pages. With a search, both act only on the works that match it.
 
+A folder is left out of the copied list, and of the number on the button, when
+moving it would also move a copy to keep: two copies share the folder, or it
+holds the folder of the copy to keep. The copies to keep of works that are not
+selected, or that a search hides, count too. A note under the button says how many
+folders are left out; look at the files in those folders yourself. When every
+folder is left out there is nothing to copy, and the note says why.
+
 ## Keep choices and Resolved
 
 Keep choices and the selection live only on the open page. They are not stored
@@ -110,10 +117,10 @@ stop at 5,000 too.
 
 The running service remembers the last groups it showed for each Match level.
 When a later read finds the groups changed, an earlier group whose work now has
-one copy is listed as resolved, until the groups change again. A work is not
-listed as resolved while an item with a matching title is not compared because
-its folder can't be seen. After a restart nothing is listed as resolved until
-the groups next change.
+one copy is listed as resolved, until the groups change again or that copy is
+gone. A work is not listed as resolved while an item with a matching title is
+not compared because its folder can't be seen. After a restart nothing is listed
+as resolved until the groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you
 can find it to move it.

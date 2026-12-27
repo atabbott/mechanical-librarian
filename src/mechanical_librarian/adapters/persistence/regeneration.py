@@ -70,8 +70,8 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
     ANSWER_OWNERS_SQL,
     EARLIER_ANSWER_OWNERS_SQL,
-    answer_written_sql,
     close_resume_over_answer,
+    every_answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
@@ -550,6 +550,10 @@ class SQLiteRegenerationStore:
                 "PRAGMA journal_mode=DELETE",
                 "PRAGMA synchronous=EXTRA",
                 "PRAGMA busy_timeout=5000",
+                # The run reads every table several times: 64 MiB of pages,
+                # where SQLite's own 2 read most of them from the file again.
+                # It is this connection's alone and goes with it (#2853).
+                "PRAGMA cache_size=-65536",
             ):
                 connection.execute(pragma)
             held = None
@@ -818,7 +822,7 @@ def _record_sql(owners: str) -> str:
     return (
         "SELECT answer.connection_name,answer.library_name,answer.item_id,"
         "answer.destination,answer.source,"
-        + answer_written_sql("answer.answer_id", owners)
+        + every_answer_written_sql("answer.answer_id", owners)
         + ","
         + _KEPT_SQL
         + ",CASE WHEN answer.destination='cover' THEN EXISTS (SELECT 1 FROM "

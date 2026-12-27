@@ -199,7 +199,9 @@ class FieldEffectRepository(Protocol):
     def complete_forward_reevaluation(
         self, action_id: str, changed_at: int
     ) -> None: ...
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]: ...
+    def pending_field_effect_cleanups(
+        self, limit: int, now: int
+    ) -> tuple[str, ...]: ...
     def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]: ...
     def retire_stale_cover_decision(
         self, decision_id: str, changed_at: int
@@ -906,11 +908,15 @@ class GuardedFieldApplication:
             for member in (operation.plan, operation.plan.subtitle_plan())
             if member is not None
         )
+        # A write whose permission ended is read the same way, but its decision
+        # stands, so a change that did not land ends as one whose permission
+        # ended and is planned again under a new one (#2812).
+        without_consent = not withdrawn and not self._consents_current(operation.plan)
         try:
             with self._timing.measure("reconciliation", "recovery"):
                 observed = self._target.read(operation.plan)
         except Exception as error:
-            if withdrawn:
+            if withdrawn or without_consent:
                 return self._withdrawn_read_failed(
                     operation, error, affected_review_case_ids
                 )
@@ -935,11 +941,14 @@ class GuardedFieldApplication:
                 self._cover_rescan(operation.plan.connection, operation.plan.library)
             return result
         if observed.matches(operation.plan, desired=False):
-            if withdrawn:
+            if withdrawn or without_consent:
                 # Not written: an owner answer stays unwritten and carried,
                 # and Automatic decides the field again from the next read.
                 result = self._repository.complete_field_effect_reconciliation(
-                    plan_id, "stale", "not_applied", self._clock()
+                    plan_id,
+                    "stale",
+                    "consent" if without_consent else "not_applied",
+                    self._clock(),
                 )
                 self._recover_cleanup(result)
                 return result
@@ -1123,6 +1132,13 @@ class GuardedFieldApplication:
             for event in self._repository.field_effect_event_documents(plan_id)
         )
 
+    def _consents_current(self, plan: FieldEffectPlan) -> bool:
+        return all(
+            self._consent.current(member.consent)
+            for member in (plan, plan.subtitle_plan())
+            if member is not None
+        )
+
     def _may_have_landed(self, operation: FieldEffectOperation) -> bool:
         """Whether a retry's earlier request may have reached the target.
 
@@ -1177,6 +1193,13 @@ class GuardedFieldApplication:
         # plan waits, unclaimed, for the ordinary guards (#1568, #2246, #2325).
         if self._repository.field_effect_deferred(plan.plan_id):
             raise GuardedApplicationError("deferred")
+        # Removing permission keeps the plans that wait. One that was still on
+        # its way then, or whose consent a policy activation replaced, reaches
+        # its next try without a consent: its read comes first here too (#2812).
+        if self._may_have_landed(operation) and not self._consents_current(plan):
+            return self._repository.schedule_field_effect_reconciliation(
+                plan.plan_id, operation.state, self._clock(), "restart_readback"
+            )
         if self._repository.field_effect_restore_refused(plan):
             return self._stale(operation, "restore_unavailable")
         if not self._backup.ready(plan):
@@ -1386,9 +1409,9 @@ class GuardedFieldApplication:
             self._cover_recovery.remove(operation.plan.plan_id)
         except Exception:
             # Any removal fault keeps the obligation ``pending`` with an
-            # incremented attempt, so restart recovery retries it. This is the
-            # durable cleanup lane; unlike the claim path it has somewhere to
-            # record the failure and nothing to mask.
+            # incremented attempt; after the third it is tried again daily
+            # (#2211). This is the durable cleanup lane; unlike the claim path
+            # it has somewhere to record the failure and nothing to mask.
             self._repository.fail_field_effect_cleanup(
                 operation.plan.plan_id, self._clock()
             )
@@ -1443,7 +1466,7 @@ class GuardedFieldApplication:
     def run_pending_cleanups(self, *, limit: int = 100) -> int:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise GuardedApplicationError("invalid_limit")
-        plan_ids = self._repository.pending_field_effect_cleanups(limit)
+        plan_ids = self._repository.pending_field_effect_cleanups(limit, self._clock())
         completed = sum(
             self._recover_cleanup(self.status(plan_id)) for plan_id in plan_ids
         )

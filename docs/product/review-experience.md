@@ -466,8 +466,8 @@ an outdated comparison shows the current one.
 
 ### Covers view
 
-Works, Covers, [Duplicates](duplicates.md) and [Names](names.md), beside
-Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
+Works, Covers, [Duplicates](duplicates.md), [Names](names.md) and
+[File health](file-health.md), beside Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
 counted tabs. To decide lists suggested switches under Switch suggested, then
 open choices under Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and author. A cover you
@@ -553,7 +553,8 @@ choice, offers no action
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
-Could not finish rows. The first two name each metadata file not fully used,
+Could not finish rows. [File health](file-health.md) lists every work that has
+any. The first two name each metadata file not fully used,
 and why.
 
 ## Policy

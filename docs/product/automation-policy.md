@@ -63,10 +63,12 @@ choose Resume automatic handling and its checks finish. Attention asks a field
 you have not answered when you or another tool changed the value Mechanical
 Librarian last wrote or kept in Audiobookshelf. Automatic decides nothing for
 it, and it offers Resume only after you answer. The field offers Resume while
-Automatic is on and it is set to Automatic; the description offers it while
-**Automatically apply ready description advice** is on
+Automatic is on and it is set to Automatic; the description offers it only
+while **Automatically apply ready description advice** is on as well
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendments 1 and 7). A later read that gives the work a new case keeps your
+Amendments 1 and 7;
+[ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md),
+the #2354 amendment). A later read that gives the work a new case keeps your
 answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
@@ -144,9 +146,11 @@ The impact preview compares the active and draft policies on at most 20
 current works, read at one moment. It changes nothing and does not read
 Audiobookshelf again. It covers all 14 fields. A change Automatic would leave
 to you is shown as left to you. A cover is described in words,
-from the comparison already made; no image is read. A title and subtitle that
-would only be accepted together are not previewed as a pair. Activating still
-checks that the active policy has not changed, or been reactivated, since.
+from the comparison already made; no image is read. On an audiobook, a title
+or subtitle that Automatic holds back because it decides the two together is
+shown as left to you, and a draft that changes only Subtitle lists the title
+too. Activating still checks that the active policy has not changed, or
+been reactivated, since.
 Neither step grants write permission.
 How you read a preview is in the
 [review experience](review-experience.md#policy). Activation is in
@@ -375,10 +379,12 @@ On both media, a proposal that only drops or moves accents of the current names
 keeps the current spelling. Any other proposal that drops or moves a name's
 accents is never automatic, and one that adds accents is a replacement. The
 letters ł, ø, đ, ı, ħ, ŧ and ß count as carrying marks, so "Peter Weiss" never
-replaces "Peter Weiß" automatically. A list withheld this way still counts:
-when another list leaves out a current name that it has, or writes that name
-with other letters ("H. Finch" as "Harold Finch"), neither is chosen and you
-decide. A
+replaces "Peter Weiß" automatically. Nor does a form of a current name in
+full-width or half-width letters ("Ｐｅｔｅｒ"). A list withheld in either way
+still counts: when another list leaves out a current name that it has, or writes
+that name with other letters ("H. Finch" as "Harold Finch"), neither is chosen
+and you decide. You also decide when the chosen list does either while
+another offered list has every current name. A
 proposal with a credit line ("Narrated by …", "Read by", "Narrator: …") is
 never automatic and is offered as the source's exact text. A current value with
 a credit line may still be replaced by a plain cast.

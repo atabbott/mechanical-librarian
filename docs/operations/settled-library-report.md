@@ -63,8 +63,9 @@ queries. Under `will_run`: a pending decision whose library and field have
 the owner's consent (`writes_pending`), a ready write (`writes_ready`), one
 the stop interrupted or that owes a read-back (`writes_interrupted`), a
 stopped write that is tried again after its wait (`writes_retrying`), a
-cleanup a write owes (`write_cleanups`), and a retained cover's removal
-tried again daily (`write_cleanups_daily`, below). A pending decision with consent
+cleanup a write owes that has attempts left (`write_cleanups`), and a
+cleanup tried again daily after its three attempts failed
+(`write_cleanups_daily`, below). A pending decision with consent
 whose field the library refused, for permission or because it has no such
 field, is `writes_refused_by_library`: the scheduler asks the library again
 by itself, about every ten minutes, and writes once it allows the field,
@@ -121,16 +122,16 @@ work has changed. The headline can then move with no provider request:
 `next_kept_retirement_at` gives the first retirement. One at or before
 `generated_at` is due at the next discovery.
 
-A failed work, a recovery job whose source failed its last checks, and the
-removal of a retained cover that failed its three attempts are tried again
-once a day for as long as they keep failing.
+A failed work, a recovery job whose source failed its last checks, and a
+cleanup a write owes that failed its three attempts are tried again once a
+day for as long as they keep failing. The cleanup is either the removal of a
+retained cover or the cleanup of a write's recovery bytes.
 `quiescent_apart_from_daily_retries` is true when only those are left; the
 counts are `failed_retrying_daily`, `recovery_jobs_daily` and
 `write_cleanups_daily`. The first two are also counted in `failed_retrying`
-and `recovery_jobs`; a removal is counted under `write_cleanups` while it has
-attempts left and under `write_cleanups_daily` once it has none, whether or
-not its next day has come. A cleanup of a write's recovery bytes is not
-tried after its third attempt and is not counted then.
+and `recovery_jobs`; a cleanup of either kind is counted under
+`write_cleanups` while it has attempts left and under `write_cleanups_daily`
+once it has none, whether or not its next day has come.
 
 `settled` is true when the install is quiet, every recovery job is finished
 or given up, and nothing waits for the owner: no failed work waiting for Scan

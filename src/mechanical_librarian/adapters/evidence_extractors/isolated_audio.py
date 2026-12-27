@@ -397,6 +397,7 @@ class IsolatedAudioInspector:
                     track.sequence,
                     projection.synthesized,
                     projection.repaired,
+                    disc=track.disc,
                 )
             )
         return tuple(inspected)

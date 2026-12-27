@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 )
 from mechanical_librarian.adapters.persistence.activity_facts import ActivityFactStore
 from mechanical_librarian.adapters.persistence.binding import (
+    _BoundConnection,
     _connect_bound,
     _LinuxDatabaseBinding,
     _LinuxDirectoryChain,
@@ -58,6 +59,7 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
 from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
+from mechanical_librarian.adapters.persistence.file_health import read_file_health
 from mechanical_librarian.adapters.persistence.identifier_imports import (
     identifier_import_by_preview,
     identifier_import_by_request,
@@ -185,6 +187,7 @@ from mechanical_librarian.application.cover_consideration import (
     cover_currentness_from_facts,
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.file_health import FileHealthPage
 from mechanical_librarian.application.identifier_import import (
     IdentifierImportRecord,
     IdentifierImportRefused,
@@ -232,6 +235,7 @@ from mechanical_librarian.application.review_web import (
     ValidatedDocumentCache,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audio_health import AudioHealthError
 from mechanical_librarian.domain.automatic_decision import (
     AUTOMATIC_POSTURE,
     AutomaticDecision,
@@ -499,6 +503,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             consent_library_ids=lambda: self._consent_library_ids,
+            keep_authority_source=(
+                lambda decision, source, revision: (
+                    self._field_effect_activity.keep_authority_source(
+                        decision, source, revision
+                    )
+                )
+            ),
         )
         # Each injected callable resolves through this repository at call time,
         # so tests substituting a seam here still bite (review_preparation.py).
@@ -593,6 +604,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
             get_review_case=(
                 lambda review_case_id: self.get_review_case(review_case_id)
+            ),
+            checked_review_case=(
+                lambda review_case_id: self._review_cases.checked_review_case(
+                    review_case_id
+                )
             ),
             current_resolved_policy_id=(
                 lambda library: self.current_resolved_policy_id(library)
@@ -1255,6 +1271,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_backup_ready(self, *, fresh: bool = False) -> bool:
         return self._field_effect_activity.field_effect_backup_ready(fresh=fresh)
 
+    def field_effect_write_backup_ready(self) -> bool:
+        return self._field_effect_activity.field_effect_write_backup_ready()
+
     def next_field_effect_plan_id(
         self,
         last_library: str | None,
@@ -1543,8 +1562,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_cleanup_pending(self, plan_id: str) -> bool:
         return self._field_effects.field_effect_cleanup_pending(plan_id)
 
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_cleanups(limit)
+    def pending_field_effect_cleanups(self, limit: int, now: int) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_cleanups(limit, now)
 
     def pending_field_effect_plan_ids(
         self,
@@ -2063,6 +2082,38 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._connection, self._library_catalogue.fingerprint
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_file_health(
+        self,
+        libraries: tuple[tuple[str, str], ...] | None,
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> FileHealthPage:
+        """A page of the works with something wrong with their files (#1343),
+        over the catalogue attached as `read_review_library` attaches it."""
+        try:
+            with (
+                self.browse_observation(),
+                (
+                    self._library_catalogue.attach(self._connection)
+                    if self._library_catalogue is not None
+                    else nullcontext()
+                ),
+            ):
+                return read_file_health(
+                    self._connection,
+                    self._library_catalogue.fingerprint
+                    if self._library_catalogue is not None
+                    and self._library_catalogue.active
+                    else None,
+                    libraries,
+                    kind,
+                    limit,
+                    offset,
+                )
+        except (AudioHealthError, CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
@@ -4073,7 +4124,7 @@ def open_repository(
     ):
         raise MetadataReportError("database recovery authority is invalid")
     descriptor = -1
-    connection: sqlite3.Connection | None = None
+    connection: _BoundConnection | None = None
     binding: _LinuxDatabaseBinding | None = None
     portable_authority: _PortableDatabaseAuthority | None = None
     owns_authority = False
@@ -4149,6 +4200,7 @@ def open_repository(
             cross_thread=cross_thread,
             allow_rollback_journal=portable_authority is not None,
         )
+        connection.binding = binding
         _register_casefold(connection)
         connection.create_function(
             "ml_cover_consideration_current",

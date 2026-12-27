@@ -535,13 +535,12 @@ def _reviewing_service(
 ) -> CoverConsiderationService:
     from tests.unit.test_cover_consideration import (
         ReviewerDispatch,
-        ReviewRunner,
         _observer_result,
     )
 
     profile = b"openrouter-profile"
 
-    def reviewer(*args: object) -> str:
+    def reviewer(*args: object, sent: object = None) -> str:
         dispatches.append("openrouter")
         return _observer_result(*cast("Any", args))
 
@@ -551,7 +550,7 @@ def _reviewing_service(
         read_preview_digest=lambda digest: case.payload_by_preview[digest],
         clock=lambda: case.now,
         reviewer_dispatch=lambda: ReviewerDispatch(
-            7, "openrouter", "example/vision", profile, cast("ReviewRunner", reviewer)
+            7, "openrouter", "example/vision", profile, reviewer
         ),
         reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
         reviewer_revision_current=lambda revision: revision == 7,

@@ -301,7 +301,9 @@ def retained_report_as_current(document: str) -> MetadataReport:
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
     empty here, since a v49 report carried no matched record (#1353). v90
     added a Kindle file's header section and its field source: null and
-    absent here, since a v49 report is an EPUB's (#751).
+    absent here, since a v49 report is an EPUB's (#751). v95 added each
+    manifest track's `disc`: null here, since a v49 producer read no disc
+    number (#1343).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -366,6 +368,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     described(data["providers"])
     if data.get("audio") is not None:
         data["audio"]["discovery_titles"] = []
+        for track in data["audio"]["tracks"]:
+            track["disc"] = None
     for result in data["field_results"]:
         if result["sources"]:
             result["sources"].append(
@@ -453,9 +457,17 @@ assert (
 )
 
 
+# Every producer before #1343 recorded no cause beside a media failure's code.
+WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    " OR (failure_code='multi_file_budget_exceeded' AND failure_root='file_count')"
+    " OR (failure_code='unsupported_media' AND failure_root='encrypted')",
+    "",
+)
+assert WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.count("file_count") == 0
+
 # Every producer before #2597 gave an audiobook read too slowly the reason of
 # one too large.
-WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL = WITHOUT_CAUSE_ROOT_REVIEW_WORK_SQL.replace(
     "'multi_file_time_exceeded',", ""
 ).replace(",'multi_file_time_exceeded'", "")
 assert WITHOUT_TIME_EXCEEDED_REVIEW_WORK_SQL.count("multi_file_time_exceeded") == 0
@@ -947,6 +959,25 @@ _OFFER_RULE_GUARD_STEPS = (
     (",outcome_set_id ON shadow_outcome_field_facts", " ON shadow_outcome_field_facts"),
     (" OR OLD.outcome_set_id IS NOT NEW.outcome_set_id COLLATE BINARY", ""),
 )
+
+
+def undo_2833_pending_retry(connection: sqlite3.Connection) -> None:
+    """A waiting description's `retry` as it read before #2833: 0 or 1, with
+    no mark for whose retry it is."""
+    (sql,) = connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='description_preparation_pending'"
+    ).fetchone()
+    before = sql.replace("CHECK(retry IN (0,1,2))", "CHECK(retry IN (0,1))")
+    assert before != sql
+    rows = connection.execute(
+        "SELECT review_case_id,min(retry,1),requested_at "
+        "FROM description_preparation_pending"
+    ).fetchall()
+    connection.execute("DROP TABLE description_preparation_pending")
+    connection.execute(before)
+    connection.executemany(
+        "INSERT INTO description_preparation_pending VALUES(?,?,?)", rows
+    )
 
 
 def undo_2252_field_facts(connection: sqlite3.Connection) -> None:
@@ -1529,9 +1560,17 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_name_form_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1343's media-health kinds.
+    .replace(
+        "; INSERT INTO metadata_report_media_health(report_id,kind) "
+        "SELECT NEW.report_id,"
+        + persistence_schema._report_media_health_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_media_health" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -1539,8 +1578,10 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer: none of
-    them had #1522's name forms, the last pair."""
-    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    them had #1522's name forms or #1343's media-health kinds, the last pairs."""
+    (derived, stored), *unchanged, _name_forms, _media_health = (
+        _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    )
     return (
         (
             _without_match_state(derived, "mr.document")

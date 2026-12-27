@@ -85,6 +85,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_FIRST_SECONDS,
     FIELD_HOLD_LAST_STEP,
@@ -1682,18 +1683,20 @@ def test_activity_backup_readiness_rechecks_each_exact_database_revision(
         reader.close()
 
 
-def test_write_preclaim_requires_fresh_backup_readiness(
-    effects: _EffectEnvironment,
+@pytest.mark.parametrize("answer", [True, False])
+def test_write_preclaim_asks_the_write_backup_readiness_once(
+    effects: _EffectEnvironment, answer: bool
 ) -> None:
     checks: list[bool] = []
 
     class Repository:
-        def field_effect_backup_ready(self, *, fresh: bool = False) -> bool:
-            checks.append(fresh)
-            return True
+        def field_effect_write_backup_ready(self) -> bool:
+            checks.append(answer)
+            return answer
 
-    assert DurableBackupReadiness(Repository()).ready(_plan(effects, suffix="0").plan)
-    assert checks == [True]
+    readiness = DurableBackupReadiness(Repository())
+    assert readiness.ready(_plan(effects, suffix="0").plan) is answer
+    assert checks == [answer]
 
 
 def test_fresh_backup_readiness_rejects_corruption_after_a_cached_success(
@@ -4010,6 +4013,10 @@ def test_a_refusal_at_any_stage_names_the_cases_it_changed(
     result = effects.service.apply(plan_id, affected)
 
     assert (result.state, result.failure) == outcome
+    if stage == "withdrawn_read_back":  # no restart happened here (#2839)
+        assert failure_reason(result.failure, result.state) == (
+            "The change could not be confirmed, and a later check failed"
+        )
     assert affected == {"case-a", "case-b"}
     assert result.affected_review_case_ids == ("case-a", "case-b")
 
@@ -5772,6 +5779,198 @@ def test_supersede_runs_cover_cleanup_and_retains_a_failed_obligation(
     assert not effects.recovery.exists(cover.plan.plan_id)
 
 
+def _cleanup_row(effects: _EffectEnvironment, plan_id: str) -> tuple[str, int, int]:
+    row = effects.repository._connection.execute(
+        "SELECT state,attempt,updated_at FROM field_effect_cleanups WHERE plan_id=?",
+        (plan_id,),
+    ).fetchone()
+    return (str(row[0]), int(row[1]), int(row[2]))
+
+
+def _failed_cleanup(
+    effects: _EffectEnvironment, suffix: str, failures: int = 3
+) -> FieldEffectOperation:
+    """A verified cover whose recovery copy's cleanup failed `failures` times."""
+    cover = _plan(effects, "cover", None, "cover_" + suffix * 64, suffix)
+    effects.recovery.fail_remove_next = True
+    assert effects.service.apply(cover.plan.plan_id).state == "verified"
+    for _ in range(failures - 1):
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("pending", failures)
+    return cover
+
+
+def _just_before(effects: _EffectEnvironment, at: int, earlier: int = 0) -> None:
+    """The clock reads `at` after `earlier` readings: it adds 1 per reading."""
+    effects.clock.value = at - 1 - earlier
+
+
+def test_an_exhausted_cleanup_waits_a_day_after_its_last_failure(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: a cleanup that failed on each of its three attempts is not due
+    again until a day after its last failure; then it is tried, and removes
+    the recovery copy."""
+    assert CLEANUP_RETRY_SECONDS == 24 * 60 * 60
+    cover = _failed_cleanup(effects, "4")
+    effects.recovery.fail_remove_next = False
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    # A second short of the day: nothing is tried, nothing changes.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1)
+    assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    assert effects.recovery.exists(cover.plan.plan_id)
+    # At the day it is tried again and succeeds.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("completed", 3)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+    assert not effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+
+
+def test_an_exhausted_cleanup_is_never_given_up(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: each failed daily try is tried again a day later, once a day,
+    for as long as it fails; the cleanup stays pending at attempt 3."""
+    cover = _failed_cleanup(effects, "5")
+    for _ in range(3):
+        last = _cleanup_row(effects, cover.plan.plan_id)[2]
+        _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+        # It was tried: the fault was used and the failure moved its time.
+        assert not effects.recovery.fail_remove_next
+        state, attempt, failed_at = _cleanup_row(effects, cover.plan.plan_id)
+        assert (state, attempt) == ("pending", 3)
+        assert failed_at > last + CLEANUP_RETRY_SECONDS - 1
+        # Not again the same day, though it would now succeed.
+        assert effects.service.run_pending_cleanups() == 0
+        assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, failed_at)
+        assert effects.recovery.exists(cover.plan.plan_id)
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_a_restart_does_not_try_an_exhausted_cleanup_sooner(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: restart recovery reads the same due cleanups: before the day it
+    tries nothing, after it the cleanup completes."""
+    cover = _failed_cleanup(effects, "6")
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    effects.repository.close()
+    effects.repository = open_repository(
+        Path(effects.temporary.name) / "effects.sqlite", create=False, cross_thread=True
+    )
+    effects.service._repository = effects.repository
+    # Restart recovery reads the clock once to claim an action, then for the
+    # cleanups.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1, earlier=1)
+    assert effects.service.recover_pending() == (0, 0)
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS, earlier=1)
+    assert effects.service.recover_pending() == (0, 1)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_status_lists_at_most_64_exhausted_cleanups(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: the status read of cleanups tried again daily is bounded, so a
+    store with more of them lists 64 and keeps the snapshot under the
+    aggregate's signal cap. The status read joins nothing, so bare rows with
+    foreign keys off stand in for 65 exhausted cleanups."""
+    connection = effects.repository._connection
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with connection:
+            connection.executemany(
+                "INSERT INTO field_effect_cleanups VALUES(?,'pending',3,1,'{}')",
+                [(f"plan-{index}",) for index in range(65)],
+            )
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [value.count for value in incidents] == [64]
+
+
+def test_status_lists_exhausted_cleanups_as_automatic_recovery(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: signed-in status counts each cleanup tried again daily in one
+    runtime `cleanup_retry` incident; it is not an owner stop, so the owner
+    word stays ok. A cleanup with attempts left, or one completed, is not
+    listed."""
+    exhausted = [_failed_cleanup(effects, suffix) for suffix in ("1", "2")]
+    _failed_cleanup(effects, "3", failures=2)
+    _failed_cleanup(effects, "4", failures=1)
+    completed = _plan(effects, "cover", None, "cover_" + "5" * 64, "5")
+    assert effects.service.apply(completed.plan.plan_id).state == "verified"
+    assert _cleanup_row(effects, completed.plan.plan_id)[0] == "completed"
+
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    listed = [value for value in signals if value["cause"] == "cleanup_retry"]
+    assert listed == [
+        {
+            "category": None,
+            "cause": "cleanup_retry",
+            "connection": None,
+            "field": None,
+            "kind": "automatic_recovery",
+            "library": None,
+            "scope": "runtime",
+            "work_id": None,
+        }
+    ] * len(exhausted)
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [(value.kind, value.scope, value.count) for value in incidents] == [
+        ("automatic_recovery", "runtime", 2)
+    ]
+    assert not needs_owner(aggregate_incidents(signals))
+    assert "cleanup_retry" not in {
+        value["cause"] for value in effects.repository.owner_stop_snapshot()["signals"]
+    }
+    status = OperationalStatus(
+        snapshot=effects.repository.operational_snapshot,
+        timings=Mock(**{"list.return_value": ()}),
+        owner_stops=effects.repository.owner_stop_snapshot,
+    )
+    status.start()
+    assert status.owner_word() == "ok"
+    summary = cast("dict[str, object]", status.status()["summary"])
+    assert summary["needs_owner"] is False
+    assert summary["automatic_recovery"] == 1
+    # Once a daily try succeeds, it is no longer listed.
+    effects.recovery.fail_remove_next = False
+    last = max(_cleanup_row(effects, value.plan.plan_id)[2] for value in exhausted)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    effects.service.run_pending_cleanups()
+    assert not [
+        value
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["cause"] == "cleanup_retry"
+    ]
+
+
 def test_exact_current_schema_rejects_drift(effects: _EffectEnvironment) -> None:
     effects.repository.close()
     path = Path(effects.temporary.name) / "effects.sqlite"
@@ -7176,8 +7375,8 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     "revoked, expected",
     [
         (None, ("retryable", "not_applied")),
-        ("title", ("stale", "retry_exhausted")),
-        ("subtitle", ("stale", "retry_exhausted")),
+        ("title", ("stale", "consent")),
+        ("subtitle", ("stale", "consent")),
     ],
     ids=["consented", "title_revoked", "subtitle_revoked"],
 )
@@ -7519,6 +7718,97 @@ def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair)
     )
 
 
+def _counted_evaluations(pair, monkeypatch):
+    """The decision objects whose authority is evaluated in full, in order."""
+    activity = pair.repo._field_effect_activity
+    evaluate, evaluated = activity._authority_source, []
+
+    def counted(decision):
+        evaluated.append(decision)
+        return evaluate(decision)
+
+    monkeypatch.setattr(activity, "_authority_source", counted)
+    return evaluated
+
+
+def test_the_worker_evaluates_a_waiting_change_once_and_its_sibling_in_full(
+    audiobook_pair, monkeypatch
+):
+    """The schedule's read follows the no-change test, so it takes what that
+    read. The subtitle a title is paired with has no such test before it and
+    is read from its document, so it is evaluated (#2829)."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    record = pair.repo.record_current_field_effect_no_change
+    plan = lane._plan_paired_title
+    tested, unread, during = [], [], {}
+
+    def recorded(waiting, at):
+        evaluated.clear()
+        assert not record(waiting, at)
+        tested.append(waiting)
+        assert len(evaluated) == 1 and evaluated[0] is waiting
+        return False
+
+    def planned(waiting, *rest):
+        # The schedule's own read came between the test and here.
+        unread.append(len(evaluated) == 1)
+        operation = plan(waiting, *rest)
+        during[waiting.destination] = evaluated[1:]
+        return operation
+
+    monkeypatch.setattr(pair.repo, "record_current_field_effect_no_change", recorded)
+    monkeypatch.setattr(lane, "_plan_paired_title", planned)
+    assert lane.schedule() == 1
+    assert tested and unread and all(unread)
+    # The sibling is read first; planning the pair then reads both, as before.
+    sibling = during["title"][0]
+    assert sibling.destination == "subtitle"
+    assert all(sibling is not waiting for waiting in tested)
+
+
+def test_a_sibling_the_no_change_test_just_declined_takes_its_read(
+    audiobook_pair, monkeypatch
+):
+    """The same decision with nothing committed since has the same answer,
+    whichever call reads it; the pairing check then reads what it would."""
+    pair = audiobook_pair
+    title, subtitle = pair.decisions["title"], pair.decisions["subtitle"]
+    full = pair.authority.resolve(subtitle)
+    assert full.paired_decision_id == title.decision_id
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == []
+    # A title read in between takes it away from its sibling.
+    assert not pair.repo.record_current_field_effect_no_change(subtitle, 9)
+    evaluated.clear()
+    pair.authority.resolve(title)
+    assert pair.authority.resolve(subtitle) == full
+    assert evaluated == [title, subtitle]
+
+
+def test_the_plan_rows_and_readiness_never_take_a_kept_read(
+    audiobook_pair, monkeypatch
+):
+    """Both read their decisions from documents, so they evaluate in full."""
+    pair = audiobook_pair
+    lane = _pair_lane(pair)
+    documents = pair.repo.pending_field_effect_decision_documents(100)
+    evaluated = _counted_evaluations(pair, monkeypatch)
+    waiting = AutomaticDecision.from_json(documents[0])
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    row = lane._plan_row(waiting.to_json())
+    assert row is not None and row.destination == waiting.destination
+    assert evaluated == [waiting] and evaluated[0] is not waiting
+    assert not pair.repo.record_current_field_effect_no_change(waiting, 9)
+    evaluated.clear()
+    assert lane._capability_readiness(("audio",), force=True)
+    assert evaluated and all(value is not waiting for value in evaluated)
+
+
 def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
     audiobook_pair, tmp_path
 ):
@@ -7625,6 +7915,49 @@ def test_audiobook_pair_sent_before_a_regeneration_is_read_back_with_its_compani
         assert audiobook_pair.patches() == []
     finally:
         after.close()
+
+
+@pytest.mark.parametrize("field", ("title", "subtitle"))
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [
+        ({}, ("stale", "consent")),
+        (
+            {"title": "Synthetic Journey", "subtitle": "A Tale of Courage"},
+            ("verified", None),
+        ),
+        ({"title": "Synthetic Journey"}, ("stale", "third_value")),
+    ],
+    ids=["holds_the_values_from_before", "holds_the_change", "holds_half"],
+)
+def test_audiobook_pair_sent_before_either_permission_ended_is_read_back(
+    audiobook_pair, landed, outcome, field
+):
+    """A pair sent once, its outcome unknown, is read back with its subtitle
+    when either field's permission is removed, and is not sent again (#2812)."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    plan_id, clock = operation.plan.plan_id, pair.env.clock
+    pair.repo.claim_field_effect(plan_id, "planned", "1" * 64, clock())
+    pair.repo.transition_field_effect(plan_id, "claimed", "applying", clock())
+    pair.repo.transition_field_effect(
+        plan_id, "applying", "retryable", clock(), "target_failure"
+    )
+    pair.case.detail["media"]["metadata"].update(landed)
+    consent = (
+        operation.plan.consent
+        if field == "title"
+        else operation.plan.subtitle_companion.consent
+    )
+
+    assert pair.repo.revoke_field_effect_consent(consent.consent_id, clock()) == 1
+
+    kept = pair.repo.get_field_effect(plan_id)
+    assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+    assert pair.service.recover_startup()[0] == 1
+    read = pair.repo.get_field_effect(plan_id)
+    assert (read.state, read.failure) == outcome
+    assert pair.patches() == []
 
 
 def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(

@@ -58,7 +58,7 @@ status line that says who accepted it and when.
 | [0045](0045-bind-report-cover-packets.md) | accepted; partly superseded by 0049 | Bind report cover packets to isolated reviewer images |
 | [0046](0046-observe-report-bound-covers.md) | accepted; partly superseded by 0049 | Observe covers with a small closed vocabulary |
 | [0047](0047-adjudicate-closed-cover-policy.md) | accepted; partly superseded by 0049 | Adjudicate cover policy deterministically |
-| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25 | Compile rich-metadata policy previews |
+| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26 | Compile rich-metadata policy previews |
 | [0049](0049-owner-confirmed-cover-considerations.md) | accepted; partly superseded by 0059; amended by 0108 | Activate owner-confirmed cover considerations |
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
@@ -84,7 +84,7 @@ status line that says who accepted it and when.
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
 | [0072](0072-explicit-local-transport.md) | accepted; amended for #2109; amendment accepted 2026-12-24; #2370 amendment accepted 2026-12-25 | Admit explicit local HTTP and browser HTTPS |
 | [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093; #2429 amendment accepted 2026-12-25 | Qualify each audiobook decision tranche separately |
-| [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
+| [0074](0074-headers-only-media-health-facts.md) | accepted; amendment accepted 2026-12-26 | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted; amended 2026-12-25 | Elect ISBN-linked ebook titles independently |
 | [0076](0076-dependency-build-provenance.md) | accepted; partly superseded by 0073 and 0087 | Separate dependency build provenance from qualification |
 | [0077](0077-owned-responsive-review-reads.md) | accepted; amended for #2117; amendment accepted 2026-12-24 | Own responsive review reads with compact currentness checks |
@@ -124,7 +124,7 @@ status line that says who accepted it and when.
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
-| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24 | Tell an outside monitor when work waits on the owner |
-| [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |
+| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24 | Tell an outside monitor when work waits on the owner |
+| [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |

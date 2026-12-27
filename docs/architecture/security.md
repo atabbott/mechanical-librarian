@@ -172,6 +172,7 @@ limits. The reset runs only while the ledger still matches the digest.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
 - Names routes refuse unlisted parameters.
+- File health answers with no path or file name.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
@@ -624,7 +625,8 @@ Replaced bytes are kept, decoded or not, or there is no switch; a 404 is
 written as known-empty. Any other automatic cover write
 needs a known-empty target. It replaces a populated ebook
 description only through
-description advice with `description_automatic_application` on. Evidence
+description advice with `description_automatic_application` on and
+Description set to Automatic. Evidence
 never creates series, contributor, title or recording identity on its own;
 conflicts go to the owner, never to a write. The explicit flag is set only by
 an exact positive. A level admission under Book matching
@@ -646,9 +648,11 @@ match a fresh probe. A policy or consent change between the browser's
 re-read and the grant goes undetected; a capability or library change is
 refused.
 
-Every claim rechecks backup readiness, capability, authority, consent,
-dependencies, target pre-state, pause and optimistic state in one transaction.
-Failures suspend the connection or destination
+Every claim rechecks
+[backup readiness](decisions/0039-continuous-guarded-application.md#amendment-a-full-database-check-answers-for-15-minutes-2026-12-25),
+capability, authority, consent, dependencies, target pre-state, pause and
+optimistic state in one transaction. Failures suspend the connection or
+destination
 ([suspended destinations](../operations/backups-and-recovery.md#suspended-destinations)),
 and a probe never clears `unexpected_effect_behavior`. Read-only keys cannot
 write; update-only keys cannot upload covers.

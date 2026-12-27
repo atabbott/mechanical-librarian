@@ -517,8 +517,8 @@ _ATTEMPT_AT_SQL = (
     + _ATTEMPT_SQL.format("consideration")
     + ") SELECT min(occurred_at) FROM same)"
 )
-_FAILED_ANSWER_PACE_SQL = (
-    "(WITH RECURSIVE failed(consideration_id,attempt,attempts,occurred_at) AS ("
+_FAILED_ANSWER_RUN_SQL = (
+    "WITH RECURSIVE failed(consideration_id,attempt,attempts,occurred_at) AS ("
     "SELECT consideration.consideration_id,"
     + _ATTEMPT_SQL.format("consideration")
     + ",1,consideration.occurred_at UNION ALL "
@@ -539,7 +539,9 @@ _FAILED_ANSWER_PACE_SQL = (
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
     "IS json_extract(consideration.document,'$.reviewer_model')) "
-    "SELECT max(attempts)<=5 "
+)
+_FAILED_ANSWER_PACE_SQL = (
+    "(" + _FAILED_ANSWER_RUN_SQL + "SELECT max(attempts)<=5 "
     "AND min(CASE WHEN attempts=1 THEN occurred_at END)"
     "+(3600<<(max(attempts)-1))<=:now FROM failed)"
 )
@@ -684,7 +686,7 @@ def _proposal_actionable(
 # whose projection failed is left out until discovery retries it (#2198).
 _PAUSED_ANSWERS_SQL = (
     "SELECT consideration.consideration_id,w.proposal_set_id,"
-    "w.connection_name,w.library_name "
+    "consideration.occurred_at,w.connection_name,w.library_name "
     + _CURRENT_COVER_WORK_SQL
     + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
@@ -695,11 +697,122 @@ _PAUSED_ANSWERS_SQL = (
 )
 
 
+# When a paused service's check that failed before it was sent, comparison
+# `:check`, is asked again (#2831): 1, 2, 4, 8 and 16 hours after one to five
+# such failures in a row, as any failed answer is, then a day after each, as
+# the pause itself waits, since only its check may end the pause. Only the
+# attempts since the check fell due at `:due` count, each by its first
+# comparison, so a later copy of an earlier one does not (#2835). No row for
+# an answer that is no such check: one given at another access revision than
+# `:ready`, refused for credit or at the daily limit, or whose attempt came
+# before the check fell due. A check that was sent moved `:due` past its
+# answer (`claim_hold`).
+_UNSENT_CHECK_SQL = (
+    "SELECT ("
+    + _FAILED_ANSWER_RUN_SQL
+    + "SELECT started+CASE WHEN unsent<=5 THEN 3600<<(unsent-1) ELSE 86400 END "
+    "FROM (SELECT min(CASE WHEN attempts=1 THEN failed.occurred_at END) started,"
+    "count(DISTINCT CASE WHEN "
+    + _ATTEMPT_AT_SQL.replace("consideration.", "tried.")
+    + ">=:due THEN attempt END) unsent "
+    "FROM failed JOIN cover_considerations tried "
+    "ON tried.consideration_id=failed.consideration_id)) "
+    "FROM cover_considerations consideration "
+    "WHERE consideration.consideration_id=:check "
+    "AND json_extract(consideration.document,'$.reviewer_access_revision') IS :ready "
+    "AND NOT "
+    + _CREDIT_FAILURE_SQL
+    + " AND NOT "
+    + _DAILY_LIMIT_FAILURE_SQL
+    + " AND "
+    + _ATTEMPT_AT_SQL
+    + ">=:due"
+)
+
+
 def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, object]:
     """`:ready` and `:cover_engine`: the access revision of the ready cover
     reviewer and the service it runs on, or both None."""
     revision, engine = (None, None) if ready_reviewer is None else ready_reviewer
     return {"ready": revision, "cover_engine": engine}
+
+
+def _library_check(
+    connection: sqlite3.Connection,
+    answers: list[tuple[str, str | None, int]],
+    ready: int,
+    due: int,
+) -> tuple[str, int] | None:
+    """The check among one library's failed ``answers``, oldest first, and
+    when it is asked: the latest one that failed before it was sent since the
+    check fell ``due``, by its own pace (`_UNSENT_CHECK_SQL`), or else the
+    oldest, once due."""
+    for consideration_id, proposal_set_id, occurred_at in reversed(answers):
+        if occurred_at < due:
+            break
+        unsent = connection.execute(
+            _UNSENT_CHECK_SQL,
+            {"check": consideration_id, "ready": ready, "due": due},
+        ).fetchone()
+        if unsent is not None and _proposal_actionable(connection, proposal_set_id):
+            return consideration_id, int(unsent[0])
+    for consideration_id, proposal_set_id, _occurred_at in answers:
+        if _proposal_actionable(connection, proposal_set_id):
+            return consideration_id, due
+    return None
+
+
+def paused_service_next_check(
+    connection: sqlite3.Connection,
+    ready_reviewer: tuple[int, str] | None,
+    now: int,
+    libraries: Collection[tuple[str, str]] | None = None,
+) -> tuple[str, int] | None:
+    """The failed answer the paused cover service's check asks, and when
+    (#2279): while the service the ready cover reviewer
+    (`_reviewer_parameters`) runs on is paused at its revision, the oldest
+    failed answer a projection will reach (`_PAUSED_ANSWERS_SQL`, of a case
+    whose ProposalSet has anything actionable), so an answer of a case no
+    longer current, or kept, never holds the check. A check that failed
+    before it was sent took nothing from the pause, which stays due: the
+    latest one is then its library's check, by its own pace, so a fault that
+    lasts prepares one cover at each step of that pace, not one at every poll
+    (#2831). ``libraries`` are the (connection, library) pairs it may come
+    from: a discovery or projection names its own, so a library no discovery
+    reaches, removed or unanswered, never holds the check of another. Each
+    library's poll asks its own check, so of several the earliest is given.
+    `claim_hold` still lets one question through. None with no such pause, or
+    with no cover to drive its next question."""
+    if ready_reviewer is None:
+        return None
+    ready, engine = ready_reviewer
+    hold = connection.execute(
+        "SELECT next_check_at FROM reviewer_service_holds "
+        "WHERE engine=? AND access_revision=?",
+        (engine, ready),
+    ).fetchone()
+    if hold is None:
+        return None
+    # In the order of each library's oldest answer, which `min` keeps
+    # between checks due together.
+    answers: dict[tuple[str, str], list[tuple[str, str | None, int]]] = {}
+    for consideration_id, proposal_set_id, occurred_at, *library in connection.execute(
+        _PAUSED_ANSWERS_SQL, {"now": now}
+    ).fetchall():
+        pair = (str(library[0]), str(library[1]))
+        if libraries is None or pair in libraries:
+            answers.setdefault(pair, []).append(
+                (str(consideration_id), proposal_set_id, int(occurred_at))
+            )
+    checks = (
+        _library_check(connection, each, ready, int(hold[0]))
+        for each in answers.values()
+    )
+    return min(
+        (check for check in checks if check is not None),
+        key=lambda check: check[1],
+        default=None,
+    )
 
 
 def paused_service_check(
@@ -708,34 +821,11 @@ def paused_service_check(
     now: int,
     libraries: Collection[tuple[str, str]] | None = None,
 ) -> str | None:
-    """The failed answer the paused cover service's check asks (#2279):
-    while the service the ready cover reviewer (`_reviewer_parameters`) runs
-    on is paused at its revision, the oldest failed answer a projection will
-    reach (`_PAUSED_ANSWERS_SQL`, of a case whose ProposalSet has anything
-    actionable), so an answer of a case no longer current, or kept, never
-    holds the check. ``libraries`` are the (connection, library) pairs it may
-    come from: a discovery or projection names its own, so a library no
-    discovery reaches, removed or unanswered, never holds the check of
-    another. `claim_hold` still lets one question through. None with no such
-    pause, or with no cover to drive its next question. Read once for a
+    """The failed answer the paused cover service's check asks now
+    (`paused_service_next_check`), or None while none is due. Read once for a
     discovery pass, a reviewer save or a projection, not once per comparison."""
-    if (
-        ready_reviewer is None
-        or connection.execute(
-            "SELECT 1 FROM reviewer_service_holds WHERE engine=? AND access_revision=?",
-            (ready_reviewer[1], ready_reviewer[0]),
-        ).fetchone()
-        is None
-    ):
-        return None
-    for consideration_id, proposal_set_id, *library in connection.execute(
-        _PAUSED_ANSWERS_SQL, {"now": now}
-    ).fetchall():
-        if (libraries is None or tuple(library) in libraries) and _proposal_actionable(
-            connection, proposal_set_id
-        ):
-            return str(consideration_id)
-    return None
+    check = paused_service_next_check(connection, ready_reviewer, now, libraries)
+    return None if check is None or check[1] > now else check[0]
 
 
 def _requeue_cover_comparisons(
@@ -1130,13 +1220,16 @@ _FAILURE_CODES = frozenset(
         "unknown",
     )
 )
-# How discovery records an item the service listed but could not give usably
-# (#2013): a failed or stale work at extraction, keyed by its reason.
-_UNREAD_WORK = {
-    "no_media": ("failed", "item_no_media"),
-    "unreadable": ("failed", "item_unreadable"),
-    "oversized": ("failed", "item_oversized"),
-    "changed": ("stale", "stale"),
+# How discovery records an item it names but cannot prepare: a failed or stale
+# work at extraction with its state, failure code and root, keyed by why the
+# service could not give the item usably (#2013) or by an audiobook with more
+# files than this build composes (#2430).
+_UNREAD_WORK: dict[str | None, tuple[str, str, str | None]] = {
+    "no_media": ("failed", "item_no_media", None),
+    "unreadable": ("failed", "item_unreadable", None),
+    "oversized": ("failed", "item_oversized", None),
+    "changed": ("stale", "stale", None),
+    "too_many_audio_files": ("failed", "multi_file_budget_exceeded", "file_count"),
 }
 # The failure codes a track ordinal is evidence for: exactly the media
 # terminals one file of a composed audiobook can end a whole item on. A root
@@ -1154,16 +1247,29 @@ _TRACK_ROOT_CODES = frozenset(
 # The value-free track grammar the CHECK in `schema.py` admits beside it: an
 # ordinal, never a name, so nothing about the media itself is persisted here.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
+# The causes a media terminal's own code is too broad to say (#1343), which the
+# same CHECK admits: an audiobook of too many files, and an EPUB under DRM.
+_CAUSE_ROOTS = frozenset(
+    (
+        ("multi_file_budget_exceeded", "file_count"),
+        ("unsupported_media", "encrypted"),
+    )
+)
 
 
-def _admits_track_root(code: str, value: object) -> bool:
-    """Say whether one refusing track's ordinal belongs on this failure.
+def _admits_media_root(code: str, value: object) -> bool:
+    """Say whether one refusing track's ordinal, or a named cause, belongs on
+    this failure.
 
     The ordinal is admitted only for a track the composition bound could have
     produced, so a value past `MAX_AUDIO_TRACKS` is a defect in the caller
     rather than evidence and is dropped instead of persisted.
     """
-    if code not in _TRACK_ROOT_CODES or type(value) is not str:
+    if type(value) is not str:
+        return False
+    if (code, value) in _CAUSE_ROOTS:
+        return True
+    if code not in _TRACK_ROOT_CODES:
         return False
     matched = _TRACK_ROOT.fullmatch(value)
     return matched is not None and int(matched.group(1)) <= MAX_AUDIO_TRACKS
@@ -1176,7 +1282,8 @@ def preparation_work_id(connection_name: str, library: str, item_id: str) -> str
 
 
 def _unread_item_identity(connection_name: str, library: str, item_id: str) -> str:
-    """The stand-in file identity of an item discovery could not read (#2013).
+    """The stand-in file identity of an item discovery names but cannot prepare:
+    one it could not read (#2013), or an audiobook of too many files (#2430).
 
     The work row needs one, and this one is domain-separated, so it matches
     no report and no file: any action on it is stale before it starts.
@@ -1896,7 +2003,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         unread = tuple(
             sorted(
-                (entry for entry in selected if entry.unread is not None),
+                (
+                    entry
+                    for entry in selected
+                    if (entry.unread or entry.excluded) in _UNREAD_WORK
+                ),
                 key=lambda value: value.item_id,
             )
         )
@@ -1904,6 +2015,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         eligible_items = {entry.item_id for entry in eligible}
         # An item the service listed but could not give is present: it is
         # neither absent nor ineligible, so its case is never retired (#2013).
+        # Nor is an audiobook that has too many files to prepare (#2430).
         kept_items = eligible_items | {entry.item_id for entry in unread}
         transaction = self._transaction("complete_review_discovery")
         try:
@@ -2054,8 +2166,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         unread: tuple[CatalogueEntry, ...],
         completed_at: int,
     ) -> None:
-        """Enrol each item the service could not give as a work that could not
-        finish, named and with its reason (#2013).
+        """Enrol each item the service could not give (#2013), and each
+        audiobook of too many files (#2430), as a work that could not finish,
+        named and with its reason.
 
         A changed item is the existing stale outcome and asks for the bounded
         rediscovery; the others fail until the owner changes the item. Runs
@@ -2063,7 +2176,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         update has counted this discovery.
         """
         for ordinal, entry in enumerate(unread, first_ordinal):
-            state, code = _UNREAD_WORK[cast(str, entry.unread)]
+            state, code, root = _UNREAD_WORK[entry.unread or entry.excluded]
             work_id = preparation_work_id(
                 action.connection, action.library, entry.item_id
             )
@@ -2073,8 +2186,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "work_id,scan_id,ordinal,connection_name,library_name,library_id,"
                 "item_id,file_identity,source_revision,source_fingerprint,"
                 "producer_fingerprint,catalogue_generation,catalogue_fingerprint,"
-                "stage,state,failure_code,updated_at"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extraction',?,?,?) "
+                "stage,state,failure_code,failure_root,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extraction',?,?,?,?) "
                 "ON CONFLICT(work_id) DO UPDATE SET scan_id=excluded.scan_id,"
                 "ordinal=excluded.ordinal,"
                 "library_id=excluded.library_id,file_identity=excluded.file_identity,"
@@ -2087,7 +2200,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "recovery_attempt=0,retry_not_before=0,report_id=NULL,"
                 "recovery_source_report_id=NULL,proposal_set_id=NULL,"
                 "review_case_id=NULL,outcome=NULL,research_not_before=NULL,"
-                "failure_code=excluded.failure_code,failure_root=NULL,"
+                "failure_code=excluded.failure_code,"
+                "failure_root=excluded.failure_root,"
                 "updated_at=excluded.updated_at",
                 (
                     work_id,
@@ -2107,6 +2221,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     fingerprint,
                     state,
                     code,
+                    root,
                     completed_at,
                 ),
             )
@@ -3359,7 +3474,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 ):
                     code = "failed"
                     failure_root = None
-            elif not _admits_track_root(code, failure_root):
+            elif not _admits_media_root(code, failure_root):
                 # Under every other code the root is detail rather than the
                 # failure itself, so a root this vocabulary does not admit is
                 # dropped and the code the pipeline chose still reaches the

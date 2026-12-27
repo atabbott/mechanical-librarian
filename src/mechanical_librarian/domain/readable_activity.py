@@ -132,7 +132,7 @@ _FAILURE_REASONS = {
     "not_sent": "This change was not sent to Audiobookshelf",
     "owner_abandoned": "You stopped this change",
     "readback": "The change could not be confirmed after writing",
-    "restart_readback": "The change could not be confirmed after a restart",
+    "restart_readback": "The change could not be confirmed, and a later check failed",
     "restore_unavailable": "This description has a link or formatting "
     "Mechanical Librarian cannot write. Restore it in Audiobookshelf",
     "retry_exhausted": "The change stopped after its last retry",

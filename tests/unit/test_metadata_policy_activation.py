@@ -12,10 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import field_effect_activity
-from mechanical_librarian.adapters.persistence.activity_documents import (
-    ActivityDocuments,
-)
 from mechanical_librarian.adapters.persistence.decisions import (
     _REPLACEMENT_BLOCKING_EFFECT_SQL,
 )
@@ -75,30 +71,23 @@ from tests.support.ledger_partition import (
 from tests.unit.test_review_pipeline import _PRODUCER, _entry, _report, _report_entry
 
 
-class _CaseWithTargetFields:
-    """Decode review cases whose target projects a malformed `fields` value.
+def _case_with_target_fields(case: ReviewCase, fields: object) -> ReviewCase:
+    """The checked case with a target that projects a malformed `fields` value.
 
     `ReviewCase` validates and canonicalises its own document, so a target
-    this shape cannot be persisted. Substituting the decoder the repository
-    calls reaches the projection reader without weakening that validation.
+    this shape cannot be persisted. Handing the authority read such a case
+    reaches the projection reader without weakening that validation.
     """
 
-    def __init__(self, fields: object) -> None:
-        self._fields = fields
+    class _Case:
+        def __getattr__(self, name: str) -> object:
+            return getattr(case, name)
 
-    def from_json(self, serialized: str) -> object:
-        case = ReviewCase.from_json(serialized)
-        fields = self._fields
+        @property
+        def target(self) -> dict[str, object]:
+            return {**case.target, "fields": fields}
 
-        class _Case:
-            def __getattr__(self, name: str) -> object:
-                return getattr(case, name)
-
-            @property
-            def target(self) -> dict[str, object]:
-                return {**case.target, "fields": fields}
-
-        return _Case()
+    return cast(ReviewCase, _Case())
 
 
 def _stored_counts_are_the_items(repository: Any) -> int:
@@ -3110,16 +3099,16 @@ def test_field_effect_authority_rejects_a_non_list_fields_projection(
     assert (
         repository.field_effect_authority_source(decision)["review_case_id"] == case_id
     )
-    decoder = _CaseWithTargetFields(fields)
+    checked = repository._review_cases.checked_review_case
 
-    class _Documents(ActivityDocuments):
-        # The authority read decodes its current case through its store.
-        def case(self, document: str) -> ReviewCase:
-            return cast(ReviewCase, decoder.from_json(document))
+    def damaged(review_case_id: str) -> tuple[ReviewCase, bool]:
+        case, current = checked(review_case_id)
+        return _case_with_target_fields(case, fields), current
 
     with (
-        patch.object(field_effect_activity, "ReviewCase", decoder),
-        patch.object(repository._field_effect_activity, "_documents", _Documents(0, 0)),
+        patch.object(
+            repository._field_effect_activity, "_checked_review_case", damaged
+        ),
         pytest.raises(FieldEffectError, match="authority_binding"),
     ):
         repository.field_effect_authority_source(decision)

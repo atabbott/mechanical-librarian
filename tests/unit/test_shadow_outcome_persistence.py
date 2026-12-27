@@ -30,7 +30,11 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
-from mechanical_librarian.adapters.persistence import activity_documents, schema
+from mechanical_librarian.adapters.persistence import (
+    activity_documents,
+    cover_consideration_documents,
+    schema,
+)
 from mechanical_librarian.adapters.persistence import metadata_reports as metadata
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -96,7 +100,7 @@ from mechanical_librarian.application.review_web import (
     RecordHumanDecision,
 )
 from mechanical_librarian.bootstrap import composition
-from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain import audiobook_decision_qualification, review_case
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -2049,19 +2053,20 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                 is None
             )
         if scenario == "exact_title":
+            corrupt_proposals = {
+                value["destination"]: value
+                for value in json.loads(json.dumps(case.proposals))
+            }
             corrupt_case = SimpleNamespace(
                 proposal_set_id=case.proposal_set_id,
                 report_id=case.report_id,
                 review_case_id=case.review_case_id,
                 target=case.target,
                 target_fingerprint=case.target_fingerprint,
-                proposals=json.loads(json.dumps(case.proposals)),
+                proposal=corrupt_proposals.get,
             )
-            proposal = next(
-                value
-                for value in corrupt_case.proposals
-                if value["proposal_id"] == decision.proposal_id
-            )
+            proposal = corrupt_proposals[decision.destination]
+            assert proposal["proposal_id"] == decision.proposal_id
             alternatives = proposal["result"]["alternatives"]
             preservation = [
                 value
@@ -3038,6 +3043,31 @@ def test_startup_parses_a_works_documents_once_for_all_its_no_change_rows(
     assert set(parses.values()) == {1}
 
 
+def test_a_no_change_row_builds_its_own_proposal_alone(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """The row's check and its decision's each build the one proposal the
+    decision answers, not every field's (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    try:
+        rows = Counter(
+            {
+                str(destination): 2 * count
+                for destination, count in connection.execute(
+                    "SELECT destination,count(*) FROM field_effect_no_changes "
+                    "GROUP BY destination"
+                )
+            }
+        )
+        with patch.object(
+            review_case, "_review_proposal", wraps=review_case._review_proposal
+        ) as built:
+            _validate_field_effect_state(connection)
+    finally:
+        connection.close()
+    assert Counter(call.args[0]["destination"] for call in built.call_args_list) == rows
+
+
 def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
     no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3062,6 +3092,389 @@ def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
             assert {parses[("MetadataReport", report)] for report in reports} == {times}
     finally:
         repository.close()
+
+
+def test_a_works_comparison_is_checked_while_its_report_is_held(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store with room for one report parses each once all the same, as a
+    library larger than the root's store needs (#2852)."""
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        reports = [
+            document
+            for (document,) in connection.execute(
+                "SELECT document FROM metadata_reports"
+            )
+        ]
+        assert len(reports) >= 2
+        parses = _counted_parses(monkeypatch)
+        schema._validate_schema_contents(
+            connection, ActivityDocuments(report_characters=max(map(len, reports)))
+        )
+    finally:
+        connection.close()
+    assert [parses[("MetadataReport", report)] for report in reports] == [1] * len(
+        reports
+    )
+
+
+def _contents_refusal(
+    path: Path, documents: ActivityDocuments | None
+) -> tuple[tuple[type, str], ...]:
+    """What a start's content check raises: the error and each cause under it."""
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        schema._validate_schema_contents(connection, documents)
+    except Exception as error:
+        chain: list[tuple[type, str]] = []
+        found: BaseException | None = error
+        while found is not None:
+            chain.append((type(found), str(found)))
+            found = found.__cause__
+        return tuple(chain)
+    finally:
+        connection.close()
+    return ()
+
+
+# Each edit damages one work's cover comparison and nothing an earlier check
+# reads; a comparison is refused with one of two texts, which tell them apart.
+_COMPARISON_DAMAGE = {
+    "digest": "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+    "WHERE report_id=?",
+    "canonical": "UPDATE cover_considerations SET document=document||' ' "
+    "WHERE report_id=?",
+    "currentness": "UPDATE cover_considerations SET currentness_document='null' "
+    "WHERE report_id=?",
+}
+_COMPARISON_TEXT = {
+    "digest": "cover consideration is unavailable",
+    "canonical": "cover consideration is unavailable",
+    "currentness": "database is unavailable or incompatible",
+}
+
+
+@pytest.mark.parametrize("rowless", (False, True))
+@pytest.mark.parametrize("damage", tuple(_COMPARISON_DAMAGE))
+def test_a_damaged_cover_comparison_is_refused_with_and_without_no_change_rows(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str, rowless: bool
+) -> None:
+    """The check beside a work's no-change rows only passes: what it does not
+    pass, and every work without such rows, meets the full check (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    if rowless:
+        rewrite(
+            path, "DELETE FROM field_effect_no_changes WHERE report_id=?", (by_report,)
+        )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert rewrite(path, _COMPARISON_DAMAGE[damage], (by_report,)) == 1
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[damage])
+    assert len(refusal) == (1 if damage == "currentness" else 2)
+
+
+@pytest.mark.parametrize("first", ("digest", "currentness"))
+def test_the_first_damaged_cover_comparison_in_table_order_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, first: str
+) -> None:
+    """Comparisons are tried a report at a time and refused in the table's own
+    order, whichever of two damaged ones the reports' order meets first."""
+    source = no_change_works[0]
+    connection = sqlite3.connect(source)
+    reports = [
+        report
+        for (report,) in connection.execute(
+            "SELECT report_id FROM cover_considerations ORDER BY rowid"
+        )
+    ]
+    connection.close()
+    second = "currentness" if first == "digest" else "digest"
+    for number, earlier in enumerate(reports[:-1]):
+        later = reports[number + 1]
+        path = Path(shutil.copy(source, tmp_path / f"{number}.sqlite"))
+        assert rewrite(path, _COMPARISON_DAMAGE[first], (earlier,)) == 1
+        assert rewrite(path, _COMPARISON_DAMAGE[second], (later,)) == 1
+        refusal = _contents_refusal(path, ActivityDocuments())
+        assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT[first])
+        assert refusal == _contents_refusal(path, None)
+
+
+@pytest.mark.parametrize("damaged", ("earlier", "later"))
+def test_one_damaged_comparison_of_two_for_a_report_is_refused(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damaged: str
+) -> None:
+    """A work compared again has two comparisons of one report. Each is passed
+    for itself alone: the sound one never passes the other (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    (row,) = connection.execute(
+        "SELECT * FROM cover_considerations WHERE report_id=?", (by_report,)
+    )
+    connection.close()
+    earlier = row["consideration_id"]
+    later = "cover_consideration_" + hashlib.sha256(earlier.encode()).hexdigest()
+    again = {**dict(row), "consideration_id": later}
+    assert (
+        rewrite(
+            path,
+            f"INSERT INTO cover_considerations({','.join(again)}) "
+            f"VALUES({','.join('?' * len(again))})",
+            tuple(again.values()),
+        )
+        == 1
+    )
+    assert _contents_refusal(path, ActivityDocuments()) == ()
+    assert (
+        rewrite(
+            path,
+            "UPDATE cover_considerations SET document_digest=printf('%064d',0) "
+            "WHERE consideration_id=?",
+            (earlier if damaged == "earlier" else later,),
+        )
+        == 1
+    )
+    refusal = _contents_refusal(path, ActivityDocuments())
+    assert refusal == _contents_refusal(path, None)
+    assert refusal[0] == (MetadataReportError, _COMPARISON_TEXT["digest"])
+    assert len(refusal) == 2
+
+
+def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
+    no_change_works: tuple[Path, str, str], tmp_path: Path
+) -> None:
+    """The try beside the no-change rows raises nothing, so a defect of a check
+    between the two is still the one reported (#2852)."""
+    source, by_report, _ = no_change_works
+    path = Path(shutil.copy(source, tmp_path / "copy.sqlite"))
+    assert rewrite(path, _COMPARISON_DAMAGE["digest"], (by_report,)) == 1
+    assert (
+        rewrite(
+            path,
+            "DELETE FROM review_case_field_facts WHERE destination='cover' "
+            "AND review_case_id=(SELECT review_case_id FROM review_cases "
+            "WHERE report_id=?)",
+            (by_report,),
+        )
+        == 1
+    )
+    for documents in (ActivityDocuments(), None):
+        assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
+
+
+def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    """One currentness check for each comparison, and no compaction: that is
+    what the start saves (#2852)."""
+    path = no_change_works[0]
+    connection = sqlite3.connect(path)
+    ((comparisons,),) = connection.execute("SELECT count(*) FROM cover_considerations")
+    connection.close()
+    for documents in (ActivityDocuments(), None):
+        with (
+            patch.object(
+                schema,
+                "cover_consideration_currentness_document",
+                wraps=schema.cover_consideration_currentness_document,
+            ) as currentness,
+            patch.object(
+                cover_consideration_documents,
+                "compact_cover_consideration",
+                wraps=compact_cover_consideration,
+            ) as compacted,
+        ):
+            assert _contents_refusal(path, documents) == ()
+        assert currentness.call_count == comparisons
+        assert compacted.call_count == 0
+
+
+def _facts_answer(connection: sqlite3.Connection) -> tuple[type, str] | None:
+    """What the field-fact comparison raises, by type and text."""
+    try:
+        schema._validate_review_field_facts(connection)
+    except Exception as error:
+        return type(error), str(error)
+    return None
+
+
+# Each edit of one case, whether the one-read comparison may answer for it, and
+# whether the store is refused. A case's results are its document's; its facts
+# are the stored rows. `{case}` is the first case.
+_CASE_DOCUMENT = "(SELECT document FROM review_cases WHERE review_case_id={case})"
+_NAMED_TWICE = (
+    "UPDATE review_cases SET document=json_set(document,'$.results[1]',"
+    "json_extract(document,'$.results[0]')) WHERE review_case_id={case}"
+)
+_SECOND_FACT = f"json_extract({_CASE_DOCUMENT},'$.results[1].destination')"
+_FACT_DAMAGE: dict[str, tuple[tuple[str, ...], bool, bool]] = {
+    "none": ((), True, False),
+    "missing": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "extra": (
+        ("INSERT INTO review_case_field_facts VALUES({case},'another',0,0,0,NULL)",),
+        False,
+        True,
+    ),
+    "one missing and one extra": (
+        (
+            "UPDATE review_case_field_facts SET destination='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "choice": (
+        (
+            "UPDATE review_case_field_facts SET unresolved_choice=1-unresolved_choice "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "attention": (
+        (
+            "UPDATE review_case_field_facts SET manual_bibliographic_attention="
+            "1-manual_bibliographic_attention WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "actions": (
+        (
+            "UPDATE review_case_field_facts SET has_owner_decision_actions="
+            "1-has_owner_decision_actions WHERE review_case_id={case} "
+            "AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "rule": (
+        (
+            "UPDATE review_case_field_facts SET offer_rule='another' "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a value of another type": (
+        (
+            "UPDATE review_case_field_facts SET "
+            "unresolved_choice=CAST(CAST(unresolved_choice AS TEXT) AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    "a key of another type": (
+        (
+            "UPDATE review_case_field_facts SET destination=CAST(destination AS BLOB) "
+            "WHERE review_case_id={case} AND destination='title'",
+        ),
+        False,
+        True,
+    ),
+    # Column affinity would read the stored '7' as the document's 7.
+    "a number the stored text spells": (
+        (
+            "UPDATE review_case_field_facts SET destination='7' "
+            f"WHERE review_case_id={{case}} AND destination={_SECOND_FACT}",
+            "UPDATE review_cases SET document="
+            "json_set(document,'$.results[1].destination',7) "
+            "WHERE review_case_id={case}",
+        ),
+        False,
+        True,
+    ),
+    # As many rows on both sides, and each expected one found: only that the
+    # case names one destination twice says a stored row is unaccounted for.
+    "a destination named twice": ((_NAMED_TWICE,), False, True),
+    # The same two sides, which the full comparison passes.
+    "a destination named twice, its facts too": (
+        (
+            "DELETE FROM review_case_field_facts WHERE review_case_id={case} "
+            f"AND destination={_SECOND_FACT}",
+            _NAMED_TWICE,
+        ),
+        False,
+        False,
+    ),
+    "a document that is not JSON": (
+        ("UPDATE review_cases SET document='{{' WHERE review_case_id={case}",),
+        False,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("damage", tuple(_FACT_DAMAGE))
+def test_the_one_read_of_field_facts_only_ever_passes_what_the_full_one_would(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, damage: str
+) -> None:
+    """What it does not pass is compared in full, both ways, which refuses or
+    not exactly as before (#2852)."""
+    statements, certain, refused = _FACT_DAMAGE[damage]
+    path = Path(shutil.copy(no_change_works[0], tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+    try:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        case = "(SELECT min(review_case_id) FROM review_cases)"
+        for statement in statements:
+            assert connection.execute(statement.format(case=case)).rowcount == 1
+        matches: list[bool] = []
+        match = schema._review_field_facts_match
+
+        def noted(*arguments: Any) -> bool:
+            matches.append(match(*arguments))
+            return matches[-1]
+
+        with patch.object(schema, "_review_field_facts_match", noted):
+            answer = _facts_answer(connection)
+        assert matches == [certain]
+        with patch.object(schema, "_review_field_facts_match", lambda *_: False):
+            assert answer == _facts_answer(connection)
+        assert (answer is not None) == refused
+        if damage == "a document that is not JSON":
+            assert answer == (sqlite3.OperationalError, "malformed JSON")
+        elif refused:
+            assert answer == (MetadataReportError, _REFUSED)
+    finally:
+        connection.close()
+
+
+def test_matching_field_facts_are_not_compared_in_full(
+    no_change_works: tuple[Path, str, str],
+) -> None:
+    connection = sqlite3.connect(no_change_works[0])
+    schema._register_casefold(connection)
+    try:
+        with patch.object(
+            schema, "_require_equal_facts", wraps=schema._require_equal_facts
+        ) as compared:
+            schema._validate_review_field_facts(connection)
+    finally:
+        connection.close()
+    stored = [actual for call in compared.call_args_list for _, actual in call.args[1]]
+    assert stored
+    assert not any("review_case_field_facts" in actual for actual in stored)
 
 
 @pytest.mark.parametrize(
@@ -7428,7 +7841,12 @@ def test_recording_guards_never_read_an_ebook_projection(
     assert (title.policy_destination, title.disposition) == ("automatic", "candidate")
 
 
-def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> None:
+@pytest.mark.parametrize("subtitle", ("fill_empty", "corroborated_split"))
+def test_decoration_tidy_title_persists_its_own_qualified_automatic_option(
+    subtitle: str,
+) -> None:
+    """An ebook's title is decided whatever Subtitle is set to: only an
+    audiobook's title is held for its split (#2838)."""
     local = "Plain Work [retail]"
     report = _proposal_report(
         fields=_fields(
@@ -7445,7 +7863,12 @@ def test_decoration_tidy_title_persists_its_own_qualified_automatic_option() -> 
             _consensus_provider_title("hardcover", "Plain Work [retail]"),
         ),
     )
-    profile = _preview_automatic_profile()
+    automatic = _preview_automatic_profile()
+    profile = MetadataPolicyProfile.create(
+        "Preview automatic subtitle",
+        {**dict(automatic.options), "subtitle": subtitle},
+        {**dict(automatic.destinations), "subtitle": "automatic"},
+    )
 
     with tempfile.TemporaryDirectory() as temporary:
         repository = open_repository(Path(temporary) / "reports.sqlite")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from typing import Final, Literal, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
@@ -31,6 +31,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    canonical_texts,
     echoed_target_values,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -1223,6 +1224,43 @@ def _decision_field_outcome(
     return field_outcome
 
 
+_SPLIT_LEAVES_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_preserve"
+_SPLIT_FILLS_SUBTITLE: Final = "corroborated_split:audiobook_subtitle_fill"
+
+
+def _title_letters(title: object) -> str:
+    """A title's letters and digits in their comparison form."""
+    if type(title) is not str:
+        return ""
+    return "".join(
+        character for character in title_identity_key(title) if character.isalnum()
+    )
+
+
+def _title_may_be_split(
+    title: ShadowFieldOutcome | None,
+    current: object,
+    proposal: ProposalSet,
+    *,
+    stored_subtitle: object,
+) -> bool:
+    """Whether the elected title changes the current one's letters or digits, so
+    it may be the title half of a split and lose the subtitle (#2810). Only a
+    change of case, spacing or punctuation certainly loses nothing, or one that
+    leaves out exactly what the stored subtitle says (#2838)."""
+    if title is None or title.candidate_id is None:
+        return False
+    whole, stored = _title_letters(current), _title_letters(stored_subtitle)
+    return any(
+        whole not in {elected, elected + stored}
+        for result in proposal.results
+        if result.destination.value == "title"
+        for alternative in result.alternatives
+        if alternative.alternative_id == title.candidate_id
+        for elected in (_title_letters(alternative.value.to_data()["value"]),)
+    )
+
+
 def _rich_and_subtitle_outcomes(
     case: ReviewCase,
     routing: _RichRouting,
@@ -1232,6 +1270,7 @@ def _rich_and_subtitle_outcomes(
     catalogue_sha256: str,
     media_kind: str,
     title_layout_subtitle: ShadowFieldOutcome | None,
+    title_may_be_split: bool,
 ) -> list[ShadowFieldOutcome]:
     """The rich-field outcomes, then the subtitle's governing outcome."""
     rich, rich_fields, rich_routes = (
@@ -1267,7 +1306,10 @@ def _rich_and_subtitle_outcomes(
     # the destination: the bundled identity authority already covers it.
     # Otherwise, when the owner routed the subtitle category to Automatic,
     # the independently qualified subtitle fill owns the destination.
-    if (media_kind == "audiobook" and options["subtitle"] == "corroborated_split") or (
+    audiobook_split = (
+        media_kind == "audiobook" and options["subtitle"] == "corroborated_split"
+    )
+    if audiobook_split or (
         destinations["subtitle"] == "automatic"
         and (
             title_layout_subtitle is None
@@ -1275,6 +1317,15 @@ def _rich_and_subtitle_outcomes(
         )
     ):
         subtitle_destination, subtitle_option = rich_routes["subtitle"]
+        if title_may_be_split and (
+            subtitle_option == _SPLIT_LEAVES_SUBTITLE
+            # A stored subtitle on Ignore has no option of its own (#2838).
+            or (audiobook_split and subtitle_option is None)
+        ):
+            # The subtitle keeps its value because it is ignored or the split is
+            # not confirmed, not because there is nothing to split. The option
+            # names the fill the title needs, and so holds the title back.
+            subtitle_option = _SPLIT_FILLS_SUBTITLE
         fields.append(
             _rich_field_outcome(
                 rich["subtitle"],
@@ -1312,6 +1363,9 @@ class ShadowOutcomeSet:
     schema_version: str = SHADOW_OUTCOME_SCHEMA
     posture: str = "preview"
     authority: str = "none"
+    # The document this set was read from, which must be exactly the one it
+    # writes. The set writes itself once to check both that and its identity.
+    read_from: InitVar[str | None] = None
 
     @classmethod
     def create(
@@ -1430,6 +1484,19 @@ class ShadowOutcomeSet:
                 catalogue_sha256=decisions.catalogue_sha256,
                 media_kind=media_kind,
                 title_layout_subtitle=title_layout_subtitle,
+                title_may_be_split=_title_may_be_split(
+                    next(
+                        (field for field in fields if field.destination == "title"),
+                        None,
+                    ),
+                    current_values["title"],
+                    proposal,
+                    # Automatic and Ask me decide the pair, so only a subtitle
+                    # with no effect of its own may already hold the words.
+                    stored_subtitle=current_values["subtitle"]
+                    if routing.rich_routes["subtitle"][1] is None
+                    else None,
+                ),
             )
         )
         core = {
@@ -1484,7 +1551,7 @@ class ShadowOutcomeSet:
             "target_fingerprint": self.target_fingerprint,
         }
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read_from: str | None) -> None:
         if (
             self.schema_version != SHADOW_OUTCOME_SCHEMA
             or self.posture != "preview"
@@ -1538,9 +1605,12 @@ class ShadowOutcomeSet:
                 )
                 for value in self.outcomes
             )
-            or self.outcome_set_id
-            != "shadow_outcome_set_" + _digest(self._identity_data())
         ):
+            raise ShadowOutcomeError("shadow outcome set is invalid")
+        document, addressed = canonical_texts(self.to_data(), "outcome_set_id")
+        if self.outcome_set_id != "shadow_outcome_set_" + hashlib.sha256(
+            addressed.encode("utf-8")
+        ).hexdigest() or (read_from is not None and document != read_from):
             raise ShadowOutcomeError("shadow outcome set is invalid")
 
     def to_data(self) -> dict[str, object]:
@@ -1556,9 +1626,10 @@ class ShadowOutcomeSet:
             or len(serialized.encode("utf-8")) > MAX_SHADOW_OUTCOME_BYTES
         ):
             raise ShadowOutcomeError("shadow outcome document is invalid")
+        raw: object = None
         try:
             raw = json.loads(serialized)
-            if type(raw) is not dict or serialized != _canonical(raw):
+            if type(raw) is not dict:
                 raise ValueError
             fields = tuple(
                 ShadowFieldOutcome(
@@ -1580,7 +1651,7 @@ class ShadowOutcomeSet:
                 )
                 for value in raw["outcomes"]
             )
-            result = cls(
+            return cls(
                 raw["outcome_set_id"],
                 raw["review_case_id"],
                 raw["report_id"],
@@ -1597,6 +1668,7 @@ class ShadowOutcomeSet:
                 raw["schema_version"],
                 raw["posture"],
                 raw["authority"],
+                serialized,
             )
         except (
             KeyError,
@@ -1606,10 +1678,15 @@ class ShadowOutcomeSet:
             json.JSONDecodeError,
             ShadowOutcomeError,
         ) as error:
-            raise ShadowOutcomeError("shadow outcome document is invalid") from error
-        if set(raw) != set(result.to_data()) or result.to_json() != serialized:
-            raise ShadowOutcomeError("shadow outcome document is invalid")
-        return result
+            # A text that is not its own canonical writing is refused for that
+            # before any part of it is read, so that is the cause it names.
+            cause: BaseException = error
+            try:
+                if type(raw) is dict and serialized != _canonical(raw):
+                    cause = ValueError()
+            except RecursionError as deep:
+                cause = deep
+            raise ShadowOutcomeError("shadow outcome document is invalid") from cause
 
 
 __all__ = [

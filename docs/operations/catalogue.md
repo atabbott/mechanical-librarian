@@ -86,6 +86,26 @@ the same inputs. Disagreement or path traversal makes the item ineligible or
 fails before any write gate. This parsing grants no media access or write
 authority.
 
+## Items that are not prepared
+
+An item whose details are read but which is not prepared keeps the reason in
+`excluded`, and needs attention:
+
+- `too_many_audio_files`: more than 512 audio files Audiobookshelf plays.
+- `format_not_prepared`: the ebook, or one of the audio files, is in a format
+  that is not read.
+- `files_not_located`: a file's reported path, name and item folder disagree or
+  leave the library's folder, or two audio records are the same file.
+- `ebook_shape_not_prepared`: Audiobookshelf names no single ebook file.
+- `title_unreadable`: the title is empty, too long, untrimmed or holds control
+  characters.
+
+The first unusable file decides the reason. In a library with no media folder
+an item's files keep no reason, and an audiobook with a readable title needs no
+attention. The reason is not part of the
+fingerprint. [File health](../product/file-health.md) lists these items; one
+with too many audio files is also enrolled in the scan and stops there.
+
 ## Items that cannot be read
 
 An item Audiobookshelf lists but cannot give usably is kept as an unread

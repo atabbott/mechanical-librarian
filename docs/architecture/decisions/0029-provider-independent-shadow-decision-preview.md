@@ -65,6 +65,10 @@ mandatory local witness for Authors. Supported local fill/preservation and
 agreement from at least two independent provider correlations can qualify;
 local-only populated replacement remains manual. Existing admitted audiobook
 recording support remains sufficient under its recording-binding checks.
+No support lets a list of authors or narrators leave out a current name, or
+write it with other letters, while another offered list still has every current
+name; the choice is then the owner's. A credit line such as "Narrated by …" is
+not a name (#2824).
 Structural attribution and neutral package corroboration preserve
 truthful roles. The v5 rationale and measured results below remain historical.
 

@@ -28,8 +28,8 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Browser, Locator, Page, Route, expect, sync_playwright
 
+from tests.browser.cohort_page import serve_cohort as _serve_cohort
 from tests.browser.fidelity_cohort import rich_payload
-from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"

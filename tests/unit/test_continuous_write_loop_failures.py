@@ -243,13 +243,13 @@ def test_worker_outlives_any_error_a_pass_raises(
     raised: list[Exception] = []
     armed = threading.Event()
 
-    def fail_once(limit: int) -> tuple[str, ...]:
+    def fail_once(limit: int, now: int) -> tuple[str, ...]:
         # Armed once the start's own recovery has run, so it is the worker's
         # pass that fails.
         if armed.is_set() and not raised:
             raised.append(error)
             raise error
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects)
     service.set_paused(True)
@@ -281,10 +281,10 @@ def test_a_closed_database_still_ends_the_worker(
     armed = threading.Event()
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def closed(limit: int) -> tuple[str, ...]:
+    def closed(limit: int, now: int) -> tuple[str, ...]:
         if armed.is_set():
             raise AdmissionClosedError("database admission is closed")
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects)
     service.set_paused(True)
@@ -312,10 +312,10 @@ def test_a_lasting_failure_is_logged_again_only_when_it_changes(
     cleanups = effects.repository.pending_field_effect_cleanups
     armed = threading.Event()
 
-    def failing(limit: int) -> tuple[str, ...]:
+    def failing(limit: int, now: int) -> tuple[str, ...]:
         if armed.is_set() and errors:
             raise errors.pop(0)
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects)
     with patch.object(effects.repository, "pending_field_effect_cleanups", failing):
@@ -417,9 +417,9 @@ def _counted_passes(effects: _EffectEnvironment) -> list[int]:  # noqa: F811
     reads: list[int] = []
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def counted(limit: int) -> tuple[str, ...]:
+    def counted(limit: int, now: int) -> tuple[str, ...]:
         reads.append(limit)
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     effects.repository.pending_field_effect_cleanups = counted  # type: ignore[method-assign]  # reason: counts passes on the instance under test.
     return reads
@@ -494,10 +494,10 @@ def test_writes_failing_after_30_minutes_and_cleared_by_a_completed_pass(
     failing = threading.Event()
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def fail(limit: int) -> tuple[str, ...]:
+    def fail(limit: int, now: int) -> tuple[str, ...]:
         if failing.is_set():
             raise RuntimeError("unexpected")
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects, clock)
     counted = _passes_counted_at(service, clock)
@@ -616,11 +616,11 @@ def test_an_expected_failure_never_counts_and_ends_a_run(
     failure: list[Exception] = []
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def fail(limit: int) -> tuple[str, ...]:
+    def fail(limit: int, now: int) -> tuple[str, ...]:
         if failure:
             raised.append(failure[0])
             raise failure[0]
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects, clock)
     with patch.object(effects.repository, "pending_field_effect_cleanups", fail):
@@ -658,11 +658,11 @@ def test_a_report_stays_until_a_pass_completes(
     failure: list[Exception] = []
     cleanups = effects.repository.pending_field_effect_cleanups
 
-    def fail(limit: int) -> tuple[str, ...]:
+    def fail(limit: int, now: int) -> tuple[str, ...]:
         if failure:
             raised.append(failure[0])
             raise failure[0]
-        return cleanups(limit)
+        return cleanups(limit, now)
 
     service = _service(effects, clock)
     with patch.object(effects.repository, "pending_field_effect_cleanups", fail):

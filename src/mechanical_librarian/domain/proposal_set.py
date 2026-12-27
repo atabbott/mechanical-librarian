@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
 from typing import (
@@ -175,7 +175,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v61"
+POLICY_VERSION = "fixed-conservative-v62"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -1032,8 +1032,10 @@ class ProposalSet:
     # only for the title decision (#2722, #2729). Owner surfaces read
     # `results`, where the field is `policy_ignored` and offers nothing.
     policy_withheld: tuple[ProposalResult, ...] = ()
+    # The set's canonical text, when `create` has just written it to name it.
+    written: InitVar[str | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, written: str | None) -> None:
         if (
             _PROPOSAL_SET_ID.fullmatch(self.proposal_set_id) is None
             or type(self.derived_epoch) is not int
@@ -1131,9 +1133,10 @@ class ProposalSet:
             for combination in self.bibliographic_combinations
         ):
             raise ProposalValueError("bibliographic combination is invalid")
-        if self.proposal_set_id != proposal_set_content_address(self._identity_data()):
+        document = (self.to_json() if written is None else written).encode("utf-8")
+        if self.proposal_set_id != _proposal_set_id(document):
             raise ProposalValueError("proposal set identity is inconsistent")
-        if len(self.to_json().encode("utf-8")) > MAX_PROPOSAL_BYTES:
+        if len(document) > MAX_PROPOSAL_BYTES:
             raise ProposalValueError("proposal set exceeds its byte limit")
 
     @classmethod
@@ -1157,7 +1160,7 @@ class ProposalSet:
                 key=lambda value: value.combination_id,
             )
         )
-        identity = proposal_set_content_address(
+        written = canonical_json(
             _proposal_data(
                 report_id,
                 target_fingerprint,
@@ -1170,7 +1173,7 @@ class ProposalSet:
             )
         )
         return cls(
-            identity,
+            _proposal_set_id(written.encode("utf-8")),
             report_id,
             target_fingerprint,
             results,
@@ -1179,6 +1182,7 @@ class ProposalSet:
             media_kind,
             derived_epoch=derived_epoch,
             policy_withheld=policy_withheld,
+            written=written,
         )
 
     @property
@@ -1188,8 +1192,26 @@ class ProposalSet:
         withheld = {value.destination: value for value in self.policy_withheld}
         return tuple(withheld.get(value.destination, value) for value in self.results)
 
-    def _identity_data(self) -> dict[str, object]:
-        return self.to_data()
+    def results_set_id(self) -> str:
+        """The id a set of these results alone would have."""
+        if not self.bibliographic_combinations and not self.policy_withheld:
+            # It is these results alone, and its id was checked against them.
+            return self.proposal_set_id
+        return proposal_set_content_address(
+            _proposal_data(
+                self.report_id,
+                self.target_fingerprint,
+                self.results,
+                self.resolved_policy_id,
+                (),
+                self.media_kind,
+                self.derived_epoch,
+            )
+        )
+
+    def relationship_data(self) -> dict[str, object]:
+        """The set's versioned relationships, as its document holds them."""
+        return _relationship_data(self.bibliographic_combinations)
 
     def to_data(self) -> dict[str, object]:
         return _proposal_data(
@@ -1232,7 +1254,8 @@ class ProposalSet:
             json.JSONDecodeError,
         ) as error:
             raise ProposalValueError("proposal document is invalid") from error
-        if value.to_json() != serialized:
+        # A set is named by the digest of its canonical text.
+        if value.proposal_set_id != _proposal_set_id(serialized.encode("utf-8")):
             raise ProposalValueError("proposal document is not canonical")
         return value
 
@@ -1708,11 +1731,11 @@ def mark_stripped_letters(current: str, candidate: str) -> bool:
 
 def same_name_letters(name: str, other: str) -> bool:
     """Whether two forms of a name have the same letters, whatever their marks,
-    punctuation, spacing or order: "Toemas de la Fuente" and
+    width, punctuation, spacing or order: "Toemas de la Fuente" and
     "Fuente, Tömas de la" (#2820)."""
 
     def letters(text: str) -> list[str]:
-        return sorted(base for base, _ in _letter_clusters(text))
+        return sorted(base for base, _ in _letter_clusters(standard_width(text)))
 
     return letters(name) == letters(other) or letters(_umlauts_with_e(name)) == letters(
         _umlauts_with_e(other)
@@ -1769,14 +1792,25 @@ def _word_loses_marks(current: str, candidate: str) -> bool:
     """Whether a word of the current title that carries a mark appears in the
     candidate only without it, so words the candidate adds around it cannot
     hide the loss: "Die Rauber: Ein Schauspiel" for "Die Räuber". A word of
-    one letter is left to the whole-title runs, so a translation's "A" is not
-    read as the French "à": "A Journey to Paris" for "Voyage à Paris"."""
-    theirs = _words(candidate)
-    for word in _words(current):
-        if len(word) < 2 or not any(marks for _, marks in word):
+    one letter counts only between the words it stands beside, so "Voyage a
+    Paris: Roman" drops the mark of "Voyage à Paris" (#2809) while a
+    translation's "A" is not read as the French "à": "A Journey to Paris"."""
+    ours, theirs = _words(current), _words(candidate)
+    for index, word in enumerate(ours):
+        if not any(marks for _, marks in word):
             continue
-        bases = [base for base, _ in word]
-        same = [other for other in theirs if [base for base, _ in other] == bases]
+        start, end = (
+            (index, index + 1) if len(word) > 1 else (max(index - 1, 0), index + 2)
+        )
+        phrase = [[base for base, _ in part] for part in ours[start:end]]
+        if len(word) < 2 and len(phrase) < 2:
+            continue
+        same = [
+            theirs[at + index - start]
+            for at in range(len(theirs) - len(phrase) + 1)
+            if [[base for base, _ in part] for part in theirs[at : at + len(phrase)]]
+            == phrase
+        ]
         if same and not any(_clusters_keep_marks(word, other) for other in same):
             return True
     return False
@@ -8552,8 +8586,22 @@ def _alternative_id(
 
 def proposal_set_content_address(identity_data: dict[str, object]) -> str:
     """The proposal set id that a proposal document's data addresses."""
-    digest = hashlib.sha256(canonical_json(identity_data).encode("utf-8"))
-    return f"proposal_set_{digest.hexdigest()}"
+    return _proposal_set_id(canonical_json(identity_data).encode("utf-8"))
+
+
+def _proposal_set_id(document: bytes) -> str:
+    return f"proposal_set_{hashlib.sha256(document).hexdigest()}"
+
+
+def _relationship_data(
+    bibliographic_combinations: tuple[BibliographicCombination, ...],
+) -> dict[str, object]:
+    return {
+        "bibliographic_combinations": [
+            value.to_data() for value in bibliographic_combinations
+        ],
+        "schema_version": BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA,
+    }
 
 
 def _proposal_data(
@@ -8576,12 +8624,7 @@ def _proposal_data(
         ),
         "policy_version": POLICY_VERSION,
         "resolved_policy_id": resolved_policy_id,
-        "relationships": {
-            "bibliographic_combinations": [
-                value.to_data() for value in bibliographic_combinations
-            ],
-            "schema_version": BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA,
-        },
+        "relationships": _relationship_data(bibliographic_combinations),
         "report": {
             "report_id": report_id,
             "target_fingerprint": target_fingerprint,

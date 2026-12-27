@@ -486,6 +486,7 @@ export const createHttp = (): ReviewHttp => ({
       previous_cursor: null,
     }),
   ),
+  getFileHealth: vi.fn(async () => ({ counts: [], works: 0, total: 0, page: 1, items: [] })),
   getNameWorks: vi.fn(
     async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
       schema_version: 'review-name-variants-v1' as const,

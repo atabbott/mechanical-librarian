@@ -41,7 +41,9 @@ def provider_recovery_decision(
     reads the hold by kind, so a 429's hold never schedules a 503 and a 503's
     never schedules a rate limit. Its "quota_exhausted" kind is the hold a
     spent daily quota set on every request: a lookup that hold kept from
-    sending anything waits for the same reset (#2652).
+    sending anything waits for the same reset (#2652). So does the lookup that
+    met the spent quota; once the hold is gone it waits for the reset after it
+    asked the source, however late it is read (#2814).
     """
     if type(now) is not int or not 0 <= now <= MAX_TIMESTAMP:
         raise ValueError("provider recovery observation is invalid")
@@ -113,11 +115,11 @@ def provider_recovery_decision(
             )
         if not generic and specific == {FailureCategory.DAILY_QUOTA_EXHAUSTED}:
             zone = _DAILY_RESET_ZONES.get(authority or "")
-            return (
-                ("quota_exhausted", _next_midnight(now, zone))
-                if zone
-                else _generic_rate_limit(retry_after_remaining)
-            )
+            if zone is None:
+                return _generic_rate_limit(retry_after_remaining)
+            return "quota_exhausted", _held(
+                retry_after_remaining, "quota_exhausted"
+            ) or _daily_reset(observation.accessed_at, now, zone)
         return _generic_rate_limit(retry_after_remaining)
     if ProviderStatus.UNAVAILABLE in statuses:
         return "transient", _held(retry_after_remaining, "transient")
@@ -146,6 +148,15 @@ def adapter_faulted(value: object) -> bool:
         diagnostic.category is FailureCategory.ADAPTER_FAULT
         for diagnostic in getattr(value, "diagnostics", ())
     )
+
+
+def _daily_reset(accessed_at: str | None, now: int, zone: timezone | ZoneInfo) -> int:
+    asked = (
+        now
+        if accessed_at is None
+        else min(now, int(datetime.fromisoformat(accessed_at).timestamp()))
+    )
+    return max(1, asked + _next_midnight(asked, zone) - now)
 
 
 def _next_midnight(now: int, zone: timezone | ZoneInfo) -> int:

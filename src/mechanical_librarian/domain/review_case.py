@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import NoReturn, Self, cast
 
 from mechanical_librarian.domain.metadata_report import (
@@ -98,34 +98,33 @@ def _review_proposals(
         result.to_data() for result in proposal.results
     ) != tuple(results):
         raise ReviewCaseValueError("review case proposal is invalid")
-    result_set_id = ProposalSet.create(
-        report_id=proposal.report_id,
-        target_fingerprint=proposal.target_fingerprint,
-        results=proposal.results,
-        resolved_policy_id=proposal.resolved_policy_id,
-        media_kind=proposal.media_kind,
-        derived_epoch=proposal.derived_epoch,
-    ).proposal_set_id
+    result_set_id = proposal.results_set_id()
     return tuple(
-        {
-            "destination": result["destination"],
-            "manual_required": manual_required,
-            "proposal_id": "review_proposal_"
-            + hashlib.sha256(
-                _canonical(
-                    {
-                        "destination": result["destination"],
-                        "proposal_set_id": result_set_id,
-                        "result": result,
-                    }
-                ).encode("utf-8")
-            ).hexdigest(),
-            "result": _thaw_json_object(result),
-        }
+        _review_proposal(result, manual_required, result_set_id)
         for result, manual_required in zip(
             results, proposal_manual_requirements(results), strict=True
         )
     )
+
+
+def _review_proposal(
+    result: dict[str, object], manual_required: bool, result_set_id: str
+) -> dict[str, object]:
+    return {
+        "destination": result["destination"],
+        "manual_required": manual_required,
+        "proposal_id": "review_proposal_"
+        + hashlib.sha256(
+            _canonical(
+                {
+                    "destination": result["destination"],
+                    "proposal_set_id": result_set_id,
+                    "result": result,
+                }
+            ).encode("utf-8")
+        ).hexdigest(),
+        "result": _thaw_json_object(result),
+    }
 
 
 def proposal_manual_requirements(
@@ -430,8 +429,11 @@ class ReviewCase:
     schema_version: str = REVIEW_CASE_SCHEMA
     # What ``proposal_document`` validated as, so proposals need no reparse.
     _proposal: ProposalSet = field(init=False, repr=False, compare=False)
+    # The target facts and canonical text its reader has just taken from these
+    # exact values.
+    read: InitVar[tuple[TargetFacts, str] | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, read: tuple[TargetFacts, str] | None) -> None:
         if (
             _CASE_ID.fullmatch(self.review_case_id) is None
             or self.schema_version != REVIEW_CASE_SCHEMA
@@ -443,7 +445,11 @@ class ReviewCase:
             raise ReviewCaseValueError("review case is invalid")
         try:
             proposal = ProposalSet.from_json(self.proposal_document)
-            target = TargetFacts.from_data(_thaw_json_object(self._target))
+            target = (
+                TargetFacts.from_data(_thaw_json_object(self._target))
+                if read is None
+                else read[0]
+            )
         except Exception as error:
             raise ReviewCaseValueError("review case proposal is invalid") from error
         target_fields = {value.destination: value for value in target.fields}
@@ -452,7 +458,7 @@ class ReviewCase:
             or proposal.report_id != self.report_id
             or proposal.target_fingerprint != self.target_fingerprint
             or tuple(value.to_data() for value in proposal.results) != self._results
-            or proposal.to_data()["relationships"] != self._relationships
+            or proposal.relationship_data() != self._relationships
             or target.fingerprint != self.target_fingerprint
             or any(
                 selection.target_field_fingerprint
@@ -467,7 +473,9 @@ class ReviewCase:
             )
         ):
             raise ReviewCaseValueError("review case proposal is invalid")
-        if self.review_case_id != self._expected_id():
+        if self.review_case_id != _case_identity(
+            self.to_json() if read is None else read[1]
+        ):
             raise ReviewCaseValueError("review case identity is inconsistent")
         object.__setattr__(self, "_target", _freeze_json_object(self._target))
         object.__setattr__(
@@ -492,10 +500,6 @@ class ReviewCase:
         ):
             raise ReviewCaseValueError("review case binding is invalid")
         results = tuple(value.to_data() for value in proposal_set.results)
-        # `ProposalSet.to_data` always emits "relationships" as a JSON object.
-        relationships = cast(
-            "dict[str, object]", proposal_set.to_data()["relationships"]
-        )
         return cls._identified(
             proposal_set.proposal_set_id,
             report.report_id,
@@ -503,7 +507,7 @@ class ReviewCase:
             report.target.fingerprint,
             report.file.identity,
             results,
-            relationships,
+            proposal_set.relationship_data(),
             proposal_set.to_json(),
         )
 
@@ -518,6 +522,7 @@ class ReviewCase:
         results: tuple[dict[str, object], ...],
         relationships: dict[str, object],
         proposal_document: str,
+        read_target: TargetFacts | None = None,
     ) -> Self:
         """Build the case under the identity its own document derives."""
         fields = (
@@ -530,7 +535,12 @@ class ReviewCase:
             relationships,
             proposal_document,
         )
-        return cls(_case_identity(cls._data(*fields)), *fields)
+        document = _canonical(cls._data(*fields))
+        return cls(
+            _case_identity(document),
+            *fields,
+            read=None if read_target is None else (read_target, document),
+        )
 
     @staticmethod
     def _data(
@@ -556,13 +566,19 @@ class ReviewCase:
             "schema_version": REVIEW_CASE_SCHEMA,
         }
 
-    def _expected_id(self) -> str:
-        return _case_identity(self.to_data())
-
     @property
     def target(self) -> dict[str, object]:
         """Return a detached projection of the canonical target."""
         return _thaw_json_object(self._target)
+
+    @property
+    def lineage(self) -> tuple[object, object, object]:
+        """The connection, library and item of the work the case is about."""
+        return (
+            self._target["connection"],
+            self._target["library"],
+            self._target["item"],
+        )
 
     @property
     def results(self) -> tuple[dict[str, object], ...]:
@@ -611,6 +627,21 @@ class ReviewCase:
             self.proposal_set_id, self._proposal, list(self._results)
         )
 
+    def proposal(self, destination: str) -> dict[str, object] | None:
+        """The one entry of ``proposals`` for a destination."""
+        return next(
+            (
+                _review_proposal(result, manual, self._proposal.results_set_id())
+                for result, manual in zip(
+                    self._results,
+                    proposal_manual_requirements(list(self._results)),
+                    strict=True,
+                )
+                if result["destination"] == destination
+            ),
+            None,
+        )
+
     def to_data(self) -> dict[str, object]:
         return self._data(
             self.proposal_set_id,
@@ -652,7 +683,8 @@ class ReviewCase:
             value = cls.create_from_data(raw)
         except (TypeError, ValueError, json.JSONDecodeError) as error:
             raise ReviewCaseValueError("review case is invalid") from error
-        if value.to_json() != serialized:
+        # A case is named by the digest of its canonical text.
+        if value.review_case_id != _case_identity(serialized):
             raise ReviewCaseValueError("review case is not canonical")
         return value
 
@@ -693,11 +725,12 @@ class ReviewCase:
             results,  # type: ignore[arg-type]
             raw["relationships"],  # type: ignore[arg-type]
             raw["proposal_document"],  # type: ignore[arg-type]
+            target,
         )
 
 
-def _case_identity(data: dict[str, object]) -> str:
-    return "review_case_" + hashlib.sha256(_canonical(data).encode("utf-8")).hexdigest()
+def _case_identity(document: str) -> str:
+    return "review_case_" + hashlib.sha256(document.encode("utf-8")).hexdigest()
 
 
 def level_offer_document(

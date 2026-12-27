@@ -700,7 +700,8 @@ again after the next UTC midnight. Settings → Reviewer shows the limit
 read-only; in store mode it is 5,000.
 
 With `description_automatic_application` off, ordinary description fill
-still applies. With it on, a current `ready` result that passes the
+still applies. With it on, and Description set to Automatic in the policy
+for the book's library, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
 The floor is valid plain text with at least one visible character and no

@@ -720,6 +720,15 @@ def test_superseding_a_retry_sends_nothing_and_never_revives_a_sent_request(
     else:
         assert service.revoke_consent(operation.plan.consent.consent_id) == 1
     closed = effects.repository.get_field_effect(plan_id)
+    if (history, withdrawn) == ("sent", "consent"):
+        # A request that left is read before it closes, so its outcome is
+        # known; the read finds the earlier value and sends nothing (#2812).
+        assert (closed.state, closed.failure) == ("reconciling", "restart_readback")
+        read = service.apply(plan_id)
+        assert (read.state, read.failure) == ("stale", "consent")
+        assert service.apply(plan_id).state == "stale"
+        assert sent == before
+        return
     assert (closed.state, closed.failure) == (
         "superseded",
         "authority_superseded" if withdrawn == "authority" else "consent_revoked",

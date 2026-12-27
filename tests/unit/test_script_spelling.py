@@ -569,7 +569,16 @@ def test_a_family_first_listing_never_drops_a_mark_of_the_author(last: str) -> N
 
 
 @pytest.mark.parametrize("field", ("authors", "narrators"))
-def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None:
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    (
+        (("Harold Finch Jr", "Ada Marlowe"), "candidate_strips_marks"),
+        (("Ｈａｒöｌｄ Ｆｉｎｃｈ Ｊｒ", "Ａｄａ Ｍａｒｌöｗｅ"), "no_eligible_action"),
+    ),
+)
+def test_a_list_refused_for_its_marks_still_names_its_people(
+    field: str, refused: tuple[str, str], reason: str
+) -> None:
     """Refusing one list never lets another remove a person it names (#2820)."""
     first, second = "Haröld Finch Jr.", "Ada Marlöwe"
     book = _book("Turm", AUTHOR, "Turm", AUTHOR)
@@ -582,7 +591,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
 
     def decided(held: tuple[str, ...], stated: tuple[str, ...]) -> FieldDecision:
         lists: dict[str, tuple[str, ...]] = {
-            "audible_catalog": ("Harold Finch Jr", "Ada Marlowe"),
+            "audible_catalog": refused,
             "audnexus": stated,
         }
         current = {**dict(book.current), field: held}
@@ -602,7 +611,7 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
     for stated in ((first,), (first, "Ada M. Marlöwe")):
         withheld = decided((first, second), stated)
         assert not withheld.writes
-        assert withheld.reason == "candidate_strips_marks"
+        assert withheld.reason == reason
     # Only the capitals change, or the refused list does not have the current
     # name that goes.
     for held in (
@@ -611,3 +620,127 @@ def test_a_list_refused_for_its_marks_still_names_its_people(field: str) -> None
         (first, "A. Marlöwe"),
     ):
         assert decided(held, (first, second)).disposition == "candidate"
+
+
+@pytest.mark.parametrize("field", ("authors", "narrators"))
+@pytest.mark.parametrize(
+    ("held", "stated", "reason"),
+    (
+        ("J R Penhallöw", "Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", "candidate_strips_marks"),
+        ("J R Penhallöw", "Ｐｅｎｈａｌｌｏｗ， Ｊ． Ｒ．", "candidate_strips_marks"),
+        ("J R Penhallöw", "Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "no_eligible_action"),
+        ("Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", "J. R. Penhallow", None),
+        ("Ｊ． Ｒ． Ｐｅｎｈａｌｌöｗ", "J. R. Penhallow", "candidate_strips_marks"),
+        # The library's own name is already full-width, or the name is another.
+        ("Ｊ． Ｒ． Penhallow", "Ｊ． Ｒ． Ｐｅｎｈａｌｌｏｗ", None),
+        ("J R Penhallow", "Ａｄａ Ｍａｒｌｏｗｅ", None),
+    ),
+)
+def test_a_full_width_name_never_replaces_the_ordinary_one(
+    field: str, held: str, stated: str, reason: str | None
+) -> None:
+    """A name's width neither hides a dropped mark nor is written (#2823)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (source,) = book.sources
+    (record,) = source.records
+    listed = (
+        replace(record, authors=(stated,))
+        if field == "authors"
+        else replace(record, narrators=(stated,))
+    )
+    decision = decide(
+        replace(
+            book,
+            current=tuple({**dict(book.current), field: (held,)}.items()),
+            destinations=(("contributor_names", "automatic"),),
+            sources=(replace(source, records=(listed,)),),
+        )
+    ).fields[field]
+    assert (None if decision.writes else decision.reason) == reason
+
+
+@pytest.mark.parametrize(
+    ("held", "whole", "chosen", "written"),
+    (
+        (("Harold Finch", "Ada Marlowe"), None, ("Harold Finch",), False),
+        (("H. Finch",), None, ("Harold Finch",), False),
+        # No source names everyone, or the chosen list only adds a person.
+        (("Harold Finch", "Ada Marlowe"), ("Harold Finch",), ("Harold Finch",), True),
+        (("Harold Finch",), None, ("Harold Finch", "Ada Marlowe"), True),
+        # A credit line is not a name, in the library or in a source.
+        (("Read by Ada Marlowe",), None, ("Ada Marlowe",), True),
+        (
+            ("Read by Ada Marlowe", "Harold Finch"),
+            None,
+            ("Ada Marlowe", "Harold Finch"),
+            True,
+        ),
+        (("Read by Ada Marlowe", "Harold Finch"), None, ("Lucy Ng",), False),
+    ),
+)
+def test_a_source_with_every_current_author_keeps_them(
+    held: tuple[str, ...],
+    whole: tuple[str, ...] | None,
+    chosen: tuple[str, ...],
+    written: bool,
+) -> None:
+    """The record tied to the recording does not outvote it (#2824)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (tied,) = book.sources[0].records
+    tied = replace(tied, authors=chosen)
+    other = replace(
+        tied, number=11, asin="B0G8PHTH5X", minutes=1900, authors=whole or held
+    )
+    decision = decide(
+        replace(
+            book,
+            current=(("title", "Turm"), ("authors", held)),
+            destinations=(("contributor_names", "automatic"),),
+            sources=(
+                Connection("audible_catalog", "audible_catalog", (other,)),
+                Connection("audnexus", "audnexus", (tied,)),
+            ),
+        )
+    ).fields["authors"]
+    assert decision.writes is written
+    if not written:
+        assert decision.reason == "no_eligible_action"
+
+
+@pytest.mark.parametrize(
+    ("held", "whole", "chosen", "written"),
+    (
+        (("Narrated by Harold Finch",), None, ("Harold Finch",), True),
+        # The added credit line does not hide the names beside it.
+        (
+            ("Harold Finch", "Ada Marlowe"),
+            ("Harold Finch", "Ada Marlowe", "Narrated by Lucy Ng"),
+            ("Harold Finch",),
+            False,
+        ),
+    ),
+)
+def test_a_credit_line_is_not_a_narrators_name(
+    held: tuple[str, ...],
+    whole: tuple[str, ...] | None,
+    chosen: tuple[str, ...],
+    written: bool,
+) -> None:
+    """Two sources list one recording, and one adds a credit line (#2824)."""
+    book = _book("Turm", AUTHOR, "Turm", AUTHOR)
+    (tied,) = book.sources[0].records
+    lists = {"audible_catalog": whole or held, "audnexus": chosen}
+    decision = decide(
+        replace(
+            book,
+            current=(*book.current, ("narrators", held)),
+            destinations=(("contributor_names", "automatic"),),
+            sources=tuple(
+                Connection(name, name, (replace(tied, number=number, narrators=names),))
+                for number, (name, names) in enumerate(lists.items(), 11)
+            ),
+        )
+    ).fields["narrators"]
+    assert decision.writes is written
+    if not written:
+        assert decision.reason == "no_eligible_action"

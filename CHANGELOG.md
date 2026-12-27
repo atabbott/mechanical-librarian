@@ -265,6 +265,66 @@ brackets are GitHub issues.
   else about it changed. Every work is prepared again once, at the first scan
   after this upgrade, because each work's change check now covers its tags.
   It needs no clean rebuild, ledger migration or command (#2374).
+- When an internal fault kept a cover question from reaching the reviewer,
+  every library poll prepared the cover again once an earlier failed answer's
+  wait was over, while the fault lasted. The fault now counts as a failed
+  answer: the cover is tried again 1, 2, 4, 8 and 16 hours later, or after a
+  reviewer save, Scan now or Retry, like a refused key (#2327).
+- While a reviewer service was paused for credit or a spending limit, a check
+  that an internal fault stopped before it was sent stayed due, so every
+  library poll prepared one cover again. That cover is now tried 1, 2, 4, 8
+  and 16 hours after each such failure in a row, then daily, and Activity and
+  Settings → Reviewer show that time (#2831).
+- Duplicates no longer keeps a work listed as resolved once an item with a
+  matching title is not compared because its folder can't be seen, or once
+  the work's last copy is gone. The list was checked only when the groups
+  changed and is now checked at every read (#2813).
+- When Hardcover or Google Books answers that the day's quota is spent and
+  the answer is read only after the source's midnight, recovery no longer
+  waits a further day. The wait ends at the first midnight after the request
+  was sent (#2814).
+- Duplicates reads faster and in far less memory when one work has hundreds
+  of copies: 1,000 copies took about 70 MB and 0.6 seconds, and now take
+  under 1 MB and 0.1 seconds. The same duplicates are listed (#2811).
+- While Duplicates reads another Match level, or Names another page, the
+  earlier results stay on screen. Their actions still worked on results you
+  had left, and now do nothing until the new results show. Back still works,
+  as do Match and the search in Duplicates (#2808).
+- **Derived regeneration required.** A proposed title that drops the accent of
+  a one-letter word and also adds words, such as "Voyage a Paris: Roman" for
+  "Voyage à Paris", is no longer automatic, and you decide. It was held back
+  only when it added no words (#2809).
+- **Derived regeneration required.** On an audiobook with Subtitle set to "Use
+  a confirmed split", Automatic now decides alone a title change that alters
+  only capitals, spacing, punctuation or symbols, such as "Winter's_Ledger" to
+  "WINTER'S LEDGER". It decided no title without a split to make, although
+  Preview showed the change. Other title changes are decided as before (#2810).
+- When you removed a library's write permission while a change waited to be
+  tried again, the change was closed unchecked, even if it had already been
+  sent. The book is now read first, and Activity says whether the change was
+  written. Nothing is sent without permission, and a change that was not
+  written is written once you give permission again (#2812).
+- In Duplicates, Copy paths listed the folder of a copy you are not keeping
+  even when the copy to keep lies in that folder, so moving the folder would
+  have moved that copy too. Such a folder is now left out of the list and of
+  the number on the button, and a note says how many are left out. When every
+  folder is left out, there is nothing to copy (#2807).
+- **Derived regeneration required.** On an audiobook that already has a
+  subtitle, with Subtitle set to "Use a confirmed split" and its field on
+  Ignore, Automatic could cut "Title: Subtitle" to its first half and lose
+  words the subtitle did not say. A title whose words would change is now
+  yours to decide, unless the subtitle already says the words it would lose
+  (#2838).
+- Activity said "The change could not be confirmed after a restart" for any
+  change it could not check later, also when the check followed a policy you
+  activated or a write permission you removed. It now says "The change could
+  not be confirmed, and a later check failed" (#2839).
+- On an audiobook with Subtitle set to "Use a confirmed split", Preview could
+  show the title, and sometimes the subtitle, as a change Automatic writes,
+  although Automatic holds both back when it cannot decide them together, for
+  example with Subtitle on Ask me or Ignore. Preview now shows what is held
+  back under "Left to you", with its value, and lists the title's row when a
+  draft changes only Subtitle. What Automatic writes has not changed (#2846).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -676,6 +736,14 @@ brackets are GitHub issues.
   10,000 works. Pages, counts and search results are the same. A change outside
   the product is still found by the background check. The start regenerates on
   its own; you run nothing (#2756).
+- Searching Activity is faster. Finding the matching events and their count,
+  one part of the page load, took about 0.8 to 1.2 seconds at 10,000 works and
+  100,000 writes, now 0.1 to 0.25. Events, count and order are the same.
+  Activity rewrites its file in the background; you run nothing (#2855).
+- Rebuilding Activity's file after an upgrade writes far less to the disk. At
+  10,000 works and 100,000 writes it wrote about 48 GB to make a 1.8 GB file,
+  now about 14 GB. A restart early in a rebuild starts the file again; you run
+  nothing (#2856).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -697,6 +765,24 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** File health lists an audiobook at least
+  10 minutes and 10% shorter, or longer, than every edition compared. A work's
+  Media health leaves both out until a check on a real library passes. "Shorter
+  than the edition" is now stated once for each edition, not once for each
+  source, and not at all when one source does not find it short (#1343).
+- Library has a fifth view, File health: every work whose files have a finding,
+  with the number of works for each kind. An audiobook of more than 512 audio
+  files is now a work that could not finish, and it counts in a scan's total. A
+  work in a format that is not read, or not prepared for another file reason,
+  is shown with the reason. A DRM-protected EPUB says so. **Derived
+  regeneration required**; the catalogue starts fresh and the next scan fills
+  it (#1343, #2430).
+- **Derived regeneration required.** The audiobook part-number check now reads
+  the disc and track numbers Audiobookshelf parsed from each file's tags and
+  name, and compares them within each disc. It used to read the play position,
+  which always runs 1 to n, so it could not see a missing or repeated part.
+  A work's Media health leaves its findings out until a check on a real
+  library passes (#1343).
 - **Derived regeneration required.** Library has a fourth view, Names. For
   each library it lists the authors, and separately the narrators, stored
   under more than one form of a name: forms that differ only in capital
@@ -1285,6 +1371,24 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Automatically apply ready description
+  advice now writes the adviser's text only where your policy sets Description
+  to Automatic, the default. Before, it also wrote under Ask me, where you can
+  still choose the text in Library. Resume automatic handling is offered for
+  a description only with the switch on and Description set to Automatic. A
+  description decided under Ask me and not yet written is asked in Attention
+  again. One already written is not touched (#2354).
+- The upgrade notice now counts a question to the reviewer once, when it is
+  sent, even when its answer is then set aside. A question never sent, such
+  as one stopped by a failed key or model check, is no longer counted. Your
+  Retry and Try again are still not counted, nor is a kept answer. No
+  choice, write or kept answer changes (#2189).
+- **Derived regeneration required.** The upgrade notice now counts a
+  description question the app asks the reviewer again by itself, after a
+  pause for credit or a daily limit ends. These were sent but left out; covers
+  asked again this way were already counted. Only your Retry and Try again
+  stay uncounted. The container rebuilds its derived data by itself when it
+  starts. No question, answer, choice or write changes (#2833).
 - **Ledger migration.** Cover comparisons and description suggestions each
   have a daily limit, `review.cover_observation_daily_requests` and
   `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
@@ -1593,6 +1697,12 @@ brackets are GitHub issues.
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
+- Removing a cover recovery file (the private copy kept while a cover
+  write is checked) is now tried again once a day too after it fails
+  three times. Signed-in status lists every cleanup waiting for its
+  daily retry as automatic recovery, cause `cleanup_retry`, with a
+  count. `/health/owner` does not count it and Activity does not show
+  it. A restart does not try it sooner (#2211).
 - A screen reader now hears a Library row's library and format, such as
   "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
   such as "Linked, preparing", as its description. The Activity filters are
@@ -2353,6 +2463,12 @@ brackets are GitHub issues.
   longer matches one listed as abridged. A source that lists a radio play in one
   of these languages no longer matches a recording labelled abridged or
   unabridged (#2784).
+- **Derived regeneration required.** A title label such as "(Abridged)",
+  "(Unabridged)" or "(Full Cast)" is now recognised when it holds an invisible
+  mark, such as a right-to-left mark or a soft hyphen. An audiobook labelled
+  "(Abridged)" this way no longer matches a recording its source lists as
+  unabridged, and "(Unabridged)" matches the same title without the label. The
+  same holds for edition words in statements, tags, credits and genres (#2819).
 - **Derived regeneration required.** A book is now matched when a source spells
   its title or author another way in the same script, such as "Die Raeuber" for
   "Die Räuber", "Полет" for "Полёт", "Tower, The" for "The Tower", other quotation
@@ -2368,6 +2484,12 @@ brackets are GitHub issues.
   author or narrator when another source still gives the name you have, and was
   refused only for writing names without their accents. You decide instead
   (#2820).
+- **Derived regeneration required.** Automatic no longer writes an author or
+  narrator in full-width or half-width letters over the same name in ordinary
+  ones, with or without its accents (#2823).
+- **Derived regeneration required.** Automatic no longer removes or rewrites an
+  author or narrator while another source gives every name you have. You decide
+  instead (#2824).
 - **Derived regeneration required.** An audiobook whose title is labelled
   abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
   recording Audible lists as unabridged, and the reverse, so it no longer takes
@@ -2470,6 +2592,39 @@ brackets are GitHub issues.
   off. The masthead no longer asks for you over a book that is tried again by
   itself (#2803). Status no longer lists a write that could not be confirmed
   after a restart as planned work (#2608).
+- On a large library, listing the waiting changes takes less work. Each page of
+  100 read the whole library; one read now lists up to 10,000, and is used
+  until something is saved. On a synthetic library, listing 10,000 took about 1
+  second of processor time instead of 26. Checking each change takes as long as
+  before, so a whole pass fell only from 166 to 154 seconds, and a pass that
+  itself saves gains nothing (#2822).
+- On a large library, changes reach Audiobookshelf sooner. Mechanical
+  Librarian read its whole database twice before each write. It now reads it
+  before the first write after a start, when another program's change shows,
+  and when the last check is 15 minutes old. For that long it can miss damage
+  from a silently failing disk, or from a program that writes into the file
+  during a save (#2654).
+- After a start, each waiting change is evaluated once instead of twice, and
+  each stored document is written out once to check it instead of three or four
+  times. On a synthetic library, a whole pass over 10,000 waiting changes takes
+  about 47% less processor time: 88 seconds against 166, measured side by side.
+  Every answer is the same (#2829).
+- After an upgrade, preparing the library again before the server starts is
+  faster: it no longer reads every answer you gave once for each answer. On a
+  synthetic library of 10,000 works with history it takes about 2 minutes of
+  processor time instead of 8. It uses about 65 MiB more memory while it
+  runs, about 750 MiB in all. The result is the same (#2853).
+- A server with nothing to do uses less of the processor when the library has
+  history. It read every stored change 28 times a minute to see whether a
+  stopped one was due to be tried again; it now does so after something is
+  saved, when one is due, and otherwise every 15 minutes, so an idle server
+  can report damaged stored changes up to 15 minutes later. On a synthetic
+  10,000-book library idle use fell from about 10% of one core to 3% (#2854).
+- On a large library, the check of the whole database that comes before the
+  first page after a start takes a quarter to a third less work. On two
+  synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
+  121 seconds of processor time in the container. It looks at the same things
+  and refuses the same damaged databases with the same messages (#2852).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

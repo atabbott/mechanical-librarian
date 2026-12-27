@@ -28,9 +28,6 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     COVER_TAKEN_OVER_SQL,
 )
-from mechanical_librarian.adapters.persistence.regeneration_notice import (
-    count_reviewer_request,
-)
 from mechanical_librarian.adapters.persistence.retained_covers import (
     live_retained_cover,
     release_kept_retained_covers,
@@ -1208,8 +1205,6 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._record_cover_consideration_event(
                 consideration_id, review_case_id, preparation_kind, occurred_at
             )
-            if reviewer_asked:
-                count_reviewer_request(self._connection, "cover_observation")
             # The owner's request to ask a failed answer again is met by a
             # comparison that asked, that holds no failed answer, or whose
             # failure came from an attempt of its own (a dispatch reviewer
@@ -1217,7 +1212,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             # projection that fails after it commits does not ask again under
             # the same request; one that copied a failure carries the attempt
             # it copied and keeps the request for the next projection (#2289,
-            # #2292). Request accounting above is unchanged.
+            # #2292).
             superseded = self._connection.execute(
                 "SELECT json_extract(document,'$.reviewer_attempt_id') "
                 "FROM cover_considerations WHERE consideration_id=?",

@@ -21,6 +21,7 @@ import ipaddress
 import os
 import stat
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -511,6 +512,8 @@ class LlamaCppReviewer(LabReviewer):
         task: ReviewerTask,
         schema_name: str,
         output_schema: str,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """The lab's taste completion with the server's own deadline as its
         phase bound: a local model may need longer than a lab's 300 s.
@@ -531,6 +534,7 @@ class LlamaCppReviewer(LabReviewer):
                 output_schema,
             ),
             phase_seconds=seconds,
+            on_sent=sent,
         )
         return self._usable(response), type(response.get("usage")) is dict
 

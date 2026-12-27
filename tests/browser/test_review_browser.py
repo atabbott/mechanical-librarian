@@ -1706,7 +1706,11 @@ def _server(
         unavailable = False
 
         class DescriptionOpenRouter(_OpenRouter):
-            def run_description(self, profile, instruction, packet, schema):
+            def run_description(
+                self, profile, instruction, packet, schema, *, sent=None
+            ):
+                if sent is not None:
+                    sent()
                 return description_runner(profile, instruction, packet, schema, ())
 
             def probe_description(self):

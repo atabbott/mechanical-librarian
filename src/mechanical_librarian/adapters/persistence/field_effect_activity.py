@@ -46,7 +46,7 @@ import stat
 import sys
 import time
 from array import array
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -142,6 +142,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
+    database_revision,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -302,10 +303,14 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 # only by a lost connection, which the scheduler plans again within its bound
 # once the connection is observed healthy (#1402), or by a write permission
 # withdrawn before its claim, which a later grant plans again under its own
-# consent (#2245).
+# consent (#2245). So does one whose read failed after its permission ended:
+# alone among failed reads, its decision keeps its authority (#2812).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
-    "AND json_extract(document,'$.failure') IN ('connection','consent'))"
+    "AND (json_extract(document,'$.failure') IN ('connection','consent') "
+    "OR (json_extract(document,'$.failure')='restart_readback' "
+    "AND EXISTS (SELECT 1 FROM field_effect_authorities held "
+    "WHERE held.decision_id=field_effects.decision_id AND held.current=1))))"
 )
 
 # What a waiting decision's evaluation reads while no write permission is given
@@ -374,7 +379,7 @@ _WAITING_STAMP_SQL = (
 # written, the same way (#2245).
 # Stops nothing plans again as they stand, so status reads them as history
 # (#2608). A consent stop released its decision, which a later grant plans
-# again (#2245).
+# again (#2245), as does a failed read after the consent ended (#2812).
 _CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
 
 _OWNER_ACTION_FAILURES = (
@@ -600,9 +605,9 @@ def _effect_signal(
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
     cover among them, is read on its own and never reaches here. Any other
-    stop, such as a write that could not be confirmed after a restart
-    (`restart_readback`), is closed: nothing plans it again, so status leaves
-    it out rather than call it planned work (#2608).
+    stop, such as a write whose later read failed (`restart_readback`), is
+    closed: nothing plans it again as it stands, so status leaves it out
+    rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -2311,6 +2316,42 @@ def _activity_events(*, scoped: bool = False, guarded: bool = False) -> str:
     )
 
 
+# How many keys one page read of the waiting decisions keeps ahead of itself,
+# and where a key's document is read: the table of the arm that listed it
+# (#2822).
+_PENDING_KEYS_AHEAD: Final = 10_000
+_PENDING_ARM_DOCUMENT_SQL: Final = (
+    "SELECT document FROM human_decisions WHERE decision_id=?",
+    "SELECT document FROM automatic_decisions WHERE decision_id=?",
+    "SELECT json_extract(document,'$.decision_document') "
+    "FROM automatic_cover_selections WHERE decision_id=?",
+    "SELECT document FROM owner_authored_descriptions WHERE decision_id=?",
+    "SELECT document FROM automatic_description_decisions WHERE decision_id=?",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingKeys:
+    """The ordered keys that follow ``after`` at one database revision."""
+
+    revision: tuple[int, int]
+    after: tuple[int, str]
+    # (occurred at, decision id, arm)
+    keys: list[tuple[int, str, int]]
+
+    def page(self, limit: int, after: tuple[int, str]) -> int | None:
+        """Where the page that follows ``after`` starts; ``None`` when this
+        list does not hold that cursor or cannot fill the page."""
+        start = bisect_right(
+            self.keys, (after[0], after[1], len(_PENDING_ARM_DOCUMENT_SQL))
+        )
+        if after != (self.keys[start - 1][:2] if start else self.after) or (
+            len(self.keys) == _PENDING_KEYS_AHEAD and start + limit > len(self.keys)
+        ):
+            return None
+        return start
+
+
 @dataclass(frozen=True, slots=True)
 class _PlanReuse:
     """Read-scoped, bounded reuse of what one write-plan read validates."""
@@ -2332,6 +2373,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         *,
         review_case_accepts_authority: Callable[[str], bool],
         get_review_case: Callable[[str], str],
+        checked_review_case: Callable[[str], tuple[ReviewCase, bool]],
         validate_shadow_outcome_row: Callable[[tuple[object, ...]], tuple[str, int]],
         current_resolved_policy_id: Callable[[str], str],
         field_effect_paused: Callable[[], bool],
@@ -2354,6 +2396,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
         self.get_review_case = get_review_case
+        self._checked_review_case = checked_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
         self.current_resolved_policy_id = current_resolved_policy_id
         self.field_effect_paused = field_effect_paused
@@ -2418,6 +2461,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # A configured reader's pending counts, readiness example and Activity
         # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
+        # The waiting decisions' keys a walk has still to page through (#2822).
+        self._pending_keys: _PendingKeys | None = None
+        # What the no-change test read for a decision it left waiting, for the
+        # one read that follows it (#2829).
+        self._kept_authority: (
+            tuple[object, tuple[int, int], dict[str, object]] | None
+        ) = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
         # snapshot read to its parse, so it never serves a value a later
@@ -2450,8 +2500,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         | CoverAutomaticDecision
         | AuthoredDescriptionDecision,
     ) -> dict[str, object]:
-        """Resolve one exact persisted decision against its current case lineage."""
+        """Resolve one exact persisted decision against its current case lineage.
+
+        The read that follows the no-change test takes what that test read,
+        once: for the same decision object, outside any transaction, and only
+        while nothing has been committed since (#2829). Any other read
+        evaluates in full and drops it.
+        """
+        kept, self._kept_authority = self._kept_authority, None
         try:
+            # The revision is asked first: on a closed connection it cannot
+            # be read, so the read below refuses as it always has.
+            if (
+                kept is not None
+                and kept[0] is decision
+                and kept[1] == database_revision(self._connection)
+                and not self._connection.in_transaction
+            ):
+                return kept[2]
             return self._authority_source(decision)
         except sqlite3.Error as error:
             # Only a storage fault is a storage fault. This is deliberately
@@ -2464,6 +2530,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Every `FieldEffectError` raised below passes through untouched
             # because nothing but `sqlite3.Error` is caught here.
             raise FieldEffectError("persistence") from error
+
+    def keep_authority_source(
+        self,
+        decision: AutomaticDecision | AuthoredDescriptionDecision,
+        source: dict[str, object],
+        revision: tuple[int, int] | None,
+    ) -> None:
+        """Keep what one evaluation read at ``revision`` for the next read.
+
+        Only an automatic field decision: a cover's authority also stands on
+        files and provider state, and an authored description's on settings
+        and a reviewer profile held in memory, none of which a revision shows;
+        an owner's decision has no no-change test before it.
+        """
+        if revision is not None and type(decision) is AutomaticDecision:
+            self._kept_authority = (decision, revision, source)
 
     def _authority_source(
         self,
@@ -2838,14 +2920,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return cast("dict[str, object]", field) if type(field) is dict else None
 
     def _read_current_case(self, review_case_id: str) -> ReviewCase:
-        envelope = json.loads(self.get_review_case(review_case_id))
-        if (
-            type(envelope) is not dict
-            or envelope.get("current") is not True
-            or type(envelope.get("case")) is not dict
-        ):
+        case, current = self._checked_review_case(review_case_id)
+        if not current:
             raise FieldEffectError("authority_binding")
-        return self._documents.case(_canonical_json(envelope["case"]))
+        return case
 
     def _automatic_authority_value(
         self,
@@ -2907,12 +2985,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ).fetchone()
                 if outcome_row is None:
                     raise FieldEffectError("authority_binding")
+                report = self._parsed_report(report_row[0])
+                proposal = self._parsed_proposal(proposal_row[0])
+                outcome_set = self._parsed_outcome(outcome_row[0])
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
-                    self._parsed_report(report_row[0]),
-                    self._parsed_proposal(proposal_row[0]),
-                    self._parsed_outcome(outcome_row[0]),
+                    report,
+                    proposal,
+                    outcome_set,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -2920,7 +3001,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
                 members = tuple(
                     field
-                    for field in self._parsed_outcome(outcome_row[0]).outcomes
+                    for field in outcome_set.outcomes
                     if field.destination in {"title", "subtitle"}
                 )
                 if (
@@ -2954,9 +3035,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     _automatic_decision_value(
                         sibling,
                         case,
-                        self._parsed_report(report_row[0]),
-                        self._parsed_proposal(proposal_row[0]),
-                        self._parsed_outcome(outcome_row[0]),
+                        report,
+                        proposal,
+                        outcome_set,
                     )
                     paired_decision_id = sibling.decision_id
         except (
@@ -3992,6 +4073,77 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or not after[1]
         ):
             raise FieldEffectError("invalid_limit")
+        # A read without a cursor keeps nothing: SQLite refuses less of a
+        # damaged store in it than in the reads that follow a key.
+        if after is not None:
+            documents = self._kept_pending_documents(limit, after)
+            if documents is not None:
+                return documents
+        rows = self._pending_field_effect_decision_rows(
+            limit, after, review_case_id=review_case_id
+        )
+        return tuple(row[0] for row in rows)
+
+    def _kept_pending_documents(
+        self, limit: int, after: tuple[int, str]
+    ) -> tuple[str, ...] | None:
+        """The page after a key, from the keys kept since the last commit.
+
+        No index holds the order, so each page of a walk reads the whole
+        library. One such read lists the keys of many pages, and while the
+        revision stands each page is looked up by key (#2822). ``None`` leaves
+        the page to the whole read: any doubt costs that read, never another
+        page. A rollback moves no revision, so nothing read inside an open
+        transaction is kept.
+        """
+        if self._connection.in_transaction:
+            return None
+        kept, self._pending_keys = self._pending_keys, None
+        try:
+            revision = self._activity_projection_revision()
+            start = (
+                kept.page(limit, after)
+                if kept is not None and kept.revision == revision
+                else None
+            )
+            if kept is None or start is None:
+                rows = self._pending_field_effect_decision_rows(
+                    _PENDING_KEYS_AHEAD, after, keys=True
+                )
+                if any(
+                    type(row[0]) is not int or type(row[1]) is not str for row in rows
+                ):
+                    return None
+                kept = _PendingKeys(revision, after, [row[:3] for row in rows])
+                start = 0
+            documents = []
+            for _, decision_id, arm in kept.keys[start : start + limit]:
+                row = self._connection.execute(
+                    _PENDING_ARM_DOCUMENT_SQL[arm], (decision_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                documents.append(row[0])
+            if self._activity_projection_revision() != revision:
+                return None
+        except Exception:
+            # The whole read answers or refuses in its own words.
+            return None
+        self._pending_keys = kept
+        return tuple(documents)
+
+    def _pending_field_effect_decision_rows(
+        self,
+        limit: int,
+        after: tuple[int, str] | None,
+        *,
+        review_case_id: str | None = None,
+        keys: bool = False,
+    ) -> list[Any]:
+        """The first ``limit`` pending decisions after a key: their documents,
+        or with ``keys`` each one's order, id, arm and document type. Naming
+        the type forms every document, so both refuse the same damage."""
+        arms = [f",{arm} arm" if keys else "" for arm in range(5)]
         try:
             cursor = ""
             parameters: tuple[object, ...] = ()
@@ -4036,10 +4188,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # current lineage, so a malformed one would no longer be refused.
             # The arm still extracts its outcome before testing membership for
             # the same reason.
-            rows = self._connection.execute(
-                "SELECT pending.document FROM ("
-                "SELECT human.decision_id,human.occurred_at,human.document "
-                "FROM human_decisions human WHERE "
+            return self._connection.execute(
+                "SELECT "
+                + (
+                    "pending.occurred_at,pending.decision_id,pending.arm,"
+                    "typeof(pending.document)"
+                    if keys
+                    else "pending.document"
+                )
+                + " FROM ("
+                "SELECT human.decision_id,human.occurred_at,human.document"
+                + arms[0]
+                + " FROM human_decisions human WHERE "
                 + human
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
                 "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
@@ -4067,8 +4227,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _RECORD_NAMES_HUMAN_SQL
                 + " UNION ALL "
-                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document "
-                "FROM automatic_decisions automatic WHERE "
+                "SELECT automatic.decision_id,automatic.occurred_at,automatic.document"
+                + arms[1]
+                + " FROM automatic_decisions automatic WHERE "
                 + automatic
                 + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
                 "json_extract(automatic.document,'$.outcome') IN ('candidate','keep_current') AND "
@@ -4082,8 +4243,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
                 + " UNION ALL SELECT selection.decision_id,selection.occurred_at,"
-                "json_extract(selection.document,'$.decision_document') "
-                "FROM automatic_cover_pointers current "
+                "json_extract(selection.document,'$.decision_document')"
+                + arms[2]
+                + " FROM automatic_cover_pointers current "
                 "JOIN automatic_cover_selections selection "
                 "ON selection.selection_id=current.selection_id "
                 "JOIN cover_considerations consideration "
@@ -4101,13 +4263,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 # automatic one under the record's answer waits for Resume
                 # (ADR-0085, ADR-0108), and outside the Automatic posture waits
                 # for Automatic again.
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[3]
+                + " FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _CARRIED_DESCRIPTION_PUBLISHED_SQL
                 + _DESCRIPTION_NOT_SETTLED_SQL
                 + _RECORD_NAMES_AUTHORED_SQL
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document"
+                + arms[4]
+                + " FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
                 + _DESCRIPTION_UNANSWERED_SQL
@@ -4126,7 +4292,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + "ORDER BY pending.occurred_at,pending.decision_id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
-            return tuple(row[0] for row in rows)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
@@ -4488,27 +4653,36 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._connection.execute("PRAGMA quick_check").fetchone(),
             )
         uri = f"{Path(database[2]).resolve().as_uri()}?mode=ro"
-        with closing(
-            sqlite3.connect(
-                uri,
-                uri=True,
-                isolation_level=None,
-                timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
-            )
-        ) as verifier:
-            return cast(
-                "tuple[object, ...] | None",
-                verifier.execute("PRAGMA quick_check").fetchone(),
-            )
+        binding = self._binding
+        started = None if binding is None else binding.start_full_check()
+        row: tuple[object, ...] | None = None
+        try:
+            with closing(
+                sqlite3.connect(
+                    uri,
+                    uri=True,
+                    isolation_level=None,
+                    timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
+                )
+            ) as verifier:
+                row = verifier.execute("PRAGMA quick_check").fetchone()
+        finally:
+            if binding is not None:
+                binding.finish_full_check(started, passed=row == ("ok",))
+        return row
 
-    def _field_effect_backup_ready_once(self, *, fresh: bool) -> bool:
+    def _field_effect_backup_ready_once(
+        self, *, fresh: bool, for_write: bool = False
+    ) -> bool:
         try:
             with self._activity_page_cache_lock:
-                return self._serialized(lambda: self._backup_ready_local(fresh=fresh))
+                return self._serialized(
+                    lambda: self._backup_ready_local(fresh=fresh, for_write=for_write)
+                )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
-    def _backup_ready_local(self, *, fresh: bool) -> bool:
+    def _backup_ready_local(self, *, fresh: bool, for_write: bool = False) -> bool:
         """Read under the cache lock, admission and physical connection owner."""
         data_version = self._connection.execute("PRAGMA data_version").fetchone()
         if (
@@ -4518,6 +4692,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or data_version[0] < 0
         ):
             return False
+        if for_write and self._binding is not None and self._binding.full_check_holds():
+            return not self._connection.in_transaction
         revision = (data_version[0], self._connection.total_changes)
         if (
             not fresh
@@ -4539,6 +4715,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         try:
             return self._retry_activity_busy(
                 lambda: self._field_effect_backup_ready_once(fresh=fresh)
+            )
+        except FieldEffectError:
+            return False
+
+    def field_effect_write_backup_ready(self) -> bool:
+        """The same proof for the write about to be claimed.
+
+        A full check that passed answers for it while the database file shows
+        this process's own commits alone, for at most 15 minutes (ADR-0039,
+        #2654). Otherwise this runs the full check.
+        """
+        try:
+            return self._retry_activity_busy(
+                lambda: self._field_effect_backup_ready_once(fresh=True, for_write=True)
             )
         except FieldEffectError:
             return False
@@ -8097,6 +8287,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             signals.extend(self._owner_stop_signals(configured))
+            # A cleanup that failed on each of its three attempts is tried
+            # again once a day by itself, so it is automatic recovery, never
+            # work that waits on the owner. A retained original's removal a
+            # held restore point keeps waiting is still owed, so it is listed
+            # too (#2211).
+            for _ in self._connection.execute(
+                "SELECT plan_id FROM field_effect_cleanups "
+                "WHERE state='pending' AND attempt>=3 "
+                "UNION ALL SELECT plan_id FROM retained_cover_removals "
+                "WHERE state='pending' AND attempt>=3 LIMIT 64"
+            ).fetchall():
+                signals.append(
+                    _operational_signal(
+                        "automatic_recovery", "cleanup_retry", "runtime"
+                    )
+                )
             # A stopped write is read only while its decision and case are
             # current; one that stopped for the owner is read above (#2245).
             rows = self._connection.execute(

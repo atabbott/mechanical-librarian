@@ -86,6 +86,7 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticDecisionError,
     AutomaticSafetyState,
+    audiobook_split_requested,
     audiobook_title_candidate_bundle,
     audiobook_title_subtitle_bundle,
     automatic_safety_category,
@@ -622,11 +623,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
                     ).encode("utf-8")
                 ).hexdigest()
             )
-        split_requested = any(
-            field.policy_category == "subtitle"
-            and (field.policy_option or "").startswith("corroborated_split:")
-            for field in outcome.outcomes
-        )
+        split_requested = audiobook_split_requested(outcome.outcomes)
         split_members = tuple(
             field
             for field in outcome.outcomes
