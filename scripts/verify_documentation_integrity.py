@@ -80,9 +80,9 @@ WORD_BUDGET = 6000
 # re-preparation sentence (#2735), and 7,100 since the full-width names rule
 # (#2823) took it 13 over, and 7,300 since the title capitals (#2728), the
 # kept description shown with no adviser (#2172) and the two-source language
-# fill (#2251) took it 110 over, 7,400 since the written-form rules (#2250),
-# and 7,600 since sources may replace a language (#2256)
-# took it 34 over, under the same word.
+# fill (#2251) took it 110 over, and 7,400 since the written-form rules (#2250)
+# took it 34 over, and 7,600 since the language replacement (#2256) took it
+# 29 over, under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word, and 6,700 since the libraries of an added source
 # (#1495) took it 38 over, under the same word.
