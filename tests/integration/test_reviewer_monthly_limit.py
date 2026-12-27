@@ -200,7 +200,8 @@ def test_a_raised_limit_asks_each_question_left_out_once_and_a_lower_none(
     volume: _Limited,
 ) -> None:
     _reach_the_limit(volume)
-    # Lowering the limit, or setting the same, asks nothing.
+    # The same limit again asks nothing (a lowered one: the store test
+    # `test_only_a_new_month_a_raised_or_a_removed_limit_releases_questions`).
     view = _operations(volume, lambda access: access.spending())
     _operations(volume, lambda access: access.set_monthly_limit(1, view.revision))
     assert _read(volume) == {"cover_observation": 0, "description_rewrite": 0}

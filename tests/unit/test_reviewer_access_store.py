@@ -1595,3 +1595,31 @@ def test_confirmed_is_the_stores_reading_of_a_reported_cost(tmp_path: Path) -> N
     assert isinstance(opened, OpenedQuestion)
     assert store.settle_question(opened.charge_id, 10_000, now=3_800) is True
     repository.close()
+
+
+def test_only_a_new_month_a_raised_or_a_removed_limit_releases_questions(
+    tmp_path: Path,
+) -> None:
+    """The wake releases the questions left out at the monthly limit only at
+    a new month, a raised limit or a removed one; a lowered limit, the same
+    one again or one newly set after removal releases nothing (decision 14)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    released = []
+
+    def limit(value: int | None) -> None:
+        store.set_spending_limit(value, store.spending_limit().revision, 100)
+        released.append(store.resume_after_spending(100))
+
+    assert store.resume_after_spending(100) is False
+    for value in (2, 1, 1, 3, None, 5):
+        limit(value)
+    assert released == [False, False, False, True, True, False]
+    assert store.resume_after_spending(100) is False
+    assert store.resume_after_spending(31 * 86_400) is True
+    assert store.resume_after_spending(31 * 86_400) is False
+    repository.close()
