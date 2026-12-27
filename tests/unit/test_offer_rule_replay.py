@@ -26,7 +26,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.ledger_partition import rewrite
 from tests.support.metadata_report_schemas import undo_2252_field_facts
-from tests.unit.test_offer_without_asking import (
+from tests.support.offer_reports import (
     _RULES,
     _SUBTITLE_RESTATES_SERIES,
     _asin_report,

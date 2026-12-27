@@ -29,14 +29,14 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from tests.integration.test_link_change_writes import (
+from tests.support.author_evidence import author_report
+from tests.support.link_change_works import (
     STAGES,
     _reach,
     _stopped,
     _Work,
     _work,
 )
-from tests.support.author_evidence import author_report
 from tests.support.owner_field_writes import _writes
 from tests.support.owner_links import WORK_LINK
 from tests.support.owner_values import rewritten
