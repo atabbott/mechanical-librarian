@@ -35,7 +35,7 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_SETTLE_SECONDS
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version, judge_profile
-from tests.unit.test_cover_taste_judge import (
+from tests.support.cover_taste_library import (
     WORKS,
     _library,
     _report,

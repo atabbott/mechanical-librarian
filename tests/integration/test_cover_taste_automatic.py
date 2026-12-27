@@ -90,6 +90,7 @@ from tests.support.cover_rule_changes import (
     _service,
 )
 from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
+from tests.support.cover_taste_library import WORKS, _report
 from tests.support.owner_field_record import (
     complete_resume,
     hold_token,
@@ -98,7 +99,6 @@ from tests.support.owner_field_record import (
     resume,
 )
 from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
-from tests.unit.test_cover_taste_judge import WORKS, _report
 from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
 TASTE = "cover_order:fixed_source_order:taste_replacement"
