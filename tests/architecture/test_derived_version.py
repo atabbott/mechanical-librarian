@@ -238,7 +238,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # Where the monthly limit stands, each question's largest worst case, the
     # unconfirmed run that pauses a service, and the codes of a question left
     # out at the limit (#2278).
-    70: ("e00eca8d77fefe286e559013c674a23733cddb3245fcf9079184b160ccf93694", 2278),
+    70: ("6b4bb7ee12d786280c83c6d9d265625856941cf116f3d88e253b02ddb2607620", 2278),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
