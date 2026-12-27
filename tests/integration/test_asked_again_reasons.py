@@ -368,12 +368,12 @@ def test_book_matching_asked_again_on_a_later_case(tmp_path: Path) -> None:
     """`matching_changed`: Book matching asked the title again on its case
     (which reads as main there, C2b-28); a later case of the work asks it
     again for that reason."""
-    from tests.integration.test_book_matching_fields import (
+    from tests.support.book_matching_changes import (
         _change,
         _check,
         _reask_store,
     )
-    from tests.integration.test_book_matching_fields import _report as _level_report
+    from tests.support.book_matching_changes import _report as _level_report
 
     store, standing, changed_to = _reask_store(tmp_path, "group_member_changed")
     try:

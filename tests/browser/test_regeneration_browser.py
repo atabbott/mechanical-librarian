@@ -65,8 +65,12 @@ from tests.browser.test_review_browser import (
     _owner_search,
 )
 from tests.browser.text_size import set_root_text
-from tests.integration.test_regeneration_notice import _confirmed_start
-from tests.integration.test_screens_across_regeneration import (
+from tests.support import consent_upgrade
+from tests.support.confirmed_reset import _confirmed_start
+from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import FIXTURE
+from tests.support.ledger_partition import regenerate
+from tests.support.owner_answers_across_reset import (
     _A,
     _AFTER,
     _B,
@@ -78,10 +82,6 @@ from tests.integration.test_screens_across_regeneration import (
     _proposed_title,
     _store,
 )
-from tests.support import consent_upgrade
-from tests.support.ledger_chain import chain
-from tests.support.ledger_fixture import FIXTURE
-from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.owner_field_writes import _regenerated
 from tests.support.policy_activations import _draft

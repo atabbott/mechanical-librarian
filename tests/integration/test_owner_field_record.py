@@ -669,7 +669,7 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
@@ -1767,7 +1767,7 @@ def test_resume_completed_with_nothing_to_rearm_asks_the_field(
     from tests.support.automatic_title import case_field as _field
     from tests.support.automatic_title import title_store as _store
     from tests.support.evidence_led_titles import isbn_title_report
-    from tests.unit.test_owner_pins import _asked as asked_in_attention
+    from tests.support.owner_pins import _asked as asked_in_attention
 
     store, _, _ = _store(tmp_path)
     try:
@@ -1884,7 +1884,7 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
