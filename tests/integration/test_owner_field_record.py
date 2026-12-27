@@ -28,7 +28,6 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_taste_automatic import _keep_cover
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.automatic_title import SOURCES
 from tests.support.automatic_title import title_store as _owner_store
@@ -43,6 +42,7 @@ from tests.support.cover_rule_changes import (
     _selections,
     _service,
 )
+from tests.support.cover_taste_carry import _keep_cover
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     complete_resume,

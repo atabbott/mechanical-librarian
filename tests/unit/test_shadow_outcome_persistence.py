@@ -191,6 +191,7 @@ from mechanical_librarian.interfaces.web.app import (
     _ReviewField,
 )
 from mechanical_librarian.interfaces.web.live_stream import stream_frames
+from tests.support.audiobook_cover_case import _audiobook_case
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
@@ -258,7 +259,6 @@ from tests.support.provider_recovery_rail import (
 )
 from tests.support.provider_recovery_rail import _job as _provider_recovery_job
 from tests.support.review_cases import _report
-from tests.unit.test_cover_consideration import _audiobook_case
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
 

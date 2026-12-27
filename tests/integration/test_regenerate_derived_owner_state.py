@@ -55,7 +55,6 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_cover_taste_automatic import _republished
 from tests.support import ledger_fixture
 from tests.support.cover_rule_changes import (
     _prepared as _cover_prepared,
@@ -65,6 +64,7 @@ from tests.support.cover_rule_changes import (
     _selections,
     _service,
 )
+from tests.support.cover_taste_carry import _republished
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
