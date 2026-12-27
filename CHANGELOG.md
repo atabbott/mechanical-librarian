@@ -2603,6 +2603,11 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
+- On a large library, the check of the whole database that comes before the
+  first page after a start takes a quarter to a third less work. On two
+  synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
+  121 seconds of processor time in the container. It looks at the same things
+  and refuses the same damaged databases with the same messages (#2852).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
