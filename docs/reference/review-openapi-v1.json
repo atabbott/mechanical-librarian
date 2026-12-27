@@ -8456,6 +8456,796 @@
         "title": "_FileHealthWork",
         "type": "object"
       },
+      "_GenreListChangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "enum": [
+              "map_name",
+              "leave_out",
+              "make_unknown",
+              "undo_name",
+              "add_genre",
+              "rename_genre",
+              "remove_genre",
+              "undo_genre"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "genre_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genre Id"
+          },
+          "genres": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genres"
+          },
+          "library": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Library",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "name_token": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Token"
+          },
+          "replace": {
+            "default": false,
+            "title": "Replace",
+            "type": "boolean"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "change",
+          "library",
+          "revision"
+        ],
+        "title": "_GenreListChangeRequest",
+        "type": "object"
+      },
+      "_GenreListChangeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "restarted": {
+            "minimum": 0.0,
+            "title": "Restarted",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "genre-list-change-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library",
+          "replayed",
+          "restarted",
+          "revision",
+          "schema_version"
+        ],
+        "title": "_GenreListChangeResponse",
+        "type": "object"
+      },
+      "_GenreListGenre": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "starter_name": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starter Name"
+          },
+          "state": {
+            "enum": [
+              "starter",
+              "renamed",
+              "added",
+              "removed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "starter_name",
+          "state",
+          "works"
+        ],
+        "title": "_GenreListGenre",
+        "type": "object"
+      },
+      "_GenreListLibrary": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 512,
+            "title": "Label",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "library"
+        ],
+        "title": "_GenreListLibrary",
+        "type": "object"
+      },
+      "_GenreListName": {
+        "additionalProperties": false,
+        "properties": {
+          "meaning": {
+            "discriminator": {
+              "mapping": {
+                "genres": "#/components/schemas/_GenreMeaningGenres",
+                "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                "unknown": "#/components/schemas/_GenreMeaningUnknown"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/_GenreMeaningGenres"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningUnknown"
+              }
+            ],
+            "title": "Meaning"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "starter": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "genres": "#/components/schemas/_GenreMeaningGenres",
+                    "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                    "unknown": "#/components/schemas/_GenreMeaningUnknown"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningGenres"
+                  },
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+                  },
+                  {
+                    "$ref": "#/components/schemas/_GenreMeaningUnknown"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starter"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meaning",
+          "mine",
+          "name",
+          "starter",
+          "token",
+          "works"
+        ],
+        "title": "_GenreListName",
+        "type": "object"
+      },
+      "_GenreListResponse": {
+        "additionalProperties": false,
+        "description": "One library's genre list, its names and its unknown names (#1347).",
+        "properties": {
+          "genres": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListGenre"
+            },
+            "maxItems": 2100,
+            "title": "Genres",
+            "type": "array"
+          },
+          "libraries": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListLibrary"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "library": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreListName"
+            },
+            "maxItems": 2700,
+            "title": "Names",
+            "type": "array"
+          },
+          "owner_rows": {
+            "maximum": 2000.0,
+            "minimum": 0.0,
+            "title": "Owner Rows",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-list-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "unknown": {
+            "$ref": "#/components/schemas/_GenreUnknownNames"
+          }
+        },
+        "required": [
+          "genres",
+          "library",
+          "libraries",
+          "names",
+          "owner_rows",
+          "revision",
+          "schema_version",
+          "unknown"
+        ],
+        "title": "_GenreListResponse",
+        "type": "object"
+      },
+      "_GenreMeaningGenres": {
+        "additionalProperties": false,
+        "properties": {
+          "genres": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Genres",
+            "type": "array"
+          },
+          "kind": {
+            "const": "genres",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "genres",
+          "kind"
+        ],
+        "title": "_GenreMeaningGenres",
+        "type": "object"
+      },
+      "_GenreMeaningLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "left_out",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "yours",
+              "format",
+              "too_broad",
+              "says_nothing",
+              "different_things",
+              "subject",
+              "place_language"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "title": "_GenreMeaningLeftOut",
+        "type": "object"
+      },
+      "_GenreMeaningUnknown": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "_GenreMeaningUnknown",
+        "type": "object"
+      },
+      "_GenreSearchName": {
+        "additionalProperties": false,
+        "properties": {
+          "meaning": {
+            "discriminator": {
+              "mapping": {
+                "genres": "#/components/schemas/_GenreMeaningGenres",
+                "left_out": "#/components/schemas/_GenreMeaningLeftOut",
+                "unknown": "#/components/schemas/_GenreMeaningUnknown"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/_GenreMeaningGenres"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningLeftOut"
+              },
+              {
+                "$ref": "#/components/schemas/_GenreMeaningUnknown"
+              }
+            ],
+            "title": "Meaning"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meaning",
+          "mine",
+          "name",
+          "token",
+          "works"
+        ],
+        "title": "_GenreSearchName",
+        "type": "object"
+      },
+      "_GenreSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "exact_genre_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Genre Id"
+          },
+          "exact_token": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Token"
+          },
+          "genres": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 2100,
+            "title": "Genres",
+            "type": "array"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreSearchName"
+            },
+            "maxItems": 40,
+            "title": "Names",
+            "type": "array"
+          },
+          "names_total": {
+            "minimum": 0.0,
+            "title": "Names Total",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-search-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exact_genre_id",
+          "exact_token",
+          "genres",
+          "library",
+          "names",
+          "names_total",
+          "revision",
+          "schema_version"
+        ],
+        "title": "_GenreSearchResponse",
+        "type": "object"
+      },
+      "_GenreUnknownName": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "minimum": 0.0,
+            "title": "Held",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "offered": {
+            "minimum": 0.0,
+            "title": "Offered",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "held",
+          "name",
+          "offered",
+          "token"
+        ],
+        "title": "_GenreUnknownName",
+        "type": "object"
+      },
+      "_GenreUnknownNames": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreUnknownName"
+            },
+            "maxItems": 100,
+            "title": "Names",
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor",
+          "names",
+          "total"
+        ],
+        "title": "_GenreUnknownNames",
+        "type": "object"
+      },
+      "_GenreUnknownResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreUnknownName"
+            },
+            "maxItems": 100,
+            "title": "Names",
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-genre-unknown-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor",
+          "library",
+          "names",
+          "revision",
+          "schema_version",
+          "total"
+        ],
+        "title": "_GenreUnknownResponse",
+        "type": "object"
+      },
+      "_GenreWork": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Authors",
+            "type": "array"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "item_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          },
+          "title": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "item_id",
+          "review_case_id",
+          "title"
+        ],
+        "title": "_GenreWork",
+        "type": "object"
+      },
+      "_GenreWorksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-genre-works-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreWork"
+            },
+            "maxItems": 4,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "library",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_GenreWorksResponse",
+        "type": "object"
+      },
       "_GenresQualification": {
         "additionalProperties": false,
         "properties": {
@@ -22472,6 +23262,555 @@
           }
         ],
         "summary": "Owner Link Preview"
+      }
+    },
+    "/api/v1/library/genres": {
+      "get": {
+        "description": "One library's genres, names and unknown names; the first by label\nwhen none is named.",
+        "operationId": "library_genres_api_v1_library_genres_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Library"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genres"
+      }
+    },
+    "/api/v1/library/genres/changes": {
+      "post": {
+        "description": "Keep one change to a library's genre list; nothing is written to a work.",
+        "operationId": "change_genre_list_api_v1_library_genres_changes_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GenreListChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreListChangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Change Genre List"
+      }
+    },
+    "/api/v1/library/genres/search": {
+      "get": {
+        "description": "Genres and names whose folded name holds the folded query.",
+        "operationId": "library_genre_search_api_v1_library_genres_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Search"
+      }
+    },
+    "/api/v1/library/genres/unknown": {
+      "get": {
+        "description": "A further page of unknown names, bound to the list's revision.",
+        "operationId": "library_genre_unknown_api_v1_library_genres_unknown_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreUnknownResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Unknown"
+      }
+    },
+    "/api/v1/library/genres/works": {
+      "get": {
+        "description": "The first works holding one name, named by its token only.",
+        "operationId": "library_genre_works_api_v1_library_genres_works_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreWorksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Genre Works"
       }
     },
     "/api/v1/library/link": {
