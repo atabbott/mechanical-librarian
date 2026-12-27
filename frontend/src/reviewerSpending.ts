@@ -7,8 +7,7 @@ import { useRequiredQuery as useQuery } from './queryWork'
 
 import type { ReviewHttp, ReviewerSpendingView, ReviewerTask } from './api/http'
 import { formatWhen } from './dates'
-import { activityLimitCopy, dailyLimitPill, reachedTime, useHoldingLimits } from './reviewerLimits'
-import type { ReviewerLimit } from './reviewerLimits'
+import { reachedTime } from './reviewerLimits'
 
 export type SpendingReached = NonNullable<ReviewerSpendingView['reached']>
 
@@ -145,32 +144,3 @@ export const tasteAtLimit = (resumes: number, now: Date) =>
 
 export const unpriced = (view: ReviewerSpendingView | undefined, task: ReviewerTask) =>
   view?.limit != null && view.unpriced_tasks.includes(task)
-
-/**
- * Activity's reviewer limit condition and pill: a task at its daily limit
- * first (#2773), else the monthly limit once it refused a question; neither
- * while writes are off, which is the owner's to change.
- */
-export const useReviewerLimitCondition = (
-  http: ReviewHttp,
-  dailyLimits: readonly ReviewerLimit[],
-  writesHeld: boolean,
-) => {
-  const holding = useHoldingLimits(dailyLimits)
-  const spending = useReviewerSpending(http).data
-  const now = new Date()
-  const daily = activityLimitCopy(holding, now)
-  if (!writesHeld) return { copy: null, pill: dailyLimitPill }
-  if (daily !== null) return { copy: daily, pill: dailyLimitPill }
-  const reached = spending?.reached
-  if (spending === undefined || reached === null || reached === undefined)
-    return { copy: null, pill: dailyLimitPill }
-  const paragraph = [
-    readLine(spending),
-    reachedParagraph(spending, reached, now),
-    tooLargeLine(spending, reached),
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return { copy: { heading: reachedHeading, paragraph }, pill: reachedPill }
-}
