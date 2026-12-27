@@ -12,7 +12,7 @@ import sys
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -142,6 +142,7 @@ from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
     case_series_names,
+    level_fill_evidence,
     malformed_identifier,
     subtitle_restates_series,
 )
@@ -2445,7 +2446,7 @@ class InspectCurrentReviewCase:
             target_fields[destination],
             automatic_decision,
             evidence,
-            cast("dict[str, object]", proposal.get("lineage", {})),
+            _level_admitted(context, destination, proposal, alternatives),
         )
         authored_selection = _authored_description_selection(snapshot, destination)
         if authored_selection is not None:
@@ -4509,6 +4510,34 @@ def _corroboration_source_labels(
     return provider_source_labels(report, references)
 
 
+def _level_admitted(
+    context: _ReviewCaseReadContext,
+    destination: str,
+    proposal: Mapping[str, object],
+    alternatives: list[dict[str, object]],
+) -> Collection[str]:
+    """The alternatives only the Book matching level admits.
+
+    A substituted offer names its own (#1355). A field the level filled is
+    live, so its records are read from the report (#2899).
+    """
+    if "lineage" in proposal:
+        return cast("dict[str, object]", proposal["lineage"])
+    evidence = level_fill_evidence(
+        context.report, context.case.proposal_set, TargetDestination(destination)
+    )
+    if evidence is None:
+        return ()
+    references = evidence.references()
+    return {
+        cast("str", alternative["alternative_id"])
+        for alternative in alternatives
+        if references.intersection(
+            cast("list[str]", alternative["evidence_references"])
+        )
+    }
+
+
 def _choice_contexts(
     alternatives: list[dict[str, object]],
     result: dict[str, object],
@@ -4516,14 +4545,14 @@ def _choice_contexts(
     target: dict[str, object],
     automatic_decision: dict[str, object] | None = None,
     evidence: dict[str, dict[str, str | None]] | None = None,
-    lineage: Mapping[str, object] | None = None,
+    level_admitted: Collection[str] = (),
 ) -> list[dict[str, object]]:
     """Project retained proposal lineage into owner-readable choice context.
 
-    ``lineage`` names the alternatives Book matching offers (#1355): their
-    ``match_basis`` is ``title_and_author``, and every other choice's is null.
+    ``level_admitted`` names the alternatives only Book matching admits (#1355):
+    their ``match_basis`` is ``title_and_author``, and every other choice's is
+    null.
     """
-    lineage = {} if lineage is None else lineage
     local_value_present = target.get("state") == "value" and _current_value_present(
         target.get("value")
     )
@@ -4644,7 +4673,7 @@ def _choice_contexts(
                 ),
                 "selection": "proposed",
                 "match_basis": "title_and_author"
-                if alternative_id in lineage
+                if alternative_id in level_admitted
                 else None,
             }
         )

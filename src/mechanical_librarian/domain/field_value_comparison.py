@@ -707,18 +707,20 @@ def mostly_quoted_praise(value: object) -> bool:
 # is such a note: a full synopsis can open the same way (#2899).
 CATALOGUE_NOTE_OPENINGS: Final = ("originally published", "includes an excerpt")
 CATALOGUE_NOTE_LENGTH: Final = 200
+_LEADING_PUNCTUATION: Final = re.compile(r"\A[\W_]+")
 
 
 def catalogue_note(value: object) -> bool:
     """Whether a description is a short note on the edition, not a synopsis.
 
     It opens with "Originally published" or "Includes an excerpt" and is
-    shorter than ``CATALOGUE_NOTE_LENGTH`` characters. The owner may still
-    choose it. Pure, and never raises (#2899).
+    shorter than ``CATALOGUE_NOTE_LENGTH`` characters, a quotation mark or
+    other punctuation before it aside. The owner may still choose it. Pure,
+    and never raises (#2899).
     """
     if type(value) is not str:
         return False
-    text = " ".join(value.split()).casefold()
+    text = _LEADING_PUNCTUATION.sub("", " ".join(value.split()).casefold())
     return len(text) < CATALOGUE_NOTE_LENGTH and any(
         text.startswith(opening) and not text[len(opening) :][:1].isalnum()
         for opening in CATALOGUE_NOTE_OPENINGS

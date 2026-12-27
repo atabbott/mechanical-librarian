@@ -103,6 +103,13 @@ def test_the_chosen_level_writes_an_empty_description(
     )
     assert field["manual_required"] is False
     assert {"kind": "text", "value": SYNOPSIS} in field["proposed_values"]
+    # The value says which records it came from, as an offer does.
+    (chosen,) = (
+        value
+        for value in field["choice_contexts"]
+        if value["recommendation"] == "recommended"
+    )
+    assert chosen["match_basis"] == "title_and_author"
 
     scheduler, service, target = applier(library, tmp_path)
     library.root.grant_field_effect_consents(
