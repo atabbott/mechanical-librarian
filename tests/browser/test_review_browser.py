@@ -733,7 +733,7 @@ def _server(
     )
     reviewer_access: ReviewerAccessOperations | Mock | None = None
     if configured_cover_reviewer:
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         assert cover
         reviewer_access = ReviewerAccessOperations(
@@ -1594,7 +1594,7 @@ def _server(
         )
         from tests.support.automatic_decisions import _automatic_decisions
         from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         report, category, option, _ = _automatic_no_change_inputs(
             "description_preserved"

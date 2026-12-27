@@ -105,9 +105,9 @@ from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.name_variants import named_report
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
+from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
 from tests.support.set_aside import set_aside_of_each_kind
 from tests.support.signed_in_app import NOW, _Live, _signed_in
-from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
