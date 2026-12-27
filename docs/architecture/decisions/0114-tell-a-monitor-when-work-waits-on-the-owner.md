@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2688 (library scans that fail until the owner acts; accepted 2026-12-25, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer), #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer), [ADR-0120](0120-limit-what-the-reviewer-spends.md) (one more condition that is not counted; accepted 2026-12-27, the owner's own answer)
 
 ## Context
 

@@ -8,6 +8,10 @@
   profile, Bubblewrap sandbox, reviewer memory ceilings and device sign-in;
   what ADR-0024 and ADR-0041 still keep of the contained Codex reviewer
 - Superseded by: none
+- Amended by: [ADR-0120](0120-limit-what-the-reviewer-spends.md) (accepted
+  2026-12-27: the family table's stored-input prices, what a reply's usage is
+  read for, the service pause, and when a question left at a daily limit is
+  asked again while a monthly limit is set)
 
 ## Context
 
