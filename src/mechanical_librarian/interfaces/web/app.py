@@ -1888,6 +1888,8 @@ _MediaHealthKind: TypeAlias = Literal[
     "runtime_short_of_every_edition",
     "runtime_longer_than_every_edition",
     "chapter_structure_mismatch",
+    "chapters_absent",
+    "chapter_titles_positional",
     "track_sequence_gap",
     "track_sequence_disorder",
     "track_duration_unavailable",
@@ -3098,7 +3100,9 @@ class _ActivityEvent(_ClosedModel):
     # write's latest row reads `retry_waiting` while it is tried again, and
     # `retry_stopped` once it stopped trying and waits for Try again,
     # `retry_spent` once its history has no room for another try, and a
-    # stopped cover's `cover_stopped` until it is chosen again (#2245).
+    # stopped cover's `cover_stopped` until it is chosen again (#2245). A
+    # stopped title and subtitle write with only its subtitle answered reads
+    # `title_stopped` until the title is chosen (#2270).
     note: (
         Literal[
             "asked_again",
@@ -3115,6 +3119,7 @@ class _ActivityEvent(_ClosedModel):
             "retry_spent",
             "retry_stopped",
             "retry_waiting",
+            "title_stopped",
             "waiting_for_check",
             "waiting_for_link",
             "waiting_for_preparation",

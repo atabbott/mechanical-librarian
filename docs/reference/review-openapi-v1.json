@@ -2748,6 +2748,7 @@
                   "retry_spent",
                   "retry_stopped",
                   "retry_waiting",
+                  "title_stopped",
                   "waiting_for_check",
                   "waiting_for_link",
                   "waiting_for_preparation"
@@ -4428,7 +4429,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 7680,
+            "maxItems": 8704,
             "title": "Media Health",
             "type": "array"
           },
@@ -8424,6 +8425,8 @@
               "runtime_short_of_every_edition",
               "runtime_longer_than_every_edition",
               "chapter_structure_mismatch",
+              "chapters_absent",
+              "chapter_titles_positional",
               "track_sequence_gap",
               "track_sequence_disorder",
               "track_duration_unavailable",
@@ -8565,7 +8568,7 @@
             "items": {
               "$ref": "#/components/schemas/_FileHealthCount"
             },
-            "maxItems": 25,
+            "maxItems": 27,
             "title": "Counts",
             "type": "array"
           },
@@ -8670,7 +8673,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 7680,
+            "maxItems": 8704,
             "title": "Media Health",
             "type": "array"
           },
@@ -10855,6 +10858,8 @@
               "runtime_short_of_every_edition",
               "runtime_longer_than_every_edition",
               "chapter_structure_mismatch",
+              "chapters_absent",
+              "chapter_titles_positional",
               "track_sequence_gap",
               "track_sequence_disorder",
               "track_duration_unavailable",
@@ -15427,7 +15432,7 @@
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
             },
-            "maxItems": 7680,
+            "maxItems": 8704,
             "title": "Media Health",
             "type": "array"
           },
@@ -22162,6 +22167,8 @@
                     "runtime_short_of_every_edition",
                     "runtime_longer_than_every_edition",
                     "chapter_structure_mismatch",
+                    "chapters_absent",
+                    "chapter_titles_positional",
                     "track_sequence_gap",
                     "track_sequence_disorder",
                     "track_duration_unavailable",

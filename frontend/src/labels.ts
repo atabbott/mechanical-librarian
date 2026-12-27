@@ -210,6 +210,8 @@ export const mediaHealthLabels = {
   runtime_short_of_every_edition: 'Shorter than every edition',
   runtime_longer_than_every_edition: 'Longer than every edition',
   chapter_structure_mismatch: 'Chapters differ from the edition',
+  chapters_absent: 'Not divided into chapters',
+  chapter_titles_positional: 'Chapters told apart only by position',
   track_sequence_gap: 'A track is missing from the sequence',
   track_sequence_disorder: 'Tracks are out of order',
   track_duration_unavailable: 'A track has no readable length',
