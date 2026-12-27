@@ -132,8 +132,12 @@ def test_bundle_compose_is_the_repository_compose_running_the_digest(
     assert header.startswith("# Mechanical Librarian 1.0.0-rc.1.")
     assert f"    image: {REF}@{DIGEST}\n" in body
     assert "build:" not in body
+    # One project name for every release: the folder's would change with it.
+    assert body.startswith("name: mechanical-librarian\n")
     # Every other line, the hardening included, is the repository's own.
-    restored = body.replace(f"    image: {REF}@{DIGEST}\n", bundle.COMPOSE_BUILD_BLOCK)
+    restored = body.removeprefix(bundle.COMPOSE_PROJECT_LINE).replace(
+        f"    image: {REF}@{DIGEST}\n", bundle.COMPOSE_BUILD_BLOCK
+    )
     assert restored == (ROOT / "compose.yaml").read_text(encoding="utf-8")
 
 
@@ -251,6 +255,12 @@ def test_a_changed_compose_build_block_stops_assembly(tmp_path: Path) -> None:
     )
     with pytest.raises(bundle.BundleError, match="compose_source_changed"):
         _assemble(tmp_path / "out", root=root)
+
+
+def test_a_compose_source_that_names_its_own_project_is_refused() -> None:
+    source = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    with pytest.raises(bundle.BundleError, match="compose_source_changed"):
+        bundle.release_compose("name: another\n" + source, "1.0.0", f"{REF}@{DIGEST}")
 
 
 @pytest.mark.parametrize(
@@ -382,7 +392,11 @@ def test_the_release_manifest_lists_the_bundle_once_among_the_release_files(
         line.split("  ", 1)[1]
         for line in built.checksums.read_text(encoding="utf-8").splitlines()
     ]
-    assert names == [*check.RELEASE_MANIFEST_SIBLINGS, built.archive.name]
+    assert names == [
+        *check.RELEASE_MANIFEST_SIBLINGS,
+        check.FFMPEG_SOURCE,
+        built.archive.name,
+    ]
 
 
 def test_the_checksum_command_passes_on_the_release_manifest_with_only_the_bundle(
@@ -826,6 +840,50 @@ def test_a_port_edit_that_keeps_the_supplied_binding_fails(
     report = check.Report()
     check.check_port_edit(install, "project", report)
     assert not report.passed
+
+
+@pytest.mark.parametrize(
+    ("name", "volume", "passed"),
+    [
+        (
+            "mechanical-librarian",
+            "mechanical-librarian_mechanical-librarian-data",
+            True,
+        ),
+        (
+            "mechanical-librarian-100",
+            "mechanical-librarian-100_mechanical-librarian-data",
+            False,
+        ),
+        ("mechanical-librarian", "elsewhere", False),
+        ("mechanical-librarian", None, False),
+    ],
+)
+def test_the_check_requires_the_project_and_volume_every_release_shares(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    volume: str | None,
+    passed: bool,
+) -> None:
+    install = _install_folder(tmp_path)
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "set-on-this-host")
+
+    def compose_config(*command: str, **options: object) -> str:
+        # The owner's own command: in the folder, with no name given to it.
+        assert command == ("docker", "compose", "config", "--format", "json")
+        assert options["cwd"] == install
+        env = options["env"]
+        assert isinstance(env, dict)
+        assert "COMPOSE_PROJECT_NAME" not in env
+        assert "PATH" in env
+        volumes = {} if volume is None else {check.DATA_VOLUME: {"name": volume}}
+        return json.dumps({"name": name, "volumes": volumes})
+
+    monkeypatch.setattr(check, "run", compose_config)
+    report = check.Report()
+    check.check_project_name(install, report)
+    assert report.passed is passed
 
 
 @pytest.mark.parametrize("missing", ["notes", "compose"])

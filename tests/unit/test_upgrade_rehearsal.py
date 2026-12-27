@@ -100,8 +100,10 @@ def test_lost_rows_counts_every_table_and_compares_history_by_content() -> None:
 def test_upgrade_events_keeps_regenerations_and_index_updates() -> None:
     assert rehearsal.upgrade_events(
         [
+            {"event": "derived_regeneration", "outcome": "checking"},
+            {"event": "derived_regeneration", "outcome": "refused"},
             {"event": "derived_regeneration", "outcome": "started"},
             {"event": "field_application_walk", "cause": "start"},
             {"event": "derived_index_update", "outcome": "updated"},
         ]
-    ) == ["started", "updated"]
+    ) == ["refused", "started", "updated"]

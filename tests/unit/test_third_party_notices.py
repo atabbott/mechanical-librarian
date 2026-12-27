@@ -604,6 +604,10 @@ def test_ffmpeg_notice_names_its_source_and_configuration(tmp_path: Path) -> Non
     component = notices.ffmpeg_component(tmp_path / "ffmpeg", _ffprobe(tmp_path))
     assert component.licence == "LGPL-2.1-or-later"
     assert "SHA-256 of that archive: " + "a" * 64 in component.details
+    assert any(
+        "release carries that archive" in line and line.endswith("ffmpeg-9.0.2.tar.xz.")
+        for line in component.details
+    )
     assert "  --enable-ffprobe" in component.details
     assert [t.name for t in component.texts] == [
         "COPYING.LGPLv2.1",
