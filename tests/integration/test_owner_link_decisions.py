@@ -195,60 +195,72 @@ def test_an_ebook_work_links_cover_reads_as_a_title_search_would_find_it(
     assert _cover_outcomes(report) == {"title_creator_work_match"}
 
 
-@pytest.mark.parametrize(
-    ("file_author", "level"),
-    [
-        pytest.param("Unknown Person", WorkIdentityLevel.IDENTIFIER, id="identifier"),
-        pytest.param(
-            "Unknown Person", WorkIdentityLevel.TITLE_AND_CREATOR, id="title-creator"
-        ),
-        pytest.param(None, WorkIdentityLevel.IDENTIFIER, id="no-file-author"),
-    ],
-)
-def test_a_linked_editions_cover_is_not_contradicted_by_the_files_author(
-    tmp_path: Path, file_author: str | None, level: WorkIdentityLevel
-) -> None:
-    # The file's own author is often why the owner linked the book, so the
-    # linked edition's cover is compared with the anchor (ADR-0104 decision 5).
+OTHER_ISBN = "9781861972712"
+_FILE_AUTHOR = "Unknown Person"
+_LINKED_RECORD = (900, prep.ISBN, LINKED_TITLE, LINKED_AUTHOR)
+
+
+def _cover_choices(
+    tmp_path: Path,
+    file_isbn_form: str,
+    other: tuple[str, str],
+    *,
+    answers: bool = True,
+    linked: bool = True,
+    level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
+) -> tuple[str | None, dict[str, bool]]:
+    """The link's outcome, and whether the owner may choose each record's cover.
+
+    One ebook whose file names `_FILE_AUTHOR` and another edition's ISBN. The
+    owner links the edition `prep.ISBN`, which Hardcover knows only while it
+    `answers`; `other` is the title and author of the file's ISBN there.
+    """
     path = prep._store(tmp_path)
-    prep._link(
-        path,
-        "ebooks",
-        "ebook",
-        OwnerLinkTarget(
-            OwnerLinkScope.EDITION,
-            "hardcover",
-            prep.ISBN,
-            LINKED_TITLE,
-            (LINKED_AUTHOR,),
-        ),
-    )
-    local = (
-        ()
-        if file_author is None
-        else (
-            LocalClaim.create(
-                kind=ClaimKind.CREATOR,
-                observed=file_author,
-                canonical=file_author,
-                excerpt=file_author,
-                applicability="not_applicable",
-                checksum="not_applicable",
-                applicability_basis="not_applicable",
-                basis="package_metadata",
-                scope=ClaimScope.WORK,
+    if linked:
+        prep._link(
+            path,
+            "ebooks",
+            "ebook",
+            OwnerLinkTarget(
+                OwnerLinkScope.EDITION,
+                "hardcover",
+                prep.ISBN,
+                LINKED_TITLE,
+                (LINKED_AUTHOR,),
             ),
         )
-    )
+    records = (*((_LINKED_RECORD,) if answers else ()), (901, OTHER_ISBN, *other))
 
-    def edition(request: httpx.Request) -> httpx.Response:
-        operation = json.loads(request.content)["operationName"]
-        rows = (
-            [{"id": 900, "book_id": 4321, "isbn_13": prep.ISBN, "title": LINKED_TITLE}]
-            if operation == "MetadataEvidenceByIsbn"
-            else []
-        )
-        return prep._json(hardcover_answer(request, rows, _linked_book()))
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        asked = json.dumps(body.get("variables"))
+        rows: list[dict[str, object]] = []
+        books: list[dict[str, object]] = []
+        for number, isbn, title, author in records:
+            if body["operationName"] != "MetadataEvidenceByIsbn" or isbn not in asked:
+                continue
+            rows.append(
+                {
+                    "id": number,
+                    "book_id": number + 1000,
+                    "isbn_13": isbn,
+                    "title": title,
+                }
+            )
+            books.append(
+                {
+                    "id": number + 1000,
+                    "title": title,
+                    "contributions": [
+                        {
+                            "id": number,
+                            "contribution": None,
+                            "author": {"id": number, "name": author},
+                        }
+                    ],
+                }
+            )
+        return prep._json(hardcover_answer(request, rows, books))
 
     report = prep._prepare_ebook(
         path,
@@ -258,7 +270,7 @@ def test_a_linked_editions_cover_is_not_contradicted_by_the_files_author(
                 True,
                 lambda: HardcoverMetadataProvider(
                     "hardcover",
-                    httpx.Client(transport=httpx.MockTransport(edition)),
+                    httpx.Client(transport=httpx.MockTransport(handle)),
                     65_536,
                     sleep=lambda _: None,
                     jitter=lambda: 0.0,
@@ -266,37 +278,102 @@ def test_a_linked_editions_cover_is_not_contradicted_by_the_files_author(
                 authority="hardcover",
             ),
         ),
-        local,
-    )
-    assert report.owner_link is not None and report.owner_link.stands
-    (linked,) = (
-        candidate
-        for candidate in prep._provider(report, "hardcover").candidates
-        if "edition" in candidate.identity
-    )
-    source = CoverSource(
-        cover_source_id(CoverSourceKind.HARDCOVER, linked.identity),
-        CoverSourceKind.HARDCOVER,
-        CoverSourceState.RETRIEVED,
-        CoverArtifact.create(b"linked", _preview(5), "image/png", 400, 600),
-        provenance=CoverProvenance(
-            "hardcover",
-            CoverDesignation.EXACT_EDITION,
-            linked.work_identity,
-            linked.identity,
+        (
+            LocalClaim.create(
+                kind=ClaimKind.CREATOR,
+                observed=_FILE_AUTHOR,
+                canonical=_FILE_AUTHOR,
+                excerpt=_FILE_AUTHOR,
+                applicability="not_applicable",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                basis="package_metadata",
+                scope=ClaimScope.WORK,
+            ),
+            LocalClaim.create(
+                kind=ClaimKind.ISBN,
+                observed=OTHER_ISBN,
+                canonical=OTHER_ISBN,
+                excerpt=OTHER_ISBN,
+                applicability=file_isbn_form,
+                checksum="valid_isbn_13",
+                applicability_basis=file_isbn_form,
+            ),
         ),
     )
-
-    def eligible() -> bool:
-        outcome, reasons, _ = cover_identity._classify_sources(report, (source,), level)
-        return manual_cover_eligible(
-            {"incumbent": False, "identity": {"outcome": outcome, "reasons": reasons}}
+    names = {900: "linked", 901: "file"}
+    choices = {}
+    for candidate in prep._provider(report, "hardcover").candidates:
+        source = CoverSource(
+            cover_source_id(CoverSourceKind.HARDCOVER, candidate.identity),
+            CoverSourceKind.HARDCOVER,
+            CoverSourceState.RETRIEVED,
+            CoverArtifact.create(b"edition", _preview(5), "image/png", 400, 600),
+            provenance=CoverProvenance(
+                "hardcover",
+                CoverDesignation.EXACT_EDITION,
+                candidate.work_identity,
+                candidate.identity,
+            ),
         )
+        outcome, reasons, _ = cover_identity._classify_sources(report, (source,), level)
+        # The link never verifies the record: its own identifiers would.
+        assert not candidate.identity.endswith("900") or not outcome.startswith(
+            "verified"
+        )
+        choices[names[int(candidate.identity.rsplit("-", 1)[-1])]] = (
+            manual_cover_eligible(
+                {
+                    "incumbent": False,
+                    "identity": {"outcome": outcome, "reasons": reasons},
+                }
+            )
+        )
+    facts = report.owner_link
+    return None if facts is None else facts.outcome, choices
 
-    assert eligible()
-    # Control: without the link the file's author contradicts the record.
-    with mock.patch.object(type(report.owner_link), "stands", False):
-        assert eligible() is (file_author is None)
+
+@pytest.mark.parametrize("level", list(WorkIdentityLevel))
+@pytest.mark.parametrize("file_isbn_form", ["ebook", "print"])
+def test_a_linked_editions_cover_is_not_contradicted_by_what_the_file_says(
+    tmp_path: Path, file_isbn_form: str, level: WorkIdentityLevel
+) -> None:
+    # A wrong author or ISBN in the file is often why the owner linked the
+    # book, so neither refuses the linked edition's cover (ADR-0104 decision
+    # 5). An ebook ISBN the file states still verifies its own record.
+    outcome, choices = _cover_choices(
+        tmp_path, file_isbn_form, ("Zed Book", "Third Writer"), level=level
+    )
+    assert outcome == "admitted"
+    assert choices == {"linked": True, "file": file_isbn_form == "ebook"}
+
+
+def test_a_record_that_only_matches_the_file_is_contradicted_by_the_link(
+    tmp_path: Path,
+) -> None:
+    matching = (prep.LOCAL_TITLE, _FILE_AUTHOR)
+    (tmp_path / "link").mkdir(mode=0o700)
+    (tmp_path / "none").mkdir(mode=0o700)
+    assert _cover_choices(tmp_path / "link", "print", matching) == (
+        "admitted",
+        {"linked": True, "file": False},
+    )
+    # Control: without the link the same record's cover can be chosen.
+    assert _cover_choices(tmp_path / "none", "print", matching, linked=False) == (
+        None,
+        {"file": True},
+    )
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_an_unread_link_does_not_clear_a_contradicted_cover(
+    tmp_path: Path, linked: bool
+) -> None:
+    # No anchor was read, so another book's record is held to the file's own
+    # author, as it is with no link.
+    assert _cover_choices(
+        tmp_path, "print", ("Zed Book", "Third Writer"), answers=False, linked=linked
+    ) == ("missing" if linked else None, {"file": False})
 
 
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --
@@ -549,9 +626,6 @@ def test_a_wider_level_reads_the_standing_link_not_the_local_values(
     # file's own title and author.
     with mock.patch.object(type(report.owner_link), "stands", False):
         assert admitted()
-
-
-OTHER_ISBN = "9781861972712"
 
 
 def _volumes(isbn: str, count: int) -> object:

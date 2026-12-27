@@ -124,6 +124,7 @@ from mechanical_librarian.domain.metadata_report import (
     manifestation_publication_contradicted,
     normalize_date_value,
     normalize_title,
+    owner_link_lanes,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
@@ -4950,8 +4951,48 @@ def candidate_title_and_creator_evidence(
     return title_agreement, agreement, disagreement
 
 
+def owner_link_holds(
+    report: MetadataReport, provider: str, candidate: ProviderCandidate
+) -> bool:
+    """Whether the record is the one the owner's link was read as."""
+    link = getattr(report, "owner_link", None)
+    return (
+        link is not None
+        and link.outcome == "admitted"
+        and any(
+            observation.provider == provider
+            and any(
+                member.edition_identity == candidate.identity
+                for member in lane.candidates
+            )
+            for observation, lane in owner_link_lanes(report)
+        )
+    )
+
+
+def unrelated_identifiers(
+    report: MetadataReport,
+    provider: str,
+    candidate: ProviderCandidate,
+    bound: tuple[IdentifierEvidence, ...],
+) -> list[str]:
+    """The bound identifiers that say a record is another book.
+
+    The file's ISBN never says that of the linked record itself: a file that
+    names another book is often why the owner linked it (ADR-0104 decision 5).
+    """
+    if owner_link_holds(report, provider, candidate):
+        return []
+    return [
+        item.reference
+        for item in bound
+        if item.relation is IdentifierRelation.UNRELATED
+    ]
+
+
 def report_title_and_creator_evidence(
     report: MetadataReport,
+    provider: str,
     candidate: ProviderCandidate,
     *,
     fold_initials: bool = False,
@@ -4960,18 +5001,21 @@ def report_title_and_creator_evidence(
 
     While the owner's link stands that is its anchor, never the file's own
     values, which are often why the owner linked the book (ADR-0104 decision
-    5). With no anchor read there is nothing to agree or disagree with.
+    5). With no anchor read, the linked record has nothing to agree or
+    disagree with, and every other record is still held to the file's values,
+    so an unread link never clears a contradiction.
     """
     link = getattr(report, "owner_link", None)
-    if link is None or not link.stands:
+    anchor = link.anchor if link is not None and link.stands else None
+    if anchor is None:
+        if owner_link_holds(report, provider, candidate):
+            return False, False, False
         return candidate_title_and_creator_evidence(
             candidate,
             getattr(report, "local_claims", ()),
             fold_initials=fold_initials,
         )
-    if link.anchor is None:
-        return False, False, False
-    title, authors = link.anchor
+    title, authors = anchor
 
     def keys(values: Iterable[str]) -> set[str]:
         found = {creator_comparison_key(value) for value in values}
@@ -5134,7 +5178,8 @@ def level_contradiction(
     in them, is compared against its own list); at ``title_and_creator``
     only, author lists that overlap while each names a creator the other
     lacks, whatever claim set the record states (#1355); an unrelated
-    identifier bound to the record or an edition-work contradiction; an
+    identifier bound to a record other than the linked one, or an
+    edition-work contradiction; an
     accepted manifestation whose publication is contradicted (an ISBN that
     merely differs is not a contradiction); an audiobook recording variant
     conflict; or a creator disagreement with no agreement, the fold counting
@@ -5171,7 +5216,7 @@ def level_contradiction(
     ):
         return True
     bound = _level_bound_identifiers(report, provider, candidate)
-    if any(item.relation is IdentifierRelation.UNRELATED for item in bound) or any(
+    if unrelated_identifiers(report, provider.provider, candidate, bound) or any(
         item.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
         for item in candidate.evidence
     ):
@@ -5193,7 +5238,7 @@ def level_contradiction(
     ):
         return True
     _title, agreement, disagreement = report_title_and_creator_evidence(
-        report, candidate, fold_initials=True
+        report, provider.provider, candidate, fold_initials=True
     )
     return disagreement and not agreement
 
@@ -8899,6 +8944,7 @@ __all__ = [
     "LevelAdmissionRecord",
     "LevelIdentityInputs",
     "report_title_and_creator_evidence",
+    "unrelated_identifiers",
     "level_contradiction",
     "level_identity_inputs",
     "provider_candidate_bound_identifiers",

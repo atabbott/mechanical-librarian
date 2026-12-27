@@ -54,6 +54,7 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_level_admission,
     provider_candidate_represents_target_recording,
     report_title_and_creator_evidence,
+    unrelated_identifiers,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     LevelAdmission,
@@ -482,7 +483,7 @@ def _classify_sources(
         bound = provider_candidate_bound_identifiers(
             report, observation.provider, candidate
         )
-        conflict = _retained_conflict(candidate, bound)
+        conflict = _retained_conflict(report, observation.provider, candidate, bound)
         if conflict is not None:
             return conflict
         if _listed(source):
@@ -502,7 +503,9 @@ def _classify_sources(
                 candidate_title_agreement,
                 candidate_creator_or_contributor_agreement,
                 candidate_creator_or_contributor_disagreement,
-            ) = report_title_and_creator_evidence(report, candidate)
+            ) = report_title_and_creator_evidence(
+                report, observation.provider, candidate
+            )
             title_agreement = title_agreement or candidate_title_agreement
             creator_or_contributor_agreement = (
                 creator_or_contributor_agreement
@@ -741,7 +744,10 @@ def _listed(source: CoverSource) -> bool:
 
 
 def _retained_conflict(
-    candidate: ProviderCandidate, bound: tuple[IdentifierEvidence, ...]
+    report: MetadataReport,
+    provider: str,
+    candidate: ProviderCandidate,
+    bound: tuple[IdentifierEvidence, ...],
 ) -> tuple[str, list[str], list[str]] | None:
     """The retained contradiction that makes a bound candidate a conflict."""
     if any(
@@ -749,11 +755,7 @@ def _retained_conflict(
         for item in candidate.evidence
     ):
         return "conflict", ["edition_work_contradiction"], []
-    unrelated = [
-        item.reference
-        for item in bound
-        if item.relation is IdentifierRelation.UNRELATED
-    ]
+    unrelated = unrelated_identifiers(report, provider, candidate, bound)
     if unrelated:
         return "conflict", ["unrelated_identifier"], unrelated
     return None
@@ -774,6 +776,8 @@ def _classify_listed_edition(
     contradicted = False
     for _source, observation, candidate, _isbn, _recording in matches:
         conflict = _retained_conflict(
+            report,
+            observation.provider,
             candidate,
             provider_candidate_bound_identifiers(
                 report, observation.provider, candidate
@@ -782,7 +786,7 @@ def _classify_listed_edition(
         if conflict is not None:
             return conflict
         _title, agreement, disagreement = report_title_and_creator_evidence(
-            report, candidate
+            report, observation.provider, candidate
         )
         contradicted = contradicted or (disagreement and not agreement)
     return _level_outcome(
