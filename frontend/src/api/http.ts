@@ -49,6 +49,21 @@ export type NameFold = NameGroup['folds'][number]
 export type NameRole = NameGroupsView['role']
 export type NameWorksView = ResponseSchema<'_NameWorksResponse'>
 export type NameWork = NameWorksView['works'][number]
+// Genres (#1347): one library's genre list, its unknown names a page at a
+// time, a search over it, the works holding one name, and one change to it. A
+// listed name travels only as its token.
+export type GenreListView = ResponseSchema<'_GenreListResponse'>
+export type GenreRow = GenreListView['genres'][number]
+export type GenreName = GenreListView['names'][number]
+export type GenreMeaning = GenreName['meaning']
+export type GenreReason = ResponseSchema<'_GenreMeaningLeftOut'>['reason']
+export type GenreUnknownName = GenreListView['unknown']['names'][number]
+export type GenreUnknownView = ResponseSchema<'_GenreUnknownResponse'>
+export type GenreSearchView = ResponseSchema<'_GenreSearchResponse'>
+export type GenreWorksView = ResponseSchema<'_GenreWorksResponse'>
+export type GenreWork = GenreWorksView['works'][number]
+export type GenreChange = Schema<'_GenreListChangeRequest'>
+export type GenreChangeResult = ResponseSchema<'_GenreListChangeResponse'>
 // File health (#1343): the works with a finding about their files.
 type FileHealthDto = ResponseSchema<'_FileHealthResponse'>
 export type FileHealthKind = FileHealthDto['counts'][number]['kind']
@@ -281,8 +296,8 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522) or File health (#1343) view; absent is Works. */
-  view?: 'covers' | 'duplicates' | 'names' | 'file_health'
+  /** Library's Covers (#1633), Duplicates (#1342), Names (#1522), Genres (#1347) or File health (#1343) view; absent is Works. */
+  view?: 'covers' | 'duplicates' | 'names' | 'genres' | 'file_health'
   /** File health: the chosen kind of finding; absent is every kind. */
   kind?: FileHealthKind
   /** Duplicates: the open group's key; Names: the open group's token. */
@@ -292,10 +307,13 @@ export interface LibrarySearch {
    * Names pages by `cursor` and shows `page` beside it. */
   page?: number
   /** Names: narrators when not authors, the library's name when there are
-   * several, and the chosen form's token. Never a name's text. */
+   * several, and the chosen form's token. Never a name's text. Genres keeps
+   * the library's name too. */
   role?: 'narrators'
   library?: string
   form?: string
+  /** Genres: the open row, `name:<token>`, `genre:<id>`, `left:<reason>` or `new`. */
+  open?: string
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
@@ -1689,6 +1707,36 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<NameWorksView>
+  /** Library → Genres: one library's genre list; absent `library` is the first. */
+  getGenreList(
+    library: string | undefined,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreListView>
+  /** The next page of one library's unknown names, after `cursor`. */
+  getGenreUnknown(
+    at: { library: string; cursor: string },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreUnknownView>
+  /** Genres and names matching `q` in one library. */
+  searchGenres(
+    at: { library: string; q: string },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreSearchView>
+  /** The first works holding the name `name` stands for by its token. */
+  getGenreWorks(
+    at: { library: string; name: string },
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<GenreWorksView>
+  /** One change to a library's genre list, at the revision it was read at. */
+  changeGenreList(
+    change: GenreChange,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<GenreChangeResult>
   /** Library → File health: a page of the works of one kind, or of every kind. */
   getFileHealth(
     kind: FileHealthKind | undefined,
@@ -2301,6 +2349,46 @@ export class ReviewApiClient implements ReviewHttp {
     })
     if (at.cursor) p.set('cursor', at.cursor)
     return await this.read(`/api/v1/library/names/works?${p}`, signal, workClass)
+  }
+  async getGenreList(
+    library: string | undefined,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    if (!library) return await this.read('/api/v1/library/genres', signal, workClass)
+    const p = new URLSearchParams({ library })
+    return await this.read(`/api/v1/library/genres?${p}`, signal, workClass)
+  }
+  async getGenreUnknown(
+    at: { library: string; cursor: string },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams(at)
+    return await this.read(`/api/v1/library/genres/unknown?${p}`, signal, workClass)
+  }
+  async searchGenres(
+    at: { library: string; q: string },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams(at)
+    return await this.read(`/api/v1/library/genres/search?${p}`, signal, workClass)
+  }
+  async getGenreWorks(
+    at: { library: string; name: string },
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams(at)
+    return await this.read(`/api/v1/library/genres/works?${p}`, signal, workClass)
+  }
+  // A change carries its idempotency key and the revision it read, so a CSRF
+  // renewal sends it again and a second send replays the first.
+  async changeGenreList(change: GenreChange, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate('/api/v1/library/genres/changes', change, signal, {
+      'idempotency-key': idempotencyKey,
+    })
   }
   async getFileHealth(
     kind: FileHealthKind | undefined,
