@@ -73,6 +73,7 @@ from mechanical_librarian.domain.field_effect import (
     decision_value_kind,
 )
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
+from mechanical_librarian.domain.genre_list import EffectiveGenreList
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     OWNER_NAMES_DESTINATIONS,
@@ -280,6 +281,12 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
     from mechanical_librarian.application.file_health import FileHealthPage
+    from mechanical_librarian.application.genre_lists import (
+        GenreListChangeOutcome,
+        GenreListChangeRequest,
+        GenreNameUse,
+        GenreWork,
+    )
     from mechanical_librarian.application.name_variants import (
         NameGroupsPage,
         NameRole,
@@ -910,6 +917,17 @@ class ReviewLibraryStore(Protocol):
         limit: int,
         offset: int,
     ) -> NameWorksPage: ...
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]: ...
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]: ...
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int
+    ) -> tuple[int, tuple[GenreWork, ...]]: ...
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
