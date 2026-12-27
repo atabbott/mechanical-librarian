@@ -328,6 +328,11 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ),
         (_APPLICATION + "review_web", "REVIEW_ATTENTION_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_LIBRARY_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_LIST_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_UNKNOWN_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_SEARCH_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_WORKS_SCHEMA"),
+        (_APPLICATION + "genre_lists", "GENRE_LIST_CHANGE_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
         (
             _APPLICATION + "continuous_field_effects",

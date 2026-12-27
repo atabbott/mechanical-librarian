@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,6 @@ from mechanical_librarian.adapters.persistence.genre_lists import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
-    open_repository,
 )
 from mechanical_librarian.application.genre_lists import (
     GenreListChangeRequest,
@@ -34,8 +32,6 @@ from mechanical_librarian.application.review_cases import ReviewAdmissionStaleEr
 from mechanical_librarian.domain.genre_list import (
     genre_id_for_owner,
     genre_id_for_starter,
-    genre_name_digest,
-    genre_name_key,
     starter_effective_list,
 )
 from mechanical_librarian.domain.human_decision import (
@@ -43,86 +39,12 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     decision_actions,
 )
-from mechanical_librarian.domain.metadata_report import FileFacts, MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support import genre_reports
+from tests.support.genre_list_store import LIBRARY, genre_store, name_token
 
 HORROR = genre_id_for_starter("Horror")
 FANTASY = genre_id_for_starter("Fantasy")
-LIBRARY = "ebooks"
-SCAN = "review_scan_" + "e" * 64
-
-
-def _token(name: str) -> str:
-    return genre_name_digest(genre_name_key(name))
-
-
-def _report(index: int, offered: tuple[str, ...], held: tuple[str, ...] | None):
-    base = genre_reports.sourced_genre_report(
-        ("catalogue", "open_library", offered, ()), current=held
-    )
-    return MetadataReport.create(
-        target=replace(base.target, item=f"item-{index}"),
-        file=FileFacts(0, f"{index + 1:064x}", f"{index + 5001:064x}"),
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=base.providers,
-    )
-
-
-def _store(
-    root: Path, works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...]
-) -> tuple[SQLiteMetadataReportRepository, list[tuple[MetadataReport, str]]]:
-    """A store whose works each finished preparing with their current case."""
-    root.mkdir(mode=0o700)
-    repository = open_repository(root / "application.sqlite3")
-    published = []
-    for index, (offered, held) in enumerate(works):
-        report = _report(index, offered, held)
-        repository.publish(report, lambda: True)
-        proposal = evaluate_report(report)
-        repository.publish_proposal(proposal)
-        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-        published.append((report, case_id))
-    connection = repository._connection
-    connection.execute(
-        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
-        "library_id,producer_fingerprint,state,requested_at,updated_at,"
-        "catalogue_generation,catalogue_fingerprint,qualification_epoch,total) "
-        "VALUES(?,'primary',?,'library-id',?,'completed',0,0,1,?,0,?)",
-        (SCAN, LIBRARY, "c" * 64, "d" * 64, len(works)),
-    )
-    for index, (report, case_id) in enumerate(published):
-        proposal_id = connection.execute(
-            "SELECT proposal_set_id FROM review_cases WHERE review_case_id=?",
-            (case_id,),
-        ).fetchone()[0]
-        connection.execute(
-            "INSERT INTO review_preparation_work(work_id,scan_id,ordinal,"
-            "connection_name,library_name,library_id,item_id,file_identity,"
-            "source_revision,source_fingerprint,producer_fingerprint,"
-            "catalogue_generation,catalogue_fingerprint,stage,state,report_id,"
-            "proposal_set_id,review_case_id,outcome,updated_at) "
-            "VALUES(?,?,?,'primary',?,'library-id',?,?,1,?,?,1,?,'complete',"
-            "'complete',?,?,?,'case',1)",
-            (
-                f"review_work_{index:064x}",
-                SCAN,
-                index,
-                LIBRARY,
-                report.target.item,
-                report.file.identity,
-                report.file.content_digest,
-                "c" * 64,
-                "d" * 64,
-                report.report_id,
-                proposal_id,
-                case_id,
-            ),
-        )
-    connection.commit()
-    return repository, published
 
 
 def _change(revision: int, change: str, **fields: object) -> GenreListChangeRequest:
@@ -143,7 +65,7 @@ def _rows(repository: SQLiteMetadataReportRepository) -> list[tuple[object, ...]
 
 
 def test_the_store_reads_a_library_list_and_its_names(tmp_path: Path) -> None:
-    repository, _ = _store(
+    repository, _ = genre_store(
         tmp_path / "store",
         ((("Werewolves", "Fantasy"), ("Werewolves",)), (("Werewolves",), None)),
     )
@@ -157,13 +79,13 @@ def test_the_store_reads_a_library_list_and_its_names(tmp_path: Path) -> None:
             ("primary\0item-1", "offered", "Werewolves"),
         }
         assert repository.read_genre_name_uses("another") == ()
-        total, works = repository.read_genre_works(LIBRARY, _token("werewolves"), 4)
+        total, works = repository.read_genre_works(LIBRARY, name_token("werewolves"), 4)
         # Only a work that holds the name is listed.
         assert total == 1
         assert [(work.connection, work.item_id) for work in works] == [
             ("primary", "item-0")
         ]
-        assert repository.read_genre_works(LIBRARY, _token("Fantasy"), 4) == (0, ())
+        assert repository.read_genre_works(LIBRARY, name_token("Fantasy"), 4) == (0, ())
     finally:
         repository.close()
 
@@ -171,7 +93,7 @@ def test_the_store_reads_a_library_list_and_its_names(tmp_path: Path) -> None:
 def test_a_change_appends_a_row_and_restarts_the_works_it_moves(
     tmp_path: Path,
 ) -> None:
-    repository, published = _store(
+    repository, published = genre_store(
         tmp_path / "store",
         (
             (("Werewolves", "Fantasy"), None),
@@ -184,7 +106,7 @@ def test_a_change_appends_a_row_and_restarts_the_works_it_moves(
             _change(
                 0,
                 "map_name",
-                name_token=_token("Werewolves"),
+                name_token=name_token("Werewolves"),
                 genres=(HORROR,),
                 replace=False,
             ),
@@ -211,7 +133,7 @@ def test_a_change_appends_a_row_and_restarts_the_works_it_moves(
             _change(
                 0,
                 "map_name",
-                name_token=_token("Werewolves"),
+                name_token=name_token("Werewolves"),
                 genres=(HORROR,),
                 replace=False,
             ),
@@ -256,7 +178,7 @@ def test_a_change_appends_a_row_and_restarts_the_works_it_moves(
 def test_a_refused_change_writes_nothing(
     tmp_path: Path, request_: GenreListChangeRequest, code: str
 ) -> None:
-    repository, _ = _store(tmp_path / "store", ((("Werewolves",), None),))
+    repository, _ = genre_store(tmp_path / "store", ((("Werewolves",), None),))
     try:
         with pytest.raises(GenreListRefused) as refused:
             repository.record_genre_list_change(request_, "b" * 64, 10)
@@ -268,7 +190,7 @@ def test_a_refused_change_writes_nothing(
 
 
 def test_a_full_change_log_refuses_the_next_change(tmp_path: Path) -> None:
-    repository, _ = _store(tmp_path / "store", ((("Werewolves",), None),))
+    repository, _ = genre_store(tmp_path / "store", ((("Werewolves",), None),))
     try:
         connection = repository._connection
         # Alternate two meanings so every row is a change the fold keeps.
@@ -300,10 +222,10 @@ def test_a_full_change_log_refuses_the_next_change(tmp_path: Path) -> None:
 
 
 def test_an_added_genre_takes_the_id_of_its_revision(tmp_path: Path) -> None:
-    repository, _ = _store(tmp_path / "store", ((("Werewolves",), None),))
+    repository, _ = genre_store(tmp_path / "store", ((("Werewolves",), None),))
     try:
         outcome = repository.record_genre_list_change(
-            _change(0, "add_genre", name_token=_token("Werewolves")), "d" * 64, 10
+            _change(0, "add_genre", name_token=name_token("Werewolves")), "d" * 64, 10
         )
         assert outcome.revision == 1
         assert outcome.restarted == 1
@@ -323,7 +245,7 @@ def test_an_added_genre_takes_the_id_of_its_revision(tmp_path: Path) -> None:
 
 
 def test_the_old_case_opens_stale_until_prepared_again(tmp_path: Path) -> None:
-    repository, published = _store(
+    repository, published = genre_store(
         tmp_path / "store", ((("Werewolves", "Fantasy"), None),)
     )
     try:
@@ -390,7 +312,7 @@ def _decisions(repository: SQLiteMetadataReportRepository, case_id: str) -> int:
 
 def test_a_genres_answer_on_a_stale_question_is_refused(tmp_path: Path) -> None:
     """Q-8: the existing stale refusal; other fields still answer."""
-    repository, published = _store(
+    repository, published = genre_store(
         tmp_path / "store", ((("Werewolves", "Fantasy"), None),)
     )
     try:
@@ -400,7 +322,9 @@ def test_a_genres_answer_on_a_stale_question_is_refused(tmp_path: Path) -> None:
             _change(0, "map_name", name="Werewolves", genres=(HORROR,)), "a" * 64, 10
         )
         with pytest.raises(HumanDecisionError) as refused:
-            repository.record_human_decision(_keep_genres(case, "genres-stale-answer-01"))
+            repository.record_human_decision(
+                _keep_genres(case, "genres-stale-answer-01")
+            )
         assert refused.value.code == "stale"
         assert _decisions(repository, case_id) == 0
     finally:
@@ -413,7 +337,7 @@ def test_a_restarted_work_read_alike_replays_its_case_and_answers(
     """DP5: a work sent back to the proposal stage whose set the list now
     reads identically is admitted again as the same case, with the owner's
     answers on it; a set that differs supersedes it."""
-    repository, published = _store(
+    repository, published = genre_store(
         tmp_path / "store", ((("Werewolves", "Fantasy"), None),)
     )
     try:
@@ -449,7 +373,7 @@ def test_a_restarted_work_read_alike_replays_its_case_and_answers(
 
 
 def test_a_damaged_change_log_makes_the_list_unavailable(tmp_path: Path) -> None:
-    repository, _ = _store(tmp_path / "store", ((("Werewolves",), None),))
+    repository, _ = genre_store(tmp_path / "store", ((("Werewolves",), None),))
     try:
         repository._connection.execute(
             "INSERT INTO genre_list_changes(library_name,revision,change,name,"

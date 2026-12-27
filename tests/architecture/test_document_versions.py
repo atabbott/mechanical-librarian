@@ -193,6 +193,31 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "review-library-v14",
     ),
     (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_LIST_SCHEMA",
+        "review-genre-list-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_UNKNOWN_SCHEMA",
+        "review-genre-unknown-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_SEARCH_SCHEMA",
+        "review-genre-search-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "REVIEW_GENRE_WORKS_SCHEMA",
+        "review-genre-works-v1",
+    ),
+    (
+        "mechanical_librarian.application.genre_lists",
+        "GENRE_LIST_CHANGE_SCHEMA",
+        "genre-list-change-v1",
+    ),
+    (
         "mechanical_librarian.application.review_web",
         "REVIEW_REPORT_DETAIL_SCHEMA",
         "review-report-detail-v9",
