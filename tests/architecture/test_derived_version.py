@@ -251,7 +251,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # ebook ISBN the file states is written without its own record, and an
     # unaccepted recording's format-only genres take the one offered list
     # (#2898). An ebook offered several series is left to the owner (#2932).
-    73: ("3f64c9a69a1d91d5280323a3cf890698b81afcb6d6a6f51efec8dc2eb9954144", 2256),
+    73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
