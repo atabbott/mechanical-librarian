@@ -168,7 +168,10 @@ acceptance and the sample before it merges, and derived state is regenerated
 
 More empty fields fill where one good record exists. Empty genres now need a
 proven record, which they did not before, and an unprovable record with a
-different genre list still makes the field ambiguous. A contradicting record
+different genre list still makes the field ambiguous. A record the book's own
+ISBN or ASIN lookup returned that would otherwise contradict the book competes
+for an empty genre list only when it proves the book; otherwise its list
+neither fills nor competes, as before. A contradicting record
 is reported as `target_work_contradicted` before the missing proof.
 
 The owner's replay of this rule on his library (2026-12-27) found every one of

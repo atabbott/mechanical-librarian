@@ -523,6 +523,8 @@ def record_contradicts_book(
     provider: ProviderObservation,
     candidate: ProviderCandidate,
     level: LevelEvidence | None = None,
+    *,
+    identifier_lookups: bool = True,
 ) -> bool:
     """Whether a record explicitly names another work than this book (#1311).
 
@@ -531,10 +533,13 @@ def record_contradicts_book(
     it; initials with or without full stops are one name ("George R R
     Martin", "George R. R. Martin"); and a book title that is only a series
     and a position ("Culture Book 8") agrees with a record whose own series
-    names that series at that position, by the same authors.
+    names that series at that position, by the same authors. Without
+    ``identifier_lookups`` the first is not read.
     """
     context = report_work_identity_context(report)
-    if context is None or own_identifier_lookup(report, provider, candidate):
+    if context is None or (
+        identifier_lookups and own_identifier_lookup(report, provider, candidate)
+    ):
         return False
     verdict = (
         provider_candidate_work_identity_contradiction(

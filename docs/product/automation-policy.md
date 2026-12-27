@@ -296,7 +296,9 @@ the book's own ISBN, the series rule of
 Such a record also proves an ebook whose title adds one decoration ("A
 Novel", a bracketed series it states) by the same authors (#2900). A record
 that agrees but proves nothing neither helps nor blocks, and one the book's
-own ISBN or ASIN lookup returned never counts as another work. Dotted and
+own ISBN or ASIN lookup returned never counts as another work (for empty
+genres, one that names another work competes only if it proves the book).
+Dotted and
 plain initials are one name, and "Culture Book 8" agrees with a record naming
 that series and position. A failed lookup the value
 depends on leaves the field to you, and so does:

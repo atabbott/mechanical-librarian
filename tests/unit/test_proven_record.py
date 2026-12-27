@@ -56,6 +56,7 @@ from mechanical_librarian.domain.proven_record import (
     own_identifier_lookup,
     proof_records,
     proven_record_refusal,
+    record_proves_book,
 )
 from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
@@ -634,6 +635,38 @@ def test_a_series_book_title_against_the_books_own_asin_lookup_fills() -> None:
 
     assert own_identifier_lookup(report, product, product.candidates[0])
     assert _filled(_preview(report)) == _ALL_FILLED
+
+
+def test_an_own_isbn_record_that_proves_nothing_leaves_the_empty_genres_alone() -> None:
+    """Main reads it as another book: its list neither fills nor competes."""
+    report = _looked_up_ebook(
+        _candidate(
+            "lookup-0",
+            title="Different Book",
+            author="Other Author",
+            genres=("Romance",),
+        )
+    )
+    looked_up = next(
+        provider for provider in report.providers if provider.provider == "lookup-0"
+    )
+
+    assert own_identifier_lookup(report, looked_up, looked_up.candidates[0])
+    assert not record_proves_book(report, looked_up, looked_up.candidates[0])
+    assert _preview(report)["genres"][:3] == ("projected", None, _GENRES)
+
+
+def test_an_own_asin_record_that_proves_the_book_still_competes_for_genres() -> None:
+    """Main reads "Ember Tide Book 8" as another book; the ASIN proves it."""
+    report = _own_asin_audiobook(
+        _audio_other(title="Ember Tide Book 8", genres=("Romance",)),
+        target_title="Ember Tide Book 8",
+    )
+    product = report.providers[0]
+
+    assert own_identifier_lookup(report, product, product.candidates[0])
+    assert record_proves_book(report, product, product.candidates[0])
+    assert _preview(report)["genres"][:3] == ("abstain", "ambiguous_evidence", None)
 
 
 def test_an_asin_the_target_only_asserts_is_not_the_books_own_lookup() -> None:

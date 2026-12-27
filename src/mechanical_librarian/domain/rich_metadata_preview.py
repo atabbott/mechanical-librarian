@@ -92,6 +92,7 @@ from mechanical_librarian.domain.proven_record import (
     failed_lookup_kind,
     first_refusal,
     item_languages,
+    own_identifier_lookup,
     proof_records,
     proven_record_refusal,
     record_contradicts_book,
@@ -247,8 +248,8 @@ def _automatic_genre_evidence(
     """
     if not _target_empty(report, TargetDestination.GENRES):
         return _uncontradicted_genre_evidence(report, result, retained_claims, level)
-    # A record the book's own ISBN or ASIN lookup returned contradicts no
-    # empty field, so its list still competes (#1311).
+    # A record the book's own ISBN or ASIN lookup returned and that proves
+    # the book contradicts no empty field, so its list still competes (#1311).
     kept = _uncontradicted_genre_evidence(
         report, result, retained_claims, level, identifier_lookups=True
     )
@@ -283,7 +284,7 @@ def _uncontradicted_genre_evidence(
     """Main's genre evidence: every list some record does not contradict.
 
     With ``identifier_lookups``, for an empty field, the empty-fill reading
-    decides (`record_contradicts_book`, #1311).
+    decides (`_competes_for_empty_genres`, #1311).
     """
     context = report_work_identity_context(report)
     alternatives: list[ProposalAlternative] = []
@@ -297,7 +298,7 @@ def _uncontradicted_genre_evidence(
             or type(retained.candidate) is not ProviderCandidate
             or context is None
             or (
-                not record_contradicts_book(
+                _competes_for_empty_genres(
                     report, retained.provider, retained.candidate, level
                 )
                 if identifier_lookups
@@ -319,6 +320,28 @@ def _uncontradicted_genre_evidence(
         _AutomaticWorkEvidence(tuple(alternatives), references),
         retained_claims,
         taxonomy=True,
+    )
+
+
+def _competes_for_empty_genres(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether a record's genre list competes for an empty field (#1311).
+
+    A record the empty-fill reading does not contradict competes. One that
+    only the book's own ISBN or ASIN lookup keeps from contradicting the book
+    competes only where it also proves the book; otherwise it neither fills
+    nor competes, as on main.
+    """
+    if not record_contradicts_book(
+        report, provider, candidate, level, identifier_lookups=False
+    ):
+        return True
+    return own_identifier_lookup(report, provider, candidate) and record_proves_book(
+        report, provider, candidate, level
     )
 
 
