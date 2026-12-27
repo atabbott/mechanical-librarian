@@ -602,7 +602,7 @@ pinned without typing it again. No owner decision was found on record before
 
 ## Amendment 9: the owner may enter series (2026-12-27)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-27)
 
 This amends "every other destination stay excluded" under Owner-entered values.
 Series takes a list of 1 to 16 entries, each a name of 1 to 512 code points and
