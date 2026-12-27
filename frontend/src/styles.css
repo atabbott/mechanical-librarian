@@ -1722,6 +1722,9 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .library-view-switch .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; border-radius:1.6rem; }
 /* The side padding gives way on a narrow screen with enlarged text, so the switch never widens the page. */
 .library-view-switch .cm-segmented button { flex:1 1 auto; padding:.4rem min(1rem, 3vw); border-radius:999px; font-size:.85rem; }
+/* Phones: the six views as even rows of three, two or one, as wide as the
+   text allows, rather than a ragged second row (#1347). */
+@media (max-width:760px) { .library-title:has(> .library-view-switch) { flex:1 1 100%; } .library-view-switch { flex:1 1 100%; min-width:0; } .library-view-switch .cm-segmented { display:grid; grid-template-columns:repeat(auto-fill,minmax(max(30%,5.75rem),1fr)); width:100%; border-radius:1.4rem; } }
 .covers-tabs { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.75rem; }
 .covers-tabs button { min-height:44px; padding:.45rem .8rem; border:1px solid var(--line); border-radius:.65rem; color:var(--soft); background:var(--surface); }
 .covers-tabs button[aria-pressed='true'] { color:var(--surface); background:var(--accent-strong); border-color:var(--accent-strong); }
@@ -2656,6 +2659,63 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .variant-m-workspace .library-workspace.names-compare-empty .library-works { min-height:auto; border-right:0; }
 /* The detail reaches the frame's bottom while no group is chosen (#1522). */
 .variant-m-workspace .library-workspace.names-compare .workspace-detail { align-self:stretch; }
+/* Library → Genres (#1347): the Names frame, one library's list with its
+   unknown names first, beside the open name, genre or left-out reason. */
+.genres-heading { display:flex; flex-wrap:wrap; align-items:start; justify-content:space-between; gap:.5rem .75rem; }
+.genres-heading .library-works-heading > span { white-space:nowrap; }
+.genres-library { flex:0 1 11rem; min-width:8rem; }
+.genres-library .cm-dropdown-trigger > span { overflow:visible; text-overflow:clip; white-space:normal; }
+.genres-page .library-search { margin:.75rem 0 0; }
+.genres-group { display:flex; align-items:baseline; gap:.5rem; margin:1.1rem 0 .4rem; }
+.genres-group h3 { margin:0; color:var(--soft); font-size:.75rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+.genres-group > span { color:var(--soft); font-size:.75rem; }
+.genres-group-action { margin-left:auto; min-height:2.75rem; padding:.3rem .2rem; border:0; background:transparent; color:var(--accent-strong); font-size:.8rem; font-weight:650; text-decoration:underline; text-underline-offset:.2em; }
+.genres-more { display:block; margin:.15rem 0 0; }
+/* A row's name and its count share one centred line; a long name wraps beside its count. */
+.genres-page .names-list button { display:flex; align-items:center; justify-content:space-between; gap:.75rem; }
+.genres-page .names-list .names-row-form { display:flex; flex:1 1 auto; flex-wrap:wrap; align-items:center; gap:.4rem; min-width:0; }
+.genres-page .names-list .names-row-works { flex:none; white-space:nowrap; }
+.genres-detail { max-width:36rem; }
+.genres-detail > h2:focus, .genres-title:focus, .genres-state p:focus, .genres-confirm:focus { outline:none; }
+.genres-title { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin:0; overflow-wrap:anywhere; font:700 1.45rem/1.2 Georgia,'Times New Roman',serif; letter-spacing:-.015em; }
+.genres-note, .genres-state p, .genres-confirm p, .genres-field-note { margin:0; color:var(--soft); font-size:.85rem; line-height:1.5; overflow-wrap:anywhere; }
+.genres-state { display:grid; gap:.2rem; }
+.genres-state p:first-child { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; color:var(--ink); font-size:.95rem; }
+.genres-state strong { font-family:Georgia,'Times New Roman',serif; font-size:1.05rem; }
+.genres-held-note { color:var(--ink); }
+.genres-answer { display:grid; gap:.75rem; min-width:0; }
+.genres-answer-pick { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem; max-width:34rem; }
+.genres-answer-pick > div { display:grid; gap:.3rem; min-width:0; color:var(--soft); font-size:.75rem; font-weight:650; }
+.genres-answer-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+.genres-answer-actions .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); cursor:not-allowed; }
+.genres-answer-actions .button-secondary[aria-disabled='true'] { color:color-mix(in srgb,var(--ink) 55%,var(--surface)); cursor:not-allowed; }
+.genres-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; padding:.65rem .8rem; border:1px solid var(--line-strong); border-radius:.65rem; background:var(--surface); }
+.genres-confirm p { flex:1 1 16rem; color:var(--ink); }
+.genres-editor { display:grid; gap:.85rem; min-width:0; }
+.genres-editor-head { display:grid; gap:.6rem; }
+.genres-names { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
+.genres-names li { display:flex; align-items:center; gap:.6rem; min-height:2.9rem; padding:.3rem .5rem .3rem .7rem; }
+.genres-names li + li { border-top:1px solid var(--line); }
+.genres-name-text { display:grid; flex:1 1 auto; gap:.05rem; min-width:0; overflow-wrap:anywhere; font-size:.9rem; }
+.genres-name-text small { color:var(--soft); font-size:.78rem; }
+.genres-name-open { justify-self:start; min-height:1.6rem; padding:0; border:0; background:transparent; color:var(--accent-strong); font-size:.9rem; font-weight:650; text-align:left; overflow-wrap:anywhere; }
+.genres-name-action { flex:none; min-height:2.5rem; padding:.35rem .7rem; border-color:transparent; background:transparent; color:var(--accent-strong); font-weight:650; text-decoration:underline; text-underline-offset:.2em; }
+.genres-name-action:hover { border-color:var(--line); }
+.genres-inline-form { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; max-width:34rem; }
+.genres-inline-form input { flex:1 1 12rem; min-width:0; min-height:2.75rem; padding:.55rem .7rem; border:1px solid var(--field-line); border-radius:.45rem; color:var(--ink); background:var(--surface-strong); font-size:1rem; }
+.genres-inline-form input::placeholder { color:var(--soft); opacity:1; }
+.genres-inline-form > .genres-field-note, .genres-inline-form > .covers-failure { flex-basis:100%; }
+.genres-field-note { color:var(--ink); }
+.genres-field-note button { min-height:2.75rem; margin-left:.3rem; }
+.genres-works { display:grid; gap:.45rem; margin-top:.6rem; max-width:34rem; }
+@media (max-width:760px) {
+  .genres-answer-pick { grid-template-columns:minmax(0,1fr); }
+  /* Targets of 2.75rem that keep a name next to its count: the extra height
+     reaches into the row's padding rather than pushing the count down. */
+  .genres-name-action { min-height:2.75rem; }
+  .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
+  .genres-name-open, .genres-works .names-work-list a { display:inline-flex; align-items:center; min-height:2.75rem; margin-block:-.6rem; }
+}
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
 .file-health-kinds { margin-top:.75rem; }
