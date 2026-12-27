@@ -83,10 +83,12 @@ WORD_BUDGET = 6000
 # fill (#2251) took it 110 over, under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word.
+# SQLite topology 6,550 since the picture-by-picture cover answers (#2277)
+# took it 24 over, under the same word.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6600,
     Path("docs") / "architecture" / "security.md": 6500,
-    Path("docs") / "architecture" / "sqlite-topology.md": 6500,
+    Path("docs") / "architecture" / "sqlite-topology.md": 6550,
     Path("docs") / "product" / "automation-policy.md": 7300,
 }
 

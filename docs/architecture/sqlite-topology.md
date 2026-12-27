@@ -627,7 +627,8 @@ Two Settings generations, or the server and a recovery command, may share it.
 `/data/private/reviewer-answers.sqlite` holds one `STRICT`, `WITHOUT ROWID`
 table, `reviewer_answers`, keyed by the reviewer task (`description_rewrite`,
 `cover_observation` or `cover_taste_judge`) and the SHA-256 of that task's
-question, engine, model and reviewer profile
+question (for a cover observation, one picture), engine, model and reviewer
+profile
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)). Each row is one
 answer that passed admission, compressed, with its SHA-256, length and the
 time it was kept in microseconds; no request text, header or credential.
@@ -639,7 +640,8 @@ time it was kept in microseconds; no request text, header or credential.
 - An answer is at most 64 KiB. Each is written in one `BEGIN IMMEDIATE`
   transaction that replaces the held answer, keeping the later time, then
   removes the oldest until the stored bytes are under 512 MiB, through a
-  covering index on time and size. A hit writes nothing.
+  covering index on time and size. A hit writes nothing, nor does the one
+  read per reviewer, by primary key, of the cover answers kept for a set.
 - A store that cannot be opened or used leaves every request sent, and is
   otherwise handled as a provider-response store is.
 
