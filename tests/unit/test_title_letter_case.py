@@ -122,28 +122,26 @@ def _decided(medium: str, shouters: frozenset[str]) -> Decided:
 _SOURCES = {"audiobook": ("audible_catalog", "audnexus"), "ebook": EBOOK_SOURCES}
 
 
+@pytest.mark.parametrize("alone", [True, False], ids=["alone", "every_other"])
 @pytest.mark.parametrize(
     "medium,source",
     [(medium, source) for medium, sources in _SOURCES.items() for source in sources],
 )
 def test_a_shouted_title_is_never_the_one_proposed_or_written(
-    medium: str, source: str
+    medium: str, source: str, alone: bool
 ) -> None:
     """Whichever one source shouts, and with every source but one doing so."""
-    for shouters in (
-        frozenset({source}),
-        frozenset(_SOURCES[medium]) - {source},
-    ):
-        decided = _decided(medium, shouters)
-        (title,) = (
-            result
-            for result in decided.proposal.results
-            if result.destination is TargetDestination.TITLE
-        )
-        assert [
-            alternative.value.value
-            for alternative in title.alternatives
-            if alternative.assessment is ProposalAssessment.REPLACES_TARGET
-        ] == ["Salt Roads"]
-        if medium == "audiobook":
-            assert decided.written()["title"] == "Salt Roads"
+    one = frozenset({source})
+    decided = _decided(medium, one if alone else frozenset(_SOURCES[medium]) - one)
+    (title,) = (
+        result
+        for result in decided.proposal.results
+        if result.destination is TargetDestination.TITLE
+    )
+    assert [
+        alternative.value.value
+        for alternative in title.alternatives
+        if alternative.assessment is ProposalAssessment.REPLACES_TARGET
+    ] == ["Salt Roads"]
+    if medium == "audiobook":
+        assert decided.written()["title"] == "Salt Roads"

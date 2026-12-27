@@ -578,14 +578,14 @@ _ORIGINAL_LOOKUPS = {
     + ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
     + _EFFECT_JSON
     + ") WHERE effect.state='verified' ORDER BY recorded.ordinal DESC LIMIT 1",
-    "override": "SELECT DISTINCT recorded.destination FROM ("
+    "override": "SELECT recorded.destination,max(effect.state<>'verified') FROM ("
     + _RECORDED_CASE
     + ") recorded JOIN field_effects effect ON (effect.decision_id=recorded.decision_id "
     "OR "
     + _EFFECT_JSON
     + "=recorded.decision_id) WHERE effect.state IN ('claimed','applying','reconciling') "
     "OR (effect.state='verified' AND recorded.destination='cover') "
-    "ORDER BY recorded.destination",
+    "GROUP BY recorded.destination ORDER BY recorded.destination",
 }
 _RECORDED_ORDER = "ORDER BY recorded.ordinal DESC LIMIT 1"
 # #1523 later read the write that landed last rather than the latest
@@ -667,7 +667,7 @@ def _lookups(
         ),
         "override": (
             lambda: repository.read_current_review_case(case_id, 20),
-            "SELECT DISTINCT recorded.destination",
+            "SELECT recorded.destination,max(effect.state<>'verified')",
         ),
     }
     traced = {}
@@ -924,7 +924,7 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             "field_effects_waiting",
         ),
         "consent counts": (
-            repository.field_effect_consent_summary,
+            lambda: repository.field_effect_consent_summary(),
             ["SCAN effect USING INDEX field_effects_waiting"],
             "field_effects_waiting",
         ),

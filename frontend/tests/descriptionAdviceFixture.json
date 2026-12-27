@@ -45,7 +45,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -145,7 +144,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -266,7 +264,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -375,7 +372,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -455,7 +451,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -555,7 +550,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -636,7 +630,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -706,7 +699,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -810,7 +802,6 @@
       "classification_cause": "automatic_decided",
       "classification_reason": "Automatic decided this field. You can change it here.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -927,7 +918,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -997,7 +987,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1084,7 +1073,6 @@
       "classification_cause": "owner_choosable",
       "classification_reason": "Tags are off in your settings, so your tags are left as they are and there is nothing to decide. You can still choose proposed tags.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1159,7 +1147,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1210,7 +1197,7 @@
   "recording_identity_basis": null,
   "recording_match_basis": null,
   "review_case_id": "review_case_7fd063e69b229cfa0280f6128e7bca06b51d93ca83d682a30209c218ee1bbe57",
-  "schema_version": "review-case-detail-v21",
+  "schema_version": "review-case-detail-v22",
   "sidecars_set_aside": [],
   "target": {
     "authors": ["Mick Herron"],

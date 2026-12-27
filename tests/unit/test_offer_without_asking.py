@@ -338,6 +338,7 @@ def _python_rule(
         cast("list[dict[str, object]]", result["alternatives"]),
         media_kind=proposal.media_kind,
         asking=asking,
+        split_asking=False,
         current_title=canonical_target_fields(report.target.fields)[
             TargetDestination.TITLE
         ].value,
@@ -462,14 +463,10 @@ def test_ask_me_keeps_asking_except_for_the_asin(tmp_path: Path, rule: str) -> N
         assert read["field"]["classification_reason"] == OFFER_RULE_REASONS[rule]
 
 
-def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
-    tmp_path: Path,
-) -> None:
-    """The proposed-change shape of a subtitle that repeats the title: one
-    source splits the current decorated title, and Automatic abstains because
-    nothing in the file attests the subtitle. The rule answers that
-    abstention, so the field does not ask (review finding 1)."""
-    report = _bibliographic_report(
+def _split_subtitle_report() -> MetadataReport:
+    """An ebook whose decorated title one source splits: a new title and the
+    subtitle taken out of it."""
+    return _bibliographic_report(
         current_title="Secret History: A Tale of Courage",
         providers=(
             _source(
@@ -480,9 +477,18 @@ def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
             ),
         ),
     )
+
+
+def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
+    tmp_path: Path,
+) -> None:
+    """The proposed-change shape of a subtitle that repeats the title: one
+    source splits the current decorated title, and Automatic abstains because
+    nothing in the file attests the subtitle. The rule answers that
+    abstention, so the field does not ask (review finding 1)."""
     database = tmp_path / "application.sqlite3"
     with closing(open_repository(database)) as repository:
-        case_id, _ = _publish(repository, report)
+        case_id, _ = _publish(repository, _split_subtitle_report())
     read = _read_field(database, case_id, "subtitle")
     assert read["offer_rule"] == "subtitle_repeats_title"
     assert read["queued"] is False
@@ -494,32 +500,92 @@ def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
 
 
 @pytest.mark.parametrize("ask", [("subtitle",), ("title_layout",)])
-@pytest.mark.parametrize(
-    "rule",
-    ["subtitle_repeats_title", "subtitle_restates_series", "subtitle_single_source"],
-)
-def test_either_subtitle_control_on_ask_me_keeps_it_asking(
-    tmp_path: Path, rule: str, ask: tuple[str, ...]
+def test_a_split_subtitle_asks_while_either_control_is_on_ask_me(
+    tmp_path: Path, ask: tuple[str, ...]
 ) -> None:
-    """With either Subtitle or Title and subtitle on Ask me no rule applies
-    and the field reads as it does without #2252 (review finding 2). The
-    policy's Ask (`_POLICY_ASK_ATTENTION_SQL`) follows Subtitle alone since
-    #2729, while the offer rule still reads either control as asking, so
-    with Title and subtitle alone on Ask me a subtitle that only repeats the
-    title still asks; #2766 tracks narrowing that to a split subtitle."""
+    """A split is written only when both controls are Automatic, so Title and
+    subtitle on Ask me asks about the subtitle a split takes out of the title,
+    beside the title itself (#2766)."""
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, _split_subtitle_report(), ask=ask)
+    read = _read_field(database, case_id, "subtitle")
+    assert read["offer_rule"] is None
+    assert read["queued"] is True
+    if ask == ("title_layout",):
+        assert _read_field(database, case_id, "title")["queued"] is True
+
+
+_SUBTITLE_RULES = (
+    "subtitle_repeats_title",
+    "subtitle_restates_series",
+    "subtitle_single_source",
+)
+
+
+@pytest.mark.parametrize("rule", _SUBTITLE_RULES)
+def test_subtitle_on_ask_me_keeps_it_asking(tmp_path: Path, rule: str) -> None:
+    """With Subtitle on Ask me no rule applies and the field reads as it does
+    without #2252 (review finding 2), whatever Title and subtitle is."""
     build, destination, _ = _RULES[rule]
     database = tmp_path / "application.sqlite3"
     with closing(open_repository(database)) as repository:
-        case_id, _ = _publish(repository, build(), ask=ask)
+        case_id, _ = _publish(repository, build(), ask=("subtitle",))
     read = _read_field(database, case_id, destination)
     assert read["offer_rule"] is None
-    assert read["field"]["classification_reason"] not in {
-        OFFER_RULE_REASONS[name]
-        for name in OFFER_RULE_REASONS
-        if name != "single_source" and name != "subtitle_single_source"
-    }
-    if ask == ("title_layout",) or rule == "subtitle_repeats_title":
-        assert read["queued"] is True
+    assert read["queued"] is True
+    assert read["field"]["classification"] == "needs_attention"
+
+
+@pytest.mark.parametrize("rule", _SUBTITLE_RULES)
+def test_title_and_subtitle_on_ask_me_leaves_an_unsplit_subtitle_offered(
+    tmp_path: Path, rule: str
+) -> None:
+    """A subtitle no source pairs with a new title follows Subtitle alone, so
+    with only Title and subtitle on Ask me it reads as with both on Automatic
+    (#2766)."""
+    build, destination, _ = _RULES[rule]
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, build(), ask=("title_layout",))
+    read = _read_field(database, case_id, destination)
+    assert read["offer_rule"] == _stored(rule)
+    assert read["queued"] is False
+    assert read["field"]["classification"] == "owner_choosable"
+    assert read["field"]["classification_reason"] == OFFER_RULE_REASONS[rule]
+    assert "accept" in read["field"]["decision_actions"]
+
+
+@pytest.mark.parametrize(
+    "current_title",
+    ("Hidden Chronicle", "Secrat History", "Secret History (Unabridged)"),
+)
+def test_a_corrected_title_is_not_a_split(tmp_path: Path, current_title: str) -> None:
+    """A source may offer a new title and a subtitle the current title never
+    held. Nothing is split, so with only Title and subtitle on Ask me the
+    subtitle does not ask (#2766)."""
+    report = _bibliographic_report(
+        current_title=current_title,
+        providers=(
+            _source(
+                "catalogue",
+                "edition-1",
+                titles=("Secret History",),
+                subtitle="A Tale of Courage",
+            ),
+        ),
+    )
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, report, ask=("title_layout",))
+        assert repository._connection.execute(
+            "SELECT "
+            + schema._title_and_subtitle_pair_sql("review_cases.document")
+            + " FROM review_cases"
+        ).fetchall() == [(1,)]
+    read = _read_field(database, case_id, "subtitle")
+    assert read["offer_rule"] == "subtitle_single_source"
+    assert read["queued"] is False
 
 
 def test_a_safety_pause_keeps_asking(tmp_path: Path) -> None:
@@ -751,6 +817,7 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
             alternatives,
             media_kind=medium,
             asking=asking,
+            split_asking=False,
             current_title=_TITLE,
         )
         == expected
@@ -758,33 +825,42 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
     assert connection.execute(
-        "SELECT ml_offer_rule(?,?,?,?,?)",
+        "SELECT ml_offer_rule(?,?,?,?,?,?)",
         (
             json.dumps(result),
             json.dumps(alternatives),
             medium,
             int(asking),
+            0,
             _TITLE if destination == "subtitle" else None,
         ),
     ).fetchone() == (expected,)
 
 
-def test_the_sql_function_refuses_what_the_facts_never_pass() -> None:
+_REFUSED_RESULT = json.dumps(
+    {
+        "destination": "publisher",
+        "outcome": "unresolved_choice",
+        "reasons": [],
+        "alternatives": [],
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        pytest.param((1, "[]", "ebook", 0, 0, None), id="result_not_text"),
+        pytest.param((_REFUSED_RESULT, "[]", "paperback", 0, 0, None), id="medium"),
+        pytest.param((_REFUSED_RESULT, "[]", "ebook", 2, 0, None), id="asking"),
+        pytest.param((_REFUSED_RESULT, "[]", "ebook", 0, 2, None), id="split_asking"),
+        pytest.param((_REFUSED_RESULT, "{}", "ebook", 0, 0, None), id="alternatives"),
+    ),
+)
+def test_the_sql_function_refuses_what_the_facts_never_pass(
+    arguments: tuple[object, ...],
+) -> None:
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
-    result = json.dumps(
-        {
-            "destination": "publisher",
-            "outcome": "unresolved_choice",
-            "reasons": [],
-            "alternatives": [],
-        }
-    )
-    for arguments in (
-        (1, "[]", "ebook", 0, None),
-        (result, "[]", "paperback", 0, None),
-        (result, "[]", "ebook", 2, None),
-        (result, "{}", "ebook", 0, None),
-    ):
-        with pytest.raises(sqlite3.OperationalError):
-            connection.execute("SELECT ml_offer_rule(?,?,?,?,?)", arguments)
+    with pytest.raises(sqlite3.OperationalError):
+        connection.execute("SELECT ml_offer_rule(?,?,?,?,?,?)", arguments)

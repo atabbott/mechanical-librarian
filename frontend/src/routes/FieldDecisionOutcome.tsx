@@ -14,6 +14,7 @@ import type { ReviewField } from '../fieldDecision'
 import {
   choiceContext,
   combinedAutomaticTags,
+  closedCoverReason,
   fieldReason,
   offeredAnotherValue,
   ownerContext,
@@ -301,6 +302,7 @@ export function RecordedOutcome({
   const evidenceId = `recorded-evidence-${field.destination}`
   const valueId = `recorded-value-${field.destination}`
   const answer = recordedAnswer(field, pin !== undefined)
+  const closed = closedCoverReason(field)
   const evidenceToggle = (
     <button
       type="button"
@@ -336,6 +338,7 @@ export function RecordedOutcome({
           </dd>
         </div>
       </dl>
+      {closed ? <p>{closed}</p> : null}
       {selectedAutomaticLanguageForm(field) ? (
         <p>Automatic chose this way of writing the same language.</p>
       ) : null}

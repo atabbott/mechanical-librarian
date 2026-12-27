@@ -8,7 +8,6 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable
-from typing import Literal
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,
@@ -50,6 +49,7 @@ from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
+    DescriptionAdviceFailure,
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
@@ -959,9 +959,20 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 asked_again = asked_again or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
             prior = self._connection.execute(
-                "SELECT attempt_id,state,binding_document FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
+                "SELECT attempt_id,state,binding_document,failure,created_at FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
+            if (
+                asked_again is None
+                and not reuse_only
+                and prior is not None
+                and prior[3] == "daily_limit"
+                and prior[4] // 86_400 < now // 86_400
+            ):
+                # One an earlier day's limit left out is asked again whatever
+                # became of its request: the resume asks for the case it was
+                # current for, which a new case can have replaced (#2798).
+                asked_again = "product"
             if prior is not None and (
                 (asked_again is None and prior[1] != "succeeded")
                 or prior[1] in {"requested", "running"}
@@ -1056,12 +1067,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         now: int,
         case_current: Callable[[], bool],
         *,
-        failure: Literal["unavailable", "invalid_output"] | None = None,
+        failure: DescriptionAdviceFailure | None = None,
     ) -> bool:
         if (candidate is None) != (failure is not None) or failure not in {
             None,
             "unavailable",
             "invalid_output",
+            "daily_limit",
         }:
             raise ValueError("description result failure mismatch")
         with self._transaction("description_finish"):
@@ -1601,7 +1613,10 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
             or re.fullmatch(r"[0-9a-f]{64}", request_identity) is None
             or count != (1 if state == "succeeded" else 0)
             or (state in {"requested", "running", "succeeded"} and failure is not None)
-            or (state == "failed" and failure not in {"invalid_output", "unavailable"})
+            or (
+                state == "failed"
+                and failure not in {"invalid_output", "unavailable", "daily_limit"}
+            )
             or (state == "interrupted" and failure != "interrupted")
         ):
             raise ValueError("invalid description attempt")

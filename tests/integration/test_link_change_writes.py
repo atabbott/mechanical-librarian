@@ -223,6 +223,13 @@ class _Work:
             "ORDER BY rowid"
         ).fetchall()
 
+    def awaiting_preparation(self) -> object:
+        """The changes Activity's status counts as waiting only for their
+        works to be prepared again (#2260)."""
+        page = self.application.activity()
+        reasons = cast("dict[str, object]", page["waiting"])
+        return reasons["awaiting_preparation"]
+
     def notes(self) -> set[object]:
         """The notes on the rows of changes not yet sent."""
         page = self.application.activity()
@@ -382,8 +389,10 @@ def test_a_write_waits_until_its_work_is_read_with_the_current_link(
                 else ("planned", None)
             ]
             assert work.notes() == {"waiting_for_link"}
+            assert work.awaiting_preparation() == 1
         work.link(before)
         assert work.notes() <= {None}
+        assert work.awaiting_preparation() == 0
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
@@ -774,6 +783,8 @@ def test_a_stopped_write_waits_for_the_book_link_without_a_round(
         )
         work.link(OTHER_LINK)
         assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
+        # The suspension holds it first.
+        assert work.awaiting_preparation() == 0
         # The stop clears, as a restored permission or an answering
         # connection clears it, and the wait passes: nothing is tried.
         repository.clear_field_effect_capability_suspension(
@@ -790,8 +801,10 @@ def test_a_stopped_write_waits_for_the_book_link_without_a_round(
         assert work.library.writes == []
         summary = repository.field_effect_activity_summary()
         assert summary["retry_waiting"] == 0
+        assert work.awaiting_preparation() == 1
         work.link(WORK_LINK)
         assert _stopped(work) == ("stale", 1, {"retry_waiting"})
+        assert work.awaiting_preparation() == 0
         assert repository.revive_due_field_effect_retries(work.clock()) == 1
         work.run()
         assert work.effects() == [("verified", None)]

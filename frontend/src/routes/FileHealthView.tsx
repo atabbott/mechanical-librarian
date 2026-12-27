@@ -7,7 +7,12 @@ import { ListPager } from '../components/ListControls'
 import { MediaHealthRows } from '../components/MediaHealth'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { bookSearch } from '../coverDecision'
-import { excludedGuidance, excludedLabels, fileHealthLabels } from '../labels'
+import {
+  ebookEncryptedGuidance,
+  excludedGuidance,
+  excludedLabels,
+  fileHealthLabels,
+} from '../labels'
 import { boundedSearchName, workCount } from '../libraryWork'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
@@ -36,8 +41,8 @@ const workSearch = (link: NonNullable<FileHealthWork['link']>, title: string): L
     ? bookSearch(link.value)
     : { lens: 'all', q: boundedSearchName(title), work: link.value }
 
-/** What stopped the work, or left it unprepared, and what the owner can do. */
-function Stopped({ label, reason, recovery }: { label: string; reason: string; recovery: string }) {
+/** What is wrong with the work's files, and what the owner can do. */
+function Finding({ label, reason, recovery }: { label: string; reason: string; recovery: string }) {
   return (
     <li>
       <strong>{label}</strong>
@@ -75,15 +80,18 @@ function Work({ work }: { work: FileHealthWork }) {
       <div className="library-work-media-health">
         <ul>
           <MediaHealthRows observations={work.mediaHealth} rules={false} />
+          {work.ebookEncrypted ? (
+            <Finding label={fileHealthLabels.ebook_encrypted} {...ebookEncryptedGuidance} />
+          ) : null}
           {preparation ? (
-            <Stopped
+            <Finding
               label={fileHealthLabels[preparation.status]}
               reason={preparation.reason}
               recovery={preparation.recovery}
             />
           ) : null}
           {excluded ? (
-            <Stopped label={excludedLabels[excluded.reason]} {...excludedGuidance(excluded)} />
+            <Finding label={excludedLabels[excluded.reason]} {...excludedGuidance(excluded)} />
           ) : null}
         </ul>
       </div>

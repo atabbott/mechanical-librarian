@@ -730,6 +730,7 @@ it('holds Library pending for the library names a consented handoff states', asy
     waiting: {
       applying: 0,
       awaiting_permission: 0,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 2,
@@ -6367,6 +6368,7 @@ describe('Library route', () => {
         fields: [
           {
             ...coverField,
+            classificationReason: 'Your choice is being written and cannot be changed yet.',
             humanDecision: {
               actor: 'owner' as const,
               application: 'apply' as const,
@@ -6402,7 +6404,7 @@ describe('Library route', () => {
         fields: [
           {
             ...coverField,
-            coverChoiceWritten: true,
+            classificationReason: 'Your choice was written and checked. It cannot be changed here.',
             humanDecision: {
               actor: 'owner' as const,
               application: 'apply' as const,
@@ -8108,6 +8110,86 @@ describe('Library route', () => {
     reviewerStatus,
     reviewerUnavailableReason: null,
     targetFingerprint: 'fingerprint-cover',
+  })
+
+  it.each([
+    {
+      who: 'your choice, with no comparison',
+      automatic: false,
+      comparison: null,
+      reason: 'You decided this field. You can change it once a cover comparison is ready.',
+    },
+    {
+      who: 'your choice, with an earlier comparison',
+      automatic: false,
+      comparison: 'earlier',
+      reason: 'You decided this field. You can change it once a cover comparison is ready.',
+    },
+    {
+      who: 'an automatic change, with no comparison',
+      automatic: true,
+      comparison: null,
+      reason: 'Automatic’s change was written and checked. It cannot be changed here.',
+    },
+    {
+      who: 'an automatic change, with an earlier comparison',
+      automatic: true,
+      comparison: 'earlier',
+      reason: 'Automatic’s change was written and checked. It cannot be changed here.',
+    },
+  ])('says why a decided cover is closed: $who', async ({ automatic, comparison, reason }) => {
+    const base = detail.fields[0]
+    if (!base) throw new Error('cover fixture requires a field')
+    const decision = {
+      destination: 'cover' as const,
+      occurred_at: 1,
+      proposal_id: base.proposalId,
+      review_case_id: 'case-1',
+      target_fingerprint: base.targetFingerprint,
+      selected_value: { kind: 'cover', value: `cover_${'a'.repeat(64)}` },
+    }
+    const decided: CaseDetailView['fields'][number] = {
+      ...base,
+      destination: 'cover' as const,
+      proposedValues: [{ kind: 'cover', value: `cover_${'a'.repeat(64)}` }],
+      coverConsideration:
+        comparison === null ? null : { ...retryableCover('completed'), current: false },
+      classification: automatic ? 'automatic_recorded' : 'human_recorded',
+      classificationCause: automatic ? 'automatic_decided' : 'human_decided',
+      classificationReason: reason,
+      needsAttention: false,
+      decisionActions: [],
+      editable: false,
+      humanDecision: automatic
+        ? null
+        : {
+            ...decision,
+            actor: 'owner' as const,
+            application: 'apply' as const,
+            application_reason: null,
+            decision_id: 'recorded-cover',
+            outcome: 'accept' as const,
+          },
+      automaticDecision: automatic
+        ? {
+            ...decision,
+            candidate_id: 'cover-candidate',
+            decision_id: 'automatic-cover',
+            outcome: 'candidate' as const,
+            supersedes_decision_id: null,
+          }
+        : null,
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [decided],
+      })),
+    })
+
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(screen.queryByText('No cover comparison is ready.')).toBeNull()
   })
 
   it.each([
@@ -14581,6 +14663,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -14654,6 +14737,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 4,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -14769,6 +14853,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -16437,7 +16522,7 @@ it.each(['ready', 'needs_review', 'stale', 'absent'] as const)(
   },
 )
 
-it.each(['requested', 'running', 'failed', 'interrupted', 'succeeded'] as const)(
+it.each(['requested', 'running', 'failed', 'limited', 'interrupted', 'succeeded'] as const)(
   'retains the recorded authored choice across %s retry and fresh route load',
   async (state) => {
     const { default: retries } = await import('./descriptionAdviceRetryFixture.json')
@@ -16485,6 +16570,17 @@ it.each(['requested', 'running', 'failed', 'interrupted', 'succeeded'] as const)
           '/settings?group=reviewer',
         )
       }
+      // Refused at the daily limit, it is asked for again by itself, so it
+      // points at no setting and offers no retry (#2798).
+      if (state === 'limited')
+        expect(
+          screen.getByText(
+            /Mechanical Librarian reached its daily limit of description suggestions\. This suggestion is asked for again when the limit resets\.$/,
+          ),
+        ).toBeVisible()
+      expect(screen.queryAllByRole('button', { name: 'Retry description advice' })).toHaveLength(
+        state === 'requested' || state === 'running' || state === 'limited' ? 0 : 1,
+      )
       if (state === 'succeeded') {
         expect(choices[1]).toBeEnabled()
         expect(choices[1]).toHaveAttribute('aria-checked', 'false')
@@ -17854,6 +17950,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -18361,6 +18458,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 2,
@@ -18412,6 +18510,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 2,

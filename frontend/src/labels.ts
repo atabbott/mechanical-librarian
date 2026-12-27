@@ -441,6 +441,7 @@ export const excludedLabels = {
 } satisfies Record<Excluded['reason'], string>
 export const fileHealthLabels = {
   ...mediaHealthLabels,
+  ebook_encrypted: 'Protected by DRM',
   unsupported_media: preparationStatusLabels.unsupported_media,
   unreadable_media: preparationStatusLabels.unreadable_media,
   parser_refused: preparationStatusLabels.parser_refused,
@@ -450,6 +451,11 @@ export const fileHealthLabels = {
 } satisfies Record<FileHealthKind, string>
 export const isFileHealthKind = (value: unknown): value is FileHealthKind =>
   typeof value === 'string' && Object.hasOwn(fileHealthLabels, value)
+/** An ebook prepared from its header, whose text is protected (#2845). */
+export const ebookEncryptedGuidance = {
+  reason: 'This ebook is protected by DRM. Its title and other details can still be read.',
+  recovery: 'Replace it with an edition sold without DRM, then scan this library again.',
+}
 /** Why an unprepared work is left out, and what the owner can do about it. */
 export const excludedGuidance = ({
   reason,

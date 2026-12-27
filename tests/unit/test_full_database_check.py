@@ -296,6 +296,16 @@ def test_the_age_of_a_check_ignores_the_wall_clock(
     assert asked == [time.CLOCK_BOOTTIME]
 
 
+def test_a_system_without_the_boot_clock_times_a_check_by_its_monotonic_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retry scan's bound is asked on such systems too (#2854)."""
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME")
+    monkeypatch.delattr(time, "clock_gettime")
+    monkeypatch.setattr(time, "monotonic", lambda: 11.0)
+    assert binding_module._elapsed() == 11.0
+
+
 @pytest.mark.parametrize("what", [PAGE_TYPE, CELL_COUNT], ids=["page", "cells"])
 def test_damage_by_another_program_stops_the_very_next_write(
     writes: Writes, what: tuple[int, bytes]

@@ -185,9 +185,10 @@ from mechanical_librarian.domain.value_flags import value_flags
 # why, in `sidecars_set_aside` (#1795).
 # v21: a recording a stated runtime admitted says why in
 # `recording_match_basis` (#1300).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v21"]
+# v22: `cover_choice_written` is gone; a closed cover's reason says why (#2611).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v22"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v21"
+    "review-case-detail-v22"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -380,9 +381,8 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
-    # The owner's latest cover choice was written and checked, and no write of
-    # it is in flight (#2611).
-    cover_choice_written: bool = False
+    # The cover is blocked by a checked write, with none in flight (#2611).
+    cover_written: bool = False
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -1667,16 +1667,21 @@ def _classify_field(
             if automatic_decision is None
             else str(automatic_decision["outcome"])
         ),
-        override_available=(
-            destination not in snapshot.override_blocked_destinations
-            and (
-                destination != "cover"
-                or (
-                    current_cover_consideration is not None
-                    and current_cover_consideration["current"] is True
-                    and current_cover_consideration["ready"] is True
-                )
+        closed=(
+            (
+                "written"
+                if destination == "cover" and snapshot.cover_written
+                else "writing"
             )
+            if destination in snapshot.override_blocked_destinations
+            else "comparison"
+            if destination == "cover"
+            and (
+                current_cover_consideration is None
+                or current_cover_consideration["current"] is not True
+                or current_cover_consideration["ready"] is not True
+            )
+            else None
         ),
         suspended=destination in snapshot.suspended_destinations,
         cause=(
@@ -1703,7 +1708,6 @@ def _classify_field(
             )
         ),
         changeable=bool(actions) or owner_entry,
-        choice_written=destination == "cover" and snapshot.cover_choice_written,
         # With no alternative to list, an unsupported field is a
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
@@ -2645,10 +2649,6 @@ class InspectCurrentReviewCase:
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations
             and destination not in snapshot.write_waiting_destinations,
-            # The owner's cover choice was written and checked, so the cover
-            # stays closed here rather than being written still (#2611).
-            "cover_choice_written": destination == "cover"
-            and snapshot.cover_choice_written,
             # The offer a choice binds: its value, proposal and rule (#1355).
             "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],

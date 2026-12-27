@@ -542,7 +542,7 @@ def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
 
 def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
     """The File health view's read passes its wire model (#1343): two pages,
-    every source of a finding, and a work under each of its three kinds."""
+    every source of a finding, a protected ebook's file included."""
     first = _FileHealthResponse.model_validate(
         rich_payload("/api/v1/library/file-health")
     )
@@ -556,7 +556,9 @@ def test_the_cohort_file_health_is_one_the_server_could_answer() -> None:
         (bool(work.media_health), work.preparation is None, work.excluded is None)
         for work in first.items
     }
-    assert len(sources) == 3
+    assert len(sources) == 4
+    assert [work.item for work in first.items if work.ebook_encrypted] == ["kindle"]
+    assert [c.works for c in first.counts if c.kind == "ebook_encrypted"] == [1]
     gone = _FileHealthResponse.model_validate(
         rich_payload("/api/v1/library/file-health?kind=stream_encrypted")
     )

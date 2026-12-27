@@ -40,7 +40,13 @@ import {
   usePreparation,
   useReviewContext,
 } from '../router'
-import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
+import {
+  categoryLabel,
+  dayHeading,
+  preparationPausedCopy,
+  preparationPausedPill,
+  stateLabel,
+} from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { activityPauseCopy } from '../reviewerPauses'
@@ -752,6 +758,12 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // and not while writes are off, which is the owner's to change (#2773).
   const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
   const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
+  // Changes that only preparation can move wait for the owner while they have
+  // it paused; with writes off, permission comes first (#2260).
+  const preparationPaused =
+    writesHeld && preparation?.paused === true
+      ? preparationPausedCopy(reasons.awaiting_preparation)
+      : null
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Resume writes is offered only beside a library holding permission (#2260).
   const pausedReady = consentState === 'enabled' && data.paused && enabled.length > 0
@@ -787,12 +799,16 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     throttled ||
     reviewerPause !== null ||
     reviewerLimit !== null ||
+    preparationPaused !== null ||
     data.paused ||
     data.writes_failing
   // The pill follows the status heading: a reviewer out of credit gives way
   // to failing writes, the owner's pause and a lapse, which say their own
   // (#2279).
   const pausePill = reviewerPause !== null && !data.writes_failing && !data.paused && !lapse
+  // So does paused preparation (#2260).
+  const preparationPill =
+    preparationPaused !== null && !data.writes_failing && !data.paused && !lapse
   // A daily limit gives way to the same, and asks nothing of the owner (#2773).
   const limitPill = reviewerLimit !== null && !data.writes_failing && !data.paused && !lapse
   // A checking or failed connection is said by the shell's connection notice
@@ -860,23 +876,25 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                         ? 'A source is limited'
                         : permissionNeeded || pausePill
                           ? 'Action needed'
-                          : limitPill
-                            ? dailyLimitPill
-                            : consentState === 'enabling'
-                              ? 'Turning writes on'
-                              : consentState === 'applying' ||
-                                  (consentState === 'enabled' && !data.paused)
-                                ? 'Writes on'
-                                : // With no library holding permission, Resume
-                                  // writes would write nothing: permission is the
-                                  // next step, so writes read as off.
-                                  !writesHeld
-                                  ? 'Writes are off'
-                                  : data.paused
-                                    ? 'Writes paused'
-                                    : consent.lapsed
-                                      ? 'Action needed'
-                                      : 'No action needed'}
+                          : preparationPill
+                            ? preparationPausedPill
+                            : limitPill
+                              ? dailyLimitPill
+                              : consentState === 'enabling'
+                                ? 'Turning writes on'
+                                : consentState === 'applying' ||
+                                    (consentState === 'enabled' && !data.paused)
+                                  ? 'Writes on'
+                                  : // With no library holding permission, Resume
+                                    // writes would write nothing: permission is the
+                                    // next step, so writes read as off.
+                                    !writesHeld
+                                    ? 'Writes are off'
+                                    : data.paused
+                                      ? 'Writes paused'
+                                      : consent.lapsed
+                                        ? 'Action needed'
+                                        : 'No action needed'}
         </StatusPill>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
@@ -1375,6 +1393,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 paused={data.paused}
                 writesHeld={writesHeld}
                 lapse={lapse}
+                preparationPaused={preparationPaused}
               />
             ) : null}
             {statusEntry ? (

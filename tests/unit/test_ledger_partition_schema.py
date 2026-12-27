@@ -753,8 +753,18 @@ def test_an_event_is_addressed_by_its_text_without_its_own_id(
     )
 
 
+@pytest.mark.parametrize(
+    ("later", "named", "accepted"),
+    (
+        pytest.param(False, "as stored", True, id="as_stored"),
+        pytest.param(False, "another", False, id="another_name"),
+        pytest.param(True, "as stored", False, id="later_under_the_old_name"),
+        # A later instant is as good a fact once the event is named by it.
+        pytest.param(True, "by content", True, id="later_named_by_content"),
+    ),
+)
 def test_an_event_named_by_other_content_is_refused(
-    owner_genres: Path, tmp_path: Path
+    owner_genres: Path, tmp_path: Path, later: bool, named: str, accepted: bool
 ) -> None:
     with closing(sqlite3.connect(owner_genres)) as connection:
         event_id, document = connection.execute(
@@ -763,37 +773,33 @@ def test_an_event_named_by_other_content_is_refused(
         ).fetchone()
     event = json.loads(document)
     assert _addressed(event) == event_id
-    another = "effect_event_" + "0" * 64
-    later = {**event, "occurred_at": event["occurred_at"] + 1}
-    for number, (name, changed, accepted) in enumerate(
-        (
-            (event_id, event, True),
-            (another, {**event, "event_id": another}, False),
-            (event_id, later, False),
-            # A later instant is as good a fact once the event is named by it.
-            (_addressed(later), {**later, "event_id": _addressed(later)}, True),
+    if later:
+        event["occurred_at"] += 1
+    event["event_id"] = {
+        "as stored": event_id,
+        "another": "effect_event_" + "0" * 64,
+        "by content": _addressed(event),
+    }[named]
+    path = tmp_path / "store.sqlite3"
+    shutil.copy(owner_genres, path)
+    assert (
+        rewrite(
+            path,
+            "UPDATE field_effect_events SET event_id=?,occurred_at=?,document=? "
+            "WHERE event_id=?",
+            (event["event_id"], event["occurred_at"], _written(event), event_id),
         )
-    ):
-        path = tmp_path / f"{number}.sqlite3"
-        shutil.copy(owner_genres, path)
-        assert (
-            rewrite(
-                path,
-                "UPDATE field_effect_events SET event_id=?,occurred_at=?,document=? "
-                "WHERE event_id=?",
-                (name, changed["occurred_at"], _written(changed), event_id),
-            )
-            == 1
-        )
-        if accepted:
-            assert opens(path)
-            continue
-        with pytest.raises(MetadataReportError) as refused:
-            open_repository(path, create=False)
-        assert (type(refused.value.__cause__), str(refused.value.__cause__)) == (
-            FieldEffectError,
-            "invalid_event",
-        )
+        == 1
+    )
+    if accepted:
+        assert opens(path)
+        return
+    with pytest.raises(MetadataReportError) as refused:
+        open_repository(path, create=False)
+    assert (type(refused.value.__cause__), str(refused.value.__cause__)) == (
+        FieldEffectError,
+        "invalid_event",
+    )
 
 
 def test_a_write_event_is_written_out_once(

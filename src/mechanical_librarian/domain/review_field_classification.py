@@ -97,6 +97,23 @@ OFFER_RULE_REASONS: Final[dict[OfferReason, str]] = {
     "single_source": _SINGLE_SOURCE_REASON,
 }
 
+# Why a decided field cannot be changed now: a write of it is in flight; a
+# cover's write is checked, which closes it on this review by design; or the
+# cover's comparison is not current or not ready (#2611).
+ReviewFieldClosure = Literal["writing", "written", "comparison"]
+_COMPARISON_REASON = "You can change it once a cover comparison is ready."
+_HUMAN_CLOSED_REASONS: Final[dict[ReviewFieldClosure, str]] = {
+    "writing": "Your choice is being written and cannot be changed yet.",
+    "written": "Your choice was written and checked. It cannot be changed here.",
+    "comparison": f"You decided this field. {_COMPARISON_REASON}",
+}
+_AUTOMATIC_CLOSED_REASONS: Final[dict[ReviewFieldClosure, str]] = {
+    "writing": "Automatic\u2019s change is being written and cannot be changed yet.",
+    "written": "Automatic\u2019s change was written and checked. It cannot be changed "
+    "here.",
+    "comparison": f"Automatic decided this field. {_COMPARISON_REASON}",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ReviewFieldClassification:
@@ -126,10 +143,9 @@ def classify_review_field(
     cause: ReviewFieldCause | None = None,
     current_value: object,
     proposed_values: tuple[object, ...],
-    override_available: bool = True,
+    closed: ReviewFieldClosure | None = None,
     owner_choosable: bool = False,
     changeable: bool = True,
-    choice_written: bool = False,
     owner_entry: bool = False,
     immaterial_alternatives: bool = False,
     kept_cover: bool = False,
@@ -189,19 +205,15 @@ def classify_review_field(
         return ReviewFieldClassification(
             "human_recorded",
             (
-                "You decided this field. You can change it here."
-                if override_available and changeable
+                _HUMAN_CLOSED_REASONS[closed]
+                if closed is not None
+                else "You decided this field. You can change it here."
+                if changeable
                 else "You decided this field."
-                if override_available
-                # A checked cover write stays closed by design: nothing is in
-                # flight, so it is not said to be written still (#2611).
-                else "Your choice was written and checked. It cannot be changed here."
-                if choice_written
-                else "Your choice is being written and cannot be changed yet."
             ),
             "human_decided",
             False,
-            override_available,
+            closed is None,
             True,
             "inspect",
             preservation_only,
@@ -231,7 +243,7 @@ def classify_review_field(
             preservation_only,
         )
     automatic = _automatic_classification(
-        automatic_outcome, override_available, changeable, preservation_only
+        automatic_outcome, closed, changeable, preservation_only
     )
     if automatic is not None:
         return automatic
@@ -314,7 +326,7 @@ def classify_review_field(
 
 def _automatic_classification(
     automatic_outcome: str | None,
-    override_available: bool,
+    closed: ReviewFieldClosure | None,
     changeable: bool,
     preservation_only: bool,
 ) -> ReviewFieldClassification | None:
@@ -337,15 +349,15 @@ def _automatic_classification(
         return ReviewFieldClassification(
             "automatic_recorded",
             (
-                "Automatic decided this field. You can change it here."
-                if override_available and changeable
+                _AUTOMATIC_CLOSED_REASONS[closed]
+                if closed is not None
+                else "Automatic decided this field. You can change it here."
+                if changeable
                 else "Automatic decided this field."
-                if override_available
-                else "Automatic\u2019s change is being written and cannot be changed yet."
             ),
             "automatic_decided",
             False,
-            override_available,
+            closed is None,
             True,
             "inspect",
             preservation_only,

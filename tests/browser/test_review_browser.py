@@ -619,6 +619,7 @@ def _server(
         "retry_succeeded",
         "repeated",
         "hostile",
+        "daily_limit",
     ]
     | None = None,
     long_descriptions: bool = False,
@@ -1797,6 +1798,13 @@ def _server(
                 api_key="synthetic-key",
                 model=description_model,
                 task="description_rewrite",
+            )
+        if description_fixture == "daily_limit":
+            today = int(time.time()) // 86_400
+            repository._connection.executemany(
+                "INSERT INTO reviewer_task_requests(task,day,requests) "
+                "VALUES('description_rewrite',?,5000)",
+                [(today,), (today + 1,)],
             )
         store = repository.description_advice_store()
         store.bind_identity(
@@ -12518,7 +12526,16 @@ _HOSTILE_DESCRIPTION = (
 
 
 @pytest.mark.parametrize(
-    "state", ("ready", "needs_review", "failed", "automatic", "no_change", "hostile")
+    "state",
+    (
+        "ready",
+        "needs_review",
+        "failed",
+        "daily_limit",
+        "automatic",
+        "no_change",
+        "hostile",
+    ),
 )
 def test_description_advice_displays_real_persisted_outcomes(state):
     with tempfile.TemporaryDirectory() as directory:
@@ -12598,6 +12615,13 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                 if state == "failed":
                     expect(chooser.get_by_role("status")).to_contain_text(
                         "The adviser’s answer could not be read. Retry later."
+                    )
+                    expect(select).to_have_count(0)
+                elif state == "daily_limit":
+                    expect(chooser.get_by_role("status")).to_contain_text(
+                        "Mechanical Librarian reached its daily limit of "
+                        "description suggestions. This suggestion is asked for "
+                        "again when the limit resets."
                     )
                     expect(select).to_have_count(0)
                 else:
@@ -12704,12 +12728,17 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= window.innerWidth"
                     )
-                chooser.get_by_role("button", name="Retry description advice").click()
-                expect(
-                    chooser.get_by_role("status").filter(
-                        has_text="New advice requested"
-                    )
-                ).to_be_visible()
+                retry = chooser.get_by_role("button", name="Retry description advice")
+                if state == "daily_limit":
+                    # A retry would be refused too, so none is offered (#2798).
+                    expect(retry).to_have_count(0)
+                else:
+                    retry.click()
+                    expect(
+                        chooser.get_by_role("status").filter(
+                            has_text="New advice requested"
+                        )
+                    ).to_be_visible()
                 _open_library_history(page)
                 expect(
                     page.get_by_role("heading", name="History", exact=True)
