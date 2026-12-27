@@ -154,7 +154,9 @@ class CataloguePrices:
     image: Decimal | None
 
 
-def _catalogue_price(value: object) -> Decimal | None:
+def catalogue_price(value: object) -> Decimal | None:
+    """One listed price, in dollars; None when it is not a decimal string of
+    at most 40 characters from 0 to $1,000,000."""
     if type(value) is not str or not 1 <= len(value) <= 40:
         return None
     try:
@@ -192,7 +194,7 @@ def catalogue_prices(pricing: object) -> CataloguePrices | None:
             kind = _price_kind(key)
             if kind is None:
                 continue
-            price = _catalogue_price(value)
+            price = catalogue_price(value)
             if price is None:
                 return None
             found.setdefault(kind, []).append(price)
@@ -254,6 +256,7 @@ __all__ = [
     "REPORT_CEILING",
     "CataloguePrices",
     "LabUsage",
+    "catalogue_price",
     "catalogue_prices",
     "image_tokens",
     "lab_cost",

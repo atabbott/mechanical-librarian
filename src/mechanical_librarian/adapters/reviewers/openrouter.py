@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 import httpx
 
@@ -44,6 +44,7 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.application.reviewer_spending import (
     CataloguePrices,
+    catalogue_price,
     catalogue_prices,
     max_price,
     nanodollars,
@@ -172,13 +173,7 @@ class OpenRouterReviewer:
         pricing = model.get("pricing")
         for name in ("prompt", "completion", "request", "image"):
             value = pricing.get(name) if type(pricing) is dict else None
-            try:
-                if type(value) is not str or not 1 <= len(value) <= 40:
-                    raise ValueError
-                number = Decimal(value)
-                if not number.is_finite() or not 0 <= number <= 1_000_000:
-                    raise ValueError
-            except (ValueError, InvalidOperation):
+            if catalogue_price(value) is None:
                 if (
                     description
                     and name != "image"
@@ -188,7 +183,7 @@ class OpenRouterReviewer:
                         and name not in pricing
                     )
                 ):
-                    raise OpenRouterReviewerError("model_unavailable") from None
+                    raise OpenRouterReviewerError("model_unavailable")
                 value = None
             prices.append(value)
         return (
