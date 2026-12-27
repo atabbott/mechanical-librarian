@@ -169,7 +169,7 @@ def test_a_phone_moves_to_the_works_of_the_kind_chosen(browser: Browser) -> None
             "nodes => nodes.map(node => getComputedStyle(node).boxShadow !== 'none')"
         )
         assert page.locator(".file-health-kinds li").evaluate_all(chosen) == [
-            *[False] * 10,
+            *[False] * 11,
             True,
         ]
         expect(heading).to_be_in_viewport()
