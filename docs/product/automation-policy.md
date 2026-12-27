@@ -391,7 +391,8 @@ from that record.
 
 On both media, author lists that differ only in how names are written name
 the same people. The current spelling is kept, and only a `Last, First` name
-is turned round as two sources write it, accents kept
+is turned round, as two sources or the book's own ISBN record write it,
+accents kept
 ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 On both media, a proposal that only drops or moves accents of the current names
