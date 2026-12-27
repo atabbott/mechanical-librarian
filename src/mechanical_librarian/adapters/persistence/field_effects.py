@@ -1783,15 +1783,17 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     "SELECT document FROM automatic_decisions WHERE decision_id=?",
                     (member.authority.decision_id,),
                 ).fetchone()
+                if row is None:
+                    raise FieldEffectError("authority_binding")
+                # The record's answer for either half holds the bundle. Its own
+                # code: the pair waits on the owner, and no binding is wrong.
                 if (
-                    row is None
-                    # The record's answer for either half holds the bundle.
-                    or self._connection.execute(
+                    self._connection.execute(
                         BUNDLE_ANSWERED_SQL, (member.authority.review_case_id,) * 2
                     ).fetchone()
                     is not None
                 ):
-                    raise FieldEffectError("authority_binding")
+                    raise FieldEffectError("bundle_answered")
                 source = self.field_effect_authority_source(
                     AutomaticDecision.from_json(row[0])
                 )

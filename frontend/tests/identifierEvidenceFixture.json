@@ -62,6 +62,7 @@
             "max_characters": 512,
             "previous": null
           },
+          "series": null,
           "clear": true,
           "current": null,
           "withdraw": null
@@ -322,6 +323,7 @@
           },
           "subset": null,
           "names": null,
+          "series": null,
           "clear": false,
           "current": "Synthetic Journey",
           "withdraw": null
@@ -507,6 +509,7 @@
             "max_characters": 512,
             "previous": null
           },
+          "series": null,
           "clear": false,
           "current": ["Example Author"],
           "withdraw": null

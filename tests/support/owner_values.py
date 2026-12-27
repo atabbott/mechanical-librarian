@@ -42,6 +42,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -50,7 +51,7 @@ CAPABILITY = "c" * 64
 
 
 def rewritten(
-    report: MetadataReport, **values: str | tuple[str, ...]
+    report: MetadataReport, **values: str | tuple[str, ...] | tuple[TargetSeries, ...]
 ) -> MetadataReport:
     """The work as the library reads it back after a write: the same report
     with those target fields now holding these values."""

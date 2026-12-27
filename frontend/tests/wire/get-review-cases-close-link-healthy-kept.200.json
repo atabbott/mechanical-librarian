@@ -235,6 +235,7 @@
             "suggestions": []
           },
           "names": null,
+          "series": null,
           "subset": null,
           "withdraw": null
         },
@@ -337,6 +338,7 @@
             "suggestions": []
           },
           "names": null,
+          "series": null,
           "subset": null,
           "withdraw": null
         },
@@ -472,6 +474,7 @@
             "max_items": 32,
             "previous": null
           },
+          "series": null,
           "subset": null,
           "withdraw": null
         },
@@ -582,6 +585,7 @@
             "max_items": 32,
             "previous": null
           },
+          "series": null,
           "subset": null,
           "withdraw": null
         },
@@ -769,6 +773,7 @@
           "current": null,
           "entry": null,
           "names": null,
+          "series": null,
           "subset": {
             "max_items": 32,
             "options": [
@@ -980,6 +985,7 @@
             "suggestions": []
           },
           "names": null,
+          "series": null,
           "subset": null,
           "withdraw": null
         },

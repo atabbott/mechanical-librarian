@@ -29,6 +29,11 @@ brackets are GitHub issues.
 - A value read from your own file shows the words it was read from, such as
   the opening-page line with the ISBN, in a case's evidence and in Recorded
   evidence (#2877).
+- You can enter a book's series yourself, each a name and an optional number.
+  Enter series also offers each series a source gives, the previous series and
+  the pinned series. Audiobookshelf keeps the series a book already has first,
+  in its own order and capitals, and adds new ones after them. The field cannot
+  be emptied (#2110).
 - Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
   keys. Another service's `sk-` key is refused, with the same message as any
   key Setup does not recognise, and is sent nowhere (#2777).
@@ -358,6 +363,18 @@ brackets are GitHub issues.
   preparation. A change closed because you withdrew your choice, or because its
   work was prepared again, no longer says only that a newer choice replaced it
   (#2260).
+- Choosing an audiobook's subtitle before its automatic title and subtitle
+  were written together could stop every change behind them. Your subtitle and
+  the later changes are now written. The automatic title is not written alone:
+  it waits until you withdraw your subtitle choice or choose the title. A title
+  and subtitle that cannot be prepared hold back no other change (#2875).
+- When the write of a title and its subtitle stopped and you chose only the
+  subtitle, Activity did not say that the title was left unwritten. The change
+  now says so, and to choose the title again from the work's page (#2270).
+- When writes had failed for 30 minutes, Activity blamed Mechanical Librarian's
+  database, which was not always the cause. It now says that writes keep
+  failing, lists the disk and the database as things to check, and names the
+  container log line that holds the error (#2752).
 
 ## 0.39.0 — Owner trust (in progress)
 

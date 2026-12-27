@@ -984,6 +984,13 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
    form and its buttons give up side padding so that minimum fits inside the
    form, with room to spare for a wider font. */
 .owner-suggestion-value { overflow-wrap:anywhere; }
+/* Series entry, a name and an optional number a row (#2110). A narrow form puts the name on its own line. */
+.owner-series { display:grid; gap:.75rem; min-width:0; margin:0; padding:0; border:0; container:owner-series / inline-size; }.owner-series legend { margin-bottom:.35rem; padding:0; font-weight:650; }
+.owner-series-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,9rem) auto; align-items:end; gap:.5rem; }.owner-series-row label { display:grid; grid-template-columns:minmax(0,1fr); gap:.4rem; min-width:0; font-size:.875rem; }.owner-series-row input[type='text'] { font-size:1rem; font-weight:400; }
+.owner-series button { justify-self:start; max-width:100%; min-height:44px; padding:.55rem .8rem; border:1px solid var(--line-strong); border-radius:.5rem; background:var(--surface); color:var(--ink); font-weight:650; }
+@container owner-series (max-width:28rem) { .owner-series-row { grid-template-columns:minmax(0,1fr) auto; }.owner-series-row label:first-child { grid-column:1 / -1; }.owner-series-row + .owner-series-row { padding-top:.75rem; border-top:1px solid var(--line); } }
+/* Enlarged text on a phone leaves no room beside the number. */
+@container owner-series (max-width:14rem) { .owner-series-row { grid-template-columns:minmax(0,1fr); } }
 /* Names entry, one per line (#1523). */
 .owner-entry textarea { box-sizing:border-box; width:100%; min-height:44px; padding:.5rem .65rem; border:1px solid var(--field-line); border-radius:.5rem; background:var(--surface-strong); color:var(--ink); font:inherit; line-height:1.5; resize:vertical; }
 .owner-hint { color:var(--soft); }
