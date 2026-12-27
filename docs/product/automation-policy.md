@@ -549,7 +549,7 @@ For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
 list of only format words does not count. This is the one automatic fill beside
 an audiobook with no accepted recording, when only one source list is offered,
-in the book's known language and without format words.
+in the book's language and without format words.
 
 Compatible complete tag lists may be combined per source for fill or Add,
 keeping your tags and every reference. Tags are off by default. While they are

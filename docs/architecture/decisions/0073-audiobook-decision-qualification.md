@@ -199,7 +199,8 @@ An audiobook with no accepted recording may have its genres filled
 automatically when its current list holds only format words such as "Audiobook"
 and exactly one source list, in the book's language, is offered. The book's
 files, its library's one declared language or its current value must name that
-language, and the source must not state or imply another. A list that holds a
+language, and the source must not state or imply another. When none of them
+names a language, the one the source states is enough. A list that holds a
 format word itself still asks. Every other field on such an audiobook still
 asks.
 
@@ -207,9 +208,9 @@ A genre list describes the work and not the recording, so a list from another
 recording of the same work still fits. On one full library 11 audiobooks hold
 only a format word and are offered one source list: 10 from an Audible record
 whose running time the matching rule refuses, 1 from a Hardcover work record.
-This fills 4 of them. The other 7 still ask because the book's language is not
-known, and the list of 1 of those also holds a format word. All 11 lists were
-checked against public sources, not by the owner: 10 fit the book, and 1 held a
+This fills 10 of them, 6 in the language only the source states. The other
+still asks because its list holds a format word. All 11 lists were checked
+against public sources, not by the owner: 10 fit the book, and 1 held a
 character's name and the word "Audiobook", which is why a list with a format
 word asks. The owner's decision stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known

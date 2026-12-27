@@ -4175,8 +4175,25 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
         (("Audiobook",), ("Fantasy", "Audiobook"), None, _IN_ENGLISH, None),
         # The library's one declared language stands in for the item's.
         (("Audiobook",), ("Fantasy",), None, {"library_languages": ("en",)}, "Fantasy"),
-        # A book whose language nothing names, and a list in another one.
+        # With none of those, the source's own; not one that states none.
+        (("Audiobook",), ("Fantasy",), None, {"source_language": "english"}, "Fantasy"),
         (("Audiobook",), ("Fantasy",), None, {}, None),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"source_language": "german", "library_languages": ("de", "en")},
+            "Krimis",
+        ),
+        # A current language nobody can read, and a list in another language
+        # than the item's or any its library declares.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language": "Synthetic tongue", "source_language": "english"},
+            None,
+        ),
         (
             ("Audiobook",),
             ("Krimis",),
@@ -4188,7 +4205,7 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
             ("Audiobook",),
             ("Krimis",),
             None,
-            {"source_language": "german", "library_languages": ("de", "en")},
+            {"source_language": "german", "library_languages": ("fr", "en")},
             None,
         ),
     ),

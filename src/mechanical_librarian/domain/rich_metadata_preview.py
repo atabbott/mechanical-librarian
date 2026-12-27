@@ -11,7 +11,7 @@ from mechanical_librarian.domain.audiobook_corroboration import admitted_audiobo
 
 import re
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Final, TypeGuard, cast
 
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -19,7 +19,7 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
-from mechanical_librarian.domain.field_outcomes import language_equivalence_class
+from mechanical_librarian.domain.field_outcomes import language_equivalence_class, language_is_unknown
 from mechanical_librarian.domain.field_value_comparison import (
     DESCRIPTION_VISIBLE_CUTOFFS,
     SYNOPSIS_MARKUP_TAG,
@@ -311,11 +311,11 @@ def _language_gated(
     )
 
 
-def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]:
+def _item_language_values(report: MetadataReport) -> tuple[str, ...]:
     # An `.opf` or `.nfo` language withheld as the target's echo still gates:
     # this only withholds, so the target's value stands in for it (#1481).
-    local = frozenset(
-        language
+    return tuple(
+        value
         for value in (
             *(
                 claim.canonical
@@ -328,12 +328,34 @@ def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]
             ),
         )
         if value is not None
-        and (language := language_equivalence_class(value)) is not None
     )
+
+
+def _item_languages(report: MetadataReport) -> frozenset[tuple[str, str | None]]:
+    local = _language_classes(_item_language_values(report))
     if local or len(report.library_languages) != 1:
         return local
-    declared = language_equivalence_class(report.library_languages[0])
-    return frozenset() if declared is None else frozenset({declared})
+    return _language_classes(report.library_languages)
+
+
+def _language_classes(values: Iterable[str]) -> frozenset[tuple[str, str | None]]:
+    return frozenset(
+        language
+        for value in values
+        if (language := language_equivalence_class(value)) is not None
+    )
+
+
+def _stated_languages(
+    source: ProviderCandidate,
+) -> frozenset[tuple[str, str | None]]:
+    return _language_classes(
+        claim.value
+        for claim in source.claims
+        if claim.kind is ClaimKind.LANGUAGE
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
 
 
 def _source_language_differs(
@@ -342,14 +364,7 @@ def _source_language_differs(
     *,
     taxonomy: bool,
 ) -> bool:
-    stated = {
-        language
-        for claim in source.claims
-        if claim.kind is ClaimKind.LANGUAGE
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-        and (language := language_equivalence_class(claim.value)) is not None
-    }
+    stated = _stated_languages(source)
     if not stated <= known:
         return True
     return (taxonomy or not stated) and any(
@@ -493,9 +508,9 @@ def unaccepted_recording_genre_fill(
     A genre list describes the work, so the current list's format words are
     replaced when exactly one source list is offered and Automatic would elect
     it, from a record that does not contradict the work (ADR-0073 amendment,
-    #2898). The list must be in the book's language, so a book whose language
-    neither its files, its library nor its current value names still asks. So
-    does a list that holds a format word itself: its source mixes other labels
+    #2898). The list must be in the book's language, which its files, its
+    library or its current value names, or with none of them its source. A list
+    that holds a format word itself still asks: its source mixes other labels
     into its genres.
     Nothing else is automatic there.
     """
@@ -520,20 +535,51 @@ def unaccepted_recording_genre_fill(
     elected, evidence = select_automatic_taxonomy_candidate(
         report, result, "genres", option, level
     )
-    known = _item_languages(report) or _current_languages(report)
+    if elected != offered:
+        return None
     retained = _retained_claims(report, level)
-    if (
-        elected != offered
-        or not known
-        or any(
-            type(source := retained[reference].candidate) is ProviderCandidate
-            and _source_language_differs(source, known, taxonomy=True)
-            for reference in evidence.references[offered.alternative_id]
-            if reference in retained
-        )
+    sources = tuple(
+        source
+        for reference in evidence.references[offered.alternative_id]
+        if reference in retained
+        and type(source := retained[reference].candidate) is ProviderCandidate
+    )
+    known = (
+        _item_languages(report)
+        or _current_languages(report)
+        or _source_languages(report, sources)
+    )
+    if not known or any(
+        _source_language_differs(source, known, taxonomy=True) for source in sources
     ):
         return None
     return offered
+
+
+def _source_languages(
+    report: MetadataReport, sources: tuple[ProviderCandidate, ...]
+) -> frozenset[tuple[str, str | None]]:
+    """The one language the sources state, for a book that names none itself.
+
+    A value nobody can read still names a language, and a library that declares
+    several holds no other, so each leaves the language open.
+    """
+    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
+    stated = frozenset(
+        language for source in sources for language in _stated_languages(source)
+    )
+    declared = _language_classes(report.library_languages)
+    if (
+        len(stated) != 1
+        or (declared and not stated <= declared)
+        or any(
+            value.strip() and not language_is_unknown(value)
+            for value in (*_item_language_values(report), current.value)
+            if type(value) is str
+        )
+    ):
+        return frozenset()
+    return stated
 
 
 def _current_languages(
