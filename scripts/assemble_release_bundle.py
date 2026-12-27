@@ -2,9 +2,9 @@
 """Assemble the release bundle: what someone downloads to install a release.
 
 The bundle runs the published image by digest. Its Compose file is this
-repository's `compose.yaml` with the source build replaced by that image, so it
-carries exactly the same hardening, and it is the one file an owner edits to
-install. The rest is the install notes, the licences and the image's
+repository's `compose.yaml` with the source build replaced by that image and a
+fixed project name, so it carries exactly the same hardening, and it is the one
+file an owner edits to install. The rest is the install notes, the licences and the image's
 third-party notices, which `--licences-from` names (the image's
 `/opt/mechanical-librarian/licenses`, copied out). The tarball is
 reproducible: the same inputs and `SOURCE_DATE_EPOCH` (else the commit time of
@@ -46,6 +46,10 @@ _HOST: Final = (
 IMAGE_REF_PATTERN: Final = re.compile(rf"(?:{_HOST}/)?{_COMPONENT}(?:/{_COMPONENT})*")
 DIGEST_PATTERN: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
+# Compose names a project after its folder, and a bundle's folder carries its
+# version, so without this line the next release would start beside the old one
+# on an empty data volume. A source checkout keeps the name it has.
+COMPOSE_PROJECT_LINE: Final = "name: mechanical-librarian\n"
 # The one block of `compose.yaml` the bundle replaces. Everything else in the
 # file, including every hardening setting, is carried unchanged.
 COMPOSE_BUILD_BLOCK: Final = (
@@ -98,12 +102,12 @@ def image_reference(image_ref: str, image_digest: str) -> str:
 
 def release_compose(source: str, version: str, image: str) -> str:
     """Return `compose.yaml` running `image` instead of building from source."""
-    if source.count(COMPOSE_BUILD_BLOCK) != 1:
+    if source.count(COMPOSE_BUILD_BLOCK) != 1 or re.search(r"^name:", source, re.M):
         raise BundleError("compose_source_changed")
     replaced = source.replace(COMPOSE_BUILD_BLOCK, f"    image: {image}\n")
     return (
         f"# Mechanical Librarian {version}. Installing it is described in"
-        " INSTALL.md beside this file.\n" + replaced
+        " INSTALL.md beside this file.\n" + COMPOSE_PROJECT_LINE + replaced
     )
 
 

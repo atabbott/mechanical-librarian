@@ -11,7 +11,11 @@ withheld checkout credentials, the write-scope register) is
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -479,6 +483,77 @@ def test_every_run_builds_the_bundle_as_its_script_asks() -> None:
         "cosign sign"
     )
     assert '"mechanical-librarian-$VERSION-bundle.tar.gz")' in publish
+
+
+def test_every_run_adds_the_ffmpeg_source_the_image_is_built_from(
+    tmp_path: Path,
+) -> None:
+    (step,) = [
+        body for name, body in workflow_steps(SOURCE) if name == "Add the FFmpeg source"
+    ]
+    # Run the step as written, with a stand-in for the download alone.
+    script = textwrap.dedent(step[step.index("run: |\n") + len("run: |\n") :])
+    archive = b"an FFmpeg release"
+    tools, workspace, release = (
+        tmp_path / name for name in ("tools", "workspace", "release")
+    )
+    for folder in (tools, workspace, release):
+        folder.mkdir()
+    (tools / "curl").write_text(
+        "#!/bin/sh\n"
+        'echo "$@" > "$CALLED"\n'
+        'while [ "$1" != --output ]; do shift; done\n'
+        f"printf %s '{archive.decode()}' > \"$2\"\n"
+    )
+    (tools / "curl").chmod(0o755)
+
+    def run_step(sha256: str) -> tuple[int, str]:
+        (workspace / "Dockerfile").write_text(
+            f"ARG FFMPEG_VERSION=9.9.9\nARG FFMPEG_SHA256={sha256}\n"
+        )
+        output = tmp_path / f"output-{sha256[:8]}"
+        output.touch()
+        completed = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+            cwd=release,
+            env={
+                "PATH": f"{tools}:{os.environ['PATH']}",
+                "GITHUB_WORKSPACE": str(workspace),
+                "GITHUB_OUTPUT": str(output),
+                "CALLED": str(tmp_path / "called"),
+            },
+            capture_output=True,
+            check=False,
+        )
+        return completed.returncode, output.read_text()
+
+    assert run_step(hashlib.sha256(archive).hexdigest()) == (
+        0,
+        "archive=ffmpeg-9.9.9.tar.xz\n",
+    )
+    called = (tmp_path / "called").read_text()
+    assert "https://ffmpeg.org/releases/ffmpeg-9.9.9.tar.xz" in called
+    assert (release / "ffmpeg-9.9.9.tar.xz").read_bytes() == archive
+    # Another file than the one the image was built from stops the run.
+    status, output = run_step("0" * 64)
+    assert status != 0
+    assert output == ""
+    # The Dockerfile names each pin once, as the step reads it.
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert len(re.findall(r"^ARG FFMPEG_VERSION=[0-9.]+$", dockerfile, re.M)) == 1
+    assert len(re.findall(r"^ARG FFMPEG_SHA256=[0-9a-f]{64}$", dockerfile, re.M)) == 1
+
+
+def test_the_ffmpeg_source_is_checksummed_and_attached() -> None:
+    (sums,) = [
+        body for name, body in workflow_steps(SOURCE) if name == "Write the checksums"
+    ]
+    assert '"$FFMPEG_SOURCE" "mechanical-librarian-$VERSION-bundle' in sums
+    publish = JOBS["publish"]
+    required = 'grep -Eq "^[0-9a-f]{64}  ${FFMPEG_SOURCE:?}\\$" SHA256SUMS'
+    assert publish.index(required) < publish.index("cosign sign")
+    (files,) = re.findall(r"^ *files=\((.*)\)$", publish, re.M)
+    assert '"$FFMPEG_SOURCE"' in files
 
 
 def test_the_checksums_keep_the_order_the_install_check_reads() -> None:

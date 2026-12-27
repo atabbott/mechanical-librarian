@@ -39,10 +39,11 @@ the copies' file lists, and start the previous build. Every ledger row from
 before the upgrade must come back, and the answer given on the candidate must
 be gone. An answer a start carries to a later case of the same field counts
 as kept (``ANSWER_COLUMNS``), and the candidate's answer is found by the rows
-an owner's answer records, not carried ones (``OWNER_RECORDED``). The two
-revisions must differ in ``DERIVED_VERSION`` or ``LEDGER_FORMAT_VERSION`` for
-a start to regenerate; when neither moved, the case reports
-``"applicable": false`` and does not fail the drill.
+an owner's answer records, not carried ones (``OWNER_RECORDED``). A start
+must regenerate when the two revisions differ in ``DERIVED_VERSION`` or
+``LEDGER_FORMAT_VERSION``. When it regenerates nothing, the case reports
+``"restore_point": false``, going back is starting the previous build on the
+same volume, and every row, the candidate's answer included, must be kept.
 
 The verdict is one JSON document (``backup-restore-drill-v1``) on stdout and,
 with ``--output``, in a new owner-only file: per case, the steps that passed,
@@ -1741,7 +1742,13 @@ def _held_after_restore(owner: _Owner, use: _Use) -> dict[str, bool]:
 
     Audiobookshelf is not read here: a restore never changes it, so it could
     not show whether the restore worked.
+
+    Pausing preparation stops new scans, not one already running, which goes on
+    after the restore and replaces each case. While it does, Library can still
+    name the replaced case, which no longer shows the pin, so the reads wait
+    until that scan is complete.
     """
+    _prepared(owner)
     preparation = _preparation(owner)
     status, activity = owner.request("GET", "/api/v1/activity")
     activity = _mapping(activity, "activity_unavailable")
@@ -1986,15 +1993,6 @@ def _rollback(
             "candidate": _image_versions(candidate),
         }
         case.facts["versions"] = versions
-        # A start regenerates, and keeps a restore point, only when one of
-        # these versions moves: with neither moved there is nothing to roll
-        # back, and the case says so instead of failing the drill.
-        case.facts["applicable"] = (
-            versions["previous"]["derived"],
-            versions["previous"]["ledger"],
-        ) != (versions["candidate"]["derived"], versions["candidate"]["ledger"])
-        if not case.facts["applicable"]:
-            return case.verdict()
         deployment = _deployment(resources, previous, "rollback")
         service, use = _set_up_and_use(resources, previous, deployment, case)
         before = _inside_volume(previous, deployment.data, "census")
@@ -2007,11 +2005,21 @@ def _rollback(
         name, port = _start_product(
             resources, candidate, deployment, f"ml-drill-{deployment.suffix}-upgraded"
         )
-        if {"event": "derived_regeneration", "outcome": "regenerated"} not in _events(
-            name
+        # A start that regenerates keeps a restore point. It must when either
+        # version moved, and may otherwise (another Unicode version). Without
+        # one, going back is starting the previous build on the same volume,
+        # and nothing may be lost by it.
+        restore_point = {
+            "event": "derived_regeneration",
+            "outcome": "regenerated",
+        } in _events(name)
+        case.facts["restore_point"] = restore_point
+        if not restore_point and any(
+            versions["previous"][moved] != versions["candidate"][moved]
+            for moved in ("derived", "ledger")
         ):
             raise DrillError("upgrade_did_not_regenerate")
-        case.passed("upgrade_regenerated")
+        case.passed("upgrade_regenerated" if restore_point else "upgrade_started")
         owner = _Owner(port)
         owner.login()
         status, _ = owner.post("/api/v1/review-preparation/resume")
@@ -2035,28 +2043,36 @@ def _rollback(
             _text(later[1].get("destination"), "case_invalid"),
             "keep_current",
         )
+        if not restore_point:
+            # No copy brings the owner's pause back, so the owner sets it again.
+            status, _ = owner.post("/api/v1/review-preparation/pause")
+            if status != 200:
+                raise DrillError("pause_failed")
         case.passed("answered_on_candidate")
         _stop_product(resources, name)
         upgraded = _inside_volume(candidate, deployment.data, "census")
-        if upgraded["restore_point_copies"] != 1:
-            raise DrillError("restore_point_missing")
+        if upgraded["restore_point_copies"] != int(restore_point):
+            raise DrillError(
+                "restore_point_missing" if restore_point else "restore_point_unexpected"
+            )
         if upgraded["hot_journals"]:
             # The steps put back only the database; a journal left beside it
             # would be rolled into the copy.
             raise DrillError("hot_journal_after_stop")
-        case.passed("restore_point_kept")
-        # "To go back to the build before the regeneration", steps 2 to 4.
-        _as_root(
-            previous,
-            [f"type=volume,src={deployment.data},dst=/data"],
-            "set -e; cd /data; mkdir -p /tmp/moved; "
-            "mv private/provider-recovery.sqlite /tmp/moved/; "
-            "set -- regeneration-backup/epoch-*.sqlite3; "
-            'install -m 0600 -o 65532 -g 65532 "$1" application.sqlite3; '
-            "rm -f regeneration-backup/epoch-*.files",
-            "rollback_steps_failed",
-        )
-        case.passed("restore_point_put_back")
+        if restore_point:
+            case.passed("restore_point_kept")
+            # "To go back to the build before the regeneration", steps 2 to 4.
+            _as_root(
+                previous,
+                [f"type=volume,src={deployment.data},dst=/data"],
+                "set -e; cd /data; mkdir -p /tmp/moved; "
+                "mv private/provider-recovery.sqlite /tmp/moved/; "
+                "set -- regeneration-backup/epoch-*.sqlite3; "
+                'install -m 0600 -o 65532 -g 65532 "$1" application.sqlite3; '
+                "rm -f regeneration-backup/epoch-*.files",
+                "rollback_steps_failed",
+            )
+            case.passed("restore_point_put_back")
         _write_bootstrap(resources, previous, deployment)
         name, port = _start_product(
             resources, previous, deployment, f"ml-drill-{deployment.suffix}-rolled-back"
@@ -2070,7 +2086,7 @@ def _rollback(
             raise DrillError("owner_state_lost")
         _stop_product(resources, name)
         after = _inside_volume(previous, deployment.data, "census")
-        lost = ledger_kept(before, after)
+        lost = ledger_kept(before if restore_point else upgraded, after)
         case.facts["ledger_tables_lost_after_rollback"] = lost
         if lost:
             raise DrillError("ledger_rows_lost_after_rollback")
@@ -2078,9 +2094,13 @@ def _rollback(
         added = rows_added(before, upgraded, DECISION_TABLES, owner_recorded=True)
         if not added:
             raise DrillError("candidate_answer_not_recorded")
-        if rows_added(before, after, DECISION_TABLES) & added:
-            raise DrillError("candidate_answer_survived_rollback")
-        case.passed("candidate_answer_gone")
+        # Without a restore point, the candidate's rows were compared above.
+        if restore_point:
+            if rows_added(before, after, DECISION_TABLES) & added:
+                raise DrillError("candidate_answer_survived_rollback")
+            case.passed("candidate_answer_gone")
+        else:
+            case.passed("candidate_answer_kept")
         candidate_only = ledger_kept(upgraded, after)
         case.facts.update(
             {

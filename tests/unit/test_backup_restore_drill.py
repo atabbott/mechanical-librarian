@@ -336,6 +336,45 @@ def test_inside_entry_prints_one_json_census(tmp_path: Path) -> None:
     assert drill.main(["--inside", "remove", str(data)]) == 2
 
 
+def test_the_owner_state_is_read_once_a_scan_running_at_the_pause_is_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A running scan goes on after a restore and replaces the pinned case."""
+    checked = iter([1, 2, 3])
+    running = {"checked": 0}
+
+    class Owner(drill._Owner):
+        def request(
+            self,
+            method: str,
+            path: str,
+            payload: object | None = None,
+            *,
+            headers: dict[str, str] | None = None,
+            mutation: bool = False,
+        ) -> tuple[int, object]:
+            if path == "/api/v1/review-preparation":
+                running["checked"] = next(checked, 3)
+                state = "completed" if running["checked"] == 3 else "processing"
+                library = {"state": state, "total": 3, "blocked": 0, **running}
+                return 200, {"paused": True, "libraries": [library]}
+            if path == "/api/v1/activity":
+                return 200, {"paused": True, "capabilities": []}
+            if path.startswith("/api/v1/library"):
+                return 200, {"items": [{"item": "one", "review_case_id": "case"}]}
+            pin = {"state": "in_force"} if running["checked"] == 3 else None
+            return 200, {"fields": [{"destination": "language", "pin": pin}]}
+
+    monkeypatch.setattr(drill.time, "sleep", lambda seconds: None)
+    held = drill._held_after_restore(Owner(1), drill._Use(pinned=("one", "language")))
+    assert held == {
+        "preparation_paused": True,
+        "writes_paused": True,
+        "write_permission_kept": True,
+        "pin_in_force": True,
+    }
+
+
 def test_failure_codes_are_closed() -> None:
     assert drill.DrillError("backup_copy_failed").code == "backup_copy_failed"
     with pytest.raises(ValueError):

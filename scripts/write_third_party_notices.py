@@ -383,6 +383,8 @@ def ffmpeg_component(directory: Path, ffprobe: Path) -> Component:
             "jfdctint_template.c; see LICENSE.md below).",
             f"Built from the FFmpeg {version} source release: {url}",
             f"SHA-256 of that archive: {sha256}",
+            "Every Mechanical Librarian release carries that archive beside its "
+            f"other files, as {url.rpartition('/')[2]}.",
             "Build configuration, as ffprobe -buildconf reports it:",
             *(f"  {line.strip()}" for line in configuration.splitlines()[1:]),
             "",
