@@ -1294,6 +1294,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An ebook title that differs from its
+  sources only in how it is written, or by series text the book keeps, a
+  sales line or an ending such as "A Novel", is now kept or tidied without
+  asking. A title naming an edition still asks. Authors written differently,
+  such as `Last, First`, no longer ask, nor does a cover over such a title.
+  A "Copyright" or "Contents" heading is never read as the title (#2250).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.
