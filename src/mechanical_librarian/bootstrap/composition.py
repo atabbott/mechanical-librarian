@@ -171,6 +171,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
+from mechanical_librarian.application.cover_observation import KeptCoverObservations
 from mechanical_librarian.application.cover_policy import cover_policy_of
 from mechanical_librarian.application.cover_retention import CoverRetention
 from mechanical_librarian.application.cover_taste_build import (
@@ -1645,6 +1646,11 @@ def create_review_pipeline(
         )
         if reviewer_answers is not None:
             stopping.callback(reviewer_answers.close)
+        kept_observations = (
+            None
+            if reviewer_answers is None
+            else KeptCoverObservations(reviewer_answers)
+        )
         # Downloaded covers, beside them; the same rule (#2151).
         cover_downloads = (
             None
@@ -1767,7 +1773,7 @@ def create_review_pipeline(
                 reviewer_access,
                 provider_recovery=provider_recovery,
                 retained_root=database_path.parent / "private" / "retained-covers",
-                answers=reviewer_answers,
+                answers=kept_observations,
             )
 
         stages = ReviewPipelineStages(
@@ -3254,7 +3260,7 @@ def _compose_cover_considerations(
     currentness: ValidatedDocumentCache | None = None,
     *,
     retained_root: Path | None = None,
-    answers: SQLiteReviewerAnswerStore | None = None,
+    answers: KeptCoverObservations | None = None,
 ) -> CoverConsiderationService:
     artifacts: CoverArtifactStore | None = None
 

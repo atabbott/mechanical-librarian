@@ -206,8 +206,10 @@ CEILING = {
     # one: one import and one keyword.
     # Then +6 since #2773 passes the two daily limits to reviewer access and
     # wraps the background wake in application's resume: two keywords, one
-    # import, one call (wiring).
-    "composition.py": 3312,
+    # import, one call (wiring). Then +6 since #2277 builds the kept cover
+    # observations once beside the reviewer-answer store and passes them to
+    # the comparisons: one import and one construction (wiring).
+    "composition.py": 3318,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -283,8 +285,10 @@ RESIDUAL: dict[str, int | None] = {
     # the cover observer's readiness to the stages: one keyword. 273 since
     # #2432 passes each source's Retry-After hold to the stages: one keyword.
     # 276 since #2773 wraps the background wake in application's resume of
-    # the descriptions a daily limit left: one call (wiring).
-    _C + "create_review_pipeline": 276,
+    # the descriptions a daily limit left: one call (wiring). 281 since #2277
+    # builds the kept cover observations once beside that store: one
+    # construction (wiring).
+    _C + "create_review_pipeline": 281,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor. 97
     # since #2432 passes each source's Retry-After hold to the activation. 98

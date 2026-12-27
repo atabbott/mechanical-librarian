@@ -53,7 +53,8 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
         "cover_observation": 2,
         "cover_taste_judge": 2,
     }
-    assert len(rows) == (6 if kept else 0)
+    # One description, two pictures and one verdict for each work.
+    assert len(rows) == (8 if kept else 0)
     assert volume.published() == first
     assert volume.counted() == first
     # Each paid request is counted toward its task's daily limit (#2773).
@@ -115,6 +116,34 @@ def test_one_changed_description_asks_one_description_only(volume: _Volume) -> N
             "cover_taste_judge": 0,
         }
     )
+
+
+def test_a_work_gaining_a_picture_asks_about_that_picture_alone(
+    volume: _Volume,
+) -> None:
+    """Its comparison sends one request holding the new picture, counted
+    once; losing a picture again sends nothing (#2277)."""
+    _first_read_and_regeneration(volume)
+    volume.pictures.clear()
+    volume.stage((5,))
+    volume.reports["item-1"] = _report(
+        "item-1", "A first synthetic description.", (1, 2, 5)
+    )
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken()["cover_observation"] == 1
+    assert volume.pictures == [1]
+    assert volume.counted()["cover_observation"] == 1
+    # The first read's two requests and this one.
+    assert volume.daily()[0] == ("cover_observation", 3, None)
+
+    volume.reports["item-1"] = _report(
+        "item-1", "A first synthetic description.", (1, 2)
+    )
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken()["cover_observation"] == 0
+    assert volume.pictures == [1]
 
 
 def _change(volume: _Volume, change: str, monkeypatch: pytest.MonkeyPatch) -> str:
