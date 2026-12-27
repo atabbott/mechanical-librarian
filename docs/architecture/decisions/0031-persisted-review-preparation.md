@@ -275,7 +275,9 @@ planned or claimed and not yet sent is refused when its authority is checked
 again before the send. One that may have reached Audiobookshelf is read back
 and never sent again. The owner's answers stay in the ledger and authorise
 nothing. If the item is one book again later, it is admitted as a new episode
-that carries them.
+that carries them. A case that a policy activation retired while the scan read
+the library is retired the same way, so it cannot return on its old episode
+with its writes closed.
 
 Two windows stay. A write can be sent between the extra file's arrival in
 Audiobookshelf and the next scan, and between an upgrade and its first scan.

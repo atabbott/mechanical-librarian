@@ -1289,6 +1289,44 @@ def test_a_write_kept_across_a_policy_change_closes_with_several_books(
     assert (left.state, left.failure) == _CLOSED
 
 
+@pytest.mark.parametrize("reactivated", [True, False], ids=["reactivated", "unchanged"])
+def test_an_answer_whose_write_closed_with_several_books_returns_in_a_new_episode(
+    library: _Library, tmp_path: Path, reactivated: bool
+) -> None:
+    """Leaving Automatic while the library is read takes the case away for it
+    to return as itself. Its write closes with the withheld work, so the case
+    returns as a new episode, and the answer is not left pending on it."""
+    decision_id, waiting_id, lane = _waiting_field(library, tmp_path)
+    case_id = library.case_id()
+    several = replace(
+        _entry("primary", "ebooks", "item-1", "", 2, "needs-attention"),
+        file_identity=None,
+        excluded="several_ebook_files",
+        files_known=True,
+    )
+    library.root.request_review_scan("primary", "ebooks", "lib-1", _PRODUCER, 20)
+    discovery = library.root.claim_review_pipeline_action(21)
+    assert discovery is not None
+    if reactivated:
+        assert library.root.enter_shadow_preview(22, ("ebooks",)) == "preview"
+        assert _transitions(library.root)[-1][0] == "policy-activation-v1"
+
+    library.root.complete_review_discovery(discovery, 2, "a" * 64, (several,), 23)
+
+    _assert_withheld(library.root, case_id)
+    library.now[0] = 24
+    library.drain()
+    _rescan(library, 40)
+    assert library.case_id() == case_id
+    lane.reconnect()
+    assert _decision_plans(library.root, decision_id) == [(waiting_id, *_CLOSED)]
+    assert decision_id not in library.pending()
+    assert library.root._connection.execute(
+        "SELECT review_case_id FROM review_case_episodes"
+    ).fetchall() == [(case_id,)]
+    _reopen_fields(library, tmp_path)
+
+
 def test_any_other_ineligible_work_keeps_its_case_until_a_second_read(
     library: _Library, tmp_path: Path
 ) -> None:

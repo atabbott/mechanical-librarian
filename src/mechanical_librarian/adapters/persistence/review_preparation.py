@@ -2034,14 +2034,20 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             for entry in selected:
                 if entry.excluded != _WITHDRAWN_AT_ONCE:
                     continue
+                # A case that activating an unchanged policy took away would
+                # return as itself, with its answers current and their writes
+                # closed below, so it is retired here too (#1568).
                 lineage = self._connection.execute(
-                    "SELECT proposal_set_id,report_id,review_case_id,checkpoint "
-                    "FROM current_review_case_lineages WHERE connection_name=? "
-                    "AND library_name=? AND item_id=? AND review_case_id IS NOT NULL",
+                    "SELECT * FROM (SELECT lineage.proposal_set_id,"
+                    "lineage.report_id,COALESCE(lineage.review_case_id,"
+                    "CASE last.actor WHEN 'policy-activation-v1' "
+                    "THEN last.from_review_case_id END) AS case_id,"
+                    "lineage.checkpoint FROM current_review_case_lineages lineage "
+                    "JOIN review_case_transitions last USING(transition_id) "
+                    "WHERE lineage.connection_name=? AND lineage.library_name=? "
+                    "AND lineage.item_id=?) WHERE case_id IS NOT NULL",
                     (action.connection, action.library, entry.item_id),
                 ).fetchone()
-                # A settled work has a package and no case, and a write can
-                # wait for the case a policy change took away.
                 self._retire_work(
                     action.connection,
                     action.library,
@@ -2688,7 +2694,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         """Move a work's lineage off its case as preparation (ADR-0031).
 
         The lineage keeps its proposal set and report, and is updated only
-        while it still names the case and checkpoint it was read with.
+        while it is still at the checkpoint it was read with, which every
+        change of its case moves on.
         """
         proposal_id, report_id, case_id, checkpoint = lineage
         transition = ReviewTransition(
@@ -2729,7 +2736,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "UPDATE current_review_case_lineages SET review_case_id=NULL,"
                 "transition_id=?,checkpoint=?,outcome=? "
                 "WHERE connection_name=? AND library_name=? AND item_id=? "
-                "AND review_case_id=? AND checkpoint=?",
+                "AND checkpoint=?",
                 (
                     transition.transition_id,
                     checkpoint + 1,
@@ -2737,7 +2744,6 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     connection,
                     library,
                     item_id,
-                    case_id,
                     checkpoint,
                 ),
             ).rowcount
