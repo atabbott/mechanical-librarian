@@ -333,9 +333,11 @@ recorded.
 Where no proposed value fits, Enter a value takes text for a title, subtitle
 or publisher and suggests up to four cleaned forms of the current value. A
 genre field offers Choose genres over the current and proposed genres.
-Authors, and an audiobook's narrators, take up to 32 names, one per line. Left
-empty, a subtitle, publisher, genres or narrators records with Clear subtitle,
-or that field's name. Title and authors cannot be empty. Character and name
+Authors, and an audiobook's narrators, take up to 32 names, one per line. Series takes up
+to 16, each a name and an optional number, and offers each series a source
+gives. Audiobookshelf keeps the series a book has first, in its own order and
+capitals, and adds new ones after them. Left empty, a subtitle, publisher, genres or narrators records with Clear subtitle,
+or that field's name. Title, authors and series cannot be empty. Character and name
 counts show only past a limit. Recording, or choosing Withdraw on an
 unwritten decision, keeps focus on the field
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
@@ -346,7 +348,7 @@ while its write is in progress or once a cover write is verified.
 
 Library has no Undo or bulk decisions. To go back, choose the earlier
 value. While a field reads its written value, Change offers what it
-replaced ("Use previous value", "Use previous names", genres marked Previous);
+replaced ("Use previous value", "Use previous names", "Use previous series", genres marked Previous);
 if it was empty, clearing goes back. Elsewhere the card Before your change
 writes it back, then reads Keep current value. A description with a link or
 formatting Mechanical Librarian can't write has no such card: restore it in

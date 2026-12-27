@@ -4,7 +4,7 @@
 Hardcover names a series and it differs from yours. These fields are not in
 Attention, so this is how you find them to label for
 [#1747](https://github.com/atabbott/mechanical-librarian/issues/1747). Each
-series you choose is one label; the
+series you choose, or enter yourself, is one label; the
 [admission-rule ledger](../product/admission-rule-ledger.md) then reports how
 often Hardcover was right. It is a workbench tool, not part of the installed
 product.
@@ -24,7 +24,7 @@ It opens the copy read-only, writes nothing and prints one Library link per
 field, oldest first, up to `--limit`. Opening a link selects the work's Series
 field. A field you already decided is left out, so take a new copy to see what
 is left. A field Automatic kept is still listed, marked "Automatic kept your
-series." Choosing a series there is still your label. A field your policy asks
+series." Choosing or entering a series there is still your label. A field your policy asks
 about is listed and is also in Attention.
 
 The output is links and counts only. The copy holds your library's records
