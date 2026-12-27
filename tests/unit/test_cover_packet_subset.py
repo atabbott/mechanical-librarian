@@ -74,30 +74,46 @@ def _naive(document: str, kept: frozenset[str]) -> str:
     )
 
 
-def test_each_narrowed_packet_is_reordered_and_bound() -> None:
+@pytest.mark.parametrize(
+    ("position", "full_order_admitted"),
+    ((0, True), (1, False), (2, False), (3, False), (4, True), (5, True)),
+    ids=(
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+    ),
+)
+def test_a_narrowed_packet_is_reordered_and_bound(
+    position: int, full_order_admitted: bool
+) -> None:
     document, images = _gallery((1, 2, 3, 4, 5))
     full = json.loads(document)["candidates"]
-    refused = 0
-    for _reference, dropped, _payload in images:
-        kept = frozenset(digest for _r, digest, _p in images if digest != dropped)
-        subset = subset_cover_packet(document, images, kept)
-        bind_cover_packet(subset.document, subset.images)
-        candidates = json.loads(subset.document)["candidates"]
-        # The same candidates, each unchanged.
-        assert sorted(candidates, key=lambda value: value["reference"]) == sorted(
-            (value for value in full if value["transport_sha256"] != dropped),
-            key=lambda value: value["reference"],
-        )
-        assert [value[1] for value in subset.images] == [
-            value["transport_sha256"] for value in candidates
-        ]
-        # Negative control: the full packet's order is refused for some.
-        try:
-            read_cover_packet_document(_naive(document, kept))
-        except ValueError:
-            refused += 1
-            assert subset.document != _naive(document, kept)
-    assert refused > 0
+    dropped = images[position][1]
+    kept = frozenset(digest for _r, digest, _p in images if digest != dropped)
+    subset = subset_cover_packet(document, images, kept)
+    bind_cover_packet(subset.document, subset.images)
+    candidates = json.loads(subset.document)["candidates"]
+    # The same candidates, each unchanged.
+    assert sorted(candidates, key=lambda value: value["reference"]) == sorted(
+        (value for value in full if value["transport_sha256"] != dropped),
+        key=lambda value: value["reference"],
+    )
+    assert [value[1] for value in subset.images] == [
+        value["transport_sha256"] for value in candidates
+    ]
+    # Negative control: where the validator's order for the remaining pictures
+    # is not the full packet's, the packet left in that order is refused.
+    naive = _naive(document, kept)
+    if full_order_admitted:
+        read_cover_packet_document(naive)
+        assert subset.document == naive
+    else:
+        with pytest.raises(ValueError):
+            read_cover_packet_document(naive)
+        assert subset.document != naive
 
 
 def test_a_narrowed_full_gallery_drops_its_shortlist_and_keeps_its_duplicates() -> None:
