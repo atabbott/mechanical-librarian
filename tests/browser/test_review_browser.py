@@ -11383,6 +11383,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     else:
                         route.continue_()
 
+                # Signing in opens Library, whose open work reads Settings for its
+                # link to Audiobookshelf (#2876); only Settings' own read is held.
+                page.goto("about:blank")
                 page.route("**/api/v1/settings", hold_initial_settings)
                 page.goto(origin + "/settings?group=libraries")
                 expect(

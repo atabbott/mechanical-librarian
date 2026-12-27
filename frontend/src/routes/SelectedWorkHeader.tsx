@@ -1,8 +1,8 @@
 // The header of the Library's selected work: its cover, title and credits, how
 // many of its fields need the owner or were decided automatically, and its
 // work actions: Evidence, Find this book or its link, and More, which holds
-// History (#1477, L1) and the work's page in Audiobookshelf. Moved out of the Library route under the route-size
-// rule (#1903).
+// History (#1477, L1) and the work's page in Audiobookshelf (#2876). Moved out
+// of the Library route under the route-size rule (#1903).
 import { Link } from '@tanstack/react-router'
 import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
