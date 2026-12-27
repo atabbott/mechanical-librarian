@@ -892,6 +892,24 @@ def test_a_numbered_part_of_a_split_book_never_proves(title: str) -> None:
     assert all(value[0] == "abstain" for value in fields.values())
 
 
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers (Preview)",
+        "Real Tigers: Free Preview",
+        "Real Tigers: Two Novels",
+        "Real Tigers: And Other Stories",
+    ),
+    ids=("bracketed_preview", "colon_preview", "two_novels", "other_stories"),
+)
+def test_a_preview_or_several_stories_never_proves_decorated(title: str) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert not _decorated_proof(report)
+    fields = _preview(report)
+    assert all(value[0] == "abstain" for value in fields.values())
+
+
 def test_a_bracketed_series_the_record_does_not_state_never_proves() -> None:
     report = _ebook(_candidate("catalogue"), title="Real Tigers (Other Series Book 3)")
 

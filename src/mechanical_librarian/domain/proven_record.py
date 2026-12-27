@@ -141,6 +141,16 @@ _NUMBER_WORDS: Final = {
     for index, word in enumerate(words.split(), 1)
 }
 _ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+# The closed words a removed decoration names something other than the one
+# book by, read only by the decorated-title proof (#2900): a preview, or a
+# count of novels, novellas or stories ("Two Novels"), which `_COLLECTION`
+# does not list.
+_NOT_ONE_BOOK: Final = re.compile(
+    r"\b(?:previews?|(?:two|three|four|five|six|seven|eight|nine|ten|[0-9]{1,3})"
+    r"[\t\n\r\f\v ]+(?:novels|novellas|stories)|(?:and|&)[\t\n\r\f\v ]+other"
+    r"[\t\n\r\f\v ]+(?:stories|novellas))\b",
+    re.IGNORECASE,
+)
 # The closed words a record's own title or subtitle names a translation or an
 # adaptation by. An abridgement is the same work and is not refused here.
 _TRANSLATION: Final = re.compile(r"\btranslat(?:ion|ions|ed|or|ors)\b", re.IGNORECASE)
@@ -220,8 +230,8 @@ def decorated_isbn_proof(
     the book's title (`one_step_decoration`), and the authors are the same people: ADR-0070's
     ordered creator comparison, or equal creator sets with dotted initials
     folded. None of these proves it: an omnibus or box set against one
-    volume; a decoration naming a part, excerpt, sample, volume or
-    collection; a bracketed series name the record's own series does not
+    volume; a decoration naming a part, excerpt, sample, preview, volume,
+    collection or a count of novels or stories; a bracketed series name the record's own series does not
     state; a record any other lookup found.
     """
     context = report_work_identity_context(report)
@@ -262,7 +272,10 @@ def decorated_isbn_proof(
     if match is None:
         return False
     component = match.preserved_component or ""
-    if _PART_OF_BOOK.search(component) is not None:
+    if (
+        _PART_OF_BOOK.search(component) is not None
+        or _NOT_ONE_BOOK.search(component) is not None
+    ):
         return False
     if match.family in _BRACKETED_SERIES_FAMILIES:
         # The record's own series must state a bracketed series name, and
