@@ -16,6 +16,10 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.application.genre_lists import (
+    GENRE_LIST_CHANGE_SCHEMA,
+    REVIEW_GENRE_LIST_SCHEMA,
+)
 from mechanical_librarian.application.owner_settings import (
     FileOwnerSettingsRepository,
     OwnerSettingsOperations,
@@ -101,7 +105,7 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
     with _live(tmp_path) as live:
         _, _, _, summary = live.call("GET", "/api/v1/library/genres")
         assert isinstance(summary, dict)
-        assert summary["schema_version"] == "review-genre-list-v1"
+        assert summary["schema_version"] == REVIEW_GENRE_LIST_SCHEMA
         assert summary["library"] == LIBRARY
         (unknown,) = summary["unknown"]["names"]
         assert unknown == {
@@ -168,7 +172,7 @@ def test_a_change_is_kept_replayed_and_refused_in_order(
         kept = _post(live, _map(), "genre-change-key-0001")
         assert kept.status_code == 200, kept.text
         assert kept.json() == {
-            "schema_version": "genre-list-change-v1",
+            "schema_version": GENRE_LIST_CHANGE_SCHEMA,
             "library": LIBRARY,
             "revision": 1,
             "replayed": False,
