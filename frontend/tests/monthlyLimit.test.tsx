@@ -50,11 +50,14 @@ describe('the monthly limit copy', () => {
     expect(cents(10_000 * dollar, 'up')).toBe('$10,000.00')
   })
 
-  it('says the unconfirmed part, and nothing for one question it has no words for', () => {
+  it('says the unconfirmed part, in the singular for one question, and nothing for none', () => {
     expect(unconfirmedLine(spending({ unconfirmed: { questions: 3, amount: 330_000_000 } }))).toBe(
       'Includes $0.33 for 3 questions whose cost the service did not confirm. Each is counted at the most it can cost.',
     )
-    expect(unconfirmedLine(spending({ unconfirmed: { questions: 1, amount: 1 } }))).toBeNull()
+    expect(unconfirmedLine(spending({ unconfirmed: { questions: 1, amount: 110_000_000 } }))).toBe(
+      'Includes $0.11 for 1 question whose cost the service did not confirm. It is counted at the most it can cost.',
+    )
+    expect(unconfirmedLine(spending({ unconfirmed: { questions: 0, amount: 0 } }))).toBeNull()
   })
 
   it('accepts only a whole number of dollars from 1 to 10,000', () => {
@@ -85,6 +88,17 @@ describe('the monthly limit copy', () => {
     expect(readLine(view)).toBe('214 reviewer questions asked so far, costing $3.48.')
     expect(reachedParagraph(view, reached, now)).toBe(
       `Mechanical Librarian stopped asking reviewer questions at ${formatClock(at)}. The $0.07 left of your $30 monthly limit is less than the next question can cost. Books are prepared without the 212 questions left out. Questions resume on ${formatWhen(resumes, now)}, or sooner if you raise the limit.`,
+    )
+    const one = { ...reached, left_out: 1 }
+    expect(readLine({ ...view, read: { questions: 1, cost: 20_000_000 } })).toBe(
+      '1 reviewer question asked so far, costing $0.02.',
+    )
+    expect(readLine({ ...view, read: { questions: 0, cost: 0 } })).toBeNull()
+    expect(reachedParagraph(view, one, now)).toContain(
+      ' Books are prepared without the 1 question left out. ',
+    )
+    expect(reachedParagraph(view, { ...reached, left_out: 0 }, now)).toContain(
+      ' Books are prepared without new questions. ',
     )
     expect(tooLargeLine(spending({ limit: 1 }), reached)).toBe(
       'One question can cost up to $1.26, more than your $1 monthly limit. Raise the limit to ask it.',

@@ -75,12 +75,15 @@ export const monthFigure = (view: ReviewerSpendingView) => {
     : figure
 }
 
-// The unconfirmed part of the figure. The accepted words have no singular, so
-// one question says nothing more than the figure does.
-export const unconfirmedLine = (view: ReviewerSpendingView) =>
-  view.unconfirmed.questions > 1
-    ? `Includes ${cents(view.unconfirmed.amount, 'up')} for ${count(view.unconfirmed.questions)} questions whose cost the service did not confirm. Each is counted at the most it can cost.`
-    : null
+// The unconfirmed part of the figure, once any question is.
+export const unconfirmedLine = (view: ReviewerSpendingView) => {
+  const { amount, questions } = view.unconfirmed
+  if (questions < 1) return null
+  const includes = `Includes ${cents(amount, 'up')} for ${count(questions)}`
+  return questions === 1
+    ? `${includes} question whose cost the service did not confirm. It is counted at the most it can cost.`
+    : `${includes} questions whose cost the service did not confirm. Each is counted at the most it can cost.`
+}
 
 /** Under Tasks: the one day the table's lab prices were checked. */
 export const pricesCheckedLine = (date: string) =>
@@ -93,16 +96,15 @@ export const pricesCheckedLine = (date: string) =>
 
 // The read's figure while preparation is busy, said with the limit.
 export const readLine = (view: ReviewerSpendingView) =>
-  view.read !== null && view.read.questions > 1
-    ? `${count(view.read.questions)} reviewer questions asked so far, costing ${cents(view.read.cost, 'up')}.`
-    : null
+  view.read === null || view.read.questions < 1
+    ? null
+    : `${count(view.read.questions)} reviewer ${view.read.questions === 1 ? 'question' : 'questions'} asked so far, costing ${cents(view.read.cost, 'up')}.`
 
 export const reachedHeading = 'Reviewer questions reached the monthly limit'
 export const reachedPill = 'Monthly limit reached'
 
 // Activity's status and Settings' section once the limit refused a question:
-// when, what was left and what waits, and when questions resume. A count with
-// no accepted singular leaves its sentence out.
+// when, what was left and what waits, and when questions resume.
 export const reachedParagraph = (
   view: ReviewerSpendingView,
   reached: SpendingReached,
@@ -112,14 +114,15 @@ export const reachedParagraph = (
   return [
     `Mechanical Librarian stopped asking reviewer questions at ${reachedTime(reached.at, now)}.`,
     `The ${cents(view.left, 'down')} left of your ${limitDollars(view.limit)} monthly limit is less than the next question can cost.`,
-    reached.left_out > 1
-      ? `Books are prepared without the ${count(reached.left_out)} questions left out.`
-      : '',
+    leftOutLine(reached.left_out),
     `Questions resume on ${formatWhen(reached.resumes_at, now)}, or sooner if you raise the limit.`,
-  ]
-    .filter(Boolean)
-    .join(' ')
+  ].join(' ')
 }
+
+const leftOutLine = (leftOut: number) =>
+  leftOut === 0
+    ? 'Books are prepared without new questions.'
+    : `Books are prepared without the ${count(leftOut)} ${leftOut === 1 ? 'question' : 'questions'} left out.`
 
 export const tooLargeLine = (view: ReviewerSpendingView, reached: SpendingReached) =>
   reached.too_large === null || view.limit === null
