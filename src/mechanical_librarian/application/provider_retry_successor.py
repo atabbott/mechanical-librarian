@@ -392,7 +392,7 @@ class GenerateProviderRetrySuccessor:
                 )
             )
             _refuse_moved_companion_links(source, providers)
-            successor = _successor(source, providers, retried)
+            successor = _successor(source, providers, retried, original.provider)
 
             def currentness() -> bool:
                 if not require_report_current(
@@ -419,7 +419,9 @@ class GenerateProviderRetrySuccessor:
                 # ordinary preparation runs the anchor (S22).
                 if owner_link_newly_admitted(source, report) or (
                     source.owner_link is not None
-                    and owner_link_anchor_moved(source.owner_link, providers, retried)
+                    and owner_link_anchor_moved(
+                        source.owner_link, providers, retried, original.provider
+                    )
                 ):
                     self._owner_link_admitted(bound, report)
 
@@ -1102,6 +1104,7 @@ def _successor(
     source: MetadataReport,
     providers: tuple[ProviderObservation, ...],
     retried: OwnerLinkFacts | None,
+    retried_provider: str,
 ) -> MetadataReport:
     """The successor report: the source with one provider's lanes replaced."""
     return MetadataReport.create(
@@ -1130,7 +1133,9 @@ def _successor(
             source.owner_link
             if source.owner_link is None
             or source.owner_link.outcome == "medium_changed"
-            else resettled_owner_link(source.owner_link, providers, retried)
+            else resettled_owner_link(
+                source.owner_link, providers, retried, retried_provider
+            )
         ),
         # The carried records travel unchanged: the record lanes replay
         # against them (#1353).
