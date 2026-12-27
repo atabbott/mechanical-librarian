@@ -113,7 +113,9 @@ Mechanical Librarian writes nothing to Audiobookshelf until you allow writes
 for a library in Activity.
 
 Stop it with `docker compose down`. Adding `-v` deletes everything it has
-stored. Before you install a later release, read
+stored. Every release folder on this host shares that data, so `-v` in any
+of them, an old one included, deletes it. Before you install a later release,
+read
 [Upgrades](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/upgrades.md)
 and
 [Backups and recovery](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/backups-and-recovery.md).

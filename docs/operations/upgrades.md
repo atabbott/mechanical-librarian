@@ -31,11 +31,12 @@ required**.
    `compose.yaml` change the release notes name.
 3. Run `docker compose up -d`.
 
-Keep using the same folder, which has your edited `compose.yaml`. A start
-from another folder can begin with an empty volume, and your data is then
-still in the old one. For an install built from source, set your
-`compose.yaml` edits aside with `git stash`, check out the new release, put
-them back with `git stash pop` and run `docker compose up --build -d`.
+Keep the same folder: it has your edited `compose.yaml`. A build from
+source also names its data volume after the folder, so a start from another
+folder can begin with an empty volume, your data still in the old one. For
+that build, stash your `compose.yaml` edits (`git stash`), check out the new
+release, put them back (`git stash pop`) and run
+`docker compose up --build -d`.
 
 Nothing answers at the address until the database is up to date. When it
 needs work, the container first logs a `derived_regeneration` line with
