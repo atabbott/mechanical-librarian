@@ -395,6 +395,10 @@ brackets are GitHub issues.
   answer is now kept like any other, so the next scan reaches the same outcome
   without a request, which also spares a source's daily allowance. The search
   every 90 days still asks the source again (#2879).
+- A lookup whose source had refused its key or permission could be given up
+  without the source being asked again: an ebook's on its first retry, and any
+  book's when the retry after Retry now met a temporary failure. The source is
+  now asked (#2881).
 
 ## 0.39.0 — Owner trust (in progress)
 

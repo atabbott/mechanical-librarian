@@ -849,9 +849,18 @@ def test_generation_rollback_rejects_before_cutover_delivery() -> None:
     (ProviderStatus.AUTHENTICATION, ProviderStatus.AUTHORIZATION),
     ids=("authentication", "authorization"),
 )
+@pytest.mark.parametrize(
+    "answers",
+    (
+        (ProviderStatus.CANDIDATES,),
+        (ProviderStatus.UNAVAILABLE, ProviderStatus.CANDIDATES),
+    ),
+    ids=("answered", "unavailable-then-answered"),
+)
 def test_restart_delivers_generation_cutover_once_after_dormant_health(
-    failed_lane_status: ProviderStatus,
+    failed_lane_status: ProviderStatus, answers: tuple[ProviderStatus, ...]
 ) -> None:
+    """A woken lookup is asked again until its source answers (#2881)."""
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
@@ -1034,7 +1043,7 @@ def test_restart_delivers_generation_cutover_once_after_dormant_health(
                 composition,
                 "GoogleBooksMetadataProvider",
                 side_effect=lambda name, *_args, **_kwargs: _GoogleProvider(
-                    name, ProviderStatus.CANDIDATES, calls
+                    name, answers[len(calls)], calls
                 ),
             ),
             patch.object(
@@ -1057,6 +1066,12 @@ def test_restart_delivers_generation_cutover_once_after_dormant_health(
                 provider_recovery=recovery,
             )
             supervisor.recover_provider_once()
+            if len(answers) == 2:
+                (failed,) = recovery.snapshot()
+                assert ("waiting", 1) == (failed.state, failed.attempt)
+                assert failed.next_eligible_at is not None
+                clock[0] = failed.next_eligible_at
+                supervisor.recover_provider_once()
             check = open_repository(database)
             assert predecessor != check.current_review_package(
                 "primary", "ebooks", item
@@ -1075,7 +1090,7 @@ def test_restart_delivers_generation_cutover_once_after_dormant_health(
                 ).fetchone()[0]
             )
             check.close()
-            assert [ProviderStatus.CANDIDATES] == calls
+            assert list(answers) == calls
             assert "recovered" == recovery.snapshot()[0].state
             supervisor.stop()
         empty = SQLiteProviderRecoveryStore.open(root / "empty-recovery.sqlite")
