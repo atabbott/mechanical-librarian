@@ -23,8 +23,9 @@ from argon2 import PasswordHasher
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
-from tests.browser.test_review_browser import _PASSWORD, _certificate, _report
+from tests.support.browser_session import _PASSWORD, _certificate
 from tests.support.review_web_doubles import FakeActivityApplication
+from tests.support.seeded_review_server import _report
 from tests.unit.review_app_fixture import create_transport_test_app
 
 PORT = 8443
@@ -64,7 +65,10 @@ def main() -> None:
             react_asset_loader=ReactAssetLoader(Path(asset_dir)),
         )
         print(f"\n  Activity surface: {origin}/activity", flush=True)
-        print(f"  Owner password:   {_PASSWORD}", flush=True)
+        print(
+            "  Owner password:   _PASSWORD in tests/support/browser_session.py",
+            flush=True,
+        )
         print(
             "  The certificate is self-signed; accept the browser warning.\n",
             flush=True,
