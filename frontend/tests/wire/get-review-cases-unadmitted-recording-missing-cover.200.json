@@ -30,6 +30,7 @@
               {
                 "language": null,
                 "observation": "Description: A stubborn engineer has one night to restart the tide engines of a drowned moon in this invented, entirely synthetic adventure.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -47,6 +48,7 @@
               {
                 "language": null,
                 "observation": "Description: A SYNTHETIC SUMMARY WRITTEN FOR MECHANICAL LIBRARIAN TESTS. • Winner of no award at all • Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea…",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }
@@ -148,6 +150,7 @@
               {
                 "language": null,
                 "observation": "Metadata: the value cannot be shown.",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audible"
               }
@@ -216,6 +219,7 @@
                 {
                   "language": null,
                   "observation": "Your current cover.",
+                  "passage": null,
                   "role": "local_presence",
                   "source": "Local library record"
                 }
@@ -232,6 +236,7 @@
                 {
                   "language": null,
                   "observation": "Has this cover in its catalogue.",
+                  "passage": null,
                   "role": "external_corroboration",
                   "source": "Audible"
                 }
@@ -356,6 +361,7 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               }
@@ -501,6 +507,7 @@
               {
                 "language": null,
                 "observation": "Your current value.",
+                "passage": null,
                 "role": "local_presence",
                 "source": "Local library record"
               }
@@ -725,18 +732,21 @@
               {
                 "language": null,
                 "observation": "Genre: Science Fiction & Fantasy",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Genre: Literature & Fiction",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               },
               {
                 "language": null,
                 "observation": "Genre: Mystery, Thriller & Suspense",
+                "passage": null,
                 "role": "external_corroboration",
                 "source": "Audnexus"
               }

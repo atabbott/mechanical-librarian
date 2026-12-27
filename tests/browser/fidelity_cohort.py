@@ -3036,7 +3036,26 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
         observed="11 h 20 min of local audio, 2 h 5 min longer than the edition",
         expected="9 h 15 min stated by the only edition compared",
     )
+    cut = AudioHealthObservation(
+        AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH,
+        ("per_track", "audible-product-B000000004"),
+        observed="3 files, one chapter each",
+        expected="12 chapters stated by the matched edition",
+    )
+    positional = AudioHealthObservation(
+        AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+        ("per_track",),
+        observed="3 chapters, titled only by the book’s title and a number",
+    )
+    uncut = AudioHealthObservation(
+        AudioHealthKind.CHAPTERS_ABSENT,
+        ("evidence_0a1b2c", "single_file", "audible-product-B000000005"),
+        observed="1 chapter in 7 h 48 min of local audio",
+        expected="31 chapters stated by the matched edition",
+    )
     listed = [
+        _file_health_work("cut", "Glass Harbour", observations=(cut, positional)),
+        _file_health_work("uncut", "The Long Shore", observations=(uncut,)),
         _file_health_work("short", "Harbour Lights", observations=(every, short, gap)),
         _file_health_work("longer", "Winter Signals", observations=(longer,)),
         _file_health_work("hostile", HOSTILE_TEXT, observations=(gap,)),
@@ -3116,7 +3135,8 @@ def with_formatted_copies(payload: object) -> object:
     """Give every target field the `formatted` copy and every review field the
     `proposed_formatted` list the server always sends (#1995): null here,
     since no cohort description carries a copy. A review field also always says
-    whether its current identifier is not a valid one (#2429); none here is."""
+    whether its current identifier is not a valid one (#2429); none here is.
+    An evidence row names the passage its value was read from, or none (#2877)."""
     if isinstance(payload, dict):
         if set(payload) == _TARGET_FIELD_KEYS:
             payload["formatted"] = None
@@ -3126,6 +3146,8 @@ def with_formatted_copies(payload: object) -> object:
             )
         if "proposed_values" in payload:
             payload.setdefault("current_not_valid", False)
+        if {"language", "observation", "role", "source"} <= set(payload):
+            payload.setdefault("passage", None)
         for item in payload.values():
             with_formatted_copies(item)
     elif isinstance(payload, list):

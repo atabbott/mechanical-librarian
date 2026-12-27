@@ -35,7 +35,15 @@ and at least 10% shorter than every edition the sources gave a running time
 for. "Longer than every edition" is the same in the other direction. Each says
 how many editions were compared. Neither changes which edition was matched.
 
-Four findings appear here and not yet in a work's Media health: those two, "A
+An audiobook is "Not divided into chapters" when it is one file of an hour or
+more with one chapter or none. Where the matched edition's number of chapters
+is known, the finding gives it. "Chapters told apart only by position" means
+no chapter title says more than where the chapter comes: the chapters have no
+titles, share one title, or are titled only by a number, alone or with a word
+such as "Chapter" or the book's title. Both are about how the recording is cut
+and titled. Neither changes which edition was matched.
+
+Six findings appear here and not yet in a work's Media health: those four, "A
 track is missing from the sequence" and "Tracks are out of order". They stay
 out of Media health until they have been checked on a real library.
 

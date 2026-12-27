@@ -404,6 +404,7 @@ def store_runtime_configuration(
                 endpoint=item.endpoint,
                 secret_file=None,
                 adapter=item.adapter,
+                browser_address=item.browser_address,
             )
             for item in document.connections
         ),

@@ -29,6 +29,7 @@
             {
               "language": null,
               "observation": "Series: Slough House (3)",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -148,6 +149,7 @@
             {
               "language": null,
               "observation": "Genre: Mystery",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -257,18 +259,21 @@
             {
               "language": null,
               "observation": "ISBN: 9780306406157",
+              "passage": null,
               "role": "local_presence",
               "source": "Local library record"
             },
             {
               "language": null,
               "observation": "ISBN: 0306406152",
+              "passage": null,
               "role": "local_presence",
               "source": "Local library record"
             },
             {
               "language": null,
               "observation": "ISBN: 9780306406157",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -354,12 +359,14 @@
             {
               "language": null,
               "observation": "Your current value.",
+              "passage": null,
               "role": "local_presence",
               "source": "Local library record"
             },
             {
               "language": null,
               "observation": "Title: Real Tigers",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -377,6 +384,7 @@
             {
               "language": null,
               "observation": "Title: Real Tigers",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -533,12 +541,14 @@
             {
               "language": null,
               "observation": "Your current value.",
+              "passage": null,
               "role": "local_presence",
               "source": "Local library record"
             },
             {
               "language": null,
               "observation": "Author: Mick Herron",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -556,6 +566,7 @@
             {
               "language": null,
               "observation": "Author: Mick Herron",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -792,6 +803,7 @@
             {
               "language": null,
               "observation": "Your current value.",
+              "passage": null,
               "role": "local_presence",
               "source": "Local library record"
             }
@@ -809,6 +821,7 @@
             {
               "language": null,
               "observation": "Description: A qualified description.",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }
@@ -1080,6 +1093,7 @@
             {
               "language": null,
               "observation": "Tag: Espionage",
+              "passage": null,
               "role": "external_corroboration",
               "source": "Hardcover"
             }

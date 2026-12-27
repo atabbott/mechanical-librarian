@@ -68,6 +68,7 @@ from mechanical_librarian.application.review_web import (
     _choice_contexts,
     _choice_limitations,
     _choice_observation,
+    _choice_passage,
     _choice_rationale,
     _choice_source_label,
     _current_value_present,
@@ -154,6 +155,7 @@ from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_TRANSITION_SCHEMA,
     AbortedResponseBody,
     _CaseDetailResponse,
+    _ChoiceEvidence,
     _CoverOmission,
     _marking_aborted,
     _MediaHealthObservation,
@@ -166,6 +168,8 @@ from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
     numbered_audiobook_report,
+    one_chapter_audiobook_report,
+    per_file_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.cover_packet_cases import (
@@ -2222,6 +2226,112 @@ def test_choice_contexts_state_each_identical_evidence_row_once() -> None:
     assert (expected, expected) == _series_choice_observations(evidence, cited)
 
 
+def _local_claim(
+    observed: str, excerpt: str, *, occurrence: int = 1, **changes: Any
+) -> LocalClaim:
+    return LocalClaim.create(
+        **{
+            "kind": ClaimKind.PUBLISHER,
+            "observed": observed,
+            "canonical": observed,
+            "excerpt": excerpt,
+            "applicability": "not_applicable",
+            "basis": "opening_matter",
+            "checksum": "not_applicable",
+            "applicability_basis": "not_applicable",
+            "state": FieldState.VALID,
+            "occurrence": occurrence,
+        }
+        | changes
+    )
+
+
+def _local_rows(*claims: LocalClaim) -> list[dict[str, object]]:
+    """The proposed choice's rows over a file's own claims."""
+    evidence: dict[str, dict[str, str | None]] = {
+        claim.reference: {
+            "candidate": None,
+            "fact": json.dumps(claim.to_data(), sort_keys=True),
+            "kind": claim.kind.value,
+            "provider": None,
+            "reference": claim.reference,
+            "source": "local",
+        }
+        for claim in claims
+    }
+    alternatives: list[dict[str, object]] = [
+        {
+            "alternative_id": "proposed",
+            "assessment": "proposed",
+            "evidence_references": list(evidence),
+        }
+    ]
+    contexts = _choice_contexts(
+        alternatives,
+        {"alternatives": alternatives, "reasons": []},
+        cast("MetadataReport", None),
+        {"state": "missing", "value": None},
+        evidence=evidence,
+    )
+    return cast("list[dict[str, object]]", contexts[-1]["evidence"])
+
+
+def test_a_choice_quotes_the_words_a_file_value_was_read_from() -> None:
+    """Where they are and what they say (#2877)."""
+    (row,) = _local_rows(_local_claim("Tor", "First published by Tor in 1990"))
+
+    assert row["observation"] == "Publisher: Tor"
+    assert row["passage"] == {
+        "basis": "opening_matter",
+        "text": "First published by Tor in 1990",
+    }
+    # The wire admits exactly this shape.
+    assert _ChoiceEvidence.model_validate(row).model_dump() == row
+
+
+@pytest.mark.parametrize(
+    "claim",
+    (
+        _local_claim("Tor", "Tor"),
+        _local_claim("Tor Books", "Tor Books", canonical="Tor"),
+        _local_claim("T. O. R.", "\u201cT. O. R.\u201d", canonical=None),
+        _local_claim("Tor", "Publisher folder: Tor", basis="path"),
+        _local_claim("A summary.", "Summary: A summary.", kind=ClaimKind.DESCRIPTION),
+    ),
+    ids=("same", "same_as_read", "punctuation_only", "path", "description"),
+)
+def test_a_passage_that_says_no_more_than_its_value_is_left_out(
+    claim: LocalClaim,
+) -> None:
+    (row,) = _local_rows(claim)
+    assert "passage" not in row
+
+
+def test_a_value_read_twice_keeps_one_row_and_its_first_passage() -> None:
+    """The first reading may quote nothing; the row then takes the next one's
+    words, and a later passage never makes a second row."""
+    (row,) = _local_rows(
+        _local_claim("Tor", "Tor", basis="package_metadata", occurrence=1),
+        _local_claim("Tor", "Published by Tor", occurrence=2),
+        _local_claim("Tor", "Tor, New York", occurrence=3),
+    )
+    assert row["passage"] == {"basis": "opening_matter", "text": "Published by Tor"}
+
+
+def test_a_local_fact_that_names_no_words_is_shown_without_a_passage() -> None:
+    """An unreadable or partial fact never refuses the case it stands in."""
+    for fact in ("not json", "[]", '{"kind":"publisher","observed":"Tor"}'):
+        assert (
+            _choice_passage({"source": "local", "fact": fact, "reference": "local_1"})
+            is None
+        )
+    provider = {"basis": "opening_matter", "excerpt": "By Tor", "kind": "publisher"}
+    assert (
+        _choice_passage({"source": "provider_claim", "fact": json.dumps(provider)})
+        is None
+    )
+
+
 def test_choice_contexts_state_a_series_with_its_paired_position() -> None:
     """A series name reads with its position as one row (the Cosmere case)."""
     stated = (
@@ -3436,6 +3546,18 @@ def test_an_audiobooks_recorded_evidence_is_reachable_from_the_library(
         ("performance_type", None, "unabridged", "valid"),
         ("series_sequence", None, "3", "valid"),
     } <= evidence
+    # Each value quotes the tag or entry it was read from; a description is
+    # its own passage, and a running time says no more than itself (#2877).
+    assert all("excerpt" not in value for value in body["evidence"])
+    assert {value["kind"]: value["passage"] for value in body["evidence"]} == {
+        "asin": "asin: B0CW1KL2QD",
+        "contributor": "narrators: Recorded Narrator",
+        "description": None,
+        "duration": None,
+        "language": "language: eng",
+        "performance_type": "performancetype: unabridged",
+        "series_sequence": "series: 3",
+    }
     # Every claim states where it came from and what the extraction made of
     # it, so the owner reads evidence rather than an assertion -- and a
     # malformed or oversized claim cannot render as a sound one.
@@ -3548,6 +3670,8 @@ def test_the_kinds_awaiting_the_owners_qualification_are_named() -> None:
     assert {kind.value for kind in AWAITING_OWNER_QUALIFICATION} == {
         "runtime_longer_than_every_edition",
         "runtime_short_of_every_edition",
+        "chapter_titles_positional",
+        "chapters_absent",
         "track_sequence_disorder",
         "track_sequence_gap",
     }
@@ -3575,8 +3699,18 @@ def _short_of_the_edition(library: str, item: str) -> MetadataReport:
             {"runtime_short_of_every_edition"},
             "runtime_short_of_provider",
         ),
+        (
+            per_file_audiobook_report,
+            {"chapter_titles_positional"},
+            "chapter_structure_mismatch",
+        ),
+        (
+            one_chapter_audiobook_report,
+            {"chapters_absent"},
+            "chapter_structure_mismatch",
+        ),
     ),
-    ids=("track_sequence", "running_time"),
+    ids=("track_sequence", "running_time", "chapter_titles", "one_chapter"),
 )
 def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
     web: ReviewWebContext[FakeReviewRepository],
@@ -3584,7 +3718,7 @@ def test_the_kinds_awaiting_qualification_are_held_out_of_a_works_media_health(
     held: set[str],
     shown: str,
 ) -> None:
-    """Until the owner-run qualification of #1343 passes, a work never states them.
+    """Until their owner-run qualification passes, a work never states them.
 
     The derivation still states them, so the file-health listing that reads it
     keeps them; only the work's own section, on both surfaces that carry it,
@@ -4740,6 +4874,8 @@ def test_retained_audiobook_identifiers_are_paged_observations_without_choices(
         and claim.reference not in linked
     }
     expected = inspector.evidence(case_id)
+    # The wire names an absent passage null (#2877).
+    expected["items"] = [{"passage": None, **item} for item in expected["items"]]
     observations = [
         item for item in expected["items"] if item["role"] == "external_observation"
     ]

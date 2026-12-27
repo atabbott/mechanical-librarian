@@ -125,6 +125,7 @@ from mechanical_librarian.domain.proposal_set import evaluate_report, owner_link
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
+from tests.support.audiobook_reports import document_admits
 from tests.support.close_recordings import (
     _EMPTY,
     _LINK_ALONE,
@@ -412,6 +413,8 @@ def test_preparation_keeps_a_close_recording_the_owner_chose_from_a_search(
     assert facts.runtime_confirmed is (provider is not None)
     assert bool(facts.anchor) is kept
     assert bool(owner_band_recordings(report)) is band
+    # File health reads the same answer from the report's document (#1521).
+    assert document_admits(report) is admitted_audiobook_identity(report)
 
 
 @pytest.mark.parametrize(
