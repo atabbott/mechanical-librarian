@@ -4403,12 +4403,13 @@ def _listed_genres(
     A source whose names give no genre, or more than a list holds, offers
     nothing (ADR-0118, decisions 5 and 12).
     """
-    genres = genre_list.genres_of(value for value, _ in named)
+    readings = tuple(
+        (genre_list.read(value) or (), reference) for value, reference in named
+    )
+    genres = genre_list.genres_of(genre for read, _ in readings for genre in read)
     if not genres or len(genres) > _MOST_GENRES:
         return None
-    return genres, tuple(
-        reference for value, reference in named if genre_list.read(value)
-    )
+    return genres, tuple(reference for read, reference in readings if read)
 
 
 def _combined_genres(

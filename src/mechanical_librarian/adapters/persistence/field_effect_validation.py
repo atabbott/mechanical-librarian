@@ -1142,16 +1142,13 @@ def _validate_automatic_no_change(
             raise FieldEffectError("persistence")
         desired = pre_value
     else:
-        selected = next(
-            (
-                value
-                for value in alternatives or ()
-                if type(value) is dict
-                and value.get("alternative_id") == decision.candidate_id
-            ),
-            None,
-        )
-        if type(selected) is not dict:
+        # `_automatic_decision_value` already bound any other candidate, which
+        # need not be one of the case's alternatives: a genre list as its
+        # source names it, or an audiobook's tag union.
+        if type(decision) is CoverAutomaticDecision and not any(
+            type(item) is dict and item.get("alternative_id") == decision.candidate_id
+            for item in alternatives or ()
+        ):
             raise FieldEffectError("persistence")
         desired = project_decision_value(record.destination, value)
     explicit_absence_preservation = (

@@ -18,7 +18,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFieldState
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.genre_reports import (
     audnexus_book_report,
@@ -93,6 +93,37 @@ def test_the_case_opens_and_automatic_s_source_names_bind(
         assert [option["value"] for option in field["proposed_values"]] == offered
         authority = repository.field_effect_authority_source(decision)
         assert authority["decision_value"] == {"kind": "list", "value": written}
+
+
+def test_a_no_change_row_for_source_names_lets_the_store_reopen(
+    tmp_path: Path,
+) -> None:
+    """Genres already written, but for capitals, are recorded as no change.
+
+    The candidate is in no alternative the case holds, and the store checks
+    the row against its decision every time it opens.
+    """
+    names = ("Fantasy", "Literature & Fiction")
+    report = genre_report(
+        current=tuple(name.lower() for name in names),
+        state=TargetFieldState.VALUE,
+        genres=names,
+    )
+    store = tmp_path / "no-change.sqlite"
+    with closing(open_repository(store)) as repository:
+        case_id, proposal = publish_genre_case(
+            repository, report, options={"genres": "replace"}
+        )
+        decision = _decision(repository, case_id)
+        assert decision.outcome == "candidate"
+        assert decision.candidate_id not in {
+            alternative.alternative_id
+            for result in proposal.results
+            for alternative in result.alternatives
+        }
+        assert repository.record_current_field_effect_no_change(decision, 10)
+    with closing(open_repository(store)) as repository:
+        assert _decision(repository, case_id) == decision
 
 
 def test_a_forged_genres_candidate_is_refused(tmp_path: Path) -> None:
