@@ -2624,11 +2624,16 @@ brackets are GitHub issues.
   accepted the key when it answers this way, so the message now says that the
   service refused the request, and to retry later or choose another model
   (#2800).
-- A description left out because the daily limit was reached now says so, in
-  its field and in Activity, and that it is asked for again when the limit
-  resets. It no longer sends you to Settings or offers a retry that would be
-  refused. A description that was sent and failed still offers one
-  (#2798). **Derived regeneration required.**
+- **Derived regeneration required.** A description left out because the daily
+  limit was reached now says so, in its field and in Activity, and that it is
+  asked for again when the limit resets. It no longer sends you to Settings or
+  offers a retry that would be refused. A description that was sent and failed
+  still offers one (#2798).
+- A taste profile build or suggestion that a service refuses for lack of
+  credit now pauses that service, as a cover comparison or description does.
+  Before, another work was tried every 10 minutes and lost its suggestion.
+  The next question let through, a taste one too, ends the pause when it is
+  answered. Taste daily limits count as before (#2817).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

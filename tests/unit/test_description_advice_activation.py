@@ -3961,9 +3961,7 @@ def test_a_description_the_product_asks_again_is_counted_and_the_owners_is_not(
     [
         pytest.param("daily_limit", None, None, True, id="refused"),
         pytest.param("unavailable", None, None, False, id="sent-and-failed"),
-        pytest.param(
-            "daily_limit", -1, 3_599, True, id="recorded-long-after-midnight"
-        ),
+        pytest.param("daily_limit", -1, 3_599, True, id="recorded-long-after-midnight"),
         pytest.param("daily_limit", -1, None, False, id="left-running-by-a-fault"),
         pytest.param("daily_limit", 0, 0, False, id="started-the-next-day"),
         pytest.param(

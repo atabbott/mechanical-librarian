@@ -102,7 +102,9 @@ Under the build's state, the tab says when suggestions wait: "Set up the
 suggestion model in Settings." with no model, the daily limit or an unconfirmed
 charge with the local time they resume, and "The suggestion model could not
 check {n} works against your taste profile." with Try again, which compares
-them again and says "The suggestion model will check {n} works again.". During
+them again and says "The suggestion model will check {n} works again.". While
+the model's service is out of credit nothing is sent, and suggestions resume
+when it [answers again](../operations/review-case.md#covers). During
 a stop, the line says when Try again returns instead. A work counts only while
 it could still be compared. At most 5,000 suggestions are asked for a day by
 default ([configuration](../reference/configuration.md#taste-profile)). Inside

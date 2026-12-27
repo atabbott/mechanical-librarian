@@ -500,6 +500,9 @@ class _Client:
             raise self.answer
         return self.answer  # type: ignore[return-value]
 
+    def take_check(self) -> None:
+        pass
+
     def close(self) -> None:
         self.closed = True
 
@@ -594,6 +597,27 @@ def test_a_build_that_raises_still_announces_its_end(repository) -> None:
         )
     assert events == ["changed", "changed"]
     assert _state(repository) == [("cadence", "failed", "unavailable")]
+
+
+def test_a_build_whose_check_another_question_took_is_never_counted(repository) -> None:
+    """While its service is out of credit, a build whose turn another question
+    took ends unsent and uncounted, and can be tried again (#2817)."""
+    _Seed(repository).many(25)
+    client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
+
+    def taken() -> None:
+        raise ReviewerAccessApplicationError("quota_exhausted")
+
+    client.take_check = taken  # type: ignore[method-assign]
+    _service(repository, client).wake(NOW)
+    assert _state(repository) == [("cadence", "failed", "unavailable")]
+    assert client.closed
+    assert (
+        repository._connection.execute(
+            "SELECT requests FROM reviewer_task_requests WHERE task='cover_taste_build'"
+        ).fetchall()
+        == []
+    )
 
 
 def test_invalid_output_keeps_version_n_in_use(repository) -> None:

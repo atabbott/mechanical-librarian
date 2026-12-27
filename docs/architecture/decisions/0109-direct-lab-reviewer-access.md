@@ -260,7 +260,8 @@ owner decision was found on record before 2026-12-24.
 
 ## Amendment: a service out of credit (#2279)
 
-Status: accepted (accepted by the owner on 2026-12-25) (#2279)
+Status: accepted (accepted by the owner on 2026-12-25) (#2279); the rule for
+taste profile builds and suggestions changed by #2817 (proposed)
 
 When a service refuses a request because the account has no credit
 (`quota_exhausted`) or has reached a spending limit set on it
@@ -279,9 +280,10 @@ comparison left without an answer is then asked once more, and so is each
 failed description on that service. Credit refusals do not count toward a
 cover answer's 1-16 hour pace. A pause holds back only the cover answers of the
 service covers use now; failed answers from a service covers have left are
-asked of the current one. Taste profile builds and suggestions wait while
-the pause lasts but do not end it. The pause retries by itself, so it is not
-an owner stop under
+asked of the current one. A taste profile build or suggestion refused for
+credit pauses the service too. None is sent while the pause lasts, except as
+the one question let through, and its answer ends the pause. The pause
+retries by itself, so it is not an owner stop under
 [ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).
 
 ## Amendment: a daily limit on cover and description requests (#2773)

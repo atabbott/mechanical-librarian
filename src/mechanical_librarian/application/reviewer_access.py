@@ -327,6 +327,59 @@ class TasteJudgeClient(Protocol):
     def close(self) -> None: ...
 
 
+class TasteQuestion:
+    """One opened taste client, whose credit refusal pauses its service and
+    whose answer ends the pause, as any question's does (#2817). Its task's
+    own ceiling counts it."""
+
+    def __init__(
+        self,
+        client: TasteBuildClient | TasteJudgeClient,
+        take_check: Callable[[], bool],
+        settled: Callable[[bool, Callable[[], object]], object],
+    ) -> None:
+        self._client = client
+        self._take_check = take_check
+        self._settled = settled
+        self._checked = False
+
+    def take_check(self) -> None:
+        """Take the paused service's due check, if it is paused. Called when
+        everything else is ready to send, so a question that is never sent
+        never spends the check; refused if another question took it."""
+        self._checked = self._take_check()
+
+    def run_taste_build(
+        self, profile: bytes, request: AdmittedTasteBuildRequest
+    ) -> TasteBuildReply:
+        client = cast("TasteBuildClient", self._client)
+        return cast(
+            "TasteBuildReply",
+            self._settled(
+                self._checked, lambda: client.run_taste_build(profile, request)
+            ),
+        )
+
+    def run_taste_judge(
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        client = cast("TasteJudgeClient", self._client)
+        return cast(
+            "TasteJudgeReply",
+            self._settled(
+                self._checked,
+                lambda: client.run_taste_judge(profile, request, sent=sent),
+            ),
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -905,34 +958,45 @@ class ReviewerAccessOperations:
             None if selection is None or "openrouter" not in keys else selection.model
         )
 
-    def open_taste_build(self) -> tuple[str, bytes, TasteBuildClient]:
-        """One client for one taste build, opened at the current access revision."""
-        _engine, model, profile, client = self._open_taste("cover_taste_build")
-        return model, profile, cast("TasteBuildClient", client)
+    def open_taste_build(self) -> tuple[str, bytes, TasteQuestion]:
+        """One question for one taste build, opened at the current access revision."""
+        _engine, model, profile, question = self._open_taste("cover_taste_build")
+        return model, profile, question
 
-    def open_taste_judge(
-        self,
-    ) -> tuple[ReviewerEngine, str, bytes, TasteJudgeClient]:
-        """One client for one taste judgement, with the engine it runs on."""
-        engine, model, profile, client = self._open_taste("cover_taste_judge")
-        return engine, model, profile, cast("TasteJudgeClient", client)
+    def open_taste_judge(self) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
+        """One question for one taste judgement, with the engine it runs on."""
+        return self._open_taste("cover_taste_judge")
 
     def _open_taste(
         self, task: Literal["cover_taste_build", "cover_taste_judge"]
-    ) -> tuple[ReviewerEngine, str, bytes, object]:
+    ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
         if lab is not None:
-            return self._open_lab_taste(document.revision, keys, lab, task)
-        selection = _openrouter(getattr(document, task))
-        key = keys.get("openrouter")
-        if selection is None:
-            raise ReviewerAccessApplicationError("not_configured")
+            engine: ReviewerEngine = lab.engine
+            model = family_entry(lab.family).model
+            profile = lab_profile(lab.engine, model, task)
+        else:
+            selection = _openrouter(getattr(document, task))
+            if selection is None:
+                raise ReviewerAccessApplicationError("not_configured")
+            engine, model = "openrouter", selection.model
+            profile = (
+                openrouter_taste_profile
+                if task == "cover_taste_build"
+                else openrouter_taste_judge_profile
+            )(model)
+        key = keys.get(engine)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable")
-        self._refuse_while_paused("openrouter")
+        identity = (document.revision, engine, model, profile)
+        paused = self._admit(engine, identity)
         try:
-            client = self._openrouter_factory(key, selection.model)
+            client = (
+                self._openrouter_factory(key, model)
+                if lab is None
+                else self._lab_client(lab.engine, key, model)
+            )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable") from None
         if not isinstance(
@@ -945,46 +1009,14 @@ class ReviewerAccessOperations:
             client.close()
             raise ReviewerAccessApplicationError("access_changed")
         return (
-            "openrouter",
-            selection.model,
-            (
-                openrouter_taste_profile
-                if task == "cover_taste_build"
-                else openrouter_taste_judge_profile
-            )(selection.model),
-            client,
-        )
-
-    def _open_lab_taste(
-        self,
-        revision: int,
-        keys: dict[ReviewerEngine, str],
-        selection: LabTaskSelection,
-        task: Literal["cover_taste_build", "cover_taste_judge"],
-    ) -> tuple[ReviewerEngine, str, bytes, object]:
-        model = family_entry(selection.family).model
-        key = keys.get(selection.engine)
-        if key is None:
-            raise ReviewerAccessApplicationError("credential_unavailable")
-        self._refuse_while_paused(selection.engine)
-        try:
-            client = self._lab_client(selection.engine, key, model)
-        except Exception:
-            raise ReviewerAccessApplicationError("unreachable") from None
-        if not isinstance(
-            client,
-            TasteBuildClient if task == "cover_taste_build" else TasteJudgeClient,
-        ):
-            client.close()
-            raise ReviewerAccessApplicationError("unreachable")
-        if not self._repository.revision_is_current(revision):
-            client.close()
-            raise ReviewerAccessApplicationError("access_changed")
-        return (
-            selection.engine,
+            engine,
             model,
-            lab_profile(selection.engine, model, task),
-            client,
+            profile,
+            TasteQuestion(
+                client,
+                lambda: self._take_check(identity, paused),
+                lambda checked, ask: self._settled(identity, checked, ask),
+            ),
         )
 
     def _lab_client(self, engine: LabEngine, key: str, model: str) -> LabClient:
@@ -1495,14 +1527,6 @@ class ReviewerAccessOperations:
         )
         return next((hold for hold in holds if hold.engine == engine), None)
 
-    def _refuse_while_paused(self, engine: ReviewerEngine) -> None:
-        """A taste build or judgement waits while its service is paused, but
-        never takes the check. So its own refusal starts no pause: on a
-        service only taste uses, no later question would end it."""
-        hold = self._hold(engine)
-        if hold is not None:
-            raise ReviewerAccessApplicationError(hold.reason)
-
     def _admit(
         self, engine: ReviewerEngine, identity: tuple[int, str, str, bytes]
     ) -> CreditRefusal | None:
@@ -1531,7 +1555,7 @@ class ReviewerAccessOperations:
         A check its task's daily limit would refuse is refused first, so it
         never spends the check (#2773). Whether it is the check. A store that
         fails meanwhile closes it too."""
-        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        revision = identity[0]
         try:
             current = self._repository.revision_is_current(revision)
         except BaseException:
@@ -1560,19 +1584,30 @@ class ReviewerAccessOperations:
             close()
             raise ReviewerAccessApplicationError("daily_limit", identity)
         try:
-            claimed = cast(
-                "bool",
-                self._serialized(
-                    lambda: self._repository.claim_hold(engine, revision, now)
-                ),
-            )
+            return self._take_check(identity, paused)
         except BaseException:
             close()
             raise
-        if claimed:
-            return True
-        close()
-        raise ReviewerAccessApplicationError(paused, identity)
+
+    def _take_check(
+        self, identity: tuple[int, str, str, bytes], paused: CreditRefusal | None
+    ) -> bool:
+        """Take the paused service's due check, or be refused if another
+        question took it; whether the question is the check."""
+        if paused is None:
+            return False
+        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        claimed = cast(
+            "bool",
+            self._serialized(
+                lambda: self._repository.claim_hold(
+                    engine, revision, int(self._clock())
+                )
+            ),
+        )
+        if not claimed:
+            raise ReviewerAccessApplicationError(paused, identity)
+        return True
 
     def _answer(
         self,
@@ -1583,10 +1618,7 @@ class ReviewerAccessOperations:
     ) -> str:
         """One question's answer. It is counted toward its task's daily limit
         just before it is sent, and refused unsent at the limit, or when the
-        count cannot be kept (#2773). A credit refusal pauses the service (or,
-        for its check, paces it on), and any answer ends its pause. Recording
-        a pause is best effort and never replaces the question's own outcome."""
-        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        count cannot be kept (#2773)."""
         try:
             counted = cast(
                 "bool",
@@ -1602,6 +1634,19 @@ class ReviewerAccessOperations:
             ) from None
         if not counted:
             raise ReviewerAccessApplicationError("daily_limit", identity)
+        return self._settled(identity, checked, ask)
+
+    def _settled[Answer](
+        self,
+        identity: tuple[int, str, str, bytes],
+        checked: bool,
+        ask: Callable[[], Answer],
+    ) -> Answer:
+        """One sent question's answer. A credit refusal pauses the service
+        (or, for its check, paces it on), and any answer ends its pause.
+        Recording a pause is best effort and never replaces the question's
+        own outcome."""
+        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
         try:
             answer = ask()
         except OpenRouterReviewerError as error:

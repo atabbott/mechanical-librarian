@@ -437,6 +437,13 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
+            try:
+                client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the paused service's check (#2817), so
+                # nothing is counted, sent or recorded.
+                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                return
             claimed = repository.claim(
                 due.consideration_id,
                 active.version,

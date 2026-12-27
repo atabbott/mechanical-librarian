@@ -132,6 +132,10 @@ class _Client:
         self.items: list[str] = []
         self.check: Callable[[], None] = lambda: None
         self.unsent: BaseException | None = None
+        # Whether another question is the paused service's check (#2817), and
+        # how often this one was about to be sent.
+        self.taken = False
+        self.checks = 0
         # Whether each question came with a count for the upgrade notice.
         self.counted: list[bool] = []
 
@@ -165,6 +169,11 @@ class _Client:
         if isinstance(answer, BaseException):
             raise answer
         return cast(TasteJudgeReply, answer)
+
+    def take_check(self) -> None:
+        self.checks += 1
+        if self.taken:
+            raise ReviewerAccessApplicationError("quota_exhausted")
 
     def close(self) -> None:
         pass
@@ -392,9 +401,29 @@ def test_an_engine_that_cannot_open_pauses_without_recording(library) -> None:
     access.out = True
     service.wake(NOW)
     assert _rows(library) == [] and _count(library) == []
+    assert client.checks == 0
     access.out = False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS - 1) is False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS)
+
+
+def test_a_check_another_question_took_pauses_without_recording(library) -> None:
+    """While its service is out of credit, a judgement whose turn another
+    question took is not sent, counted or recorded, and is tried again
+    (#2817)."""
+    _version(library.repository)
+    client = _Client(library)
+    clock = _Clock()
+    service, _access = _service(library, client, clock)
+    client.taken = True
+    service.wake(NOW)
+    assert (client.checks, client.items) == (1, [])
+    assert _rows(library) == [] and _count(library) == []
+    client.taken = False
+    clock.now = NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+    assert service.wake(clock.now - 1) is False
+    assert service.wake(clock.now)
+    assert len(client.items) == 1 and _count(library) == [(1, None)]
 
 
 def test_a_missing_preview_ends_the_attempt_unavailable_uncounted(library) -> None:

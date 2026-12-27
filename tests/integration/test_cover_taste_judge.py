@@ -35,6 +35,7 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_SETTLE_SECONDS,
 )
@@ -153,6 +154,40 @@ def _judged(
         yield _Judged(library, access, service, clients, clock)
     finally:
         library.repository.close()
+
+
+def test_a_judge_out_of_credit_pauses_its_service_until_it_answers(
+    tmp_path: Path,
+) -> None:
+    """On a service only taste uses, one refused judgement stops the rest,
+    and the next one due is the check that starts them again (#2817)."""
+    with _judged(tmp_path) as judged:
+        judged.access._clock = lambda: judged.clock[0]
+        counted = (
+            "SELECT requests,stopped FROM reviewer_task_requests "
+            "WHERE task='cover_taste_judge'"
+        )
+        judged.clients.append(_JudgeOpenRouter("synthetic-key", MODEL))
+        judged.clients[0].answer = lambda _request: OpenRouterReviewerError(
+            "quota_exhausted"
+        )
+        judged.run(NOW)
+        for waited in (600, 1_800, 3_599):
+            judged.run(NOW + waited)
+        assert len(judged.requests()) == 1
+        assert judged.rows(counted) == [(1, None)]
+        [pause] = judged.access.paused_services()
+        assert pause == {
+            "service": "openrouter",
+            "reason": "quota_exhausted",
+            "next_check_at": None,
+        }
+        judged.clients[0].answer = _answer
+        judged.run(NOW + 3_599 + 600)
+        assert len(judged.requests()) == 3
+        assert judged.rows(counted) == [(3, None)]
+        assert len(_verdicts(judged)) == 2
+        assert judged.access.paused_services() == ()
 
 
 def _verdicts(judged: _Judged) -> list[dict[str, object]]:

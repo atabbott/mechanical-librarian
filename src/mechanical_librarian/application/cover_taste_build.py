@@ -299,6 +299,13 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
+            try:
+                client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the paused service's check (#2817), so
+                # nothing is counted or sent.
+                repository.fail(build_id, self._clock(), "unavailable")
+                return
             if repository.claim(build_id, self._clock(), model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).

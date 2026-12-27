@@ -8,7 +8,6 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable
-from typing import Literal
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,
