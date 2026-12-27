@@ -2454,7 +2454,7 @@ def test_a_run_with_no_report_says_every_answer_is_kept() -> None:
 def test_retry_refuses_and_the_store_reopens_after_a_regeneration(
     tmp_path: Path,
 ) -> None:
-    from tests.unit.test_metadata_policy_activation import _partly_failed_activation
+    from tests.support.policy_activations import _partly_failed_activation
 
     repository, _, _, _, _, failed, _ = _partly_failed_activation(
         tmp_path / "partly.sqlite", "provider"
@@ -2482,7 +2482,7 @@ def test_a_policy_change_still_checking_settles_with_the_flag(tmp_path: Path) ->
         MetadataPolicyProfile,
         resolve_policy,
     )
-    from tests.unit.test_metadata_policy_activation import (
+    from tests.support.policy_activations import (
         _current_case_with_completed_work,
         _draft,
     )

@@ -335,7 +335,7 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     Its own title differs from the audiobook's, so the owner is told how it
     was found: by the ISBN the EPUB in its folder states.
     """
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     base = _companion_report()
     return MetadataReport.create(

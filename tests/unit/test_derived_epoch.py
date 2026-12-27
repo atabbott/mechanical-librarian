@@ -37,9 +37,9 @@ from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import rewrite
-from tests.unit.test_level_proposal_sets import _policy as _level_policy
-from tests.unit.test_level_proposal_sets import _refused, _synopsis
-from tests.unit.test_level_proposal_sets import _report as _level_report
+from tests.support.level_answers import _policy as _level_policy
+from tests.support.level_answers import _refused, _synopsis
+from tests.support.level_answers import _report as _level_report
 
 _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,

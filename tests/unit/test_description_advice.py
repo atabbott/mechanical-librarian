@@ -24,7 +24,7 @@ from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.automatic_no_change import _automatic_no_change_inputs
-from tests.unit.test_level_proposal_sets import SYNOPSIS, _refused, _report, _synopsis
+from tests.support.level_answers import SYNOPSIS, _refused, _report, _synopsis
 
 
 def test_populated_target_projects_only_provider_descriptions() -> None:

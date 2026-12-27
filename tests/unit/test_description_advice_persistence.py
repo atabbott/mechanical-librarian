@@ -1112,7 +1112,7 @@ def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
         DescriptionAdviceService,
     )
     from tests.support.description_advice import _prepared
-    from tests.unit.test_level_proposal_sets import _refused, _report, _synopsis
+    from tests.support.level_answers import _refused, _report, _synopsis
 
     captured = []
     repository, store, binding, _, _ = _prepared(

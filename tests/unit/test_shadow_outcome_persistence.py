@@ -9229,7 +9229,7 @@ def test_audio_date_selected_projection_survives_reopen_and_effect(
 def test_audio_recording_date_remains_evidence_without_original_date_authority(
     monkeypatch, tmp_path, source, option
 ):
-    from tests.unit.test_audiobook_review_decisions import _recording_date_report
+    from tests.support.recording_review_reports import _recording_date_report
 
     monkeypatch.setattr(
         audiobook_decision_qualification,

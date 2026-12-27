@@ -77,6 +77,10 @@ from tests.support.owner_field_record import (
 )
 from tests.support.owner_field_writes import _write_all, _writes
 from tests.support.owner_values import OwnerStore
+from tests.support.policy_activations import (
+    _current_case_with_completed_work,
+    _draft,
+)
 from tests.support.prepared_library import (
     Library,
     accept,
@@ -87,10 +91,6 @@ from tests.support.prepared_library import (
     regenerate,
 )
 from tests.support.regenerated_stores import _stage
-from tests.unit.test_metadata_policy_activation import (
-    _current_case_with_completed_work,
-    _draft,
-)
 
 
 def _store_mode() -> Any:
