@@ -47,9 +47,9 @@ from tests.browser.fidelity_cohort import (
     synthetic_preview,
     synthetic_preview_key,
 )
-from tests.browser.test_review_browser import _FOCUSED, _POLICY_MID_WORD, _TWO_FRAMES
 from tests.browser.text_size import set_root_text
 from tests.support.cover_images import synthetic_image
+from tests.support.page_measures import _FOCUSED, _POLICY_MID_WORD, _TWO_FRAMES
 from tests.support.widened_text import _ROW_PROMISES, _WIDER_TEXT
 
 # The outcome the review controller renders when a decision request is lost
