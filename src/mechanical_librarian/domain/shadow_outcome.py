@@ -58,7 +58,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
-    held_isbn_refusal,
+    invalid_isbn_replacement_held,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -221,10 +221,8 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
-            # A file-stated ISBN held until its own record exists (#2253),
-            # and a replacement of an invalid ISBN until its own (#2429).
-            "file_isbn_unqualified",
-            "file_page_isbn_unqualified",
+            # A replacement of an invalid ISBN, held until its own record
+            # exists (#2429).
             "malformed_isbn_unqualified",
         }
     ),
@@ -568,30 +566,26 @@ def _rich_field_decision(
     would_admit = None
     if link_only and policy_destination == "automatic" and candidate_id is not None:
         would_admit, candidate_id = candidate_id, None
-    # An ISBN the file states waits for its own qualification record: until
-    # then Automatic abstains and says why, and the owner may still choose it
-    # (ADR-0080 amendment, #2253). So does replacing a current ISBN that is
-    # not valid, which says so even where a recording's own tranche already
-    # leaves it to the owner (#2429).
+    # Replacing a current ISBN that is not valid waits for its own
+    # qualification record: until then Automatic abstains and says why, and the
+    # owner may still choose it. It says so even where a recording's own
+    # tranche already leaves it to the owner (ADR-0080 amendment, #2429).
     held = (
-        held_isbn_refusal(
-            preview.reason,
-            replaces_invalid=preview.target_state == TargetFieldState.VALUE.value
-            and type(preview.current_value) is str
-            and malformed_identifier(
-                TargetField(
-                    TargetDestination.ISBN,
-                    TargetFieldState.VALUE,
-                    preview.current_value,
-                )
-            ),
-        )
-        if destination == "isbn"
+        destination == "isbn"
         and (requested_destination or policy_destination) == "automatic"
         and candidate_id is not None
-        else None
+        and preview.target_state == TargetFieldState.VALUE.value
+        and type(preview.current_value) is str
+        and malformed_identifier(
+            TargetField(
+                TargetDestination.ISBN,
+                TargetFieldState.VALUE,
+                preview.current_value,
+            )
+        )
+        and invalid_isbn_replacement_held()
     )
-    if held is not None and policy_destination == "automatic":
+    if held and policy_destination == "automatic":
         candidate_id = None
     disposition = (
         "ignore"
@@ -617,8 +611,8 @@ def _rich_field_decision(
     )
     if would_admit is not None:
         reason_code = "owner_link_unqualified"
-    elif held is not None:
-        reason_code = held
+    elif held:
+        reason_code = "malformed_isbn_unqualified"
     elif (
         (requested_destination or policy_destination) == "automatic"
         and disposition in {"abstention", "manual"}

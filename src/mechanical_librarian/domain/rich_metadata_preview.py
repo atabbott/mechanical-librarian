@@ -983,8 +983,7 @@ def _candidate(result: ProposalResult) -> ProposalAlternative | None:
 
 # The reasons an ISBN election names: a verified manifestation, a recording's
 # associated ISBN, or one the file states with a second witness (#2253). Each
-# projects the same way; Automatic holds the file-stated ones until their
-# records exist.
+# projects the same way.
 _ELECTED_ISBN_REASONS = frozenset(
     {
         (VERIFIED_MANIFESTATION_ISBN_REASON,),

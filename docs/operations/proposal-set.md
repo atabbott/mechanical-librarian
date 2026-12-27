@@ -212,9 +212,8 @@ AI.
   ASIN whose stored text is not a valid one is decided as an empty field is,
   so a valid alternative is proposed in its place. Automatic holds that ISBN
   replacement until its qualification record exists, and is never offered the
-  ASIN replacement. Automatic holds both reasons
-  until each has its
-  [qualification record](../product/rich-metadata-qualification.md#separate-records)
+  ASIN replacement. Automatic fills an empty ISBN elected for either reason,
+  as it does any other
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
   On an audiobook, exactly one ISBN family with its own `recording_associated`
   relationship can be proposed, for an empty or a populated ISBN.

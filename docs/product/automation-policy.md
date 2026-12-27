@@ -295,8 +295,7 @@ applies. The reasons include no usable value, sources that disagree or are too
 few, a value for another work, an unproved link to this work, an unusable
 current value, a current value no source confirms, and a kind of change
 Automatic is not offered for. When the sources do not confirm an ebook's ISBN
-for its edition, the reason says so. An ISBN the file states has its own
-reason until that rule is qualified. For an audiobook with an empty ISBN the
+for its edition, the reason says so. For an audiobook with an empty ISBN the
 order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
 the recording, an unreadable source, then no ISBN. Library and Evidence show
 this recorded reason. When no specific reason was
@@ -586,12 +585,9 @@ format on an ISBN's line or the line before it. It never takes a placeholder:
 a repeated digit or 123456789X. No source record carrying it may belong to
 another book, or go unchecked because this work lacks a title or a complete
 author list. The rule replaces a current ISBN only when that ISBN is not a
-valid one. It never covers an audiobook or an ASIN. Automatic does not write
-these fills until you have checked a
-[private random sample](../operations/owner-labels.md#file-stated-isbns) of
-about 40 of them and a
-[qualification record](rich-metadata-qualification.md#separate-records) is
-added. Until then the field needs you, and the page says why.
+valid one, and Automatic leaves that replacement to you. It never covers an
+audiobook or an ASIN. Automatic writes the fill like any other ISBN fill
+([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook

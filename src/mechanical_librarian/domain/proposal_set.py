@@ -372,8 +372,7 @@ RECORDING_ASSOCIATED_ISBN_REASON = "recording_associated_isbn"
 MANIFESTATION_ISBN_VERIFICATION_REQUIRED_REASON = "manifestation_verification_required"
 # An empty ebook ISBN the file itself states, with a second witness: a record
 # of the same book stating it, or else the package and the copyright page
-# together. Each is a separate reason with its own qualification record
-# (ADR-0080 amendment, #2253).
+# together. Each is a separate reason (ADR-0080 amendment, #2253).
 FILE_STATED_ISBN_REASON = "file_stated_isbn"
 FILE_PAGE_ISBN_REASON = "file_page_isbn"
 WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
@@ -7924,8 +7923,8 @@ def _verified_manifestation_isbn_election(
         )
     if not qualified and report.audio is None and len(result.alternatives) == 1:
         alternative = result.alternatives[0]
-        witness = file_stated_isbn_witness(report, alternative)
-        if witness is not None:
+        reason = _file_stated_isbn_reason(report, alternative)
+        if reason is not None:
             if alternative.assessment is ProposalAssessment.PRESERVES_TARGET:
                 return result
             return ProposalResult(
@@ -7933,7 +7932,7 @@ def _verified_manifestation_isbn_election(
                 ProposalOutcome.PROPOSE_CHANGE,
                 result.alternatives,
                 alternative.alternative_id,
-                (witness[0],),
+                (reason,),
                 result.dependencies,
             )
     return ProposalResult(
@@ -7946,17 +7945,13 @@ def _verified_manifestation_isbn_election(
     )
 
 
-def file_stated_isbn_witness(
+def _file_stated_isbn_reason(
     report: MetadataReport,
     alternative: ProposalAlternative,
-) -> tuple[str, tuple[str, ...]] | None:
-    """The reason an ebook ISBN the file states is elected, and its witnesses.
+) -> str | None:
+    """The reason an ebook ISBN the file states is elected (ADR-0080, #2253).
 
-    The election and the owner's private sample list both read it, so the
-    list shows exactly the records the rule counted (ADR-0080 amendment,
-    #2253). It returns the reason and the providers whose same-book records
-    witness the ISBN (none for the page case), or ``None`` when any condition
-    fails: not a placeholder, no other ISBN stated at the back of the book, the
+    ``None`` when any condition fails: not a placeholder, no other ISBN stated at the back of the book, the
     file's own accepted claim of the family, no print or ambiguous label of
     it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
@@ -7993,7 +7988,7 @@ def file_stated_isbn_witness(
     ) or any(claim.applicability in {"print", "ambiguous"} for claim in local):
         return None
     context = target_work_identity_context(report.target)
-    witnesses: set[str] = set()
+    witnessed = False
     for provider in field_evidence_providers(report):
         for candidate in provider.candidates:
             claims = tuple(
@@ -8029,14 +8024,14 @@ def file_stated_isbn_witness(
                     for claim in claims
                 )
             ):
-                witnesses.add(provider.provider)
-    if witnesses:
-        return FILE_STATED_ISBN_REASON, tuple(sorted(witnesses))
+                witnessed = True
+    if witnessed:
+        return FILE_STATED_ISBN_REASON
     if any(claim.basis == "package_metadata" for claim in local) and any(
         claim.basis == "opening_matter" and claim.rear_provenance is None
         for claim in local
     ):
-        return FILE_PAGE_ISBN_REASON, ()
+        return FILE_PAGE_ISBN_REASON
     return None
 
 
@@ -9012,7 +9007,6 @@ __all__ = [
     "ProposalValueKind",
     "case_series_names",
     "evaluate_report",
-    "file_stated_isbn_witness",
     "ignored_policy_targets",
     "mark_stripped_letters",
     "mark_stripped_member",

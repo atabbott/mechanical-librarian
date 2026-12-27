@@ -25,6 +25,10 @@ brackets are GitHub issues.
   is replaced automatically when at least two independent sources, matched by
   the book's ISBN, name one other language and no source disagrees. A record
   with another title or author does not count (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may

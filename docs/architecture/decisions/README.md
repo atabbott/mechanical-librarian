@@ -75,7 +75,7 @@ status line that says who accepted it and when.
 | [0062](0062-owner-managed-reviewer-access.md) | accepted; Codex parts superseded by 0109; amended by 0095 | Keep reviewer access owner-managed and task-scoped |
 | [0063](0063-isolated-audiobook-inspector.md) | accepted; multi-file exclusion superseded by 0066; amendment accepted 2026-12-24 | Read audiobook evidence through two isolated children |
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted; amended by 0088; amendment accepted 2026-12-24 | Admit audiobook evidence vocabularies and corroboration rules |
-| [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case, own names and the two-source fill | Group language codes by base and script |
+| [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case, own names, the two-source fill and the two-source replacement | Group language codes by base and script |
 | [0066](0066-multi-file-audiobook-composition.md) | accepted; amendment accepted 2026-12-25 | Compose multi-file audiobooks into one evidence set |
 | [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
@@ -90,7 +90,7 @@ status line that says who accepted it and when.
 | [0077](0077-owned-responsive-review-reads.md) | accepted; amended for #2117; amendment accepted 2026-12-24 | Own responsive review reads with compact currentness checks |
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted; amendment 1 accepted 2026-11-26; amendment 2 accepted 2026-12-25 | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
-| [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253; #2429 amendment accepted 2026-12-25 | Verify ebook ISBNs without image retrieval |
+| [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253 and #2898; #2429 amendment accepted 2026-12-25 | Verify ebook ISBNs without image retrieval |
 | [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 and 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
@@ -102,7 +102,7 @@ status line that says who accepted it and when.
 | [0089](0089-unmatched-audiobook-research.md) | accepted; amended by 0102; #2220 amendment accepted 2026-12-24 | Search an unmatched audiobook again |
 | [0090](0090-hardcover-audio-edition-witness.md) | accepted | Hardcover audio editions witness which recording an audiobook is |
 | [0091](0091-decode-browser-responses-and-report-uncertain-writes.md) | accepted | Decode every browser response and report uncertain writes truthfully |
-| [0092](0092-keep-the-automatic-decision-abstention-gate.md) | accepted; amended by 0096; language relaxation switched on for empty fields | Keep the automatic-decision abstention gate and define the would-admit note |
+| [0092](0092-keep-the-automatic-decision-abstention-gate.md) | accepted; amended by 0096; language relaxation switched on for empty fields and for an ebook language no source names | Keep the automatic-decision abstention gate and define the would-admit note |
 | [0093](0093-measured-cover-rules-and-current-cover-protection.md) | accepted; amended by 0096; two amendments accepted 2026-12-24; #2385 omnibus and #2329 unwritten cover amendments accepted 2026-12-25 | Choose covers by measured rules, protect fault-free current covers, and keep replaced covers for revert |
 | [0094](0094-unconfirmed-current-covers-take-part.md) | accepted | Let an unconfirmed current cover take part in cover election |
 | [0095](0095-learned-cover-taste-profile.md) | accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers |

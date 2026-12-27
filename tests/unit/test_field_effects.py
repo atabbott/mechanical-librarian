@@ -3113,21 +3113,14 @@ def test_isbn_uses_persisted_guarded_effect_authority(
         )
         effects.repository.persist_shadow_outcome(case_id, 4)
     elif destination in {"file_stated_isbn", "file_page_isbn", "malformed_isbn"}:
-        # A file-stated ISBN is written once its own record exists, through
-        # the same guarded path and the unchanged write authority (#2253),
-        # and so is its replacement of a current ISBN that is not valid,
-        # over the stored text as the pre-value (#2429).
+        # A file-stated ISBN is written through the same guarded path and the
+        # unchanged write authority (#2253). Its replacement of a current ISBN
+        # that is not valid is too, once its own record exists, over the
+        # stored text as the pre-value (#2429).
         from mechanical_librarian.domain import rich_metadata_qualification
         from tests.support.proposal_evidence import file_stated_isbn_report
 
         case = "page" if destination == "file_page_isbn" else "source"
-        monkeypatch.setattr(
-            rich_metadata_qualification,
-            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
-            if case == "source"
-            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-            "7" * 64,
-        )
         if destination == "malformed_isbn":
             monkeypatch.setattr(
                 rich_metadata_qualification,
