@@ -61,7 +61,7 @@ the product sends nothing.
    - a library's scan failed because the libraries together pass 10,000
      books, Audiobookshelf no longer has the library, or an answer was over
      the Audiobookshelf response limit (#2688);
-   - the write worker's passes have failed for 30 minutes with nothing written on an error the worker does not expect, such as a database or disk Mechanical Librarian can't use or a fault in Mechanical Librarian itself, never an Audiobookshelf outage or retry: the worker still tries every few seconds and the first pass that completes, or that applies or settles a write even if it then fails, clears it, but a fault that has lasted that long is treated as the owner's to fix. A pass that applies or settles a write before it fails starts the 30 minutes over from that failure. The report is held in memory, so a restart clears it and the 30 minutes start again if the fault is still there (#2711);
+   - the write worker's passes have failed for 30 minutes with nothing written on an error the worker does not expect, never an Audiobookshelf outage or retry, in practice a database or disk Mechanical Librarian can't use: the worker still tries every few seconds and the first pass that completes, or that applies or settles a write even if it then fails, clears it, but a fault that has lasted that long is treated as the owner's to fix. A pass that applies or settles a write before it fails starts the 30 minutes over from that failure. The report is held in memory, so a restart clears it and the 30 minutes start again if the fault is still there (#2711);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
