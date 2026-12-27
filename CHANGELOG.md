@@ -399,6 +399,11 @@ brackets are GitHub issues.
   without the source being asked again: an ebook's on its first retry, and any
   book's when the retry after Retry now met a temporary failure. The source is
   now asked (#2881).
+- Lookups stopped by a refused key or permission are retried once the source
+  answers another lookup, in every library that uses it, without Retry now. If
+  that check does not end the refusal, the next one comes no sooner than 24
+  hours later. The source's waiting line says so. The source stops counting as
+  waiting on you as soon as it answers, and counts again if it refuses (#2676).
 
 ## 0.39.0 — Owner trust (in progress)
 

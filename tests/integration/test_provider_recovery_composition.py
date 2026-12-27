@@ -5,8 +5,10 @@ import json
 import sqlite3
 import tempfile
 import time
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -58,6 +60,7 @@ from mechanical_librarian.application.metadata_report import (
     metadata_discovery_plan,
     provider_observation,
 )
+from mechanical_librarian.application.operations import provider_recovery_incidents
 from mechanical_librarian.application.provider_evidence import (
     ProviderAttemptRecord,
     ProviderOperationalEvidence,
@@ -2657,6 +2660,294 @@ def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
         ("waiting", 1, due, 10_000, outcome),
     ] == events
     assert [("inventaire", "waiting", 1, due)] == health
+
+
+class _EbookSource:
+    """The real pipeline over ebooks, with a Google Books that refuses on request.
+
+    ``books`` names every book as its library and ISBN; a book is listed when it
+    is first prepared. ``refuses`` says which ISBNs answer 401.
+    """
+
+    def __init__(
+        self,
+        supervisor,
+        recovery: SQLiteProviderRecoveryStore,
+        books: Mapping[str, tuple[str, str]],
+        listed: list[str],
+        clock: list[float],
+        sent: list[int],
+    ) -> None:
+        self.recovery = recovery
+        self._supervisor = supervisor
+        self._books = books
+        self._listed = listed
+        self._clock = clock
+        self._sent = sent
+
+    def prepare(self, item: str, at: int) -> list[int]:
+        """Prepare one new book; the status of each request it sent."""
+        self._clock[0], before = at, len(self._sent)
+        if item not in self._listed:
+            self._listed.append(item)
+        pipeline = self._supervisor._pipeline
+        pipeline.request("primary", self._books[item][0])
+        for _ in range(64):
+            if not pipeline.run_next(1):
+                break
+        return self._sent[before:]
+
+    def recover(self, at: int) -> list[int]:
+        """Run recovery once; the status of each request it sent."""
+        self._clock[0], before = at, len(self._sent)
+        self._supervisor.recover_provider_once()
+        return self._sent[before:]
+
+    def health(self) -> list[tuple[object, ...]]:
+        return self.recovery._connection.execute(
+            "SELECT scope,generation,state,next_eligible_at "
+            "FROM provider_recovery_health ORDER BY scope"
+        ).fetchall()
+
+
+@contextmanager
+def _ebook_source(
+    books: Mapping[str, tuple[str, str]], refuses: Callable[[str], bool]
+) -> Iterator[_EbookSource]:
+    libraries = tuple(sorted({library for library, _ in books.values()}))
+    identities = {item: f"{index + 10:064x}" for index, item in enumerate(books)}
+    listed: list[str] = []
+
+    class Catalogue:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def probe_connection(self, *_args) -> None:
+            return None
+
+        def read_library(
+            self, _connection: str, library: LibraryConfiguration, *_args, **_keywords
+        ) -> tuple[CatalogueEntry, ...]:
+            return tuple(
+                CatalogueEntry(
+                    "primary",
+                    library.name,
+                    library.library_id,
+                    item,
+                    1,
+                    f"Title {books[item][1]}",
+                    (),
+                    True,
+                    False,
+                    "singular-supported",
+                    identities[item],
+                    f"/{item}.epub",
+                    "epub",
+                    "books",
+                )
+                for item in listed
+                if books[item][0] == library.name
+            )
+
+    class Reader:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def read(self, item: str) -> TargetSnapshot:
+            return TargetSnapshot(
+                "ebook",
+                f"Title {books[item][1]}",
+                (TargetFile(identities[item], f"{item}.epub", "epub"),),
+            )
+
+    class Inspector(_Inspector):
+        def inspect(self, _mount, path: str, *_args) -> InspectionResult:
+            isbn = books[path.removesuffix(".epub")][1]
+            return InspectionResult(
+                "c" * 64,
+                (
+                    LocalClaim.create(
+                        kind=ClaimKind.ISBN,
+                        observed=isbn,
+                        canonical=isbn,
+                        excerpt=isbn,
+                        applicability="ebook",
+                        checksum="valid_isbn_13",
+                        applicability_basis="ebook",
+                    ),
+                ),
+            )
+
+    clock = [10_000.0]
+    sent: list[int] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        status = (
+            401
+            if any(isbn in url and refuses(isbn) for _, isbn in books.values())
+            else 200
+        )
+        sent.append(status)
+        return httpx.Response(
+            status,
+            json={"error": {"code": status}}
+            if status == 401
+            else {"totalItems": 0, "items": []},
+        )
+
+    def google(name, _client, maximum_bytes, timeout_seconds, **kwargs):
+        return GoogleBooksMetadataProvider(
+            name,
+            httpx.Client(transport=httpx.MockTransport(answer)),
+            maximum_bytes,
+            timeout_seconds,
+            **kwargs,
+            wall_clock=lambda: clock[0],
+            sleep=lambda _: None,
+        )
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        database = root / "reports.sqlite"
+        recovery = SQLiteProviderRecoveryStore.open(root / "recovery.sqlite")
+        held = open_repository(database)
+        configuration = replace(
+            _recovery_configuration(),
+            libraries=tuple(
+                LibraryConfiguration(
+                    library,
+                    "primary",
+                    f"library-{index}",
+                    "ebook",
+                    "books",
+                    ("google",),
+                )
+                for index, library in enumerate(libraries, start=1)
+            ),
+        )
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        with (
+            patch.object(composition.time, "time", side_effect=lambda: int(clock[0])),
+            patch.object(composition, "AudiobookshelfCatalogueReader", Catalogue),
+            patch.object(composition, "AudiobookshelfItemReader", Reader),
+            patch.object(composition, "IsolatedEpubInspector", Inspector),
+            patch.object(
+                composition,
+                "GoogleBooksPacer",
+                return_value=ProviderRequestPacer(sleep=lambda _: None),
+            ),
+            patch.object(
+                composition, "GoogleBooksMetadataProvider", side_effect=google
+            ),
+        ):
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                private_root=private,
+                database_authority=held.authority,
+                provider_recovery=recovery,
+            )
+            try:
+                yield _EbookSource(supervisor, recovery, books, listed, clock, sent)
+            finally:
+                supervisor.stop()
+                held.close()
+
+
+def test_a_refused_source_is_retried_once_it_answers_another_book() -> None:
+    """A Google Books 401 stops its lookup until Google answers a live one (#2676).
+
+    An answer served from the held ones was asked before the refusal, so it
+    wakes nothing. A live one does, with no Retry now and no generation change,
+    and the owner signal's incident goes with it.
+    """
+    books = {
+        "held": ("ebooks", "9780306406157"),
+        "refused": ("ebooks", "9781861972712"),
+        # The same lookups as "held", so its answer comes from the store.
+        "held-again": ("ebooks", "9780306406157"),
+        "live": ("ebooks", "9780131103627"),
+    }
+    key_refused = [False]
+    with _ebook_source(books, lambda _isbn: key_refused[0]) as source:
+        assert {200} == set(source.prepare("held", 10_000))
+        assert [] == source.health()
+        key_refused[0] = True
+        assert {401} == set(source.prepare("refused", 11_000))
+        # An ebook's refusal is enrolled with its package and stops the
+        # source at its first check.
+        assert [("ebooks", 1, "waiting", 18_200)] == source.health()
+        assert [401] == source.recover(18_200)
+        assert [("ebooks", 1, "dormant", None)] == source.health()
+        (incident,) = provider_recovery_incidents(source.recovery.throttling_snapshot())
+        assert "authentication_failure" == incident.kind
+
+        key_refused[0] = False
+        assert [] == source.prepare("held-again", 19_000)
+        assert [("ebooks", 1, "dormant", None)] == source.health()
+
+        assert {200} == set(source.prepare("live", 20_000))
+        # A day after the check that was refused.
+        assert [("ebooks", 1, "waiting", 104_600)] == source.health()
+        assert () == provider_recovery_incidents(source.recovery.throttling_snapshot())
+        assert [] == source.recover(104_599)
+        assert [200] == source.recover(104_600)
+        assert [("ebooks", 1, "recovered", None)] == source.health()
+        assert [("refused", "complete")] == source.recovery._connection.execute(
+            "SELECT item,state FROM provider_recovery_jobs"
+        ).fetchall()
+
+
+def _isbn_13(number: int) -> str:
+    digits = f"978{number:09d}"
+    total = sum(int(digit) * (3 if at % 2 else 1) for at, digit in enumerate(digits))
+    return digits + str(-total % 10)
+
+
+def test_libraries_refused_hours_apart_share_one_refused_check_a_day() -> None:
+    """Forty days of a source that refuses some books and answers others (#2676).
+
+    Two ebook libraries meet the refusal six hours apart. The second one's
+    first check is what puts its refusal on record; every later one
+    waits a day from the last.
+    """
+    hour, day, start = 3_600, 86_400, 10_000
+    libraries = ("comics", "ebooks")
+    refused = {
+        f"{library}-refused-{index}": (library, _isbn_13(100 * at + index))
+        for at, library in enumerate(libraries, start=1)
+        for index in range(5)
+    }
+    answered = {
+        f"answered-{index}": (libraries[index % 2], _isbn_13(1_000 + index))
+        for index in range(41)
+    }
+    waiting = iter(answered)
+    refused_isbns = {isbn for _, isbn in refused.values()}
+    checks: list[int] = []
+    with _ebook_source({**refused, **answered}, refused_isbns.__contains__) as source:
+        for elapsed in range(0, 40 * 24, 2):
+            now = start + elapsed * hour
+            for library, first in zip(libraries, (0, 6), strict=True):
+                if elapsed == first:
+                    for item in refused:
+                        if item.startswith(library):
+                            assert {401} == set(source.prepare(item, now))
+            if elapsed == 16 or elapsed % 24 == 4:
+                # Listing the library again may prepare a refused book again too.
+                assert 200 in source.prepare(next(waiting), now)
+            statuses = source.recover(now)
+            assert statuses in ([], [401])
+            checks.extend(now for _ in statuses)
+    gaps = [after - before for before, after in pairwise(checks)]
+    assert [6 * hour] == [gap for gap in gaps if gap < day]
+    assert 41 == len(checks)
 
 
 def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> None:

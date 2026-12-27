@@ -486,8 +486,9 @@ class ApplicationConfiguration:
             raise ConfigurationError("configuration schema is unsupported")
         # Recovery is deliberately tied to an operator-visible configuration
         # generation.  There is no file watcher, hash, or environment override:
-        # changing credentials or provider configuration requires an increment
-        # and process restart before a dormant provider may be considered again.
+        # after a credential or provider configuration change a dormant provider
+        # is considered again on an increment, or, when it had refused a key or
+        # permission, once it answers another lookup (#2676).
         if (
             type(self.provider_recovery_generation) is not int
             or self.provider_recovery_generation < 1

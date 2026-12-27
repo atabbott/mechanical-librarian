@@ -17573,7 +17573,7 @@ describe('library provider throttling notice (#1282)', () => {
     }).format(tomorrow)
     expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual([
       `Google Books · Synthetic ebooks: Limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
-      'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. No automatic retry. Fix the source, then retry.',
+      'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. Retried once the source answers another lookup. Otherwise fix the source, then retry.',
       `Open Library · Synthetic audiobooks with a long library name: Did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
       `Google Books · Second shelf: Request quota used up. 3 lookups waiting. Next automatic retry ${day}, ${clock(tomorrow)}.`,
       'iTunes · Synthetic ebooks: Limiting requests. 214 lookups waiting. Retrying now.',

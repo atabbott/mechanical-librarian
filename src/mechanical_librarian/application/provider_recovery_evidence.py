@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Callable, Protocol
 
@@ -62,6 +63,7 @@ __all__ = [
     "provider_budget_dispatch_reason",
     "provider_recovery_jobs",
     "provider_statuses",
+    "record_provider_answers",
     "record_provider_recovery_observations",
 ]
 
@@ -134,7 +136,7 @@ def provider_budget_dispatch_reason(
 
 
 class ProviderFailureObserver(Protocol):
-    """The one durable write ``record_provider_recovery_observations`` performs.
+    """The durable writes this module's two recording functions perform.
 
     This is a parameter annotation, not a facade: the composition root passes the
     concrete recovery store itself, so no capability the store carries is hidden
@@ -151,6 +153,16 @@ class ProviderFailureObserver(Protocol):
         failure: str,
         now: int,
         retry_after: int | None = None,
+    ) -> None: ...
+
+    def observe_answer(
+        self,
+        *,
+        connection: str,
+        adapter: str,
+        generation: int,
+        answered_at: int,
+        now: int,
     ) -> None: ...
 
 
@@ -337,6 +349,48 @@ def record_provider_recovery_observations(
                 now=now,
                 retry_after=retry_after,
             )
+
+
+_ANSWERED = frozenset({ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH})
+
+
+def record_provider_answers(
+    store: ProviderFailureObserver,
+    report: MetadataReport,
+    *,
+    adapters: dict[str, str],
+    generation: int,
+    now: int,
+) -> None:
+    """Tell recovery when each source that answered this report was asked (#2676).
+
+    That wakes the lookups an earlier refusal stopped. An answer served from
+    the held ones keeps the time it was first asked, so it proves nothing
+    later. A source with any refused, limited, unavailable or incomplete lane
+    has not answered, and neither has one outside the media kind's dispatch
+    set, whose observation a retry successor may only carry forward.
+    """
+    dispatched = recovery_adapters(audio=report.audio is not None)
+    for observation in report.providers:
+        adapter = adapters.get(observation.provider)
+        if (
+            adapter is None
+            or adapter not in dispatched
+            or observation.accessed_at is None
+            or _ANSWERED.isdisjoint(
+                (observation.status, *(lane.status for lane in observation.lanes))
+            )
+            or provider_recovery_decision(observation, now=now) is not None
+        ):
+            continue
+        asked = int(datetime.fromisoformat(observation.accessed_at).timestamp())
+        store.observe_answer(
+            connection=observation.provider,
+            adapter=adapter,
+            generation=generation,
+            answered_at=min(now, asked),
+            now=now,
+        )
 
 
 def provider_recovery_jobs(

@@ -63,7 +63,7 @@ status line that says who accepted it and when.
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
 | [0052](0052-record-automatic-no-change.md) | accepted | Record automatic no-change outcomes |
-| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24; quota hold amendment accepted 2026-12-25 | Gate dormant provider recovery on one scoped canary |
+| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24; quota hold amendment accepted 2026-12-25; #2676 amendment proposed | Gate dormant provider recovery on one scoped canary |
 | [0054](0054-scoped-provider-successors.md) | accepted | Bind retried provider lanes to scoped successor evidence |
 | [0055](0055-connection-scoped-preparation-recovery.md) | accepted; #2186 amendment accepted 2026-12-14 | Pause review preparation per target connection |
 | [0056](0056-edition-overflow-work-witness.md) | accepted; amendment accepted 2026-12-24 | Keep a work-only witness when editions overflow |
@@ -124,7 +124,7 @@ status line that says who accepted it and when.
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113; picture-by-picture amendment accepted 2026-12-27 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
-| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24 | Tell an outside monitor when work waits on the owner |
+| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24; #2676 amendment proposed | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
