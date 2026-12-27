@@ -161,21 +161,34 @@ def genre_list_at(
         return starter_effective_list()
     # The memo is bound to the content of every row the revision reaches, so
     # a store put back from a restore point, or another store sharing the
-    # memo, never reads a list folded from other rows.
-    rows = connection.execute(
-        "SELECT revision,change,name,name_key,genre_id,genres FROM genre_list_changes "
-        "WHERE library_name=? AND revision<=? ORDER BY revision",
-        (library, revision),
-    ).fetchall()
-    if len(rows) != revision or any(
-        row[0] != number for number, row in enumerate(rows, start=1)
-    ):
-        raise sqlite3.DatabaseError("genre list revisions are not continuous")
-    content = hashlib.sha256(
-        json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    # memo, never reads a list folded from other rows. One connection reads
+    # that content once: its rows never change in its database.
+    rows: list[tuple[int, str, str | None, str | None, str | None, str | None]] = []
+
+    def read() -> str:
+        rows[:] = connection.execute(
+            "SELECT revision,change,name,name_key,genre_id,genres "
+            "FROM genre_list_changes WHERE library_name=? AND revision<=? "
+            "ORDER BY revision",
+            (library, revision),
+        ).fetchall()
+        if len(rows) != revision or any(
+            row[0] != number for number, row in enumerate(rows, start=1)
+        ):
+            raise sqlite3.DatabaseError("genre list revisions are not continuous")
+        return hashlib.sha256(
+            json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    content = (
+        read()
+        if documents is None
+        else documents.genre_list_content(connection, library, revision, read)
+    )
 
     def build() -> EffectiveGenreList:
+        if not rows and read() != content:
+            raise sqlite3.DatabaseError("genre list rows changed")
         return apply_genre_list_changes(
             GenreListChange(
                 change,

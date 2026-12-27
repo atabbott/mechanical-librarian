@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import metadata_reports
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
@@ -441,3 +442,71 @@ def test_a_shared_memo_never_serves_a_list_folded_from_other_rows(
     restored, original = lists
     assert restored.names["england"].meaning.reason == "yours"
     assert original.names["england"].meaning.kind == "unknown"
+
+
+def _list_reads(repository: SQLiteMetadataReportRepository) -> list[str]:
+    statements: list[str] = []
+    repository._connection.set_trace_callback(statements.append)
+    return statements
+
+
+def test_one_connection_reads_the_rows_of_a_revision_once(tmp_path: Path) -> None:
+    """The rows a revision reaches never change in one database, so a
+    connection that has read them reads only the revision again."""
+    root = tmp_path / "store"
+    root.mkdir(mode=0o700)
+    documents = ActivityDocuments()
+    repository = open_repository(
+        root / "application.sqlite3", activity_documents=documents
+    )
+    connection = repository._connection
+    try:
+        for revision, name in enumerate(("Zzqx", "Werewolves")):
+            repository.record_genre_list_change(
+                _change(revision, "leave_out", name=name), f"{revision}" * 64, 1
+            )
+        statements = _list_reads(repository)
+        first = current_genre_list(connection, LIBRARY, documents)
+        reads = [s for s in statements if "revision<=" in s]
+        again = current_genre_list(connection, LIBRARY, documents)
+        assert again == first and first[0] == 2
+        assert len(reads) == 1
+        assert [s for s in statements if "revision<=" in s] == reads
+    finally:
+        repository.close()
+
+
+def test_a_list_read_in_a_rolled_back_change_is_never_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change that fails after its own revision's list was read leaves no
+    trace of it: the next change at that revision reads its own row."""
+    root = tmp_path / "store"
+    root.mkdir(mode=0o700)
+    documents = ActivityDocuments()
+    repository = open_repository(
+        root / "application.sqlite3", activity_documents=documents
+    )
+    try:
+
+        def read_then_fail(connection: sqlite3.Connection, *_: object) -> None:
+            assert current_genre_list(connection, LIBRARY, documents)[0] == 1
+            raise sqlite3.OperationalError("disk I/O error")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(metadata_reports, "follow_requeued_works", read_then_fail)
+            with pytest.raises(MetadataReportError):
+                repository.record_genre_list_change(
+                    _change(0, "leave_out", name="England"), "1" * 64, 1
+                )
+        assert _rows(repository) == []
+        repository.record_genre_list_change(
+            _change(0, "make_unknown", name="England"), "2" * 64, 1
+        )
+        revision, effective = current_genre_list(
+            repository._connection, LIBRARY, documents
+        )
+        assert revision == 1
+        assert effective.names["england"].meaning.kind == "unknown"
+    finally:
+        repository.close()

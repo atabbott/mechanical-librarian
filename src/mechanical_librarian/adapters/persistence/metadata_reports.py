@@ -2228,6 +2228,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except BaseException:
             transaction.rollback()
             raise
+        finally:
+            self._documents.forget_genre_list_contents(self._connection)
 
     def read_name_groups(
         self, connection: str, library: str, role: NameRole, limit: int, offset: int

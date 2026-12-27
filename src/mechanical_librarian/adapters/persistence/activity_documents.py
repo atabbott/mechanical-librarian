@@ -176,6 +176,39 @@ class ActivityDocuments:
         )
         return value
 
+    def genre_list_content(
+        self,
+        connection: object,
+        library: str,
+        revision: int,
+        read: Callable[[], str],
+    ) -> str:
+        """The digest of the rows one connection's list folds at a revision,
+        read once for that connection (#1347). The rows a revision reaches
+        never change in one database, and the entry holds the connection, so
+        its id names no other while the entry lasts."""
+        memo = ("genre_list_rows", id(connection), library, revision)
+        held = self._held(self._reviewed, memo)
+        if held is not _MISSING:
+            bound, content = cast(tuple[object, str], held)
+            if bound is connection:
+                return content
+        content = read()
+        self._hold(self._reviewed, memo, (connection, content), 64)
+        return content
+
+    def forget_genre_list_contents(self, connection: object) -> None:
+        """Drop what one connection read of its genre lists, after it wrote a
+        change: a rolled-back row's revision may be written again."""
+        with self._lock:
+            entries = self._reviewed.entries
+            for key in [
+                key
+                for key in entries
+                if key[0] == "genre_list_rows" and key[1] == id(connection)
+            ]:
+                self._reviewed.characters -= entries.pop(key)[1]
+
     def _parsed(
         self, bucket: _Bucket, kind: str, document: str, parse: Callable[[str], _T]
     ) -> _T:
