@@ -371,6 +371,7 @@ def test_current_authority_and_predecessor_refusal_without_history(
                 "DROP TABLE cover_taste_builds;"
                 "DROP TABLE reviewer_task_requests;"
                 "DROP TABLE reviewer_spending;"
+                "DROP TABLE reviewer_spending_limit;"
                 "DROP TABLE reviewer_open_charges;"
                 "DROP TABLE reviewer_service_holds;"
                 "DROP TABLE library_visit;"

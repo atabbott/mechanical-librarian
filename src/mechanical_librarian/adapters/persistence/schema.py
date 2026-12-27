@@ -2798,7 +2798,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 13
+LEDGER_FORMAT_VERSION = 14
 DERIVED_VERSION = 69
 
 
@@ -2965,6 +2965,31 @@ _REVIEWER_SPENDING_SQL = (
     "PRIMARY KEY(month,task,engine,model), "
     "CHECK(unconfirmed_questions+unpriced_questions<=questions))"
 )
+# The owner's monthly limit in whole US dollars and its revision, which moves
+# on every set, change or removal, with the owner's latest answer to asking
+# first and the month and revision it was given under (ADR-0120 decisions 1
+# and 20). Ledger: no row is no limit. No title, question, reply or key.
+_REVIEWER_SPENDING_LIMIT_SQL = (
+    "CREATE TABLE reviewer_spending_limit ("
+    "singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), "
+    "limit_dollars INTEGER CHECK(limit_dollars IS NULL OR "
+    "(typeof(limit_dollars)='integer' AND limit_dollars BETWEEN 1 AND 10000)), "
+    f"{_whole('revision', 1)}, "
+    f"{_whole('changed_at', 0)}, "
+    "answer TEXT CHECK(answer IS NULL OR answer IN ('ask','without')), "
+    "answer_month TEXT CHECK(answer_month IS NULL OR "
+    "(typeof(answer_month)='text' AND length(answer_month)=7 AND "
+    "answer_month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')), "
+    "answer_revision INTEGER CHECK(answer_revision IS NULL OR "
+    "(typeof(answer_revision)='integer' AND answer_revision>=1)), "
+    "answered_at INTEGER CHECK(answered_at IS NULL OR "
+    "(typeof(answered_at)='integer' AND answered_at>=0)), "
+    "pressed INTEGER NOT NULL DEFAULT 0 CHECK(pressed IN (0,1)), "
+    "CHECK((answer IS NULL)=(answer_month IS NULL) AND "
+    "(answer IS NULL)=(answer_revision IS NULL) AND "
+    "(answer IS NULL)=(answered_at IS NULL)), "
+    "CHECK(answer IS NOT NULL OR pressed=0))"
+)
 
 
 def _create_schema(connection: sqlite3.Connection) -> None:
@@ -3130,6 +3155,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
     connection.execute(_REVIEWER_OPEN_CHARGES_SQL)
     connection.execute(_REVIEWER_SPENDING_SQL)
+    connection.execute(_REVIEWER_SPENDING_LIMIT_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3606,6 +3632,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
         ("table", "reviewer_open_charges", _REVIEWER_OPEN_CHARGES_SQL),
         ("table", "reviewer_spending", _REVIEWER_SPENDING_SQL),
+        ("table", "reviewer_spending_limit", _REVIEWER_SPENDING_LIMIT_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3874,6 +3901,7 @@ LEDGER_TABLES = frozenset(
         "reviewer_access_secrets",
         "reviewer_open_charges",
         "reviewer_spending",
+        "reviewer_spending_limit",
         "reviewer_task_requests",
         # The ledger's own record (#2040).
         "derived_regenerations",

@@ -16,8 +16,8 @@ the shipped build can write:
   profile built from them;
 - a cover comparison day at its daily limit, and a description day that was
   resumed after its midnight (#2773);
-- the month's charges of reported, unconfirmed and unpriced questions, and
-  one charge still open (ADR-0120);
+- the month's charges of reported, unconfirmed and unpriced questions, one
+  charge still open, and a monthly limit with the owner's answer (ADR-0120);
 - an identifiers file import with its link, and an authored description;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
 - a write waiting to be sent;
@@ -383,6 +383,16 @@ def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
     )
     store.release_question(ask("cover_observation", 3 * day + 10, 7_000))
     ask("description_rewrite", 3 * day + 20, 9_000)
+    # A $30 monthly limit at its second revision, with the owner's answer to
+    # asking first given under it, as format 14 stores them (ADR-0120).
+    connection = repository._connection
+    with connection:
+        connection.execute(
+            "INSERT INTO reviewer_spending_limit(singleton,limit_dollars,"
+            "revision,changed_at,answer,answer_month,answer_revision,"
+            "answered_at,pressed) VALUES(1,30,2,?,'ask','1970-01',2,?,1)",
+            (3 * day + 30, 3 * day + 40),
+        )
 
 
 def _import_identifiers(repository: SQLiteMetadataReportRepository, path: Path) -> None:
