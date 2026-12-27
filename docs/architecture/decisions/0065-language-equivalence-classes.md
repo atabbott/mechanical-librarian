@@ -217,7 +217,8 @@ was checked. The package states the current language each time, and the sources'
 language is right each time. That was judged from stored front matter, covers
 and descriptions, not from the books' text and not by the owner. Most of them
 still ask, because the book's own ISBN reached no source or too few sources
-name its title and author. The owner's decision stands in place of the fresh measurement
+name its title and author. The owner's decision stands in place of the fresh
+measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for before a
 broader write. The known risk is a translation that carries the original
 edition's ISBN: the sources then describe the original. It still asks when

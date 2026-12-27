@@ -200,15 +200,16 @@ automatically when its current list holds only format words such as "Audiobook"
 and exactly one source list, in the book's language, is offered. The book's
 files, its library's one declared language or its current value must name that
 language, and the source must not state or imply another. When none of them
-names a language, the one the source states is enough. A list that holds a
-format word itself still asks. Every other field on such an audiobook still
-asks.
+names a language, the one the source states is enough. A file language that
+cannot be read still asks, and so does a list that holds a format word. Every
+other field on such an audiobook still asks.
 
 A genre list describes the work and not the recording, so a list from another
 recording of the same work still fits. On one full library every such list was
 checked against public sources, not by the owner, and each list this rule fills
 fits its book. The one that did not held a character's name and the word
-"Audiobook", which is why a list with a format word asks. The owner's decision stands in place of the fresh measurement
+"Audiobook", which is why a list with a format word asks. The owner's decision
+stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
 risk is that a record refused for its running time describes another book,
 whose genres would then be written.
