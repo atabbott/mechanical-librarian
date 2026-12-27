@@ -144,7 +144,9 @@ describe('Policy route', () => {
     expect(within(series).getByText('Every series:')).toBeVisible()
     expect(within(series).getByText('Add series:')).toBeVisible()
     expect(within(series).getByText('Replace with the sources’ series:')).toBeVisible()
-    expect(within(series).getByText(/with only the first\. /u)).toBeVisible()
+    expect(
+      within(series).getByText(/an audiobook with several gets only the first\. /u),
+    ).toBeVisible()
     // An option line names its option in plain text, not as a bold key (#1765).
     expect(within(series).queryByText('Main series:', { selector: 'strong' })).toBeNull()
   })

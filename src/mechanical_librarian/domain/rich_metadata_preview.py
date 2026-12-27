@@ -587,6 +587,16 @@ def _project_at(
         reason = _automatic_series_abstention(
             report, result, candidate, retained_claims
         )
+        # A fill writes the first series alone and Automatic could not add the
+        # rest later, so an ebook's list of several is the owner's (ADR-0119).
+        if (
+            reason is None
+            and candidate is not None
+            and proposal.media_kind != "audiobook"
+            and type(candidate.value.value) is tuple
+            and len(candidate.value.value) > 1
+        ):
+            reason = "series_several_offered"
         if reason is not None:
             return _abstain(field, option, target, current, reason)
     if field == "subtitle" and destination == "automatic":

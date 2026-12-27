@@ -321,19 +321,23 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'provider-backed memberships for this work',
     transformation: 'selects the primary narrative membership',
     effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series is confirmed',
+    fallback:
+      'asks you when a source lists more than one series for an ebook, and makes no change when no series is confirmed',
   },
   'series:source_order': {
     admitted: 'provider-backed memberships for this work',
     transformation: 'selects the first admitted source membership',
     effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series is confirmed',
+    fallback:
+      'asks you when a source lists more than one series for an ebook, and makes no change when no series is confirmed',
   },
   'series:all_qualified': {
     admitted: 'all provider-backed qualified memberships for this work',
     transformation: 'keeps them visible in admitted order',
-    effect: 'shows every series, but Automatic fills an empty Series field with only the first',
-    fallback: 'makes no change when no series is confirmed',
+    effect:
+      'shows every series. Automatic fills an empty Series field only, and an audiobook with several gets only the first',
+    fallback:
+      'asks you when a source lists more than one series for an ebook, and makes no change when no series is confirmed',
   },
   'series:add_qualified': {
     admitted: 'supported series and sequence associations for this work',

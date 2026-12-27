@@ -23,6 +23,10 @@ brackets are GitHub issues.
 
 - The foot of Settings says which release or commit is running and links its
   licence and source (#2910).
+- **Derived regeneration required.** An ebook with no series is left to you
+  when its source lists more than one. Automatic wrote only the first, and could
+  not add the others later. You can accept the whole list. One series is still
+  filled, and a series already written stays (#2932).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may

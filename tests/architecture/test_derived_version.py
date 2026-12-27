@@ -242,6 +242,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A preparation run can record that a save added a metadata source to a
     # library as its cause (#1495).
     71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
+    # An ebook offered several series is left to the owner (#2932; shadow
+    # decision policy v40).
+    72: ("3f64c9a69a1d91d5280323a3cf890698b81afcb6d6a6f51efec8dc2eb9954144", 2932),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
