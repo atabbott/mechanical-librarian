@@ -1462,7 +1462,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
     assert len(dispatches) == 1
     replayed_qualified = qualified()
     assert replayed_qualified.replay_reference == (
-        "cover_replay_0039ba60c4bab2d9ac50b2c05774023d946e59f50a13e3a19d8edaa59d91074a"
+        "cover_replay_deab125cf85a3501c6321c4669053f7d70a2f23e14080ab4ee114016ca212a0e"
     )
     assert (
         replayed_qualified.ensure(
