@@ -231,12 +231,12 @@ Settled.
 
 Rows show title, authors, library and format, never internal keys. Long titles
 wrap within two lines. A row shows the library cover its report recorded, or
-a spine of initials. Search covers title, authors,
-library, Audiobookshelf item ID and format, and takes wildcards literally. It
-ignores case, accents and Arabic and Hebrew vowel marks. Titles sort by base
-letter: `Ä` with `A`. A work without a case opens a summary with no decision controls. Could not
-finish rows with no report do not open. A prepared audiobook with no case
-counts as recorded and shows its evidence
+a spine of initials. Search covers title, authors, library, Audiobookshelf item
+ID and format, takes wildcards literally, and ignores case, accents and Arabic
+and Hebrew vowel marks. Titles sort by base letter: `Ä` with `A`. A work
+without a case opens a summary without decision controls. Could not finish rows
+with no report do not open. A prepared audiobook with no case counts as
+recorded and shows its evidence
 ([ADR-0069](../architecture/decisions/0069-audiobook-review-cases-and-terminal-outcomes.md)).
 
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
@@ -546,12 +546,12 @@ internal identifiers.
   from an earlier read names that read's day and adds no Activity row. A
   cover choice shows the cover chosen or kept.
 
-Back to work returns to the same work and field in Library. There, History is under More; Activity holds it across
-works.
+Back to work returns to that work and field in Library. There, History is under
+More; Activity holds it across works.
 
 Media health covers audiobook audio, such as an unexpected container or format,
 encryption, a running time missing or shorter than the edition, or chapters cut
-differently from it. It blocks no choice, offers no action
+differently. It blocks no choice, offers no action
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
