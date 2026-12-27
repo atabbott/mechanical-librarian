@@ -25,6 +25,7 @@ import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { creditRefusal } from '../reviewerPauses'
+import { noPriceModel, unpriced, useReviewerSpending } from '../reviewerSpending'
 
 import {
   coverNames,
@@ -910,9 +911,16 @@ function CoverReviewStatus({
           !noReviewerAsked
         ? 'Cover review is unavailable.'
         : 'Manual cover comparison'
+  // Left out at the monthly limit: the spending view says whether its model
+  // lists no price (ADR-0120).
+  const { http } = useReviewContext()
+  const spending = useReviewerSpending(http, consideration.reviewerFailureCode === 'spending_limit')
   // A review that failed at chat time says what to change (#1330-#1332).
   const reviewerDetail = consideration.reviewerFailureCode
-    ? reviewerFailureCopy[consideration.reviewerFailureCode]
+    ? consideration.reviewerFailureCode === 'spending_limit' &&
+      unpriced(spending.data, 'cover_observation')
+      ? noPriceModel
+      : reviewerFailureCopy[consideration.reviewerFailureCode]
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>

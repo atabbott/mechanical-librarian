@@ -1,3 +1,4 @@
+import { coverSpendingCopy } from './reviewerSpending'
 import type {
   AudioSurface,
   ClaimBasis,
@@ -897,4 +898,7 @@ export const reviewerFailureCopy = {
   // A cover comparison only (#2773).
   daily_limit:
     'Mechanical Librarian reached its daily limit of cover comparisons. This comparison is asked for again when the limit resets.',
+  // A cover comparison only (ADR-0120); a model without a price says
+  // `noPriceModel` instead (reviewerSpending.ts).
+  spending_limit: coverSpendingCopy,
 } satisfies Record<CoverReviewerFailureCode, string>

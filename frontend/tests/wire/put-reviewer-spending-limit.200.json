@@ -1,0 +1,20 @@
+{
+  "body": {
+    "left": 30000000000,
+    "limit": 30,
+    "month": "2026-12",
+    "reached": null,
+    "read": null,
+    "revision": 1,
+    "unconfirmed": {
+      "amount": 0,
+      "questions": 0
+    },
+    "unpriced_questions": 0,
+    "unpriced_tasks": [],
+    "used": 0
+  },
+  "method": "PUT",
+  "path": "/api/v1/reviewer-spending/limit",
+  "status": 200
+}

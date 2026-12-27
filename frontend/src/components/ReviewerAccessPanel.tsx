@@ -27,6 +27,8 @@ import type { ReviewerPause } from '../reviewerPauses'
 import { dailyLimitParagraph, settingsLimitLine, useHoldingLimits } from '../reviewerLimits'
 import type { ReviewerLimit } from '../reviewerLimits'
 import { usePreparation } from '../router'
+import { MonthlyLimit } from './MonthlyLimit'
+import { noPriceModel, pricesCheckedLine, useReviewerSpending } from '../reviewerSpending'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -434,6 +436,7 @@ function TaskRow({
   view,
   labView,
   limit,
+  noPrice,
 }: {
   access: ReviewerAccessController
   http: ReviewHttp
@@ -442,6 +445,8 @@ function TaskRow({
   labView: ReviewerLabAccessView
   /** The task's daily limit, while it holds (#2773). */
   limit: ReviewerLimit | undefined
+  /** Its OpenRouter model lists no price while a monthly limit is set or being set (ADR-0120). */
+  noPrice: boolean
 }) {
   const { mutation, mutationFailure, inSync } = access
   const saved = savedChoice(view, labView, task)
@@ -537,6 +542,7 @@ function TaskRow({
           <p role="status">Checking key…</p>
         ) : null}
         {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
+        {noPrice && saved === 'openrouter' ? <p>{noPriceModel}</p> : null}
         {choice === 'openrouter' ? (
           task === 'cover_observation' ? (
             <CoverOpenRouter http={http} view={view} locked={locked} />
@@ -634,6 +640,9 @@ export const ReviewerAccessPanel = ({
   const pauses = preparation?.reviewer_pauses ?? []
   const limits = useHoldingLimits(preparation?.reviewer_limits ?? [])
   const { query, labs: labsQuery, accessRetryTrigger } = access
+  const spending = useReviewerSpending(http)
+  // A valid amount being typed counts as a limit for the no-price line.
+  const [drafting, setDrafting] = useState(false)
   // Until both views are read, their loading line, failure and Reload share
   // one region, which holds focus while a Try again reads. Its key keeps
   // React from reusing it as the panel's own div once access is read.
@@ -703,9 +712,20 @@ export const ReviewerAccessPanel = ({
             view={view}
             labView={labView}
             limit={limits.find((limit) => limit.task === task)}
+            noPrice={
+              spending.data !== undefined &&
+              (spending.data.limit !== null || drafting) &&
+              spending.data.unpriced_tasks.includes(task)
+            }
           />
         ))}
+        {labView.families[0] ? (
+          <p>{pricesCheckedLine(labView.families[0].prices_checked)}</p>
+        ) : null}
       </section>
+      {spending.data ? (
+        <MonthlyLimit http={http} view={spending.data} onDraft={setDrafting} />
+      ) : null}
     </div>
   )
 }

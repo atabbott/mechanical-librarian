@@ -1,6 +1,12 @@
 import type { DescriptionAdviceView } from './api/http'
+import { descriptionSpendingCopy, noPriceModel } from './reviewerSpending'
 
-export const descriptionAdviceStatus = (advice: DescriptionAdviceView, selected = false) => {
+/** `unpricedModel`: the description model lists no price while a monthly limit is set (ADR-0120). */
+export const descriptionAdviceStatus = (
+  advice: DescriptionAdviceView,
+  selected = false,
+  unpricedModel = false,
+) => {
   if (selected) {
     if (advice.application_outcome === 'verified') return 'Written to your library and checked.'
     if (advice.application_outcome === 'no_change_required')
@@ -15,6 +21,8 @@ export const descriptionAdviceStatus = (advice: DescriptionAdviceView, selected 
     return 'The description adviser is unavailable. Check it in Settings → Reviewer, then retry.'
   if (advice.failure === 'daily_limit')
     return 'Mechanical Librarian reached its daily limit of description suggestions. This suggestion is asked for again when the limit resets.'
+  if (advice.failure === 'spending_limit')
+    return unpricedModel ? noPriceModel : descriptionSpendingCopy
   if (advice.failure === 'invalid_output')
     return 'The adviser’s answer could not be read. Retry later.'
   if (advice.state === 'interrupted') return 'Preparing advice was interrupted. Retry to ask again.'

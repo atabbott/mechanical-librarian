@@ -138,8 +138,9 @@ const reviewerFailureCodes = [
   'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
-// A cover comparison may also be refused unsent at its daily limit (#2773).
-export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit'
+// A cover comparison may also be refused unsent at its daily limit (#2773),
+// or at the monthly limit (ADR-0120).
+export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit' | 'spending_limit'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
@@ -155,6 +156,9 @@ export type ReviewerAccessView = ResponseSchema<'ReviewerAccessView'>
 export type ReviewerLabAccessView = ResponseSchema<'ReviewerLabAccessView'>
 export type LabEngine = 'anthropic' | 'openai'
 export type ModelFamily = ReviewerLabAccessView['families'][number]['family']
+// The month's reviewer figures and the monthly limit (ADR-0120), in
+// nanodollars, the limit in whole dollars.
+export type ReviewerSpendingView = ResponseSchema<'ReviewerSpendingView'>
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -1619,6 +1623,14 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<ReviewerLabAccessView>
+  getReviewerSpending(
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<ReviewerSpendingView>
+  setMonthlyLimit(value: {
+    limit: number | null
+    expected_revision: number
+  }): Promise<ReviewerSpendingView>
   // Without a family and task only the key is checked and saved.
   configureLab(
     engine: LabEngine,
@@ -2267,6 +2279,20 @@ export class ReviewApiClient implements ReviewHttp {
       false,
       false,
       reviewerAccess,
+    )
+  }
+  async getReviewerSpending(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return this.read('/api/v1/reviewer-spending', signal, workClass)
+  }
+  async setMonthlyLimit(value: { limit: number | null; expected_revision: number }) {
+    return this.mutate(
+      '/api/v1/reviewer-spending/limit',
+      value,
+      undefined,
+      undefined,
+      'PUT',
+      false,
+      false,
     )
   }
   async getCovers(
@@ -4485,11 +4511,12 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
   // A reviewer failure code needs the failed status, or the unavailable one
   // for a question not sent while its service was out of credit (#2279) or
-  // at the cover daily limit (#2773), which is never a failed one.
+  // at the cover daily limit (#2773) or the monthly limit (ADR-0120), which
+  // is never a failed one.
   const reviewerFailureCode = value.reviewer_failure_code
   if (
     reviewerFailureCode !== null &&
-    (reviewerFailureCode === 'daily_limit'
+    (reviewerFailureCode === 'daily_limit' || reviewerFailureCode === 'spending_limit'
       ? reviewerStatus !== 'unavailable'
       : reviewerStatus !== 'failed' &&
         !(

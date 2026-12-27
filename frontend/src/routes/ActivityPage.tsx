@@ -50,7 +50,7 @@ import {
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { activityPauseCopy } from '../reviewerPauses'
-import { activityLimitCopy, dailyLimitPill, useHoldingLimits } from '../reviewerLimits'
+import { useReviewerLimitCondition } from '../reviewerSpending'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -754,10 +754,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
-  // A reviewer task at its daily limit is said after a reviewer out of credit,
-  // and not while writes are off, which is the owner's to change (#2773).
-  const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
-  const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
+  // A reviewer task at its daily limit, or the monthly limit, is said after a
+  // reviewer out of credit, and not while writes are off (#2773, ADR-0120).
+  const limit = useReviewerLimitCondition(http, preparation?.reviewer_limits ?? [], writesHeld)
+  const reviewerLimit = limit.copy
   // Changes that only preparation can move wait for the owner while they have
   // it paused; with writes off, permission comes first (#2260).
   const preparationPaused =
@@ -879,7 +879,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                           : preparationPill
                             ? preparationPausedPill
                             : limitPill
-                              ? dailyLimitPill
+                              ? limit.pill
                               : consentState === 'enabling'
                                 ? 'Turning writes on'
                                 : consentState === 'applying' ||

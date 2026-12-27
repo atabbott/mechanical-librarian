@@ -1,7 +1,8 @@
 // The words for a reviewer service paused after it refused for lack of credit
-// or a spending limit (#2279), on each surface that says it: Activity's status
-// and the service's row in Settings → Reviewer. Every string is here, so a
-// change of wording is one edit.
+// or a spending limit (#2279), or after it left 3 questions in a row without
+// their cost while a monthly limit is set (ADR-0120), on each surface that
+// says it: Activity's status and the service's row in Settings → Reviewer.
+// Every string is here, so a change of wording is one edit.
 import type { PreparationView } from './api/http'
 import { formatWhen } from './dates'
 import { listPhrase } from './labels'
@@ -29,6 +30,9 @@ const retryCopy = (pause: ReviewerPause, now: Date) =>
 const withRetry = (sentence: string, pause: ReviewerPause, now: Date) =>
   [sentence, retryCopy(pause, now)].filter(Boolean).join(' ')
 
+const unconfirmedHeading = (pause: ReviewerPause) =>
+  `${serviceName(pause)} did not confirm what its answers cost`
+
 // Activity's status condition, after a source limiting lookups.
 export const activityPauseCopy = (pauses: readonly ReviewerPause[], now: Date) => {
   const [only] = pauses
@@ -40,12 +44,24 @@ export const activityPauseCopy = (pauses: readonly ReviewerPause[], now: Date) =
         pauses.map((pause) =>
           pause.reason === 'quota_exhausted'
             ? `${serviceName(pause)} is out of credit`
-            : `${serviceName(pause)} reached its spending limit`,
+            : pause.reason === 'unconfirmed_charges'
+              ? unconfirmedHeading(pause)
+              : `${serviceName(pause)} reached its spending limit`,
         ),
       )}. Books are prepared without their advice.`,
       link: 'Check reviewers in Settings',
     }
   const name = serviceName(only)
+  if (only.reason === 'unconfirmed_charges')
+    return {
+      heading: unconfirmedHeading(only),
+      paragraph: withRetry(
+        `${name} did not confirm what 3 questions in a row cost, so each was counted at the most it can cost. Books are prepared without its advice.`,
+        only,
+        now,
+      ),
+      link: `Check ${name} in Settings`,
+    }
   return only.reason === 'quota_exhausted'
     ? {
         heading: `${name} is out of credit`,
@@ -69,11 +85,13 @@ export const activityPauseCopy = (pauses: readonly ReviewerPause[], now: Date) =
 
 // The service's row in Settings → Reviewer, under "Key saved".
 export const settingsPauseCopy = (pause: ReviewerPause, now: Date) =>
-  withRetry(
-    pause.reason === 'quota_exhausted'
-      ? `Out of credit. Add credit to your ${serviceName(pause)} account, then press Check again.`
-      : `Spending limit reached. Raise it on your ${serviceName(pause)} account, or wait for it to reset, then press Check again.`,
-    pause,
-    now,
-  )
+  pause.reason === 'unconfirmed_charges'
+    ? `Paused. ${serviceName(pause)} did not confirm what 3 questions in a row cost. Press Check again, or wait for the next retry.`
+    : withRetry(
+        pause.reason === 'quota_exhausted'
+          ? `Out of credit. Add credit to your ${serviceName(pause)} account, then press Check again.`
+          : `Spending limit reached. Raise it on your ${serviceName(pause)} account, or wait for it to reset, then press Check again.`,
+        pause,
+        now,
+      )
 export const checkAgainLabel = 'Check again'

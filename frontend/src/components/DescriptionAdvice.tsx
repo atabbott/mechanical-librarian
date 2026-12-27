@@ -4,6 +4,7 @@ import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { DescriptionAdviceView } from '../api/http'
 import { useReviewContext } from '../router'
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
+import { unpriced, useReviewerSpending } from '../reviewerSpending'
 import { SettingsPathText } from './SettingsPathText'
 
 export const DescriptionAdvicePreparation = ({
@@ -36,12 +37,21 @@ export const DescriptionAdvicePreparation = ({
   // One refused at the daily limit is asked for again once the limit resets,
   // as its status says, so it offers no retry of its own (#2798).
   const limited = advice.failure === 'daily_limit'
+  // Left out at the monthly limit: the spending view says whether its model
+  // lists no price (ADR-0120). Scan now and Retry still ask it.
+  const spending = useReviewerSpending(http, advice.failure === 'spending_limit')
   return (
     <div className="description-advice-preparation">
       {!advice.candidate ? (
         <p role="status">
           {advice.engine} · {advice.model}.{' '}
-          <SettingsPathText text={descriptionAdviceStatus(advice)} />
+          <SettingsPathText
+            text={descriptionAdviceStatus(
+              advice,
+              false,
+              unpriced(spending.data, 'description_rewrite'),
+            )}
+          />
         </p>
       ) : null}
       {!busy && !limited ? (

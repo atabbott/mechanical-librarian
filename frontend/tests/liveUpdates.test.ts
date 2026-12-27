@@ -1616,6 +1616,7 @@ describe('live invalidation', () => {
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'preparation' })).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'library' })).toEqual([
       ['library'],
@@ -1631,7 +1632,7 @@ describe('live invalidation', () => {
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(11)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(12)
   })
 
   it('reads only cases again when many case frames were collapsed into one', () => {
@@ -1734,6 +1735,7 @@ describe('live invalidation', () => {
     timers[0]?.()
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
@@ -1792,6 +1794,7 @@ describe('live invalidation', () => {
     // are already current and owner input does not read them again (#2117).
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
       ['review-preparation'],
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
@@ -1861,7 +1864,9 @@ describe('live invalidation', () => {
       timers.delete(resync[0])
       resync[1]()
     }
+    // The monthly limit's figures were deferred with preparation's.
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
+      ['reviewer-spending'],
       ['library'],
       ['attention'],
       ['covers'],
