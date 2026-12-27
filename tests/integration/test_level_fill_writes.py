@@ -167,6 +167,48 @@ def test_a_narrower_level_withdraws_a_description_not_yet_written(
     assert target.read(plan).value != SYNOPSIS
 
 
+def test_a_level_saved_just_before_the_claim_stops_the_write(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claim itself refuses, after every earlier guard has passed."""
+    _choose(library, _WIDE, 40)
+    decision = _description(library)
+    assert decision is not None
+    scheduler, service, target = applier(library, tmp_path)
+    library.root.grant_field_effect_consents(
+        "primary", ("ebooks",), ("description",), 50
+    )
+    library.now[0] = 51
+    scheduler.schedule()
+    plan = _plan(library, decision).plan
+    target.seed(plan)
+    monkeypatch.setattr(
+        service, "_claim_hook", lambda _plan: _save(library, _IDENTIFIER, at=60)
+    )
+
+    with pytest.raises(GuardedApplicationError) as waiting:
+        service.apply(plan.plan_id)
+
+    assert waiting.value.code == "deferred"
+    assert _plan(library, decision).state == "planned"
+    assert target.read(plan).value != SYNOPSIS
+
+
+def test_a_level_saved_before_admission_proposes_the_work_again(
+    library: Library,
+) -> None:
+    _save(library, _WIDE, at=40)
+    library.now[0] = 41
+    while _work(library)[0] != "admission":
+        assert library.pipeline.run_next(maximum_actions=1)
+
+    _choose(library, _IDENTIFIER, 50)
+
+    assert _work(library)[1] == "complete"
+    assert _proposal(library).level_fills is None
+    assert _description(library) is None
+
+
 def test_an_owner_choice_not_yet_written_ends_with_the_case_a_fill_replaces(
     library: Library, tmp_path: Path
 ) -> None:

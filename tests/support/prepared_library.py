@@ -79,7 +79,11 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet
-from mechanical_librarian.domain.review_case import ReviewAdmissionResult, ReviewCase
+from mechanical_librarian.domain.review_case import (
+    ReviewAdmissionResult,
+    ReviewAdmissionStaleError,
+    ReviewCase,
+)
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.author_evidence import author_report
 from tests.support.ledger_partition import rewrite
@@ -442,11 +446,14 @@ def prepared(
             held.require_current(
                 MetadataReport.from_json(concrete.get(proposal.report_id))
             )
-        result = ReviewAdmissionResult.from_json(
-            concrete.admit_review_case(
+        try:
+            admitted = concrete.admit_review_case(
                 proposal, now=now[0] if keeps_recent_writes else None
             )
-        )
+        except ReviewAdmissionStaleError as error:
+            # As AdmitReviewCase and ReviewPipelineStages.admit do.
+            raise ReviewPipelineError("stale") from error
+        result = ReviewAdmissionResult.from_json(admitted)
         admissions.append((result.status, result.review_case_id))
         return result.status, result.review_case_id
 
