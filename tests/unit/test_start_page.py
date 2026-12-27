@@ -33,6 +33,7 @@ from mechanical_librarian.bootstrap import composition, container_health
 from mechanical_librarian.infrastructure import start_page as start_page_module
 from mechanical_librarian.infrastructure.review_server import (
     ReviewServer,
+    open_start_page,
     review_listener_config,
 )
 from mechanical_librarian.infrastructure.start_page import StartPage
@@ -452,6 +453,45 @@ def test_the_page_trusts_the_proxies_the_settings_name(
         assert _ask(volume.port, "/", headers=forwarded)[0] == (503 if trusted else 400)
         direct = {"Host": "library.example"}
         assert _ask(volume.port, "/", headers=direct)[0] == 400
+
+
+@pytest.mark.parametrize(
+    ("origin", "tls", "forwarded"),
+    [
+        ("https://library.example", False, True),
+        (None, True, False),
+        (None, False, False),
+    ],
+    ids=["proxy", "direct", "plain"],
+)
+def test_the_page_asks_for_forwarding_where_the_server_does(
+    tmp_path: Path, origin: str | None, tls: bool, forwarded: bool
+) -> None:
+    volume = StartVolume(tmp_path, "file", _port(), tls=tls)
+    config = volume.data / "config.json"
+    if origin is not None:
+        document = json.loads(config.read_text(encoding="utf-8"))
+        document["review"].update(
+            canonical_origin=origin, trusted_proxy_ips=["192.0.2.9", "192.0.2.1"]
+        )
+        config.write_text(json.dumps(document), encoding="utf-8")
+    given: list[dict[str, object]] = []
+
+    def application(**settings: Any) -> Any:
+        given.append(settings)
+        return create_checking_app(**settings)
+
+    with open_start_page(
+        composition._review_listener, application, config, "127.0.0.1", volume.port
+    ) as page:
+        assert page is not None
+    assert given == [
+        {
+            "canonical_origin": origin or volume.origin,
+            "trusted_proxy_ips": ("192.0.2.1", "192.0.2.9") if origin else (),
+            "require_forwarding": forwarded,
+        }
+    ]
 
 
 def test_a_page_closes_before_the_starts_failure_leaves(tmp_path: Path) -> None:

@@ -58,6 +58,7 @@ class _Start:
         self.volume = StartVolume(tmp_path, mode, port)
         self.checks = 0
         self.held: list[bool] = []
+        self.documents: list[tuple[object, ...]] = []
         self.on_check: Callable[[], None] = lambda: None
         self.on_serve: Callable[[], None] = lambda: None
         data = self.volume.data
@@ -77,6 +78,7 @@ class _Start:
 
         def checked(*arguments: Any, **keywords: Any) -> None:
             self.checks += 1
+            self.documents.append(arguments[2:])
             self.on_check()
             check(*arguments, **keywords)
 
@@ -190,7 +192,8 @@ def test_the_server_gets_the_store_on_the_terms_it_opens_one_itself(
     assert len(used) == 1 and not isinstance(used[0], Exception), used
     assert store.operation_admission is not None
     assert keywords["operation_admission"] is store.operation_admission
-    assert store.activity_documents is not None
+    # The ones the check itself read and kept, so they are not read again.
+    assert started.documents == [(store.activity_documents,)]
     assert keywords["activity_documents"] is store.activity_documents
 
 
