@@ -3727,7 +3727,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         requeue_projection_work(self._connection, rows, updated_at, trigger)
 
     def _level_refill(self, action: PipelineAction) -> str | None:
-        """The report to propose from again, when the level refills its fields."""
+        """The report to propose from again, when the level refills its fields.
+
+        When the policy in force or a stored document cannot be read, the
+        stage is retried as any stale one is, and meets the fault itself.
+        """
         if (
             action.stage not in {"admission", "projection"}
             or action.proposal_set_id is None
@@ -3739,15 +3743,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ).fetchone()
         if row is None:
             return None
-        report = self._stored_report(row[1])
-        policy = self._current_resolved_metadata_policy(report.target.library)
-        return (
-            report.report_id
-            if level_fills_changed(
-                self._connection, report, policy, ProposalSet.from_json(row[0])
+        try:
+            report = self._stored_report(row[1])
+            changed = level_fills_changed(
+                self._connection,
+                report,
+                self._current_resolved_metadata_policy(report.target.library),
+                ProposalSet.from_json(row[0]),
             )
-            else None
-        )
+        except (MetadataReportError, ValueError):
+            return None
+        return report.report_id if changed else None
 
     def _restart_metadata_policy_work(
         self,
