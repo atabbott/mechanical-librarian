@@ -24,6 +24,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
     EMPTY_DECISION_KIND,
+    SERIES_DESTINATION,
     FieldEffectError,
     field_value_version,
     project_decision_value,
@@ -33,6 +34,7 @@ from mechanical_librarian.domain.letter_case import (
     roman_numeral,
     single_case,
 )
+from mechanical_librarian.domain.metadata_report import MAX_SERIES
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -103,13 +105,20 @@ OWNER_ENTRY_DESTINATIONS = (
     *OWNER_TEXT_DESTINATIONS,
     OWNER_SUBSET_DESTINATION,
     *OWNER_NAMES_DESTINATIONS,
+    # A list of series, each a name and an optional number (#2110).
+    SERIES_DESTINATION,
 )
 OWNER_TEXT_MAXIMUM = 512
 OWNER_SUBSET_MAXIMUM = 32
 OWNER_NAMES_MAXIMUM = 32
+# A book with more series than the report reads is oversized, so no more are
+# entered; a number is as long as a write carries, in UTF-8.
+OWNER_SERIES_MAXIMUM = MAX_SERIES
+OWNER_SERIES_NUMBER_BYTES = 128
 # These refuse an empty owner value as required: identity admission and
-# provider searches read them (ADR-0105).
-OWNER_REQUIRED_DESTINATIONS = frozenset({"title", "authors"})
+# provider searches read title and authors (ADR-0105), and a series list is
+# entered but not cleared (#2110).
+OWNER_REQUIRED_DESTINATIONS = frozenset({"title", "authors", SERIES_DESTINATION})
 # An owner's clear: the one closed empty envelope, only on `owner_entered`.
 EMPTY_VALUE: Final[Mapping[str, object]] = {"kind": EMPTY_DECISION_KIND, "value": None}
 OWNER_SUBSET_OPTIONS_MAXIMUM = 160
@@ -455,6 +464,140 @@ def owner_names(value: object) -> bool:
     )
 
 
+def _series_text(value: object) -> bool:
+    """A series name or number as a field may list it: bounded, printable text.
+
+    Text the owner typed meets the owner-text rules too, which
+    `validate_owner_value` checks for whatever the field does not list.
+    """
+    try:
+        validate_projection_text(value, "owner value", OWNER_TEXT_MAXIMUM)
+    except EvidenceValueError:
+        return False
+    return True
+
+
+def owner_series(value: object) -> bool:
+    """A whole list of series an owner may enter, each series once.
+
+    Names that differ only by case, composition or an invisible mark are one
+    series, as Audiobookshelf holds them. "Mistborn" and "The Mistborn Trilogy"
+    are two: a book can be in a trilogy and in the series around it (#2110).
+    """
+    if (
+        not list_of(
+            closed_document(name=_series_text, sequence=optional(_series_text)),
+            OWNER_SERIES_MAXIMUM,
+        )(value)
+        or not value
+    ):
+        return False
+    entries = cast("list[dict[str, str | None]]", value)
+    return len({_name_key(str(entry["name"])) for entry in entries}) == len(
+        entries
+    ) and all(
+        len((entry["sequence"] or "").encode()) <= OWNER_SERIES_NUMBER_BYTES
+        for entry in entries
+    )
+
+
+def _series_entries(value: object) -> list[dict[str, str | None]]:
+    """A field value's series, or none where it holds no series list."""
+    return [
+        cast("dict[str, str | None]", item)
+        for item in (value if type(value) is list else ())
+        if type(item) is dict and type(item.get("name")) is str
+    ]
+
+
+def offered_series(
+    proposal: Mapping[str, object], current: object
+) -> tuple[dict[str, str | None], ...]:
+    """Each series an eligible source gives that the field does not list so,
+    once each and in the sources' order (#2110)."""
+    result = proposal.get("result")
+    alternatives = result.get("alternatives") if type(result) is dict else None
+    listed = _series_entries(current)
+    offered: list[dict[str, str | None]] = []
+    for alternative in alternatives if type(alternatives) is list else ():
+        value = alternative.get("value") if type(alternative) is dict else None
+        if (
+            type(value) is not dict
+            or alternative.get("assessment") == "preserves_target"
+        ):
+            continue
+        for entry in _series_entries(value.get("value")):
+            item = {"name": entry["name"], "sequence": entry.get("sequence")}
+            if item not in listed and item not in offered:
+                offered.append(item)
+    return tuple(offered)
+
+
+def series_enterable(
+    value: object, proposal: Mapping[str, object], current: object, previous: object
+) -> bool:
+    """Whether an owner may enter these series here: each name and number is
+    owner text, or stands as the field, a source or the previous value lists
+    it, such as a name with an invisible spelling mark (#2110)."""
+    listed = [
+        *_series_entries(current),
+        *offered_series(proposal, current),
+        *_series_entries(previous),
+    ]
+    names = {entry["name"] for entry in listed}
+    numbers = {entry.get("sequence") for entry in listed}
+    return owner_series(value) and all(
+        (entry["name"] in names or owner_text(entry["name"]))
+        and (
+            entry["sequence"] is None
+            or entry["sequence"] in numbers
+            or owner_text(entry["sequence"])
+        )
+        for entry in _series_entries(value)
+    )
+
+
+def series_writable(current: object) -> bool:
+    """Whether a write can carry the field's own series, which its plan states
+    as the value it replaces: a very long name or number is past that."""
+    try:
+        field_value_version(SERIES_DESTINATION, current)
+    except FieldEffectError:
+        return False
+    return True
+
+
+def _validate_owner_series(
+    value: list[dict[str, str | None]],
+    proposal: Mapping[str, object],
+    current: object,
+    previous: object,
+) -> None:
+    """The case half for series: listed text, and the order the write leaves.
+
+    Audiobookshelf keeps the series a book already has first, in its own order
+    and capitals, and adds new ones after them. It knows a series by its name in
+    small letters. A list in any other form would be read back differently from
+    what was recorded, so it is refused here rather than rewritten (#2110).
+    """
+    if not series_writable(current):
+        raise HumanDecisionError("unsupported")
+    if not series_enterable(value, proposal, current, previous):
+        raise HumanDecisionError("owner_value_invalid")
+    held = [str(entry["name"]) for entry in _series_entries(current)]
+    held_keys = {name.lower() for name in held}
+    kept: list[int] = []
+    for position, entry in enumerate(value):
+        name = str(entry["name"])
+        if name.lower() not in held_keys:
+            continue
+        if name not in held or len(kept) != position:
+            raise HumanDecisionError("owner_value_invalid")
+        kept.append(held.index(name))
+    if kept != sorted(kept):
+        raise HumanDecisionError("owner_value_invalid")
+
+
 def policy_ignored_proposal(proposal: Mapping[str, object]) -> bool:
     """Whether the field's proposal is withheld only because its policy
     setting is Ignore: it offers nothing, yet a choice the owner made before
@@ -592,6 +735,8 @@ def _validate_owner_command(
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
         valid = owner_names(value)
+    elif destination == SERIES_DESTINATION:
+        valid = owner_series(value)
     else:
         valid = owner_text(value)
     try:
@@ -741,6 +886,9 @@ def validate_owner_value(
         }
         if any(not owner_text(item) and item not in listed for item in value):
             raise HumanDecisionError("owner_value_invalid")
+    if destination == SERIES_DESTINATION:
+        assert type(value) is list
+        _validate_owner_series(value, proposal, current, previous)
     if field_value_version(destination, value) == field_value_version(
         destination, current
     ):

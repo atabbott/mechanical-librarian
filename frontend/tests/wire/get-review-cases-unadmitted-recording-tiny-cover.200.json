@@ -569,6 +569,7 @@
           "current": null,
           "entry": null,
           "names": null,
+          "series": null,
           "subset": {
             "max_items": 32,
             "options": [

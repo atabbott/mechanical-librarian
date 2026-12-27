@@ -69,6 +69,7 @@ from mechanical_librarian.domain.description_advice import (
 from mechanical_librarian.domain.description_formatting import alternative_formatted
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
+    SERIES_DESTINATION,
     decision_value_kind,
 )
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
@@ -76,6 +77,8 @@ from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     OWNER_NAMES_DESTINATIONS,
     OWNER_NAMES_MAXIMUM,
+    OWNER_SERIES_MAXIMUM,
+    OWNER_SERIES_NUMBER_BYTES,
     OWNER_SUBSET_DESTINATION,
     OWNER_SUBSET_MAXIMUM,
     OWNER_TEXT_DESTINATIONS,
@@ -91,12 +94,16 @@ from mechanical_librarian.domain.human_decision import (
     genre_subset_available,
     list_union,
     offer_digest,
+    offered_series,
     owner_entry_admitted,
     owner_names,
+    owner_series,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    series_enterable,
+    series_writable,
     target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
@@ -4458,13 +4465,31 @@ def _owner_control(
         else:
             # Only an entered value has a recorded line to keep showing.
             resumed = decision.outcome == "owner_entered"
-    entered = (entry, subset, names) != (None, None, None)
+    series = None
+    if open_ and destination == SERIES_DESTINATION and series_writable(current):
+        # Each series a source gives, and the two earlier lists the owner may
+        # go back to; like every suggestion, they only fill the form (#2110).
+        series = {
+            "max_items": OWNER_SERIES_MAXIMUM,
+            "max_characters": OWNER_TEXT_MAXIMUM,
+            "max_number_bytes": OWNER_SERIES_NUMBER_BYTES,
+            "offered": list(offered_series(proposal, current))[:OWNER_SERIES_MAXIMUM],
+            "previous": previous
+            if previous != current and owner_series(previous)
+            else None,
+            "pinned": pinned
+            if pinned not in (current, previous)
+            and series_enterable(pinned, proposal, current, previous)
+            else None,
+        }
+    entered = (entry, subset, names, series) != (None, None, None, None)
     if not entered and withdraw is None and not resumed:
         return None
     return {
         "entry": entry,
         "subset": subset,
         "names": names,
+        "series": series,
         "clear": entered and destination in CLEARABLE_DESTINATIONS,
         "current": current if entered else None,
         "withdraw": withdraw,

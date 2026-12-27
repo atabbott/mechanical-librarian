@@ -1135,7 +1135,7 @@ def test_refusals_follow_their_fixed_order() -> None:
     # Unsupported outranks required: ISBN is never entered.
     assert _refusal(case, "isbn", dict(_EMPTY)) == "unsupported"
     # A non-clearable field outside owner entry is unsupported before invalid.
-    assert _refusal(case, "series", dict(_EMPTY)) == "unsupported"
+    assert _refusal(case, "language", dict(_EMPTY)) == "unsupported"
     # Required outranks invalid: an empty authors list is the same intent.
     assert (
         _refusal(case, "authors", {"kind": "list", "value": []})

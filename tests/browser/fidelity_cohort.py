@@ -770,6 +770,7 @@ def _case(case_id: str) -> dict[str, object]:
                         },
                         "subset": None,
                         "names": None,
+                        "series": None,
                         "clear": False,
                         "current": long_title,
                         "withdraw": None,
@@ -799,8 +800,52 @@ def _case(case_id: str) -> dict[str, object]:
                             ],
                         },
                         "names": None,
+                        "series": None,
                         "clear": True,
                         "current": ["Historiography"],
+                        "withdraw": None,
+                    },
+                ),
+                _field(
+                    "series",
+                    [{"name": "Counterrevolutionary Cartographers", "sequence": "12"}],
+                    [
+                        [
+                            {
+                                "name": "The Incomprehensibilities Sequence",
+                                "sequence": None,
+                            }
+                        ]
+                    ],
+                    owner_control={
+                        "entry": None,
+                        "subset": None,
+                        "names": None,
+                        "series": {
+                            "max_items": 16,
+                            "max_characters": 512,
+                            "max_number_bytes": 128,
+                            "offered": [
+                                {
+                                    "name": "The Incomprehensibilities Sequence",
+                                    "sequence": None,
+                                }
+                            ],
+                            "previous": [
+                                {
+                                    "name": "Uncharacteristically Interdisciplinary",
+                                    "sequence": "3",
+                                }
+                            ],
+                            "pinned": None,
+                        },
+                        "clear": False,
+                        "current": [
+                            {
+                                "name": "Counterrevolutionary Cartographers",
+                                "sequence": "12",
+                            }
+                        ],
                         "withdraw": None,
                     },
                 ),

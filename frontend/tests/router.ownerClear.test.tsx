@@ -35,6 +35,7 @@ const control = (value: Partial<OwnerControlView>): OwnerControlView => ({
   entry: null,
   subset: null,
   names: null,
+  series: null,
   clear: false,
   current: null,
   withdraw: null,

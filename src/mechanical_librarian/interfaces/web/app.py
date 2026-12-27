@@ -1149,6 +1149,22 @@ class _OwnerNames(_ClosedModel):
     )
 
 
+class _OwnerSeries(_ClosedModel):
+    """Series entry: names, each with an optional number (#2110).
+
+    It opens with the field's current series. `offered` is each series a source
+    gives that the field does not list so; `previous` is what the field held
+    before its latest verified write, and `pinned` what a changed pin keeps.
+    """
+
+    max_items: Literal[16]
+    max_characters: Literal[512]
+    max_number_bytes: Literal[128]
+    offered: list[_SeriesValue] = Field(max_length=16)
+    previous: list[_SeriesValue] | None = Field(max_length=16)
+    pinned: list[_SeriesValue] | None = Field(max_length=16)
+
+
 class _OwnerControl(_ClosedModel):
     """F59's owner controls for one field; each part is offered or null.
 
@@ -1160,8 +1176,9 @@ class _OwnerControl(_ClosedModel):
     entry: _OwnerEntry | None
     subset: _OwnerSubset | None
     names: _OwnerNames | None
+    series: _OwnerSeries | None
     clear: StrictBool
-    current: StrictStr | list[StrictStr] | None
+    current: StrictStr | list[StrictStr] | list[_SeriesValue] | None
     withdraw: Literal["available", "in_progress", "written"] | None
 
 

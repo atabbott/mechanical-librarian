@@ -11716,6 +11716,12 @@
                 "type": "array"
               },
               {
+                "items": {
+                  "$ref": "#/components/schemas/_SeriesValue"
+                },
+                "type": "array"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -11735,6 +11741,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/_OwnerNames"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_OwnerSeries"
               },
               {
                 "type": "null"
@@ -11772,6 +11788,7 @@
           "entry",
           "subset",
           "names",
+          "series",
           "clear",
           "current",
           "withdraw"
@@ -12594,6 +12611,75 @@
           "schema_version"
         ],
         "title": "_OwnerSearchResponse",
+        "type": "object"
+      },
+      "_OwnerSeries": {
+        "additionalProperties": false,
+        "description": "Series entry: names, each with an optional number (#2110).\n\nIt opens with the field's current series. `offered` is each series a source\ngives that the field does not list so; `previous` is what the field held\nbefore its latest verified write, and `pinned` what a changed pin keeps.",
+        "properties": {
+          "max_characters": {
+            "const": 512,
+            "title": "Max Characters",
+            "type": "integer"
+          },
+          "max_items": {
+            "const": 16,
+            "title": "Max Items",
+            "type": "integer"
+          },
+          "max_number_bytes": {
+            "const": 128,
+            "title": "Max Number Bytes",
+            "type": "integer"
+          },
+          "offered": {
+            "items": {
+              "$ref": "#/components/schemas/_SeriesValue"
+            },
+            "maxItems": 16,
+            "title": "Offered",
+            "type": "array"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/_SeriesValue"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/_SeriesValue"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          }
+        },
+        "required": [
+          "max_items",
+          "max_characters",
+          "max_number_bytes",
+          "offered",
+          "previous",
+          "pinned"
+        ],
+        "title": "_OwnerSeries",
         "type": "object"
       },
       "_OwnerSubset": {

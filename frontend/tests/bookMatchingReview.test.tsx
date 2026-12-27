@@ -260,6 +260,7 @@ describe('owner controls while the work waits for its check', () => {
     ownerControl: {
       entry: null,
       names: null,
+      series: null,
       clear: true,
       current: ['Drama'],
       withdraw: null,
