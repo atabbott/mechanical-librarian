@@ -1316,7 +1316,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
             "(effect.state='verified' AND recorded.destination='cover') "
-            "ORDER BY recorded.destination",
+            "ORDER BY recorded.destination,recorded.decision_id",
             (review_case_id,) * 4,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
