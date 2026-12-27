@@ -765,6 +765,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def operation_admission(self) -> OperationAdmission | None:
         return self._admission
 
+    @property
+    def activity_documents(self) -> ActivityDocuments:
+        """The validated documents this repository was opened over (#2115)."""
+        return self._documents
+
     def bind_operation_admission(
         self,
         admission: OperationAdmission | None,

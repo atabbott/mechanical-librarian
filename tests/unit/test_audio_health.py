@@ -1693,11 +1693,6 @@ def test_chapters_titled_by_position_are_stated(
 
 
 @pytest.mark.parametrize(
-    "others",
-    (("Chapter 2", "Chapter 3"), (None, None)),
-    ids=("among-numbered", "among-untitled"),
-)
-@pytest.mark.parametrize(
     "said",
     (
         "Prologue",
@@ -1720,12 +1715,16 @@ def test_chapters_titled_by_position_are_stated(
         "a-symbol",
     ),
 )
+@pytest.mark.parametrize(
+    "others",
+    (("Chapter 2", "Chapter 3"), (None, None)),
+    ids=("positional-others", "untitled-others"),
+)
 def test_one_title_that_says_more_silences_the_list(
     said: str, others: tuple[str | None, str | None]
 ) -> None:
-    titled = _titled(said, *others)
-
-    assert _chapter_list_statements(_recording(_single_track(chapters=titled))) == []
+    report = _recording(_single_track(chapters=_titled(said, *others)))
+    assert _chapter_list_statements(report) == []
 
 
 def test_a_set_with_embedded_chapters_is_read_like_any_other() -> None:

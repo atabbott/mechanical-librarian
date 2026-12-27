@@ -625,18 +625,19 @@ Two Settings generations, or the server and a recovery command, may share it.
 `/data/private/reviewer-answers.sqlite` holds one `STRICT`, `WITHOUT ROWID`
 table, `reviewer_answers`, keyed by the reviewer task (`description_rewrite`,
 `cover_observation` or `cover_taste_judge`) and the SHA-256 of that task's
-question, engine, model and reviewer profile
+question (for a cover observation, one picture), engine, model and reviewer
+profile
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)). Each row is one
 answer that passed admission, compressed, with its SHA-256, length and the
 time it was kept in microseconds; no request text, header or credential.
 
-- It opens and reads like the provider-response database. A kept answer is
-  then admitted exactly as a live reply, and one that fails is deleted and
-  asked again.
-- An answer is at most 64 KiB. Each is written in one transaction that
-  replaces the held answer, keeping the later time, then
-  removes the oldest until the stored bytes are under 512 MiB, through a
-  covering index on time and size.
+- It opens and reads like the provider-response database: a row failing its
+  check is deleted. A kept answer is admitted as a live reply; one refused is
+  deleted and asked again.
+- An answer is at most 64 KiB, written in one transaction that replaces the
+  held answer, keeping the later time, then removes the oldest until the
+  stored bytes are under 512 MiB, through a covering index on time and size.
+  The scan for set answers skips a failing row and writes nothing.
 - A store that cannot be used leaves every request sent.
 
 ## Cover-download database
@@ -658,10 +659,9 @@ digest; and `cover_download_contents`, each picture's bytes once by SHA-256.
 `/data/private/mount-census.sqlite` holds each media mount's last walk and its
 comparison with Audiobookshelf's lists
 ([ADR-0118](decisions/0118-count-the-files-on-a-mount.md),
-[Files on disk](../operations/catalogue.md#files-on-disk)). A background
-thread makes it at its first check after a scan, never while the server is
-composed, since setup cannot resume beside it. A walk is recorded before it
-starts and saves 1,000 files a transaction; an unfinished one starts again.
+[Files on disk](../operations/catalogue.md#files-on-disk)). It is made
+after a scan, never while the server is composed. A walk saves 1,000 files a transaction; an unfinished one
+restarts.
 
 ## Catalogue database
 

@@ -42,7 +42,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v63",
+        "fixed-conservative-v64",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",
@@ -189,7 +189,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_REPORT_DETAIL_SCHEMA",
-        "review-report-detail-v9",
+        "review-report-detail-v10",
     ),
     (
         "mechanical_librarian.domain.shadow_review_actions",
@@ -310,7 +310,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v38",
+        "deterministic-shadow-decision-policy-v39",
     ),
     (
         "mechanical_librarian.application.cover_observation",

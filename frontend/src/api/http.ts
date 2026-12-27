@@ -190,6 +190,14 @@ export const settingsEndpointNamesHost = (value: string) => {
   return !port || (Number(port) > 0 && Number(port) <= settingsVocabulary.endpoint.maximum_port)
 }
 
+const browserAddressShape = new RegExp(settingsVocabulary.browser_address.pattern)
+
+// Whether a work's page can be linked below this address, as Save decides.
+export const settingsBrowserAddressValid = (value: string) =>
+  settingsEndpointValid(value) &&
+  settingsEndpointNamesHost(value) &&
+  browserAddressShape.test(value)
+
 const openLibraryEmail = new RegExp(settingsVocabulary.open_library_email.pattern)
 
 export const settingsOpenLibraryEmailValid = (value: string) =>
@@ -690,7 +698,8 @@ export interface WorkSummaryView {
 }
 export interface ReportEvidenceView {
   basis: ClaimBasis
-  excerpt: string
+  /** The words the value was read from; null when they say no more than it. */
+  passage: string | null
   kind: ClaimKind
   role: string | null
   state: FieldState
@@ -875,10 +884,17 @@ export interface AttentionView {
 }
 export type EvidenceRole = 'external_corroboration' | 'external_observation' | 'local_presence'
 
+/** The words in the owner's file a value was read from, and where they stand. */
+export interface EvidencePassageView {
+  basis: ClaimBasis
+  text: string
+}
 export interface ChoiceEvidenceView {
   // The language value the observation states, else null (#1802).
   language: string | null
   observation: string
+  /** Null or absent when the words say no more than the value. */
+  passage?: EvidencePassageView | null
   role: EvidenceRole
   source: string
 }
@@ -1137,6 +1153,8 @@ export interface EvidenceObservationView {
   destinations: readonly TargetDestination[]
   language: string | null
   observation: string
+  /** Null or absent when the words say no more than the value. */
+  passage?: EvidencePassageView | null
   role: EvidenceRole
   source: string
 }
@@ -3059,6 +3077,11 @@ export class ReviewApiClient implements ReviewHttp {
         this.onBuildMismatch()
         throw new BuildMismatchError()
       }
+      // A start that is checking its database answers in the server's place
+      // (#2852). A write that met it is a lost answer, as when nothing was
+      // listening: the owner is told to check, never that it was recorded.
+      if (uncertain && error.status === 503 && error.code === 'checking')
+        throw new AmbiguousMutationError()
       throw error
     }
     if (raw) return response as R
@@ -3543,7 +3566,7 @@ export const mapReportDetail = (value: ReportDetailDto): ReportDetailView => ({
   coverSurface: value.embedded_cover.surface,
   evidence: value.evidence.map((claim) => ({
     basis: claim.basis,
-    excerpt: claim.excerpt,
+    passage: claim.passage,
     kind: claim.kind,
     role: claim.role,
     state: claim.state,
@@ -3920,10 +3943,11 @@ const mapOwnerControl = ({
 })
 
 export const mapEvidence = (value: EvidenceDto): EvidenceView => ({
-  items: value.items.map(({ destinations, language, observation, role, source }) => ({
+  items: value.items.map(({ destinations, language, observation, passage, role, source }) => ({
     destinations,
     language,
     observation,
+    passage,
     role,
     source,
   })),
@@ -4217,10 +4241,11 @@ const mapChoiceContexts = (
 ): readonly ChoiceContextView[] => {
   const contexts = value.map((item) => ({
     alternativeId: item.alternative_id,
-    evidence: item.evidence.map(({ source, language, observation, role }) => ({
+    evidence: item.evidence.map(({ source, language, observation, passage, role }) => ({
       source,
       language,
       observation,
+      passage,
       role,
     })),
     limitations: item.limitations,

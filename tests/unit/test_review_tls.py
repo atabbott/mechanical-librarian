@@ -371,9 +371,12 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
         catalogue = root / "catalogue.sqlite3"
         artifacts = root / "artifacts"
 
-        def qualified_run(app, **arguments):
+        def qualified_run(server: uvicorn.Server) -> None:
+            server.started = True
+            arguments = vars(server.config)
             if mode != "direct":
-                assert not any(key.startswith("ssl_") for key in arguments)
+                assert server.config.is_ssl is False
+                assert arguments["ssl_keyfile_password"] is None
                 assert arguments["http"] is BoundedReviewH11Protocol
                 assert arguments["proxy_headers"] is False
                 assert arguments["limit_concurrency"] == MAX_REVIEW_CONNECTIONS
@@ -456,10 +459,7 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
                 "mechanical_librarian.bootstrap.composition.create_review_pipeline",
                 return_value=Mock(),
             ) as pipeline,
-            patch(
-                "mechanical_librarian.bootstrap.composition.uvicorn.run",
-                side_effect=qualified_run,
-            ),
+            patch.object(uvicorn.Server, "run", qualified_run),
             patch(
                 "mechanical_librarian.bootstrap.composition.open_cover_download_store",
                 return_value=downloads,
@@ -575,9 +575,7 @@ def test_missing_or_invalid_tls_fails_before_database_or_server() -> None:
                 patch(
                     "mechanical_librarian.bootstrap.composition.open_repository"
                 ) as opened,
-                patch(
-                    "mechanical_librarian.bootstrap.composition.uvicorn.run"
-                ) as served,
+                patch.object(uvicorn.Server, "run") as served,
                 pytest.raises(ConfigurationError),
             ):
                 run_review_server(

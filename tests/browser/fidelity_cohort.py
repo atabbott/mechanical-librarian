@@ -3254,7 +3254,8 @@ def with_formatted_copies(payload: object) -> object:
     """Give every target field the `formatted` copy and every review field the
     `proposed_formatted` list the server always sends (#1995): null here,
     since no cohort description carries a copy. A review field also always says
-    whether its current identifier is not a valid one (#2429); none here is."""
+    whether its current identifier is not a valid one (#2429); none here is.
+    An evidence row names the passage its value was read from, or none (#2877)."""
     if isinstance(payload, dict):
         if set(payload) == _TARGET_FIELD_KEYS:
             payload["formatted"] = None
@@ -3264,6 +3265,8 @@ def with_formatted_copies(payload: object) -> object:
             )
         if "proposed_values" in payload:
             payload.setdefault("current_not_valid", False)
+        if {"language", "observation", "role", "source"} <= set(payload):
+            payload.setdefault("passage", None)
         for item in payload.values():
             with_formatted_copies(item)
     elif isinstance(payload, list):

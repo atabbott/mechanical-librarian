@@ -82,7 +82,8 @@ reads it, and the answers fetched longest ago are removed past 2 GiB.
 answer the reviewer gave that passed admission, so a later preparation reuses
 it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 An answer is kept under a digest of its question, never the request text, a
-header or a credential. Description answers are rewritten descriptions of the
+header or a credential; a cover observation is kept for each picture, under
+a digest of that picture and the reviewer. Description answers are rewritten descriptions of the
 owner's books, so the file is private evidence like the reports. No report,
 diagnostic or support bundle reads it, and the answers kept longest ago are
 removed past 512 MiB.
@@ -170,8 +171,10 @@ No store, log, diagnostic, support bundle or API response contains:
 - raw Audiobookshelf or model responses, provider responses outside the
   provider-answer store above, request URLs or bodies;
 - provider cover URLs, endpoint paths or arbitrary upstream properties;
-- private filesystem paths, except [as below](#paths), arbitrary EPUB text or
-  audio content;
+- private filesystem paths, except [as below](#paths), audio content, or EPUB
+  text beyond the bounded excerpt a value was read from, which the signed-in
+  evidence reads show beside that value, and the word or phrase, such as
+  "Copyright", that marked a page at the back of the book as worth reading;
 - an identifiers file, its paths or its rows (its preview, held in memory for
   15 minutes, keeps each row's number and reason and the work it would link;
   an import keeps its counts and the links it made);

@@ -237,9 +237,9 @@ REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v14"
 
 # v8: the files beside the audio that were set aside, and why (#1795).
 # v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v9"]
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v10"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v9"
+    "review-report-detail-v10"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -4070,8 +4070,8 @@ def _report_detail(
         "evidence": [
             {
                 "basis": value["basis"],
-                "excerpt": value["excerpt"],
                 "kind": value["kind"],
+                "passage": _claim_passage(value),
                 "role": value["role"],
                 # A claim the extraction marked malformed or oversized reads
                 # exactly like a valid one without this, which is the one
@@ -4560,8 +4560,20 @@ def _choice_contexts(
             if reference in absorbed:
                 continue
             row = _choice_evidence(evidence[reference], series=series)
-            if row not in rows:
-                rows.append(row)
+            passage = row.pop("passage", None)
+            # A value read more than once is one row, with the first passage found.
+            shown = next(
+                (
+                    shown
+                    for shown in rows
+                    if {key: shown[key] for key in shown if key != "passage"} == row
+                ),
+                None,
+            )
+            if shown is None:
+                rows.append(shown := row)
+            if passage is not None:
+                shown.setdefault("passage", passage)
         return rows
 
     current_rows = rows_for(
@@ -4747,8 +4759,10 @@ def _choice_evidence(
     observation, language = _choice_observation(evidence)
     if series is not None and evidence["reference"] in series:
         observation = series[evidence["reference"]][0]
+    passage = _choice_passage(evidence)
     return {
         **({"destinations": sorted(destinations)} if destinations is not None else {}),
+        **({"passage": passage} if passage is not None else {}),
         "language": language,
         "observation": observation
         + (f" ({evidence['edition']})" if evidence.get("edition") else ""),
@@ -4760,6 +4774,45 @@ def _choice_evidence(
         else "external_corroboration",
         "source": _choice_source_label(evidence),
     }
+
+
+def _choice_passage(evidence: dict[str, str | None]) -> dict[str, str] | None:
+    """Where in the owner's file a local value was read, and its words there."""
+    if evidence["source"] != "local":
+        return None
+    try:
+        claim = json.loads(evidence["fact"] or "{}")
+    except ValueError:
+        return None
+    # A fact that names no words is shown without them, never refused.
+    if type(claim) is not dict or not {"basis", "excerpt"} <= claim.keys():
+        return None
+    passage = _claim_passage(claim)
+    return None if passage is None else {"basis": claim["basis"], "text": passage}
+
+
+def _claim_passage(claim: Mapping[str, object]) -> str | None:
+    """The words in the owner's file one local claim was read from.
+
+    None when they say no more than the value, whatever its spacing and
+    punctuation, and for a description, which is its own passage. A path's
+    words are this product's label for the folder or file name, not the file's.
+    """
+    if claim["kind"] == ClaimKind.DESCRIPTION or claim["basis"] == "path":
+        return None
+
+    def letters(text: object) -> str:
+        return "".join(
+            character for character in str(text or "").casefold() if character.isalnum()
+        )
+
+    passage = cast("str", claim["excerpt"])
+    return (
+        None
+        if letters(passage)
+        in {letters(claim["observed"]), letters(claim.get("canonical"))}
+        else passage
+    )
 
 
 def _audio_edition_note(edition: dict[str, object]) -> str:

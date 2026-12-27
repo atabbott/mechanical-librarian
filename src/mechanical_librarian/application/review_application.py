@@ -144,6 +144,7 @@ from mechanical_librarian.domain.owner_settings import (
     SecretWrite,
     SettingsView,
     names_a_host,
+    opens_in_a_browser,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationPresentation,
@@ -1355,6 +1356,12 @@ class ReviewApplication:
 
             def write() -> object:
                 validated = cast("OwnerSettingsDocument", document)
+                if any(
+                    connection.browser_address is not None
+                    and not opens_in_a_browser(connection.browser_address)
+                    for connection in validated.connections
+                ):
+                    raise OwnerSettingsError("browser address is invalid")
                 unreachable = {
                     connection.endpoint
                     for connection in validated.connections

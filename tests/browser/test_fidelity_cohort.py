@@ -331,7 +331,14 @@ def test_real_app_gates_aliases_and_synthetic_cursors() -> None:
             admitted_destinations = {"title", "authors", "series"}
             assert all(
                 set(item)
-                == {"destinations", "language", "observation", "role", "source"}
+                == {
+                    "destinations",
+                    "language",
+                    "observation",
+                    "passage",
+                    "role",
+                    "source",
+                }
                 for item in page_2_payload["items"]
             )
             for item in page_2_payload["items"]:

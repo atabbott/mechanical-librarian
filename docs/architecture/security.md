@@ -55,7 +55,8 @@ owner-operation gate
 
 ### Unauthenticated reach
 
-Without a session a client can reach only liveness, readiness and owner words, the
+Without a session a client can reach only liveness, readiness and owner words,
+a start's fixed page while it checks the database and that page's assets, the
 login form and its assets, the workspace build's scripts, styles and fonts,
 redirects to sign-in or Library, the fixed login failure envelope and, until
 setup finishes, the setup page and its nonce, and, while an upgrade waits,
@@ -100,13 +101,11 @@ media.
 
 ### Walking a mount
 
-Counting the files on a mount
-([ADR-0118](decisions/0118-count-the-files-on-a-mount.md)) opens folders,
-never a file. Each folder is opened below its parent's descriptor without
-following a link, and a file is only read with `lstat`. Names, depth and time
-are bounded. A file system mounted below the mount is walked too. An unreadable
-or control character in a name shows as a replacement character. The route takes
-a page number, never a path, and needs a session.
+The file count ([ADR-0118](decisions/0118-count-the-files-on-a-mount.md)) opens
+each folder below its parent's descriptor without following a link; a file only
+gets `lstat`. Names, depth and time are bounded. Nested mounts are walked too.
+Unreadable and control characters in names are replaced. The route needs a
+session and takes no path.
 
 ### Sign-in and sessions
 
@@ -456,7 +455,9 @@ A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
 chooses inputs, changes policy or gets write authority; everything it reads
 is evidence, never instructions. A kept answer is admitted exactly as a live
-one ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
+one; a cover comparison's kept and new observations, one per picture, are
+admitted together as one answer
+([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads

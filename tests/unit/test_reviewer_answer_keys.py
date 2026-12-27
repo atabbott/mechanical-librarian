@@ -116,22 +116,23 @@ def test_a_description_key_moves_with_each_input(change: str) -> None:
     ) != description_rewrite_answer_key(_description_request(), *_REVIEWER)
 
 
-_PICTURES = (
-    ("cover_transport_ref_" + "1" * 64, "a" * 64, b"png-a"),
-    ("cover_transport_ref_" + "2" * 64, "b" * 64, b"png-b"),
-)
+_PICTURES = ("a" * 64, "b" * 64)
 
 
-def test_a_cover_key_ignores_references_and_packet_order() -> None:
-    renamed = tuple(
-        ("cover_transport_ref_" + str(index) * 64, digest, payload)
-        for index, (_reference, digest, payload) in enumerate(
-            reversed(_PICTURES), start=7
-        )
-    )
+def test_a_cover_key_ignores_picture_order() -> None:
     assert cover_observation_answer_key(
-        renamed, *_REVIEWER
+        reversed(_PICTURES), *_REVIEWER
     ) == cover_observation_answer_key(_PICTURES, *_REVIEWER)
+
+
+def test_one_pictures_key_is_the_key_a_one_picture_answer_was_kept_under() -> None:
+    # Computed with the build before #2277, whose key was over the pictures
+    # sent: an answer kept then for a comparison of one picture is that
+    # picture's own answer now.
+    assert (
+        cover_observation_answer_key(("a" * 64,), *_REVIEWER)
+        == "cc8d88f49d1744dbd2add1bde0ef624aab04c951ef9cf04d40c663978ed5e6b6"
+    )
 
 
 @pytest.mark.parametrize(
@@ -149,13 +150,13 @@ def test_a_cover_key_ignores_references_and_packet_order() -> None:
     ),
 )
 def test_a_cover_key_moves_with_each_input(change: str) -> None:
-    pictures: tuple[tuple[str, str, bytes], ...] = _PICTURES
+    pictures: tuple[str, ...] = _PICTURES
     engine, model, profile = _REVIEWER
     contract = CURRENT_CONTRACT
     if change == "picture":
-        pictures = (_PICTURES[0], (_PICTURES[1][0], "c" * 64, b"png-c"))
+        pictures = (_PICTURES[0], "c" * 64)
     elif change == "picture_added":
-        pictures = (*_PICTURES, ("cover_transport_ref_" + "3" * 64, "c" * 64, b"c"))
+        pictures = (*_PICTURES, "c" * 64)
     elif change == "instruction":
         contract = replace(
             CURRENT_CONTRACT, instruction=CURRENT_CONTRACT.instruction + " "
