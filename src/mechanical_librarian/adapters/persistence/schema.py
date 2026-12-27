@@ -4114,8 +4114,18 @@ def setup_ledger_meta_row() -> tuple[int, int, int, int, str]:
 def _missing_ledger_object(
     connection: sqlite3.Connection, objects: tuple[_Object, ...]
 ) -> bool:
-    """Whether any of these ledger objects is absent or stored otherwise."""
-    stored = {(kind, name, sql) for kind, name, _, sql in _creation_order(connection)}
+    """Whether any of these ledger objects is absent or stored otherwise.
+
+    Text that is not UTF-8 is no build's: from SQLite 3.55 a read-only
+    connection does not parse triggers, so damage to one surfaces here, as
+    Python's own decoding error, which carries no SQLite code."""
+    try:
+        order = _creation_order(connection)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) is None:
+            return True
+        raise
+    stored = {(kind, name, sql) for kind, name, _, sql in order}
     return any((kind, name, sql) not in stored for kind, name, _, sql in objects)
 
 
