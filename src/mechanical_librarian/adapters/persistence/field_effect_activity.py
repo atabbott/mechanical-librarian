@@ -348,7 +348,7 @@ _WAITING_STAMP_ROWS = {
     "automatic_safety_state": "*",
     # A chosen description the question check asked again plans nothing
     # (#2175).
-    "carry_outcomes": "*",
+    "carry_outcomes": "answer_id,review_case_id,episode,outcome",
     "current_cover_considerations": "*",
     "current_description_decisions": "*",
     "current_metadata_report_lineages": "*",
