@@ -1046,7 +1046,7 @@ def test_racing_questions_open_no_more_than_the_daily_limit(tmp_path: Path) -> N
         thread.join(30)
     assert (
         sorted(
-            "opened" if isinstance(answer, OpenedQuestion) else answer
+            "opened" if isinstance(answer, OpenedQuestion) else str(answer)
             for answer in answers
         )
         == ["daily_limit"] * 5 + ["opened"] * 3

@@ -71,9 +71,6 @@ class _Client:
             True,
         )
 
-    def take_check(self) -> None:
-        pass
-
     def close(self) -> None:
         pass
 

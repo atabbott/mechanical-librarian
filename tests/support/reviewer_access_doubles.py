@@ -97,8 +97,7 @@ class _Lab:
         charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        self.calls.append(("run", self.engine, profile.decode()))
-        return charged(charge, lambda: self._sent(sent))
+        return charged(charge, lambda: self._sent(("run", profile), sent))
 
     def run_description(
         self,
@@ -107,11 +106,11 @@ class _Lab:
         charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        self.calls.append(("describe", self.engine, profile.decode()))
-        return charged(charge, lambda: self._sent(sent))
+        return charged(charge, lambda: self._sent(("describe", profile), sent))
 
-    @staticmethod
-    def _sent(sent: Callable[[], object] | None) -> str:
+    def _sent(self, asked: tuple[str, bytes], sent: Callable[[], object] | None) -> str:
+        """A question sent once its charge opened, and recorded as asked."""
+        self.calls.append((asked[0], self.engine, asked[1].decode()))
         if sent is not None:
             sent()
         return "{}"

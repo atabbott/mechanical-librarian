@@ -722,11 +722,10 @@ def test_a_replys_usage_settles_its_charge_once(
         reviewer.close()
     [(opened, worst_case), (closed, cost)] = charge.calls
     assert opened == "open" and closed == "settle"
+    entry = model_entry(reviewer.engine, lab.model)
+    assert entry is not None
     expected = (
-        lab_cost(
-            model_entry(reviewer.engine, lab.model),
-            LabUsage(10, 0, 0, 5, regional=False),
-        )
+        lab_cost(entry, LabUsage(10, 0, 0, 5, regional=False))
         if count == "reported"
         else None
     )

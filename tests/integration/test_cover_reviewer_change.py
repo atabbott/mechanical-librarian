@@ -47,6 +47,7 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
@@ -81,11 +82,18 @@ class _HookedReviewer(_Reviewer):
 
     answering: Callable[[], None] = staticmethod(lambda: None)
 
-    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
-        if sent is not None:
-            sent()
-        self.answering()
-        return super().run(*args)
+    def run(
+        self,
+        *args: Any,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
+        def answering() -> None:
+            if sent is not None:
+                sent()
+            self.answering()
+
+        return super().run(*args, charge=charge, sent=answering)
 
 
 @dataclass

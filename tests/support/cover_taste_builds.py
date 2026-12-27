@@ -22,6 +22,8 @@ from mechanical_librarian.application.cover_taste_contract import (
     TasteBuildReply,
 )
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
+from tests.support.question_charges import charged
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
@@ -59,8 +61,15 @@ class _TasteOpenRouter:
         )
 
     def run_taste_build(
-        self, _profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
+        return charged(charge, lambda: self._answer(request))
+
+    def _answer(self, request: AdmittedTasteBuildRequest) -> TasteBuildReply:
         self.requests.append(request)
         if isinstance(self.answer, Exception):
             raise self.answer

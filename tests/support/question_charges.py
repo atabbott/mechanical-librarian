@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from mechanical_librarian.application.reviewer_access import (
+    LimitedTask,
+    OpenedQuestion,
+    ReviewerAccessApplicationError,
+    ReviewerAccessRepository,
+)
 from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 
 
@@ -53,3 +59,47 @@ def charged[Answer](
         raise
     charge.settle(cost)
     return result
+
+
+class LedgerCharge:
+    """A charge opened in a library's own ledger, as reviewer access opens
+    it, for a fake taste question: it counts the question toward its
+    task's daily limit as it is sent, or refuses it unsent."""
+
+    def __init__(
+        self,
+        store: ReviewerAccessRepository,
+        task: LimitedTask,
+        now: Callable[[], int],
+        limit: int,
+    ) -> None:
+        self._store = store
+        self._task = task
+        self._now = now
+        self._limit = limit
+        self._charge_id: int | None = None
+
+    def open(self, worst_case: int | None) -> None:
+        opened = self._store.open_question(
+            self._task,
+            "openrouter",
+            "example/vision",
+            1,
+            self._now(),
+            self._limit,
+            worst_case,
+            early=False,
+        )
+        if not isinstance(opened, OpenedQuestion):
+            raise ReviewerAccessApplicationError(opened)
+        self._charge_id = opened.charge_id
+
+    def settle(self, cost: int | None) -> None:
+        charge_id, self._charge_id = self._charge_id, None
+        if charge_id is not None:
+            self._store.settle_question(charge_id, cost)
+
+    def release(self) -> None:
+        charge_id, self._charge_id = self._charge_id, None
+        if charge_id is not None:
+            self._store.release_question(charge_id)

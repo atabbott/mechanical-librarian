@@ -46,6 +46,7 @@ from mechanical_librarian.application.reviewer_access import (
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.metadata_report import (
@@ -62,6 +63,7 @@ from tests.support.cover_taste import _first_version
 from tests.support.description_advice import _description_candidate
 from tests.support.ledger_partition import rewrite
 from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.question_charges import charged
 
 MODEL = "synthetic/reviewer"
 KEY = "synthetic-openrouter-key-0000"
@@ -84,13 +86,25 @@ class _Reviewer:
     description: dict[str, str] = field(default_factory=dict)
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
 
-    def _asked(self, task: str, sent: Callable[[], object] | None = None) -> None:
-        # A refused question was still sent (#2189).
-        if sent is not None:
-            sent()
-        self.counts[task] += 1
-        if self.refusal[0] is not None:
-            raise OpenRouterReviewerError(self.refusal[0])
+    def _asked[Answer](
+        self,
+        task: str,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None,
+        answer: Callable[[], Answer],
+    ) -> Answer:
+        """One question, sent once its charge opened."""
+
+        def ask() -> Answer:
+            # A refused question was still sent (#2189).
+            if sent is not None:
+                sent()
+            self.counts[task] += 1
+            if self.refusal[0] is not None:
+                raise OpenRouterReviewerError(self.refusal[0])
+            return answer()
+
+        return charged(charge, ask)
 
     def probe(self) -> OpenRouterAccountStatus:
         return OpenRouterAccountStatus(
@@ -116,13 +130,13 @@ class _Reviewer:
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        self._asked("description_rewrite", sent)
         request = ContainedReviewRequest(
             instruction.decode(), packet.decode(), schema.decode()
         )
-        return canonical_json(
+        answer = canonical_json(
             {
                 "request_sha256": request.digest,
                 "result": {
@@ -131,20 +145,32 @@ class _Reviewer:
                 },
             }
         )
+        return self._asked("description_rewrite", charge, sent, lambda: answer)
 
-    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
-        self._asked("cover_observation", sent)
-        return _observer_result(*args)
+    def run(
+        self,
+        *args: Any,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
+        return self._asked(
+            "cover_observation", charge, sent, lambda: _observer_result(*args)
+        )
 
     def run_taste_judge(
         self,
         _profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
-        self._asked("cover_taste_judge", sent)
-        return TasteJudgeReply(_taste_answer(request), True)
+        return self._asked(
+            "cover_taste_judge",
+            charge,
+            sent,
+            lambda: TasteJudgeReply(_taste_answer(request), True),
+        )
 
     def close(self) -> None:
         return None
