@@ -787,8 +787,10 @@ describe('when a preparation has read the link', () => {
       { timeout: 3_000 },
     )
     await userEvent.click(screen.getByRole('button', { name: /^Other\./u }))
-    await screen.findByRole('heading', { level: 2, name: 'Other' })
-    const focused = document.activeElement
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Other' })
+    // The page moves focus to the opened work a frame after showing it.
+    const focused = heading.closest<HTMLElement>('[data-route-focus]')
+    await waitFor(() => expect(focused).toHaveFocus())
     await act(async () => {
       answer('case-2')
       await new Promise((resolve) => setTimeout(resolve, coalesceMilliseconds * 2))
