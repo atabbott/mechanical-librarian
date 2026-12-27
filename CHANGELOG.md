@@ -2614,6 +2614,11 @@ brackets are GitHub issues.
   saved, when one is due, and otherwise every 15 minutes, so an idle server
   can report damaged stored changes up to 15 minutes later. On a synthetic
   10,000-book library idle use fell from about 10% of one core to 3% (#2854).
+- On a large library, the check of the whole database that comes before the
+  first page after a start takes a quarter to a third less work. On two
+  synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
+  121 seconds of processor time in the container. It looks at the same things
+  and refuses the same damaged databases with the same messages (#2852).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

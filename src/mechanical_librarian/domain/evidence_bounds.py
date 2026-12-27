@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from functools import lru_cache
 
 MAX_CODE_LENGTH = 64
 MAX_SHORT_TEXT_LENGTH = 256
@@ -365,6 +366,27 @@ def cut_formatted_description(copy: str, limit: int) -> str:
 
 
 def _validate_projection_safety(text: str, label: str, *, markup: bool = False) -> str:
+    # A work's title, authors and description stand in its report, case and
+    # outcomes alike. Only a pass is remembered; a refused text is read again
+    # to be refused under its own label, and is never kept.
+    if len(text) <= _REMEMBERED_TEXT_LENGTH:
+        try:
+            return _safe_projection(text, markup)
+        except EvidenceValueError:
+            pass
+    return _checked_projection_safety(text, label, markup=markup)
+
+
+# At most 256 texts of at most 4,096 characters: 4 MiB at four bytes each.
+_REMEMBERED_TEXT_LENGTH = MAX_FIELD_VALUE_LENGTH
+
+
+@lru_cache(maxsize=256)
+def _safe_projection(text: str, markup: bool) -> str:
+    return _checked_projection_safety(text, "text", markup=markup)
+
+
+def _checked_projection_safety(text: str, label: str, *, markup: bool = False) -> str:
     lowered = text.casefold()
     # Each pattern below can match only text holding the literal its guard
     # names, and no other codepoint matches that literal under the pattern's

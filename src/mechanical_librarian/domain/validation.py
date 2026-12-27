@@ -28,7 +28,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from ipaddress import ip_address
-from re import Pattern, fullmatch, search
+from re import Pattern, escape, fullmatch, search
+from re import compile as compile_pattern
 from typing import Literal, cast, get_args, get_origin
 from unicodedata import category, normalize
 from urllib.parse import urlsplit
@@ -133,12 +134,8 @@ def owner_password(value: object) -> bool:
 
 def prefixed_hex_identity(prefix: str) -> FieldCheck:
     """Accept one exact prefix followed by 64 lowercase hexadecimal characters."""
-    return lambda value: (
-        type(value) is str
-        and len(value) == len(prefix) + 64
-        and value.startswith(prefix)
-        and all(character in "0123456789abcdef" for character in value[len(prefix) :])
-    )
+    whole = compile_pattern(escape(prefix) + "[0-9a-f]{64}").fullmatch
+    return lambda value: type(value) is str and whole(value) is not None
 
 
 def credential(value: object) -> bool:

@@ -691,6 +691,60 @@ def test_field_results_say_what_the_claims_state(stored: Stored) -> None:
     assert report.field_results == _longhand(report.local_claims)
 
 
+def test_remembered_result_texts_are_what_the_results_write(stored: Stored) -> None:
+    """A report's text holds its results as remembered by the states its claims
+    give (#2852); at most 256 of them are kept, whatever is read."""
+    remembered = metadata_report_module._field_results_written
+    states = [
+        *(
+            ((kind, "opening_matter", state),)
+            for kind, state in product(ClaimKind, FieldState)
+        ),
+        *(
+            ((ClaimKind.TITLE, basis, first), (ClaimKind.ASIN, basis, second))
+            for basis, first, second in product(
+                sorted(CLAIM_BASES), FieldState, FieldState
+            )
+        ),
+    ]
+    assert len(states) > 256
+    for stated in states:
+        expected = [value.to_data() for value in derive_field_results(_claims(*stated))]
+        assert remembered(frozenset(stated)) == (expected, canonical_json(expected))
+        assert remembered.cache_info().currsize <= 256
+    assert remembered.cache_info().maxsize == 256
+    report = MetadataReport.from_json(stored.texts["report"])
+    _deface(report.to_data())
+    assert MetadataReport.from_json(stored.texts["report"]) == report
+
+
+@pytest.mark.parametrize("named", (False, True))
+def test_results_its_claims_do_not_derive_are_refused(
+    stored: Stored, named: bool
+) -> None:
+    """The remembered text stands for results proved to be the derived ones,
+    never for the ones a document states."""
+    raw = json.loads(stored.texts["report"])
+    changed = raw["field_results"][0]
+    changed["state"] = "malformed" if changed["state"] != "malformed" else "valid"
+    if named:
+        _address("report", raw)
+    with pytest.raises(ReportValueError, match="^field results are inconsistent$"):
+        MetadataReport.from_json(canonical_json(raw))
+
+
+def test_a_written_member_is_put_in_its_place() -> None:
+    data: dict[str, object] = {"b": [1, {"d": None, "c": "\u00e9"}], "id": "x", "a": 2}
+    plain = metadata_report_module.canonical_texts(data, "id")
+    assert plain == (
+        canonical_json(data),
+        canonical_json({"a": data["a"], "b": data["b"]}),
+    )
+    assert plain == metadata_report_module.canonical_texts(
+        {**data, "b": None}, "id", b=canonical_json(data["b"])
+    )
+
+
 def test_a_title_reads_the_same_each_time_and_a_refusal_is_never_kept() -> None:
     class Named(str):
         pass
@@ -792,6 +846,34 @@ def test_one_proposal_is_the_one_the_case_projects(
         assert alone.proposal_set_id == proposal_set_content_address(alone.to_data())
     # Combinations and withheld results name the set, never its proposals.
     assert combined.proposal_set.results_set_id() != combined.proposal_set_id
+
+
+def test_a_set_names_its_results_alone_whatever_else_it_holds(
+    combined: ReviewCase,
+) -> None:
+    """Only a set of nothing but results is named by its own id (#2852)."""
+
+    def of_its_results(whole: ProposalSet, **held: Any) -> ProposalSet:
+        return ProposalSet.create(
+            report_id=whole.report_id,
+            target_fingerprint=whole.target_fingerprint,
+            results=whole.results,
+            resolved_policy_id=whole.resolved_policy_id,
+            media_kind=whole.media_kind,
+            derived_epoch=whole.derived_epoch,
+            **held,
+        )
+
+    both = combined.proposal_set
+    combinations = decide(generated_book(67, "audiobook")).proposal
+    withheld = of_its_results(both, policy_withheld=both.policy_withheld)
+    assert combinations.bibliographic_combinations and not combinations.policy_withheld
+    assert withheld.policy_withheld and not withheld.bibliographic_combinations
+    for whole in (both, combinations, withheld):
+        alone = of_its_results(whole)
+        assert whole.results_set_id() == alone.proposal_set_id
+        assert whole.results_set_id() != whole.proposal_set_id
+        assert alone.results_set_id() == alone.proposal_set_id
 
 
 def test_an_automatic_decision_answers_only_for_the_proposal_it_names(
