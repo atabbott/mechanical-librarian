@@ -46,7 +46,7 @@ from tests.support.owner_link_audiobooks import (
     _audio_report,
 )
 from tests.support.policy_preview import _Capture
-from tests.support.prepared_library import _not_configured
+from tests.support.prepared_library import _not_configured, current_proposal
 
 OWN_ASIN = payload("audnexus_book")["asin"]
 
@@ -266,6 +266,9 @@ def test_a_book_linked_before_an_upgrade_is_decided_without_a_new_link(
         tmp_path / "report", (_FANTASY, ("Own Tag",)), (_FANTASY, ("Linked Tag",)), {}
     )
     database = tmp_path / "report" / "state.sqlite3"
+    options = {"tags": "fill_empty"}
+    with closing(open_repository(database)) as repository:
+        publish_genre_case(repository, report, category="tags", options=options)
     assert (
         rewrite(
             database,
@@ -287,9 +290,14 @@ def test_a_book_linked_before_an_upgrade_is_decided_without_a_new_link(
         assert repository._connection.execute(
             "SELECT COUNT(*) FROM owner_links"
         ).fetchone() == (1,)
-        case_id, _ = publish_genre_case(
-            repository, report, category="tags", options={"tags": "fill_empty"}
-        )
+        assert repository._connection.execute(
+            "SELECT COUNT(*) FROM automatic_decisions"
+        ).fetchone() == (0,)
+        repository.publish(report, lambda: True)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 1_001)
         field = next(
             value
             for value in InspectCurrentReviewCase(repository).run(case_id)["fields"]
