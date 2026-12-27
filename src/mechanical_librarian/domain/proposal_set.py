@@ -4575,6 +4575,34 @@ def _target_backed_lookup_contains(
     )
 
 
+def _link_backed_lookup_contains(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the owner's link, or a search for the linked book, found a record.
+
+    The link's own lookup and the search its anchor asked back a record as a
+    lookup by the file's own title and authors does (ADR-0104, #2893). The
+    report admits no other WORK lane while a link anchors it.
+    """
+    link = report.owner_link
+    return (
+        link is not None
+        and link.stands
+        and link.anchor is not None
+        and (
+            owner_link_holds(report, provider.provider, candidate)
+            or any(
+                lane.kind is ProviderQueryKind.WORK
+                and any(
+                    member.edition_identity == candidate.identity
+                    for member in lane.candidates
+                )
+                for lane in provider.lanes
+            )
+        )
+    )
+
+
 def _isbn_family_claims(
     report: MetadataReport,
     family: str | None,
@@ -4771,7 +4799,10 @@ def provider_candidate_represents_target_work(
             ).admitted
         ):
             return True
-    if work is None or not _target_backed_lookup_contains(report, provider, candidate):
+    if work is None or not (
+        _target_backed_lookup_contains(report, provider, candidate)
+        or _link_backed_lookup_contains(report, provider, candidate)
+    ):
         return False
     expected_title, expected_authors = work
     candidates_by_identity = {value.identity: value for value in provider.candidates}
@@ -4792,7 +4823,7 @@ def provider_candidate_represents_target_work(
         lane_candidates = tuple(
             candidates_by_identity[value.edition_identity] for value in lane.candidates
         )
-        if lane.kind is ProviderQueryKind.RECORD:
+        if lane.kind in {ProviderQueryKind.RECORD, ProviderQueryKind.LINK}:
             admission = provider_candidate_set_exact_work_identity_admission(
                 lane_candidates,
                 expected_title,

@@ -4,8 +4,8 @@ End to end through the real seams: `GenerateMetadataReport` with real
 adapters over synthetic answers and a real report store, then
 `evaluate_report`, the shadow review packet, `decide_shadow_packet`, the
 published case and the cover identity classifier. Each field keeps its own
-evidence rules, so an ebook description a link reached can still be left to
-the owner.
+evidence rules, so an ebook's title and authors can still be left to the
+owner.
 """
 
 from __future__ import annotations
@@ -861,18 +861,21 @@ def test_automatic_genres_decide_on_what_the_link_reached(
 
 
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
-def test_an_ebook_description_keeps_its_own_rules_under_a_link(
+def test_an_ebooks_description_is_decided_on_what_the_link_reached(
     tmp_path: Path, basis: str
 ) -> None:
-    """A link lifts no field's evidence rules: this edition is not shown to be
-    the file's, so its description is offered and not filled."""
+    """The link's own record, and one its anchor found, describe the work as a
+    record found by the file's own title and author does."""
     outcome, decided, field = _automatic_outcome(
         tmp_path / "case",
         _genre_report(tmp_path, basis),
         "description_fill",
         "description",
     )
-    assert outcome["policy_destination"] == "automatic"
-    assert outcome["candidate_id"] is None
-    assert "description" not in decided
+    assert (outcome["disposition"], outcome["reason_code"]) == (
+        "candidate",
+        "unique_supported_candidate",
+    )
+    assert "description" in decided
     assert _DESCRIPTION in [value["value"] for value in field["proposed_values"]]
+    assert field["automatic_withheld_reason"] is None
