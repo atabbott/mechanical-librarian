@@ -12,6 +12,7 @@ list. Every list lookup goes through this module.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -158,25 +159,37 @@ def genre_list_at(
     """A library's list at one revision; revision 0 is the shipped list."""
     if revision == 0:
         return starter_effective_list()
-    # The newest row the revision reaches binds the memo to the rows read, so
-    # a store put back from a restore point never reads another store's list.
-    row = connection.execute(
-        "SELECT idempotency_digest FROM genre_list_changes "
-        "WHERE library_name=? AND revision=?",
+    # The memo is bound to the content of every row the revision reaches, so
+    # a store put back from a restore point, or another store sharing the
+    # memo, never reads a list folded from other rows.
+    rows = connection.execute(
+        "SELECT revision,change,name,name_key,genre_id,genres FROM genre_list_changes "
+        "WHERE library_name=? AND revision<=? ORDER BY revision",
         (library, revision),
-    ).fetchone()
-    if row is None:
-        raise sqlite3.DatabaseError("genre list revision is missing")
+    ).fetchall()
+    if len(rows) != revision or any(
+        row[0] != number for number, row in enumerate(rows, start=1)
+    ):
+        raise sqlite3.DatabaseError("genre list revisions are not continuous")
+    content = hashlib.sha256(
+        json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
     def build() -> EffectiveGenreList:
-        changes = genre_list_changes(connection, library, revision)
-        if len(changes) != revision:
-            raise sqlite3.DatabaseError("genre list revisions are not continuous")
-        return apply_genre_list_changes(changes)
+        return apply_genre_list_changes(
+            GenreListChange(
+                change,
+                name,
+                name_key,
+                genre_id,
+                None if genres is None else tuple(json.loads(genres)),
+            )
+            for _, change, name, name_key, genre_id, genres in rows
+        )
 
     if documents is None:
         return build()
-    return documents.genre_list((library, revision, row[0]), build)
+    return documents.genre_list((library, revision, content), build)
 
 
 def current_genre_list(

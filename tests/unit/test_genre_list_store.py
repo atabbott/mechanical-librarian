@@ -16,12 +16,16 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
     proposal_genre_list,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.application.genre_lists import (
     GenreListChangeRequest,
@@ -392,3 +396,45 @@ def test_a_damaged_change_log_makes_the_list_unavailable(tmp_path: Path) -> None
         assert len(_rows(repository)) == 1
     finally:
         repository.close()
+
+
+def test_a_shared_memo_never_serves_a_list_folded_from_other_rows(
+    tmp_path: Path,
+) -> None:
+    """A store put back from a restore point and changed again, or any other
+    store, may reach the same revision through other rows, even ending in a
+    row with the same idempotency digest: the memo is bound to every row's
+    content, so each store reads its own list."""
+    documents = ActivityDocuments()
+    lists = []
+    for name, first in (("restored", "leave_out"), ("original", "make_unknown")):
+        root = tmp_path / name
+        root.mkdir(mode=0o700)
+        repository = open_repository(root / "application.sqlite3")
+        try:
+            repository._connection.executemany(
+                "INSERT INTO genre_list_changes(library_name,revision,change,name,"
+                "name_key,genre_id,genres,idempotency_digest,request_digest,"
+                "created_at) VALUES(?,?,?,?,?,NULL,NULL,?,?,0)",
+                [
+                    (
+                        LIBRARY,
+                        1,
+                        first,
+                        "England",
+                        "england",
+                        "1" * 64 if first == "leave_out" else "2" * 64,
+                        "f" * 64,
+                    ),
+                    (LIBRARY, 2, "leave_out", "Zzqx", "zzqx", "3" * 64, "f" * 64),
+                ],
+            )
+            repository._connection.commit()
+            lists.append(
+                current_genre_list(repository._connection, LIBRARY, documents)[1]
+            )
+        finally:
+            repository.close()
+    restored, original = lists
+    assert restored.names["england"].meaning.reason == "yours"
+    assert original.names["england"].meaning.kind == "unknown"

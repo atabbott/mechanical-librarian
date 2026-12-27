@@ -163,8 +163,8 @@ class ActivityDocuments:
         key: tuple[str, int, str],
         build: Callable[[], EffectiveGenreList],
     ) -> EffectiveGenreList:
-        """One library's list at one revision, bound to its newest row's
-        digest; a build that refuses is never held (#1347)."""
+        """One library's list at one revision, bound to the digest of the
+        rows it folds; a build that refuses is never held (#1347)."""
         memo = ("genre_list", *key)
         held = self._held(self._reviewed, memo)
         if held is not _MISSING:
