@@ -17,13 +17,13 @@ import pytest
 from mechanical_librarian.application.metadata_report import (
     MetadataLookup,
     qualify_provider_observation,
-    recording_identity_basis,
 )
 from mechanical_librarian.domain.audio_health import (
     AUDIO_HEALTH_BOUNDS,
     AudioHealthError,
     AudioHealthKind,
     AudioHealthObservation,
+    _positional_form,
     derive_audio_health,
     document_audio_health,
     hours_minutes,
@@ -37,6 +37,10 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioObservation,
     AudioObservationKind,
     AudioTrackDigest,
+)
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+    recording_identity_basis,
 )
 from mechanical_librarian.domain.evidence_bounds import MAX_SHORT_TEXT_LENGTH
 from mechanical_librarian.domain.metadata_report import (
@@ -58,7 +62,9 @@ from mechanical_librarian.domain.metadata_report import (
     audio_set_content_digest,
     default_target_fields,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.audiobook_reports import (
+    NAMED_CHAPTERS,
     admitted_audiobook_report,
     asserted_asin_report,
     audio_local_claims,
@@ -66,6 +72,7 @@ from tests.support.audiobook_reports import (
     audiobook_candidate,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    document_admits,
     manual_audiobook_observation,
     numbered_audiobook_report,
     qualified_audiobook,
@@ -168,6 +175,27 @@ def _corroborated_report(
     )
 
 
+_CHAPTER_LIST_KINDS = {
+    AudioHealthKind.CHAPTERS_ABSENT,
+    AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+}
+
+
+def _apart_from_the_chapter_list(
+    report: MetadataReport,
+) -> tuple[AudioHealthObservation, ...]:
+    """What a report states beside the two kinds about its own chapter list.
+
+    Those have tests of their own below, and most reports here are admitted
+    recordings of sixteen hours with no chapters (#1521).
+    """
+    return tuple(
+        value
+        for value in derive_audio_health(report)
+        if value.kind not in _CHAPTER_LIST_KINDS
+    )
+
+
 def _running_chapters(durations_seconds: tuple[int, ...]) -> tuple[AudioChapter, ...]:
     """One embedded chapter table with exactly these durations, back to back."""
     chapters: list[AudioChapter] = []
@@ -258,7 +286,7 @@ def test_every_health_kind_projects_with_its_citation_and_bound() -> None:
     The count is asserted so widening the vocabulary is a deliberate edit here.
     """
     assert set(AUDIO_HEALTH_BOUNDS) == set(AudioHealthKind)
-    assert len(AudioHealthKind) == 15
+    assert len(AudioHealthKind) == 17
 
     projected = {
         kind: AudioHealthObservation(kind, ("cited evidence",), (1,)).to_data()
@@ -358,7 +386,7 @@ def test_a_short_recording_reads_short_of_its_provider_runtime() -> None:
     ),
 )
 def test_a_recording_within_band_states_nothing(report: MetadataReport) -> None:
-    assert derive_audio_health(report) == ()
+    assert _apart_from_the_chapter_list(report) == ()
 
 
 def test_a_recording_without_its_own_runtime_states_nothing() -> None:
@@ -387,7 +415,7 @@ def test_a_diverged_chapter_vector_is_a_mismatch() -> None:
         )
     )
 
-    health = derive_audio_health(diverged)
+    health = _apart_from_the_chapter_list(diverged)
 
     assert [value.kind for value in health] == [
         AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
@@ -403,7 +431,7 @@ def test_a_diverged_chapter_vector_is_a_mismatch() -> None:
     assert stated.expected == (
         "2 chapters stated by the matched edition; chapter 1 runs 8 h 5 min"
     )
-    assert derive_audio_health(aligned) == ()
+    assert _apart_from_the_chapter_list(aligned) == ()
 
 
 @pytest.mark.parametrize(
@@ -440,7 +468,7 @@ def test_a_differing_chapter_count_states_both_counts(
     """
     report = _corroborated_report(chapters=_running_chapters(local_seconds))
 
-    health = derive_audio_health(report)
+    health = _apart_from_the_chapter_list(report)
 
     assert [value.kind for value in health] == [
         AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
@@ -473,7 +501,7 @@ def test_a_chapter_discrepancy_stays_within_the_projection_bound() -> None:
         ),
     )
 
-    health = derive_audio_health(report)
+    health = _apart_from_the_chapter_list(report)
 
     assert [value.kind for value in health] == [
         AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
@@ -506,7 +534,7 @@ def test_a_diverging_cut_is_named_under_the_alignment_the_gate_would_choose() ->
         ),
     )
 
-    health = derive_audio_health(report)
+    health = _apart_from_the_chapter_list(report)
 
     assert [value.kind for value in health] == [
         AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
@@ -535,7 +563,7 @@ def test_an_hour_long_chapter_cut_keeps_its_seconds() -> None:
         ),
     )
 
-    (stated,) = derive_audio_health(report)
+    (stated,) = _apart_from_the_chapter_list(report)
 
     assert stated.kind is AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
     assert stated.observed == "3 embedded chapters; chapter 1 runs 1 h 1 min 40 s"
@@ -557,8 +585,8 @@ def test_an_incomplete_vector_states_nothing() -> None:
     )
     absent = _corroborated_report()
 
-    assert derive_audio_health(truncated) == ()
-    assert derive_audio_health(absent) == ()
+    assert _apart_from_the_chapter_list(truncated) == ()
+    assert _apart_from_the_chapter_list(absent) == ()
 
 
 def test_retained_set_observations_project_with_their_tracks() -> None:
@@ -810,7 +838,7 @@ def test_a_retained_running_time_decides_the_edition_a_record_also_names() -> No
         for candidate in observation.candidates
     } == {"audible-product-B0SYNE7P1K"}
 
-    assert derive_audio_health(report) == ()
+    assert _apart_from_the_chapter_list(report) == ()
 
 
 def test_a_persisted_truncation_states_no_local_runtime_it_does_not_have() -> None:
@@ -871,7 +899,7 @@ def test_runtime_reads_in_hours_and_minutes_and_states_the_difference() -> None:
         report = asserted_asin_report(
             provider_duration=f"{provider_seconds}.000", local_asin=_LOCAL_ASIN
         )
-        return [value.observed for value in derive_audio_health(report)]
+        return [value.observed for value in _apart_from_the_chapter_list(report)]
 
     assert stated(_LOCAL_SECONDS + 834) == [
         "16 h 11 min of local audio, 14 min shorter than this edition"
@@ -887,8 +915,16 @@ def test_runtime_reads_in_hours_and_minutes_and_states_the_difference() -> None:
     (
         (
             AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH,
-            "The embedded chapter lengths match the edition’s, allowing one "
-            "skipped chapter at each end.",
+            "The recording’s chapter lengths, embedded or one per file, match "
+            "the edition’s, allowing one skipped chapter at each end.",
+        ),
+        (
+            AudioHealthKind.CHAPTERS_ABSENT,
+            "A recording an hour or longer carries more than one chapter.",
+        ),
+        (
+            AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+            "At least one chapter title says more than its position.",
         ),
         (
             AudioHealthKind.RUNTIME_SHORT_OF_EVERY_EDITION,
@@ -942,12 +978,7 @@ def test_the_rules_use_one_apostrophe() -> None:
 
 
 def _read_document(report: MetadataReport) -> tuple[AudioHealthObservation, ...]:
-    document = json.loads(report.to_json())
-    return document_audio_health(
-        None if document["audio"] is None else json.dumps(document["audio"]),
-        json.dumps(document["local"]["claims"]),
-        json.dumps(document["providers"]),
-    )
+    return document_audio_health(report.to_json())
 
 
 def _two_running_times() -> MetadataReport:
@@ -1268,18 +1299,20 @@ _DIVERGED = (
 )
 _SHORT = {AudioHealthKind.RUNTIME_SHORT_OF_PROVIDER}
 _MISMATCH = {AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH}
+_ABSENT = {AudioHealthKind.CHAPTERS_ABSENT}
+_POSITIONAL = {AudioHealthKind.CHAPTER_TITLES_POSITIONAL}
 
 
 @pytest.mark.parametrize(
     ("build", "kinds"),
     (
-        pytest.param(admitted_audiobook_report, set(), id="admitted"),
+        pytest.param(admitted_audiobook_report, _ABSENT, id="admitted"),
         pytest.param(
             lambda: admitted_audiobook_report(chapters=_DIVERGED),
-            _MISMATCH,
+            _MISMATCH | _POSITIONAL,
             id="admitted-diverged",
         ),
-        pytest.param(corroborated_audiobook_report, set(), id="corroborated"),
+        pytest.param(corroborated_audiobook_report, _ABSENT, id="corroborated"),
         pytest.param(
             lambda: asserted_asin_report(
                 provider_duration=_LONG_PROVIDER_SECONDS, local_asin=_LOCAL_ASIN
@@ -1343,7 +1376,7 @@ _MISMATCH = {AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH}
                     True,
                 ),
             ),
-            set(),
+            _POSITIONAL,
             id="truncated-edition-chapters",
         ),
         pytest.param(_persisted_short, _SHORT, id="persisted-short"),
@@ -1366,23 +1399,467 @@ def test_a_reports_document_states_what_the_report_does(
         assert {value.kind for value in derived} == kinds
 
 
+def _document(**members: object) -> str:
+    """An admitted recording's document with some members put in their place."""
+    return json.dumps(json.loads(admitted_audiobook_report().to_json()) | members)
+
+
 @pytest.mark.parametrize(
-    ("audio", "claims", "providers"),
+    "document",
     (
-        pytest.param("{}", "[]", "[]", id="audio-without-its-members"),
-        pytest.param(None, "[]", "[]", id="no-audio"),
-        pytest.param("audio", '[{"kind":"duration"}]', "[]", id="partial-claim"),
-        pytest.param("audio", "[]", '[{"authority":null}]', id="partial-provider"),
-        pytest.param("audio", "[]", "{", id="not-json"),
+        pytest.param(_document(audio={}), id="audio-without-its-members"),
+        pytest.param(
+            _document(local={"claims": [{"kind": "duration"}]}), id="partial-claim"
+        ),
+        pytest.param(_document(providers=[{"authority": None}]), id="partial-provider"),
+        # Read only once a chapter statement needs the recording's admission.
+        pytest.param(_document(library_languages=None), id="no-languages"),
+        pytest.param("{", id="not-json"),
     ),
 )
-def test_a_document_part_that_does_not_read_is_refused(
-    audio: str | None, claims: str, providers: str
-) -> None:
-    if audio is None:
-        assert document_audio_health(audio, claims, providers) == ()
-        return
-    if audio == "audio":
-        audio = json.dumps(json.loads(admitted_audiobook_report().to_json())["audio"])
+def test_a_document_that_does_not_read_is_refused(document: str) -> None:
     with pytest.raises(AudioHealthError):
-        document_audio_health(audio, claims, providers)
+        document_audio_health(document)
+
+
+def test_a_document_without_audio_states_nothing() -> None:
+    assert document_audio_health(_document(audio=None)) == ()
+
+
+_TWELVE = ProviderChapterStructure(12, 7_200, (600,) * 12, False)
+
+
+def _titled(*titles: str | None, seconds: int = 600) -> tuple[AudioChapter, ...]:
+    return tuple(
+        AudioChapter(
+            ordinal, (ordinal - 1) * seconds * 1000, ordinal * seconds * 1000, title
+        )
+        for ordinal, title in enumerate(titles, 1)
+    )
+
+
+def _recording(
+    audio: AudioFacts,
+    *,
+    seconds: str | None = "7200.000",
+    edition: ProviderChapterStructure | None = _TWELVE,
+    admitted: bool = True,
+) -> MetadataReport:
+    """A recording of two hours, admitted unless its edition runs far longer."""
+    claims = audio_local_claims(seconds)
+    digests = tuple(track.digest for track in audio.tracks)
+    return _report(
+        claims,
+        audio=audio,
+        content_digest=digests[0]
+        if len(digests) == 1
+        else audio_set_content_digest(digests),
+        providers=(
+            qualified_audiobook(
+                claims,
+                duration=(seconds or "7200.000") if admitted else "72000.000",
+                chapters=edition,
+            ),
+        ),
+    )
+
+
+def _in_another_language() -> MetadataReport:
+    """An edition as long as the recording, in no language its library holds."""
+    report = admitted_audiobook_report()
+    (source,) = report.providers
+    (product,) = source.candidates
+    language = ProviderClaim.create(
+        provider=source.provider,
+        candidate=product.identity,
+        kind=ClaimKind.LANGUAGE,
+        value="de",
+        state=FieldState.VALID,
+        scope=ClaimScope.EDITION,
+        applicability="not_applicable",
+        raw_order=len(product.claims),
+    )
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=(
+            replace(
+                source,
+                candidates=(replace(product, claims=(*product.claims, language)),),
+            ),
+        ),
+        audio=report.audio,
+        library_languages=("en",),
+    )
+
+
+def _of_files(count: int, titles: tuple[str | None, ...] | None = None) -> AudioFacts:
+    """A set of equal files running two hours, cut one chapter per file."""
+    seconds = 7_200 // count
+    return AudioFacts(
+        chapters=() if titles is None else _titled(*titles, seconds=seconds),
+        composition=AudioChapterComposition.PER_TRACK,
+        tracks=tuple(
+            AudioTrackDigest(
+                ordinal,
+                f"{ordinal:064x}",
+                f"{ordinal + 99:064x}",
+                "mp3",
+                f"{ordinal}.mp3",
+            )
+            for ordinal in range(1, count + 1)
+        ),
+    )
+
+
+def _chapter_list_statements(report: MetadataReport) -> list[AudioHealthObservation]:
+    """The two kinds about a chapter list, alike from the report and its document."""
+    stated = derive_audio_health(report)
+    assert document_audio_health(report.to_json()) == stated
+    return [value for value in stated if value.kind in _CHAPTER_LIST_KINDS]
+
+
+@pytest.mark.parametrize(
+    ("chapters", "observed"),
+    (
+        pytest.param((), "No chapters in 2 h of local audio", id="none"),
+        pytest.param(
+            _titled("The Lighthouse", seconds=7_200),
+            "1 chapter in 2 h of local audio",
+            id="one",
+        ),
+    ),
+)
+def test_a_long_single_file_without_chapters_is_stated(
+    chapters: tuple[AudioChapter, ...], observed: str
+) -> None:
+    report = _recording(_single_track(chapters=chapters))
+
+    [stated] = _chapter_list_statements(report)
+
+    assert stated.kind is AudioHealthKind.CHAPTERS_ABSENT
+    assert stated.observed == observed
+    assert stated.expected == "12 chapters stated by the matched edition"
+    assert stated.tracks == ()
+    assert stated.cited[1:] == ("single_file", "audible-product-B0SYNE7P1K")
+    assert stated.cited[0] == next(
+        claim.reference
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.DURATION
+    )
+
+
+@pytest.mark.parametrize(
+    ("seconds", "count"),
+    (("3600.000", 1), ("3599.000", 0), (None, 0)),
+    ids=("an-hour", "just-under", "no-running-time"),
+)
+def test_chapters_are_missed_from_an_hour_up(seconds: str | None, count: int) -> None:
+    report = _recording(_single_track(), seconds=seconds)
+
+    assert len(_chapter_list_statements(report)) == count
+
+
+def test_an_editions_partial_chapter_list_is_not_counted() -> None:
+    """The finding stands without the number the edition's list cannot give."""
+    partial = ProviderChapterStructure(
+        MAX_PROVIDER_CHAPTER_DURATIONS + 1,
+        7_200,
+        (1,) * MAX_PROVIDER_CHAPTER_DURATIONS,
+        True,
+    )
+
+    [stated] = _chapter_list_statements(_recording(_single_track(), edition=partial))
+
+    assert stated.kind is AudioHealthKind.CHAPTERS_ABSENT
+    assert stated.expected is None
+    assert stated.cited[1:] == ("single_file",)
+
+
+@pytest.mark.parametrize("count", (0, 1), ids=("none", "one"))
+def test_an_edition_with_no_more_chapters_is_no_expectation(count: int) -> None:
+    edition = ProviderChapterStructure(count, 7_200, (7_200,) * count, False)
+
+    [stated] = _chapter_list_statements(_recording(_single_track(), edition=edition))
+
+    assert stated.expected is None
+    assert stated.cited[1:] == ("single_file",)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    (
+        ("7200.000", None),
+        ("20000.000", "12 chapters stated by the matched edition"),
+    ),
+    ids=("the-same-recording", "another-recording"),
+)
+def test_a_second_count_silences_the_number_only_for_this_recording(
+    seconds: str, expected: str | None
+) -> None:
+    """Two sources of the matched running time disagree on its chapters; a
+    recording of another length has no say."""
+    claims = audio_local_claims("7200.000")
+    audio = _single_track()
+    four = audiobook_candidate(
+        claims,
+        identity="audnexus-product-B0SYNE7P2K",
+        asin="B0SYNE7P2K",
+        duration=seconds,
+        provider="second",
+        chapters=ProviderChapterStructure(4, 7_200, (1_800,) * 4, False),
+    )
+    report = _report(
+        claims,
+        audio=audio,
+        content_digest=audio.tracks[0].digest,
+        providers=(
+            qualified_audiobook(claims, duration="7200.000", chapters=_TWELVE),
+            qualified_audiobook(
+                claims, authority="audnexus", provider="second", candidates=(four,)
+            ),
+        ),
+    )
+
+    [stated] = _chapter_list_statements(report)
+
+    assert stated.kind is AudioHealthKind.CHAPTERS_ABSENT
+    assert stated.expected == expected
+
+
+_NUMBERS_ONLY = "titled only by number"
+_WORD_AND_NUMBER = "titled only by a word such as “Chapter” and a number"
+_BOOK_AND_NUMBER = "titled only by the book’s title and a number"
+
+
+@pytest.mark.parametrize(
+    ("titles", "form"),
+    (
+        pytest.param(("1", "02", "３"), _NUMBERS_ONLY, id="digits"),
+        pytest.param(("I", "ii", "Ⅲ", "XL", "XCIV"), _NUMBERS_ONLY, id="roman"),
+        pytest.param(
+            ("One", "TWENTY-ONE", "one hundred and five"), _NUMBERS_ONLY, id="words"
+        ),
+        pytest.param(("00:00:00", "00:10:00"), _NUMBERS_ONLY, id="times"),
+        pytest.param(("1 of 3", "2 of 3", "3/3"), _NUMBERS_ONLY, id="of"),
+        pytest.param(("Chapter 1", "CHAPTER TWO"), _WORD_AND_NUMBER, id="chapter"),
+        pytest.param(("Track01", "track_02"), _WORD_AND_NUMBER, id="track"),
+        pytest.param(("Ch. 1", "Chap. 2", "Pt. 3"), _WORD_AND_NUMBER, id="short"),
+        pytest.param(
+            ("Disc 1, Side 2", "CD 2 - Section IV", "Volume 1, Book 2", "File No. 9"),
+            _WORD_AND_NUMBER,
+            id="other-words",
+        ),
+        pytest.param(
+            ("Chapters 1 & 2", "Chapters 3 and 4"), _WORD_AND_NUMBER, id="and"
+        ),
+        pytest.param(
+            (None, "Chapter 2", "Chapter 3"), _WORD_AND_NUMBER, id="one-absent"
+        ),
+        pytest.param(
+            ("Ember Tide Protocol - 01", "ember tide protocol, Part 2"),
+            _BOOK_AND_NUMBER,
+            id="book-title",
+        ),
+        pytest.param(("Part 1",) * 3, "all with the same title", id="same"),
+        pytest.param(
+            ("Opening Credits", "OPENING  CREDITS"),
+            "all with the same title",
+            id="case",
+        ),
+        pytest.param(
+            ("Ember Tide Protocol", None, None),
+            "only one title among them",
+            id="book-title-and-none",
+        ),
+        pytest.param((None, None), "none with a title", id="untitled"),
+        pytest.param(("-", "..."), "none with a title", id="marks-only"),
+    ),
+)
+def test_chapters_titled_by_position_are_stated(
+    titles: tuple[str | None, ...], form: str
+) -> None:
+    report = _recording(_single_track(chapters=_titled(*titles)))
+
+    [stated] = _chapter_list_statements(report)
+
+    assert stated == AudioHealthObservation(
+        AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+        ("single_file",),
+        observed=f"{len(titles)} chapters, {form}",
+    )
+
+
+@pytest.mark.parametrize(
+    "said",
+    (
+        "Prologue",
+        "Opening Credits",
+        "Chapter 1: The Lighthouse",
+        "Mix",
+        "Chapter 1a",
+        "Глава 1",
+        "第1章",
+        "🌊",
+    ),
+    ids=(
+        "prologue",
+        "credits",
+        "named",
+        "a-word-of-roman-letters",
+        "a-letter",
+        "cyrillic",
+        "cjk",
+        "a-symbol",
+    ),
+)
+@pytest.mark.parametrize(
+    "others",
+    (("Chapter 2", "Chapter 3"), (None, None)),
+    ids=("positional-others", "untitled-others"),
+)
+def test_one_title_that_says_more_silences_the_list(
+    said: str, others: tuple[str | None, str | None]
+) -> None:
+    report = _recording(_single_track(chapters=_titled(said, *others)))
+    assert _chapter_list_statements(report) == []
+
+
+def test_a_set_with_embedded_chapters_is_read_like_any_other() -> None:
+    """How a recording holds its chapters does not change what they say."""
+    embedded = replace(
+        _of_files(3, ("Chapter 1", "Chapter 2", "Chapter 3")),
+        composition=AudioChapterComposition.EMBEDDED_CONCATENATED,
+    )
+
+    [stated] = _chapter_list_statements(_recording(embedded))
+
+    assert stated.kind is AudioHealthKind.CHAPTER_TITLES_POSITIONAL
+    assert stated.cited == ("embedded_concatenated",)
+
+
+@pytest.mark.parametrize(
+    ("work", "form"),
+    (
+        pytest.param("Keepers Watch", _BOOK_AND_NUMBER, id="its-own"),
+        pytest.param("The Keeper's Watch: A Novel", _BOOK_AND_NUMBER, id="longer"),
+        pytest.param("Low Water", None, id="another-works"),
+        pytest.param("", None, id="none"),
+    ),
+)
+def test_only_the_works_own_title_counts_as_its_title(
+    work: str, form: str | None
+) -> None:
+    assert (
+        _positional_form(("Keeper’s Watch 1", "Keeper's Watch 2"), lambda: work) == form
+    )
+
+
+@pytest.mark.parametrize(
+    "audio",
+    (
+        pytest.param(_single_track(), id="no-chapters"),
+        pytest.param(
+            _single_track(chapters=_titled("Chapter 1", "Chapter 2")), id="positional"
+        ),
+    ),
+)
+def test_a_chapter_list_is_judged_only_complete_and_admitted(audio: AudioFacts) -> None:
+    assert len(_chapter_list_statements(_recording(audio))) == 1
+    assert _chapter_list_statements(_recording(audio, admitted=False)) == []
+    if audio.chapters:
+        cut = replace(audio, chapters_truncated=True)
+        assert _chapter_list_statements(_recording(cut)) == []
+    omitted = replace(audio, chapter_rows_omitted=True)
+    assert _chapter_list_statements(_recording(omitted)) == []
+
+
+def test_a_set_that_composed_no_chapters_is_not_missing_them() -> None:
+    assert _chapter_list_statements(_recording(_of_files(3))) == []
+
+
+def test_a_set_cut_one_chapter_per_file_says_so() -> None:
+    """Its files are what differs from the edition, not embedded chapters."""
+    names = ("The Lighthouse", "Low Water", "The Bell")
+    [stated] = derive_audio_health(_recording(_of_files(3, names)))
+
+    assert stated.kind is AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
+    assert stated.cited == ("per_track", "audible-product-B0SYNE7P1K")
+    assert (stated.observed, stated.expected) == (
+        "3 files, one chapter each",
+        "12 chapters stated by the matched edition",
+    )
+
+    [one] = [
+        value
+        for value in derive_audio_health(
+            _recording(_single_track(chapters=_titled("The Lighthouse", seconds=7_200)))
+        )
+        if value.kind is AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH
+    ]
+    assert one.observed == "1 embedded chapter"
+
+
+def test_no_chapter_statement_repeats_a_title_or_a_file_name() -> None:
+    names = ("Ember Tide Protocol 1", "Ember Tide Protocol 2", "Ember Tide Protocol 3")
+    stated = derive_audio_health(_recording(_of_files(3, names)))
+
+    assert {value.kind for value in stated} == {
+        AudioHealthKind.CHAPTER_STRUCTURE_MISMATCH,
+        AudioHealthKind.CHAPTER_TITLES_POSITIONAL,
+    }
+    text = json.dumps([value.to_data() for value in stated], ensure_ascii=False)
+    assert "Ember" not in text
+    assert ".mp3" not in text
+
+
+@pytest.mark.parametrize(
+    "build",
+    (
+        pytest.param(admitted_audiobook_report, id="runtime"),
+        pytest.param(chapter_runtime_report, id="chapters"),
+        pytest.param(recording_lookup_report, id="lookup"),
+        pytest.param(recording_lookup_hint_report, id="lookup-hint"),
+        pytest.param(
+            lambda: _recording(_single_track(), admitted=False), id="not-admitted"
+        ),
+        pytest.param(_in_another_language, id="agrees-in-another-language"),
+    ),
+)
+def test_a_document_admits_the_recording_its_report_does(
+    build: Callable[[], MetadataReport],
+) -> None:
+    report = build()
+
+    assert document_admits(report) is admitted_audiobook_identity(report)
+
+
+def test_an_edition_stated_in_whole_minutes_admits_within_its_minute() -> None:
+    """118 minutes reaches 7,139 seconds, 61 from a recording of two hours."""
+    claims = audio_local_claims("7200.000")
+    report = _report(
+        claims,
+        audio=_single_track(),
+        content_digest=_single_track().tracks[0].digest,
+        providers=(qualified_audiobook(claims, duration="7080.000", chapters=_TWELVE),),
+    )
+
+    assert admitted_audiobook_identity(report)
+    assert document_admits(report)
+
+
+def test_a_chapter_list_moves_no_proposal() -> None:
+    """The findings are read by File health alone (#1521)."""
+    named = admitted_audiobook_report(chapters=NAMED_CHAPTERS)
+    numbered = admitted_audiobook_report(
+        chapters=tuple(
+            replace(chapter, title=f"Chapter {chapter.ordinal}")
+            for chapter in NAMED_CHAPTERS
+        )
+    )
+    assert derive_audio_health(named) == ()
+    assert len(derive_audio_health(numbered)) == 1
+
+    assert evaluate_report(named).results == evaluate_report(numbered).results

@@ -11,7 +11,7 @@ beforeAll(loadRouteModules)
 
 const claim = (overrides: Partial<ReportEvidenceView>): ReportEvidenceView => ({
   basis: 'target_metadata',
-  excerpt: 'dramatized',
+  passage: null,
   kind: 'performance_type',
   role: null,
   state: 'valid',
@@ -95,10 +95,7 @@ describe('Recorded evidence rows', () => {
   })
 
   it('shows two dramatisations the record states differently as one Dramatised row', async () => {
-    const rows = await renderEvidence([
-      claim({ excerpt: 'BBC Radio Productions' }),
-      claim({ excerpt: 'Radio Drama' }),
-    ])
+    const rows = await renderEvidence([claim({}), claim({})])
     expect(rows).toEqual([['Performance', 'DramatisedAudiobookshelf record']])
   })
 
@@ -124,11 +121,21 @@ describe('Recorded evidence rows', () => {
     expect(rows).toEqual([['Performance', 'dramatizedAudiobookshelf record · Unreadable']])
   })
 
+  it('quotes the first passage a value was read from, on its one row', async () => {
+    const isbn = { kind: 'isbn', value: '0306406152', basis: 'opening_matter' } as const
+    const rows = await renderEvidence([
+      claim(isbn),
+      claim({ ...isbn, passage: 'ISBN 0306406152 (ebook)' }),
+      claim({ ...isbn, passage: 'ISBN 0306406152 (print)' }),
+    ])
+    expect(rows).toEqual([['ISBN', '0306406152Opening pages: “ISBN 0306406152 (ebook)”']])
+  })
+
   it('shows any other kind of claim that reads the same once, in its first place', async () => {
     const rows = await renderEvidence([
-      claim({ kind: 'genre', value: 'Fantasy', excerpt: 'Fantasy;' }),
-      claim({ kind: 'creator', value: 'Ann Author', excerpt: 'Ann Author' }),
-      claim({ kind: 'genre', value: 'Fantasy', excerpt: 'fantasy' }),
+      claim({ kind: 'genre', value: 'Fantasy' }),
+      claim({ kind: 'creator', value: 'Ann Author' }),
+      claim({ kind: 'genre', value: 'Fantasy' }),
       claim({ kind: 'genre', value: 'Fantasy', basis: 'embedded_tag' }),
     ])
     expect(rows).toEqual([

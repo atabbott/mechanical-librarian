@@ -163,8 +163,10 @@ No store, log, diagnostic, support bundle or API response contains:
   item's service and mount path and its folder path in the library; the one
   response that shows a path is the signed-in Duplicates read, which names
   each copy's folder as Audiobookshelf sees it so the owner can move it, and
-  no report, log or other list or response shows one), arbitrary EPUB text or
-  audio content;
+  no report, log or other list or response shows one), audio content, or EPUB
+  text beyond the bounded excerpt a value was read from, which the signed-in
+  evidence reads show beside that value, and the word or phrase, such as
+  "Copyright", that marked a page at the back of the book as worth reading;
 - an identifiers file, its paths or its rows (its preview, held in memory for
   15 minutes, keeps each row's number and reason and the work it would link;
   an import keeps its counts and the links it made);

@@ -10,13 +10,15 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from mechanical_librarian.application.metadata_report import (
     MetadataLookup,
     ProviderResult,
     qualify_provider_observation,
     with_lane_dispatch,
 )
-from mechanical_librarian.domain import human_decision
+from mechanical_librarian.domain import audio_health, human_decision
 from mechanical_librarian.domain.audio_inspection import (
     AudioChapter,
     AudioChapterComposition,
@@ -295,6 +297,14 @@ def recorded_dispatch(observation: ProviderObservation) -> ProviderObservation:
     return with_lane_dispatch(observation, ProviderResult(observation), audio=True)
 
 
+# The admitted edition's two chapters, each with a title of its own, so the
+# recording has nothing for File health to list (#1521).
+NAMED_CHAPTERS = (
+    AudioChapter(1, 0, 29_100_000, "The Lighthouse"),
+    AudioChapter(2, 29_100_000, 58_200_000, "Low Water"),
+)
+
+
 def admitted_audiobook_report(
     local_claims: tuple[LocalClaim, ...] | None = None,
     *,
@@ -336,6 +346,21 @@ def admitted_audiobook_report(
     )
 
 
+def document_admits(report: MetadataReport) -> bool:
+    """Whether File health, reading only the report's document, finds that its
+    recording was admitted (#1521)."""
+    read: list[bool] = []
+
+    def admission(evidence: audio_health._HealthEvidence) -> tuple[()]:
+        read.append(evidence.admitted())
+        return ()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(audio_health, "_observations", admission)
+        audio_health.document_audio_health(report.to_json())
+    return read == [True]
+
+
 def numbered_audiobook_report(*, library: str, item: str) -> MetadataReport:
     """An admitted two-track recording whose audio states both numbering kinds.
 
@@ -362,6 +387,47 @@ def numbered_audiobook_report(*, library: str, item: str) -> MetadataReport:
                 AudioObservation(AudioObservationKind.CONTAINER_UNEXPECTED, (2,)),
             ),
         ),
+    )
+
+
+def per_file_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted set of three files, each one chapter titled by its number,
+    where the edition states two chapters (#1521)."""
+    admitted = admitted_audiobook_report(library=library, item=item)
+    digests = tuple(f"{ordinal:064x}" for ordinal in (1, 2, 3))
+    return MetadataReport.create(
+        target=admitted.target,
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=admitted.local_claims,
+        local_reasons=admitted.local_reasons,
+        providers=admitted.providers,
+        audio=AudioFacts(
+            chapters=tuple(
+                AudioChapter(
+                    ordinal,
+                    (ordinal - 1) * 19_400_000,
+                    ordinal * 19_400_000,
+                    f"Chapter {ordinal}",
+                )
+                for ordinal in (1, 2, 3)
+            ),
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=tuple(
+                AudioTrackDigest(
+                    ordinal, f"{ordinal + 9:064x}", digest, "mp3", f"{ordinal}.mp3"
+                )
+                for ordinal, digest in enumerate(digests, 1)
+            ),
+        ),
+    )
+
+
+def one_chapter_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted single file of sixteen hours that is one named chapter."""
+    return admitted_audiobook_report(
+        library=library,
+        item=item,
+        chapters=(AudioChapter(1, 0, 58_200_000, "The Lighthouse"),),
     )
 
 

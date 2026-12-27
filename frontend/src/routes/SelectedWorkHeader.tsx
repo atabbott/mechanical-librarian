@@ -1,14 +1,16 @@
 // The header of the Library's selected work: its cover, title and credits, how
 // many of its fields need the owner or were decided automatically, and its
 // work actions: Evidence, Find this book or its link, and More, which holds
-// History (#1477, L1). Moved out of the Library route under the route-size
-// rule (#1903).
+// History (#1477, L1) and the work's page in Audiobookshelf (#2876). Moved out
+// of the Library route under the route-size rule (#1903).
 import { Link } from '@tanstack/react-router'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import type { LibraryCoverView, LibrarySearch, MediaKind, WorkAddress } from '../api/http'
 import { BookMark } from '../components/BookMark'
+import { useAudiobookshelfPage } from '../audiobookshelfPage'
+import { AudiobookshelfLink } from '../components/AudiobookshelfLink'
 import type { ReviewField } from '../fieldDecision'
 import { menuShift, WORK_ACTIONS } from '../findThisBook'
 import { mediaKindLabels } from '../labels'
@@ -92,14 +94,22 @@ function MoreMenu({ children }: { children: ReactNode }) {
         More
       </button>
       <ul id={list} ref={menu} className="work-more-list" hidden={!open}>
-        <li
-          onClick={(event) => {
-            // A choice in the list closes it.
-            if (event.target instanceof Element && event.target.closest('a, button')) setOpen(false)
-          }}
-        >
-          {children}
-        </li>
+        {Children.toArray(children).map((choice, index) => (
+          <li
+            key={index}
+            onClick={(event) => {
+              // A choice in the list closes it. One that opens a new tab
+              // leaves this page as it was, so More takes the focus back.
+              const chosen =
+                event.target instanceof Element ? event.target.closest('a, button') : null
+              if (!chosen) return
+              if (chosen.getAttribute('target') === '_blank') button.current?.focus()
+              setOpen(false)
+            }}
+          >
+            {choice}
+          </li>
+        ))}
       </ul>
     </div>
   )
@@ -139,6 +149,7 @@ export function SelectedWorkHeader({
   /** The work's Library row, which says whether Find this book or its pill shows. */
   row: FindEntryRow | undefined
 }) {
+  const page = useAudiobookshelfPage(address)
   const detail = (subview: 'evidence' | 'history') =>
     normalizeDetailSearch({ ...search, subview, field: selectedDestination })
   const actions = {
@@ -158,6 +169,7 @@ export function SelectedWorkHeader({
         <Link params={{ reviewCaseId }} search={detail('history')} to="/review/$reviewCaseId">
           History
         </Link>
+        {page ? <AudiobookshelfLink page={page} /> : null}
       </MoreMenu>
     ),
   }

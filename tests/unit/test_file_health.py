@@ -23,9 +23,12 @@ from mechanical_librarian.domain.audio_health import AudioHealthError
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.app import _FileHealthCount
 from tests.support.audiobook_reports import (
+    NAMED_CHAPTERS,
     admitted_audiobook_report,
     asserted_asin_report,
     numbered_audiobook_report,
+    one_chapter_audiobook_report,
+    per_file_audiobook_report,
 )
 from tests.support.file_health_library import (
     FINGERPRINT,
@@ -168,6 +171,54 @@ def test_a_running_time_far_from_every_edition_is_listed(
         for value in listed["media_health"]
         if value["kind"] == kind
     ] == [(observed, expected)]
+
+
+def test_chapter_findings_are_counted_and_listed(library: FileHealthLibrary) -> None:
+    """The two a work's own Media health holds back beside the mismatch (#1521)."""
+    library.publish(per_file_audiobook_report(library="audiobooks", item="files"))
+    library.publish(one_chapter_audiobook_report(library="audiobooks", item="one"))
+    body = _listed(library)
+
+    assert _counts(body) == {
+        "chapter_structure_mismatch": 2,
+        "chapters_absent": 1,
+        "chapter_titles_positional": 1,
+    }
+    assert {
+        item["item"]: [
+            (value["kind"], value["observed"], value["expected"])
+            for value in item["media_health"]
+        ]
+        for item in body["items"]
+    } == {
+        "files": [
+            (
+                "chapter_structure_mismatch",
+                "3 files, one chapter each; chapter 1 runs 5 h 23 min 20 s",
+                "2 chapters stated by the matched edition; chapter 1 runs 8 h 5 min",
+            ),
+            (
+                "chapter_titles_positional",
+                "3 chapters, titled only by a word such as “Chapter” and a number",
+                None,
+            ),
+        ],
+        "one": [
+            (
+                "chapter_structure_mismatch",
+                "1 embedded chapter; chapter 1 runs 16 h 10 min",
+                "2 chapters stated by the matched edition; chapter 1 runs 8 h 5 min",
+            ),
+            (
+                "chapters_absent",
+                "1 chapter in 16 h 11 min of local audio",
+                "2 chapters stated by the matched edition",
+            ),
+        ],
+    }
+    assert [item["item"] for item in _listed(library, "chapters_absent")["items"]] == [
+        "one"
+    ]
 
 
 def test_a_work_is_listed_for_its_newest_reading_only(
@@ -369,7 +420,11 @@ def test_only_the_configured_libraries_are_listed(library: FileHealthLibrary) ->
 def test_a_work_with_nothing_wrong_with_its_files_is_not_listed(
     library: FileHealthLibrary,
 ) -> None:
-    library.publish(admitted_audiobook_report(library="audiobooks", item="fine"))
+    library.publish(
+        admitted_audiobook_report(
+            library="audiobooks", item="fine", chapters=NAMED_CHAPTERS
+        )
+    )
     library.scan(
         catalogued("audiobooks", "slow", "Slow work", audio_files(2)),
         catalogued("ebooks", "fine", "Fine work", ebook_file("epub")),

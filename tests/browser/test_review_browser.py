@@ -122,6 +122,7 @@ from tests.support.audiobook_reports import (
     asin_lane_observation,
     chapter_runtime_report,
     corroborated_audiobook_report,
+    per_file_audiobook_report,
     set_aside_sidecars,
 )
 from tests.support.cover_operations import (
@@ -254,6 +255,7 @@ def _publish_audiobook(
         # The one-track manifest the double writes must digest to the file the
         # report is bound to, exactly as the composed inspector guarantees.
         content_digest="2" * 64,
+        excerpts={"Recorded Narrator": "narrators: Recorded Narrator"},
         chapters=(AudioChapter(1, 0, 1_800_000, "Chapter One"),),
         embedded_cover=AudioEmbeddedCover(True, AudioEvidenceSurface.CONTAINER_STREAM),
     )
@@ -375,6 +377,7 @@ def _publish_audiobook_case(
     chapter_runtime: bool = False,
     companion_admission: bool = False,
     band_admission: bool = False,
+    per_file_chapters: bool = False,
 ) -> str:
     """Prepare one recording whose work identity is admitted, through to a case.
 
@@ -405,6 +408,8 @@ def _publish_audiobook_case(
         report = _companion_admission("primary", "admission-case-item")
     if band_admission:
         report = _band_admission("band-case-item")
+    if per_file_chapters:
+        report = per_file_audiobook_report(library="ebooks", item="per-file-case-item")
     repository.publish(report, lambda: True)
     proposal = evaluate_report(report)
     repository.publish_proposal(proposal)
@@ -640,6 +645,7 @@ def _server(
     chapter_runtime: bool = False,
     companion_admission: bool = False,
     band_admission: bool = False,
+    per_file_chapters: bool = False,
     audiobook_tranche: bool = False,
     settings_document: OwnerSettingsDocument | None = _DEFAULT_SETTINGS_DOCUMENT,
     on_app: Callable[[Any], None] | None = None,
@@ -1555,7 +1561,11 @@ def _server(
         )
     if audiobook_case:
         _publish_audiobook_case(
-            repository, chapter_runtime, companion_admission, band_admission
+            repository,
+            chapter_runtime,
+            companion_admission,
+            band_admission,
+            per_file_chapters,
         )
     listener_port = ReservedPort() if transport_mode == "proxy" else port
     session_store = SQLiteReviewSessionRepository.open(
@@ -3703,6 +3713,7 @@ def test_protected_cover_round_trip_preserves_explicit_owner_authority() -> None
                                         ),
                                         "language": None,
                                         "observation": "Synthetic automatic evidence.",
+                                        "passage": None,
                                         "role": "external_corroboration",
                                     }
                                 ]
@@ -7179,6 +7190,34 @@ def test_review_choice_group_keyboard_model(width: int) -> None:
             browser.close()
 
 
+def test_a_choices_evidence_quotes_a_long_passage_without_widening_a_phone() -> None:
+    """The longest passage a report keeps, with nowhere to break it (#2877)."""
+    words = "ISBN" + "9" * 508
+
+    def quoted(route: Route) -> None:
+        response = route.fetch()
+        detail = response.json()
+        for field in detail["fields"]:
+            for context in field["choice_contexts"]:
+                for row in context["evidence"]:
+                    row["passage"] = {"basis": "opening_matter", "text": words}
+        route.fulfill(response=response, json=detail)
+
+    with _owner_page(isbn_fixture=True, isbn_destination="ask") as (page, origin, case):
+        page.route(f"**/api/v1/review-cases/{case}", quoted)
+        page.set_viewport_size({"width": 320, "height": 800})
+        page.goto(f"{origin}/library?lens=all&preview={case}&field=isbn")
+        page.get_by_role("button", name=re.compile("Evidence")).last.click()
+        passage = page.locator(".evidence-passage").first
+        expect(passage).to_be_visible()
+        expect(passage).to_have_text(f"Opening pages: “{words}”")
+        assert page.evaluate(
+            "() => document.documentElement.scrollWidth <= window.innerWidth"
+        )
+        box = passage.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 320, box
+
+
 def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
     """Walk the shipped browser to the evidence, because only that proves it.
 
@@ -7239,6 +7278,16 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(evidence).to_be_visible()
                 expect(evidence).to_contain_text("Recorded Narrator")
                 expect(evidence).to_contain_text("B0CW1KL2QD")
+                # The words each value was read from, beside where (#2877).
+                expect(evidence).to_contain_text("“narrators: Recorded Narrator”")
+                # They make one value taller; its neighbours stay under their
+                # own labels.
+                gaps = evidence.evaluate(
+                    """region => [...region.querySelectorAll('.library-work-values > div')]
+                      .map(row => row.querySelector('dd').getBoundingClientRect().top
+                        - row.querySelector('dt').getBoundingClientRect().top)"""
+                )
+                assert len(gaps) > 1 and max(gaps) - min(gaps) < 1, gaps
                 # A running time reads in hours and minutes (#1286).
                 expect(evidence).to_contain_text(re.compile(r"Running time\s*12 h"))
                 expect(evidence).not_to_contain_text("43200")
@@ -7354,6 +7403,81 @@ def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
                 )
                 assert geometry["lines"] > 1, geometry
                 assert geometry["right"] <= 320, geometry
+                assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            browser.close()
+        assert errors == []
+
+
+def test_a_works_media_health_reads_a_set_of_files_as_one_chapter_each() -> None:
+    """An admitted set of files says how its chapters are held (#1521).
+
+    Its titles are only numbers too, which File health lists and the work's own
+    section does not state before the owner-run qualification. The section stays
+    readable at 320 px with 200% text.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook_case=True,
+                    per_file_chapters=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Ember Tide Protocol")
+                page.get_by_role(
+                    "button", name=re.compile("^Ember Tide Protocol")
+                ).first.click()
+                page.get_by_role("link", name="Evidence", exact=True).click()
+                expect(
+                    page.get_by_role("link", name="Back to work", exact=True)
+                ).to_be_visible()
+                health = page.get_by_role("region", name="Media health")
+                expect(health.get_by_role("listitem")).to_have_count(1)
+                expect(health).to_contain_text("Chapters differ from the edition")
+                expect(health).to_contain_text(
+                    "3 files, one chapter each; chapter 1 runs 5 h 23 min 20 s"
+                )
+                expect(health).to_contain_text(
+                    "The recording’s chapter lengths, embedded or one per file,"
+                    " match the edition’s"
+                )
+                expect(health).not_to_contain_text("only by position")
+                expect(health).to_contain_text(
+                    "Read from local evidence, Audible product B0SYNE7P1K"
+                )
+
+                page.set_viewport_size({"width": 320, "height": 640})
+                set_root_text(page, "200%")
+                expect(health).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth") <= 320
             browser.close()
         assert errors == []
@@ -11347,6 +11471,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     else:
                         route.continue_()
 
+                # Signing in opens Library, whose open work reads Settings for its
+                # link to Audiobookshelf (#2876); only Settings' own read is held.
+                page.goto("about:blank")
                 page.route("**/api/v1/settings", hold_initial_settings)
                 page.goto(origin + "/settings?group=libraries")
                 expect(
