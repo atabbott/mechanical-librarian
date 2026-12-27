@@ -14,6 +14,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
@@ -58,6 +59,7 @@ class _Start:
         self.checks = 0
         self.held: list[bool] = []
         self.on_check: Callable[[], None] = lambda: None
+        self.on_serve: Callable[[], None] = lambda: None
         data = self.volume.data
         monkeypatch.setattr(container, "DATA", data)
         monkeypatch.setattr(container, "CONFIG", data / "config.json")
@@ -98,6 +100,7 @@ class _Start:
             before = self.checks
             self.held.append(not opens(self.volume.database))
             self.checks = before
+            self.on_serve()
             asyncio.run(
                 cast(Any, server.config.app)({"type": "lifespan"}, receive, send)
             )
@@ -143,6 +146,52 @@ def test_the_name_a_killed_start_held_the_database_by_is_cleared_away(
     container._start_server()
     assert started.held == [True]
     assert started.left_behind() == []
+
+
+def test_the_server_gets_the_store_on_the_terms_it_opens_one_itself(
+    start: Callable[[str], _Start], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requests use the store from other threads, one admission orders its
+    owner operations, and it keeps Activity's documents for the readers."""
+    started = start("store")
+    handed: list[Any] = []
+    server = container.run_review_server
+
+    def serving(*arguments: Any, **keywords: Any) -> None:
+        handed.append(keywords["repository"])
+        server(*arguments, **keywords)
+
+    activated: list[dict[str, Any]] = []
+    activation = composition._StoreRuntimeActivation
+
+    def activating(*arguments: Any, **keywords: Any) -> Any:
+        activated.append(keywords)
+        return activation(*arguments, **keywords)
+
+    used: list[object] = []
+
+    def use() -> None:
+        def read() -> None:
+            try:
+                used.append(handed[0].owner_settings_store().activate_runtime())
+            except Exception as error:
+                used.append(error)
+
+        request = threading.Thread(target=read)
+        request.start()
+        request.join(30)
+
+    started.on_serve = use
+    monkeypatch.setattr(container, "run_review_server", serving)
+    monkeypatch.setattr(composition, "_StoreRuntimeActivation", activating)
+    container.main([])
+    (store,) = handed
+    (keywords,) = activated
+    assert len(used) == 1 and not isinstance(used[0], Exception), used
+    assert store.operation_admission is not None
+    assert keywords["operation_admission"] is store.operation_admission
+    assert store.activity_documents is not None
+    assert keywords["activity_documents"] is store.activity_documents
 
 
 def test_the_start_holds_the_volume_from_the_check_to_the_server(
@@ -276,6 +325,15 @@ def test_a_store_that_is_not_complete_is_closed_before_the_next_question(
         repository.close.assert_called_once_with()
         assert store.repository is None
     repository.close.assert_called_once_with()
+
+
+def test_a_refusal_while_asking_for_an_unfinished_setup_is_no_answer() -> None:
+    """The open's refusal ends the start; only an unreadable setup is a no."""
+    refusal = MetadataReportError("database is unavailable or incompatible")
+    store = VolumeStore(Mock(side_effect=refusal), checked=Mock())
+    with store, pytest.raises(MetadataReportError) as raised:
+        store.resumable_setup()
+    assert raised.value is refusal
 
 
 def test_a_complete_store_is_the_one_handed_on_and_is_closed_at_the_end(

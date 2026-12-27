@@ -66,7 +66,8 @@ class _Sparing(selectors.DefaultSelector):
 
 class StartPage:
     """One application answered on `config`'s address from its own thread,
-    until `hand_over` or `close`. Raises when the address cannot be bound."""
+    until `hand_over` or `close`. Raises, holding nothing, when the address
+    cannot be bound or the thread cannot start."""
 
     def __init__(self, config: uvicorn.Config) -> None:
         config.load()
@@ -85,12 +86,17 @@ class StartPage:
         self._listener = socket.create_server(
             (config.host, config.port), backlog=config.backlog
         )
-        self._listener.setblocking(False)
-        self._loop = asyncio.SelectorEventLoop(_Sparing(self._stopping))
-        self._thread = threading.Thread(
-            target=self._run, name="start-page", daemon=True
-        )
-        self._thread.start()
+        try:
+            self._listener.setblocking(False)
+            self._loop = asyncio.SelectorEventLoop(_Sparing(self._stopping))
+            self._thread = threading.Thread(
+                target=self._run, name="start-page", daemon=True
+            )
+            self._thread.start()
+        except Exception:
+            # The server binds the address itself when there is no page.
+            self._listener.close()
+            raise
 
     def hand_over(self) -> socket.socket:
         """Answer what was accepted, stop, and return the open listener."""

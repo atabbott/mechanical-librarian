@@ -8,6 +8,7 @@ much it is asked. The last tests run the container's own start as a process.
 from __future__ import annotations
 
 import http.client
+import json
 import signal
 import socket
 import ssl
@@ -82,16 +83,31 @@ def _config(
 
 
 def _ask(
-    port: int, path: str = "/health/ready", *, tls: ssl.SSLContext | None = None
+    port: int,
+    path: str = "/health/ready",
+    *,
+    tls: ssl.SSLContext | None = None,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, bytes]:
+    answer, body = _asked(port, path, tls=tls, headers=headers)
+    return answer.status, body
+
+
+def _asked(
+    port: int,
+    path: str,
+    *,
+    tls: ssl.SSLContext | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[http.client.HTTPResponse, bytes]:
     with closing(
         http.client.HTTPConnection("127.0.0.1", port, timeout=20)
         if tls is None
         else http.client.HTTPSConnection("127.0.0.1", port, timeout=20, context=tls)
     ) as connection:
-        connection.request("GET", path)
+        connection.request("GET", path, headers=headers or {})
         answer = connection.getresponse()
-        return answer.status, answer.read()
+        return answer, answer.read()
 
 
 @contextmanager
@@ -253,6 +269,46 @@ def test_the_share_is_kept_by_sleeping_and_never_delays_a_stop(
     assert len(slept) > 900
 
 
+def test_a_long_quiet_time_saves_up_no_more_than_one_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = SimpleNamespace(now=100.0, used=0.0)
+    slept: list[float] = []
+    monkeypatch.setattr(
+        start_page_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock.now, thread_time=lambda: clock.used),
+    )
+    monkeypatch.setattr(
+        start_page_module,
+        "select",
+        SimpleNamespace(select=lambda *waited: slept.append(waited[3])),
+    )
+    selector = start_page_module._Sparing(None)  # type: ignore[arg-type]
+    try:
+        selector.select(0)
+        clock.now += 3600.0
+        selector.select(0)
+        clock.used += start_page_module._SAVED_SECONDS + 0.01
+        selector.select(0)
+    finally:
+        selector.close()
+    assert slept == [pytest.approx(0.01 / start_page_module._SHARE)]
+
+
+def test_a_handshake_that_never_comes_is_let_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(start_page_module, "REVIEW_HEADER_TIMEOUT_SECONDS", 0.3)
+    port = _port()
+    page = StartPage(_config(port, synthetic_tls_identity(tmp_path)))
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            assert client.recv(1) == b""
+    finally:
+        page.close()
+
+
 def test_a_stop_ends_the_pages_sleep_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(start_page_module, "_SHARE", 0.00001)
     monkeypatch.setattr(start_page_module, "_SAVED_SECONDS", 0.0)
@@ -332,6 +388,66 @@ def test_a_start_goes_on_without_the_page_it_cannot_open(
             config.write_text("{}", encoding="utf-8")
         with composition.checking_page(config, "127.0.0.1", port) as page:
             assert page is None
+
+
+def test_a_page_whose_thread_cannot_start_leaves_the_address_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process out of threads has no page, and its server binds as before."""
+    volume = StartVolume(tmp_path, "file", _port())
+    tried: list[str] = []
+
+    def refused(thread: threading.Thread) -> None:
+        tried.append(thread.name)
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    with composition.checking_page(
+        volume.data / "config.json", "127.0.0.1", volume.port
+    ) as page:
+        assert page is None
+        assert tried == ["start-page"]
+        socket.create_server(("127.0.0.1", volume.port)).close()
+
+
+def test_the_page_speaks_the_listeners_own_tls(tmp_path: Path) -> None:
+    volume = StartVolume(tmp_path, "file", _port(), tls=True)
+    context = ssl.create_default_context(cafile=str(volume.certificate))
+    context.check_hostname = False
+    with composition.checking_page(
+        volume.data / "config.json", "127.0.0.1", volume.port
+    ) as page:
+        assert page is not None
+        assert _ask(volume.port, tls=context) == _CHECKING
+        # At the origin itself, and with no forwarding asked for.
+        status, body = _ask(volume.port, "/", tls=context)
+        assert status == 503 and body.startswith(b"<!doctype html>")
+
+
+@pytest.mark.parametrize("trusted", [True, False], ids=["proxy", "stranger"])
+def test_the_page_trusts_the_proxies_the_settings_name(
+    tmp_path: Path, trusted: bool
+) -> None:
+    """Behind a proxy that ends TLS the page answers what the proxy forwards
+    for the public origin, and nothing that names no forwarding."""
+    volume = StartVolume(tmp_path, "file", _port())
+    config = volume.data / "config.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["review"].update(
+        canonical_origin="https://library.example",
+        trusted_proxy_ips=["127.0.0.1" if trusted else "192.0.2.1"],
+    )
+    config.write_text(json.dumps(document), encoding="utf-8")
+    forwarded = {
+        "Host": "library.example",
+        "X-Forwarded-Host": "library.example",
+        "X-Forwarded-Proto": "https",
+    }
+    with composition.checking_page(config, "127.0.0.1", volume.port) as page:
+        assert page is not None
+        assert _ask(volume.port, "/", headers=forwarded)[0] == (503 if trusted else 400)
+        direct = {"Host": "library.example"}
+        assert _ask(volume.port, "/", headers=direct)[0] == 400
 
 
 def test_a_page_closes_before_the_starts_failure_leaves(tmp_path: Path) -> None:
