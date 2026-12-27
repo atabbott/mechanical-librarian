@@ -98,9 +98,13 @@ function MoreMenu({ children }: { children: ReactNode }) {
           <li
             key={index}
             onClick={(event) => {
-              // A choice in the list closes it.
-              if (event.target instanceof Element && event.target.closest('a, button'))
-                setOpen(false)
+              // A choice in the list closes it. One that opens a new tab
+              // leaves this page as it was, so More takes the focus back.
+              const chosen =
+                event.target instanceof Element ? event.target.closest('a, button') : null
+              if (!chosen) return
+              if (chosen.getAttribute('target') === '_blank') button.current?.focus()
+              setOpen(false)
             }}
           >
             {choice}

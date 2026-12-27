@@ -716,12 +716,13 @@ def test_settings_names_a_bad_address_exactly_where_saving_refuses_it(
         "fragment",
     ),
 )
-def test_settings_refuses_a_browser_address_exactly_where_saving_does(
+def test_settings_names_a_bad_browser_address_where_saving_refuses_it(
     address: str, opens: bool
 ) -> None:
     """The page's two rules together are the domain's one: the endpoint's rule
     for an address that names a host, and no mark that would swallow the work's
-    path or show a sign-in in the link (#2876)."""
+    path or show a sign-in in the link (#2876). As with the endpoint, saving
+    also refuses a few rarer shapes the page lets through, never the reverse."""
     vocabulary = _settings_vocabulary()
 
     assert opens_in_a_browser(address) is opens

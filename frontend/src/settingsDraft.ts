@@ -483,9 +483,12 @@ export const rebase = (base: unknown, draft: unknown, latest: unknown): [unknown
   if (isRecord(base) && isRecord(draft) && isRecord(latest)) {
     let conflicts = 0
     const value = { ...latest }
-    for (const key of Object.keys(draft)) {
+    // An optional value is unset by leaving out its key, so one missing from
+    // the draft is an edit too.
+    for (const key of new Set([...Object.keys(base), ...Object.keys(draft)])) {
       const [merged, count] = rebase(base[key], draft[key], latest[key])
-      value[key] = merged
+      if (merged === undefined) Reflect.deleteProperty(value, key)
+      else value[key] = merged
       conflicts += count
     }
     return [value, conflicts]

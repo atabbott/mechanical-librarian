@@ -149,6 +149,10 @@ describe('the work header', () => {
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
     expect(within(actions).getByRole('list')).toHaveTextContent('HistoryOpen in Audiobookshelf')
+    // This page stays open behind the new tab, so its focus is not dropped.
+    await user.click(link)
+    expect(within(actions).getByRole('button', { name: 'More for this work' })).toHaveFocus()
+    expect(link).not.toBeVisible()
   })
 
   it.each([

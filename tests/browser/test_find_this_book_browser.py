@@ -982,6 +982,14 @@ def test_more_stays_on_screen_on_a_work_with_no_find_this_book(
         page.close()
 
 
+# Whether each link in the list holds its own words, not only the list its links.
+_WORDS_INSIDE_THEIR_LINKS = """() =>
+  [...document.querySelectorAll('.work-more-list a')].every((link) => {
+    const words = document.createRange()
+    words.selectNodeContents(link)
+    const [inner, outer] = [words.getBoundingClientRect(), link.getBoundingClientRect()]
+    return inner.width > 0 && inner.left >= outer.left && inner.right <= outer.right
+  })"""
 _ADDRESS = "https://books.example.net/audiobookshelf/"
 _ITEM_ADDRESS = "https://books.example.net/audiobookshelf/item/"
 
@@ -1071,6 +1079,9 @@ def test_the_audiobookshelf_link_moves_no_field_tab_and_its_list_stays_on_screen
                 box = _open_more(page)
                 assert box["x"] >= 0 and box["x"] + box["width"] <= width, (text, box)
                 assert page.evaluate(_NO_SIDEWAYS_SCROLL), text
+                _actions(page).get_by_role("button", name="More for this work").click()
+                assert page.evaluate(_WORDS_INSIDE_THEIR_LINKS), text
+                page.keyboard.press("Escape")
         finally:
             page.close()
     assert measured[0] == measured[1], measured

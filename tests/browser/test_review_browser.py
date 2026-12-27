@@ -7267,6 +7267,14 @@ def test_an_audiobook_row_opens_the_evidence_its_report_recorded() -> None:
                 expect(evidence).to_contain_text("B0CW1KL2QD")
                 # The words each value was read from, beside where (#2877).
                 expect(evidence).to_contain_text("“narrators: Recorded Narrator”")
+                # They make one value taller; its neighbours stay under their
+                # own labels.
+                gaps = evidence.evaluate(
+                    """region => [...region.querySelectorAll('.library-work-values > div')]
+                      .map(row => row.querySelector('dd').getBoundingClientRect().top
+                        - row.querySelector('dt').getBoundingClientRect().top)"""
+                )
+                assert len(gaps) > 1 and max(gaps) - min(gaps) < 1, gaps
                 # A running time reads in hours and minutes (#1286).
                 expect(evidence).to_contain_text(re.compile(r"Running time\s*12 h"))
                 expect(evidence).not_to_contain_text("43200")
