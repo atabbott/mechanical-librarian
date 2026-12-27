@@ -4253,8 +4253,8 @@ def _owner_link_write(
     case_id: str,
     field: dict[str, object],
 ) -> dict[str, object]:
-    """The owner chooses the description; consent and resume write it once,
-    and the genres Automatic decided on the linked evidence."""
+    """The owner chooses the description Automatic also decided; consent and
+    resume write it once, as the owner's, and the automatic genres."""
     selected = cast("list[object]", field["proposed_values"])[0]
     decided = client.post(
         f"/api/v1/review-cases/{case_id}/decisions",
@@ -4644,15 +4644,16 @@ def _require_installed_owner_link_evidence(evidence: dict[str, object]) -> None:
         "anchor_steers_other_source": ebook.get("anchored_lanes") == ["Hardcover"],
         "offered_for_review": {"cover", "description", "genres"}
         <= set(ebook.get("offered") or ()),
-        # Genres pass their own rules on the linked evidence (ADR-0104); this
-        # ebook's other fields need more than one title match.
-        "genres_decided": ebook.get("automatic_fields") == ["genres"]
+        # Description and genres pass their own rules on the linked evidence
+        # (ADR-0104); an ebook's title and authors need more than a link.
+        "linked_evidence_decided": ebook.get("automatic_fields")
+        == ["description", "genres"]
         and [
             destination
             for destination, outcome in ebook.get("automatic_decisions") or ()
             if outcome != "keep_current"
         ]
-        == ["genres"],
+        == ["description", "genres"],
         "no_cover_selection": ebook.get("cover_selections") == 0,
         "owner_choice_written": ebook.get("chosen_destination") == "description"
         and ["description", "human", "verified"] in (ebook.get("effects") or ()),
