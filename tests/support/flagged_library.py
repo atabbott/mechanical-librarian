@@ -1,4 +1,4 @@
-"""A small library whose books carry different kinds of cover and title flags."""
+"""Build and publish a book whose title or names the Library may flag."""
 
 from __future__ import annotations
 

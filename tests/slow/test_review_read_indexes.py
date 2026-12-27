@@ -18,8 +18,7 @@ from mechanical_librarian.application.review_web import (
     _encode_cursor,
 )
 from mechanical_librarian.domain.name_variants import name_form_digest
-from tests.support import bounded_reads as support
-from tests.support import representative_library
+from tests.support import bounded_reads, representative_library
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 
 # A work's attention facts by its key; where the case's ids come from their
@@ -75,12 +74,12 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
             assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in count_plan)
             assert not any("result VIRTUAL TABLE" in step for step in count_plan)
 
-            result, steps, elapsed = support._count_with_step_limit(
+            result, steps, elapsed = bounded_reads._count_with_step_limit(
                 connection, 1_000_000
             )
             assert result == (
                 representative_library._WORKS,
-                support._representative_owner_action_count(
+                bounded_reads._representative_owner_action_count(
                     representative_library._WORKS
                 )
                 - representative_library._representative_human_decision_count(
@@ -117,19 +116,19 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
             )
             assert any("TEMP B-TREE" in step for step in unindexed_lineage)
             with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-                support._call_with_step_limit(
+                bounded_reads._call_with_step_limit(
                     connection,
                     2_000_000,
-                    lambda: support._read_each_preparation_lineage(connection),
+                    lambda: bounded_reads._read_each_preparation_lineage(connection),
                 )
 
             connection.execute("DROP INDEX shadow_decision_outcomes_case_history")
             connection.commit()
             with pytest.raises(sqlite3.OperationalError, match="interrupted"):
-                support._call_with_step_limit(
+                bounded_reads._call_with_step_limit(
                     connection,
                     2_000_000,
-                    lambda: support._read_each_shadow_history(connection),
+                    lambda: bounded_reads._read_each_shadow_history(connection),
                 )
         finally:
             connection.close()
@@ -208,12 +207,12 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
         connection.commit()
         library_steps = 0
         for name, call in calls:
-            result, steps, elapsed = support._call_with_step_limit(
-                connection, support._READ_VM_STEP_BUDGET, call
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
             )
             assert result is not None, name
-            assert steps <= support._READ_VM_STEP_BUDGET, name
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
             if name == "Library":
                 library_steps = steps
             elif name == "Library progress":
@@ -291,12 +290,12 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
         )
         connection.commit()
         for name, call in calls:
-            result, steps, elapsed = support._call_with_step_limit(
-                connection, support._READ_VM_STEP_BUDGET, call
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
             )
             assert result is not None, name
-            assert steps <= support._READ_VM_STEP_BUDGET, name
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
         repository.close()
 
 
@@ -452,9 +451,9 @@ def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
         offset = 0
         groups = 0
         while True:
-            page, steps, elapsed = support._call_with_step_limit(
+            page, steps, elapsed = bounded_reads._call_with_step_limit(
                 connection,
-                support._READ_VM_STEP_BUDGET,
+                bounded_reads._READ_VM_STEP_BUDGET,
                 partial(
                     repository.read_name_groups,
                     "primary",
@@ -464,8 +463,8 @@ def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
                     offset,
                 ),
             )
-            assert steps <= support._READ_VM_STEP_BUDGET, offset
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, offset
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, offset
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, offset
             groups += min(len(page.groups), 50)
             if len(page.groups) <= 50:
                 break
@@ -485,11 +484,11 @@ def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
                 ),
             ),
         ):
-            result, steps, elapsed = support._call_with_step_limit(
-                connection, support._READ_VM_STEP_BUDGET, call
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
             )
             assert result, name
-            assert steps <= support._READ_VM_STEP_BUDGET, name
-            assert elapsed < support._READ_WALL_BUDGET_SECONDS, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
     finally:
         repository.close()

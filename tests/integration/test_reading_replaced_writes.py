@@ -8,11 +8,11 @@ package still names it. A change Automatic decided on that case waits there:
 it was decided from evidence the newer reading replaced. Admission ends the
 wait, and so does the earlier report becoming current again.
 
-The stage matrix uses the works and writer of `test_link_change_writes.py`,
-with the newer report published as preparation's extraction publishes it: with
-a receipt, so the package keeps naming the earlier case. The last tests drive
-the real preparation pipeline of `tests/support/prepared_library.py` one
-action at a time.
+The stage matrix uses the works and writer of
+`tests/support/link_change_works.py`, with the newer report published as
+preparation's extraction publishes it: with a receipt, so the package keeps
+naming the earlier case. The last tests drive the real preparation pipeline of
+`tests/support/prepared_library.py` one action at a time.
 """
 
 from __future__ import annotations
