@@ -9,7 +9,7 @@ Keeps the metadata and covers of an Audiobookshelf ebook and audiobook library c
   <img alt="Library with Pride &amp; Prejudice (Complete and Unabridged) open. The title needs your choice: keep the current title, or choose Pride and Prejudice from Open Library or Pride and Prejudice: A Novel from Google Books. A note says the sources disagree." src="docs/images/readme/library-light.png">
 </picture>
 
-Mechanical Librarian runs as one container beside [Audiobookshelf](https://www.audiobookshelf.org/). It reads your EPUB and audio files, asks public catalogues about each work and decides each field separately. It writes only through Audiobookshelf's API, then reads the value back to confirm it.
+Mechanical Librarian runs as one container beside [Audiobookshelf](https://www.audiobookshelf.org/). It reads your ebook and audio files, asks public catalogues about each work and decides each field separately. It writes only through Audiobookshelf's API, then reads the value back to confirm it.
 
 ## How it decides
 
@@ -55,13 +55,13 @@ Every screen works on a phone and by keyboard, in light and dark themes. The wor
 
 The fields are title and subtitle, authors and narrators, series, publication date, publisher, language, description, genres, tags, ISBN, ASIN and cover.
 
-For ebooks it reads the EPUB file and asks Hardcover, Open Library, Inventaire, Google Books and iTunes Search. For audiobooks it reads the audio files' tags and chapters and asks Audible, Audnexus, AudioSilo, Hardcover and Open Library. You can switch each source off in setup or in Settings.
+For ebooks it reads the EPUB package, or the AZW3 or MOBI file header, and asks Hardcover, Open Library, Inventaire, Google Books and iTunes Search. For audiobooks it reads the audio files' tags and chapters and asks Audible, Audnexus, AudioSilo, Hardcover and Open Library. You can switch each source off in setup or in Settings.
 
 Duplicates lists the works your library holds more than once and which copy to keep. It is read-only and removes nothing.
 
 ## What it never does
 
-- Edit your EPUB or audio files. Media folders are mounted read-only.
+- Edit your ebook or audio files. Media folders are mounted read-only.
 - Edit Audiobookshelf's database. Every change goes through its API.
 - Write to a library where writes are off.
 - Give an AI model your Audiobookshelf API key or a way to write.
@@ -77,6 +77,8 @@ Install with Docker Compose, from the release bundle. You need:
 
 The bundle runs the published image, so nothing is built from source.
 
+`compose.yaml` is the only file you edit.
+
 1. From the [latest release](https://github.com/atabbott/mechanical-librarian/releases/latest), download `mechanical-librarian-<version>-bundle.tar.gz` and `SHA256SUMS` into one folder. Check the download there, then unpack it. Replace `<version>` with the release's version.
 
    ```text
@@ -87,39 +89,43 @@ The bundle runs the published image, so nothing is built from source.
 
    The check prints `mechanical-librarian-<version>-bundle.tar.gz: OK` when the download matches the release.
 
-2. Add each media folder in two places. First as a read-only mount in a new file, `compose.override.yaml`, beside `compose.yaml`:
+2. Set the address. As supplied, the service answers at `http://localhost:8080`, for a browser on the Docker host. To open it from another machine, change the `ports` line and `ML_ORIGIN` together. For a host at `192.0.2.10`:
 
    ```yaml
-   services:
-     mechanical-librarian:
-       volumes:
-         - /srv/media/books:/media/books:ro
+   ports:
+     - "192.0.2.10:8080:8443"
+   environment:
+     ML_ORIGIN: http://192.0.2.10:8080
    ```
 
-   Then in the `mounts` list of `review-bootstrap.json`. `INSTALL.md` in the bundle shows the entry.
+   Plain HTTP sends your password unencrypted, so use it only on a network you control. For HTTPS, see [Network access](docs/operations/deployment.md#network-access).
 
-3. As supplied, the service answers only at `http://localhost:8080` on the Docker host. To reach it from another machine or over HTTPS, set `canonical_origin` in `review-bootstrap.json` and replace the port binding in `compose.override.yaml` now. `INSTALL.md` in the bundle and [Network access](docs/operations/deployment.md#network-access) show how.
+3. Add each media folder in two places. Under `volumes`, a read-only line: the folder on the Docker host, a colon, its path in the container, then `:ro`. Under `environment`, an `ML_MOUNT_<NAME>` line: the path Audiobookshelf reports for the folder, a colon, then the same path in the container.
 
-4. Make `review-bootstrap.json` owner-only for the container user, UID 65532. After this, editing the file needs `sudo`.
-
-   ```text
-   sudo chown 65532:65532 review-bootstrap.json
-   sudo chmod 600 review-bootstrap.json
+   ```yaml
+   volumes:
+     - mechanical-librarian-data:/data
+     - /srv/media/books:/media/books:ro
+   environment:
+     ML_ORIGIN: http://localhost:8080
+     ML_MOUNT_BOOKS: /library/books:/media/books
    ```
 
-5. Start it:
+4. Start it:
 
    ```text
    docker compose up -d
    ```
 
-6. Print the setup claim token:
+   If the container does not start, `docker compose logs mechanical-librarian` names the setting it could not use.
+
+5. Print the setup claim token:
 
    ```text
    docker compose exec mechanical-librarian cat /data/private/setup-claim-token
    ```
 
-7. Open `http://localhost:8080`, or the address you set, and enter the claim token.
+6. Open `http://localhost:8080`, or the address you set, and enter the claim token.
 
 Setup has five steps before Start:
 
@@ -128,6 +134,8 @@ Setup has five steps before Start:
 3. Choose libraries. Setup finds their folders on the read-only mounts.
 4. Choose metadata sources.
 5. Add an AI model, if you want one.
+
+After you change `compose.yaml` later, run `docker compose up -d` again. `docker compose restart` keeps the old values.
 
 `INSTALL.md` in the bundle and [Media mounts](docs/operations/deployment.md#media-mounts) have the rules for mounts. The image is signed and comes with a software bill of materials.
 
