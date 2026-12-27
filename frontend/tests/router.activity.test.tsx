@@ -269,7 +269,9 @@ describe('Activity route', () => {
     ).toBeVisible()
   })
 
-  const stoppedWrite = (note: 'retry_waiting' | 'retry_stopped' | 'retry_spent') =>
+  const stoppedWrite = (
+    note: 'retry_waiting' | 'retry_stopped' | 'retry_spent' | 'title_stopped',
+  ) =>
     activity({
       events: [
         {
@@ -347,6 +349,22 @@ describe('Activity route', () => {
     expect(
       within(row).getByText(
         'Mechanical Librarian stopped writing this cover. Choose the cover again from the work’s page.',
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
+  it('says a title left unwritten when its pair stopped waits to be chosen (#2270)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('title_stopped'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /, stopped,/u)
+    expect(within(row).getByText('Stopped')).toBeVisible()
+    expect(
+      within(row).getByText(
+        'Mechanical Librarian stopped writing this title when its write with the subtitle stopped. Choose the title again from the work’s page.',
       ),
     ).toBeVisible()
     expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()

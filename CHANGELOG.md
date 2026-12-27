@@ -355,6 +355,9 @@ brackets are GitHub issues.
   the later changes are now written. The automatic title is not written alone:
   it waits until you withdraw your subtitle choice or choose the title. A title
   and subtitle that cannot be prepared hold back no other change (#2875).
+- When the write of a title and its subtitle stopped and you chose only the
+  subtitle, Activity did not say that the title was left unwritten. The change
+  now says so, and to choose the title again from the work's page (#2270).
 
 ## 0.39.0 — Owner trust (in progress)
 

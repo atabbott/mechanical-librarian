@@ -2521,6 +2521,7 @@ class ContinuousGuardedApplication:
                 "retry_spent",
                 "retry_stopped",
                 "retry_waiting",
+                "title_stopped",
                 "waiting_for_check",
                 "waiting_for_link",
                 "waiting_for_preparation",

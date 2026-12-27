@@ -112,8 +112,9 @@ cached, searched or filtered (#1711):
   Try again, which sends it once more; choosing the field again also plans it.
   Once its history has no room for another try, Details says to choose the
   field again from the work's page instead.
-- **Stopped**: a cover whose write failed. Choose the cover again from the
-  work's page.
+- **Stopped**: a cover whose write failed, or a title whose write with its
+  subtitle stopped, once you have answered only the subtitle. Choose the cover
+  or the title again from the work's page.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked
