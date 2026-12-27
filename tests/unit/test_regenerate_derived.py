@@ -81,6 +81,7 @@ from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.field_effects import effects  # noqa: F401  # reason: the companion pair's fixture asks for it.
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain, identity
+from tests.support.ledger_fixture import _copy
 from tests.support.ledger_partition import (
     _derived_setup,
     copied_store,
@@ -93,7 +94,6 @@ from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import accept, prepared, regenerate
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
-from tests.unit.test_ledger_fixture import _copy
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
