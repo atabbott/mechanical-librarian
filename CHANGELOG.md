@@ -33,13 +33,15 @@ brackets are GitHub issues.
   `compose.yaml`, `INSTALL.md` and the licences (#2370).
 - A taste build whose reply leaves no rules, or with fewer than 25 choices
   left once those with missing pictures are dropped, fails and leaves the
-  profile in use. No rebuild is scheduled while your rules use all 8,192
-  characters. On OpenAI and OpenRouter the taste judge can no longer return,
-  and charge for, a confidence the reply check refuses (#2531, #2532, #2533,
-  #2537).
+  profile in use (#2531, #2532).
+- No taste rebuild is scheduled while your rules use all 8,192 characters
+  (#2533).
+- On OpenAI and OpenRouter the taste judge can no longer return, and charge
+  for, a confidence the reply check refuses (#2537).
 - An OpenRouter cover reply that names the same field twice is refused, as on
-  the other engines, and a Retry's answer replaces the kept one even after the
-  server's clock was set back (#2535, #2536).
+  the other engines (#2535).
+- A Retry's answer replaces the kept one even after the server's clock was set
+  back (#2536).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;

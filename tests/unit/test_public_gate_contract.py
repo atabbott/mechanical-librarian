@@ -114,7 +114,11 @@ def test_qualifies_pull_request_heads_and_merged_main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "pull_request:" in workflow
     assert "types: [opened, synchronize, reopened]" in workflow
-    assert '    branches: [main, "release/**"]\n' in workflow
+    # The filter belongs to `push`: only its own comments may stand between.
+    assert re.search(
+        r'\n  push:\n(?:    #[^\n]*\n)*    branches: \[main, "release/\*\*"\]\n',
+        workflow,
+    )
     assert workflow.count("branches:") == 1
     assert "ready_for_review" not in workflow
 

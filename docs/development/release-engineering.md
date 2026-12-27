@@ -57,17 +57,20 @@ and the rules for persisted state are in
   `X.Y.Z` (or `X.Y.Z-rc.N`). A final then moves `latest` only if it is the
   newest published final, so a patch to the previous line leaves it alone.
   Every job that moves `latest`, rollbacks included, waits its turn in one
-  concurrency group and checks again inside it.
+  concurrency group and checks again inside it. GitHub keeps only one waiting
+  job there, so a job shown as cancelled moved nothing: run it again.
 - **By hand.** `dry-run` does what a tag does without publishing, for the
   checkout's own version (a development version `X.Y.Z.devN` rehearses as
-  `X.Y.Z-rc.1`); `move-latest` points `latest` at an earlier
+  `X.Y.Z-rc.1`). It stays green when a tag would be refused, so read the
+  refusals in its log or `release-checks.json` before tagging. `move-latest` points `latest` at an earlier
   published final after checking its signature. Every job that writes runs
   in the `release` environment.
 
 Before the first tag the maintainer turns on immutable releases, adds a tag
 ruleset that limits `v*` to the maintainer and forbids updates and deletion,
-requires the public gate on `release/*`, sets `RELEASE_PUBLISH`, and chooses
-the package's visibility. Anyone can check an image with:
+requires the public gate on `release/**`, sets `RELEASE_PUBLISH`, and makes the
+package public as soon as it exists, before publishing the first draft: until
+then nobody else can pull the image. Anyone can check an image with:
 
 ```sh
 cosign verify ghcr.io/atabbott/mechanical-librarian@sha256:<digest> \
@@ -79,9 +82,15 @@ gh attestation verify oci://ghcr.io/atabbott/mechanical-librarian@sha256:<digest
   --repo atabbott/mechanical-librarian
 ```
 
-and the release files with `cosign verify-blob --bundle
-SHA256SUMS.sigstore.json` (same identity and issuer) followed by
-`sha256sum --check SHA256SUMS`.
+and the release files with:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+sha256sum --check SHA256SUMS
+```
 
 ## Release bundle
 
