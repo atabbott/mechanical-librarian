@@ -24,29 +24,12 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_cover_profile,
     openrouter_profile,
 )
-
-
-def _key() -> dict[str, object]:
-    return {"data": {"is_free_tier": True}}
-
-
-def _models(
-    model: str = "example/vision",
-    *,
-    supported_parameters: tuple[str, ...] = ("structured_outputs",),
-) -> dict[str, object]:
-    return {
-        "data": [
-            {
-                "id": model,
-                "architecture": {
-                    "input_modalities": ["text", "image"],
-                    "output_modalities": ["text"],
-                },
-                "supported_parameters": list(supported_parameters),
-            }
-        ]
-    }
+from tests.support.openrouter_answers import (
+    _TASTE_OUTPUT,
+    _key,
+    _models,
+    _taste_request,
+)
 
 
 def test_probe_uses_only_fixed_origin_and_current_catalogue_contract() -> None:
@@ -672,7 +655,37 @@ _CANARY = "private provider canary"
             "request_refused",
         ),
         (401, {"error": {"message": _CANARY}}, "invalid_key"),
-        (403, {"error": {"message": _CANARY}}, "invalid_key"),
+        # A 403 accepted the key and blocked this request, whatever it says
+        # (#2800): moderation, a guardrail, a region, or nothing at all.
+        (403, {"error": {"message": _CANARY}}, "request_refused"),
+        (403, b"", "request_refused"),
+        (
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "message": _CANARY,
+                    "metadata": {
+                        "reasons": [_CANARY],
+                        "flagged_input": _CANARY,
+                        "provider_name": _CANARY,
+                        "model_slug": _CANARY,
+                    },
+                }
+            },
+            "request_refused",
+        ),
+        (
+            403,
+            {
+                "error": {
+                    "code": 403,
+                    "message": _CANARY,
+                    "metadata": {"error_type": "permission_denied"},
+                }
+            },
+            "request_refused",
+        ),
         # A spent budget is a 403 that names it; any other 403 is not one.
         *(
             (
@@ -690,8 +703,8 @@ _CANARY = "private provider canary"
                 ("openrouter_guardrail_budget", "spend_limit_reached"),
                 ("openrouter_workspace_budget", "spend_limit_reached"),
                 ("openrouter_key_limit", "spend_limit_reached"),
-                (_CANARY, "invalid_key"),
-                (None, "invalid_key"),
+                (_CANARY, "request_refused"),
+                (None, "request_refused"),
             )
         ),
         (429, {"error": {"message": _CANARY}}, "rate_limited"),
@@ -1168,65 +1181,6 @@ def test_description_probe_refuses_present_invalid_request_fee(
     finally:
         reviewer.close()
     assert posted == []
-
-
-def _taste_request():
-    import hashlib as _hashlib
-
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        canonical_json,
-    )
-    from mechanical_librarian.application.cover_taste_contract import (
-        COVER_TASTE_BUILD_PACKET_SCHEMA,
-        TasteBuildImage,
-        admit_taste_build_request,
-        taste_transport_jpeg,
-    )
-    from mechanical_librarian.domain.cover_taste import taste_budget
-    from tests.support.cover_taste import canonical, stored_preview
-
-    images = []
-    for index in range(2):
-        png = canonical(stored_preview(index)).payload
-        reference = "taste_image_" + _hashlib.sha256(bytes([index])).hexdigest()
-        images.append(TasteBuildImage(reference, png, taste_transport_jpeg(png)))
-    packet = canonical_json(
-        {
-            # Packet v2: an owner rule kept and a removed text (#1372 PR 2).
-            "budget": taste_budget(("Calm serif type.",)),
-            "kept": [{"section": "drawn_to", "text": "Calm serif type."}],
-            "left_out": ["Glossy finish."],
-            "decisions": [
-                {
-                    "images": [
-                        {
-                            "current": index == 1,
-                            "group": "AB"[index],
-                            "height": 900,
-                            "reference": image.reference,
-                            "role": "chosen" if index == 0 else "passed_over",
-                            "shape": "fits",
-                            "width": 600,
-                        }
-                        for index, image in enumerate(images)
-                    ],
-                    "medium": "ebook",
-                }
-            ],
-            "schema_version": COVER_TASTE_BUILD_PACKET_SCHEMA,
-        }
-    )
-    return admit_taste_build_request(packet, tuple(images))
-
-
-_TASTE_OUTPUT = {
-    "sections": {
-        "drawn_to": ["Bold art."],
-        "avoid": [],
-        "trade_offs": [],
-        "keep_or_switch": [],
-    }
-}
 
 
 @pytest.mark.parametrize(

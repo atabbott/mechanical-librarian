@@ -27,20 +27,16 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
-    FieldState,
     LocalClaim,
     ProviderCandidate,
-    ProviderClaim,
     ProviderObservation,
     ProviderQueryKind,
-    ProviderStatus,
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
 from tests.support.carried_recordings import (
     _DIGEST,
     _NARRATOR,
-    _TITLE,
     _asin_values,
     _candidate,
     _catalogue,
@@ -50,73 +46,12 @@ from tests.support.carried_recordings import (
     _report,
     _snapshot,
 )
+from tests.support.hardcover_asin_leads import _LOCAL, _edition, _hardcover
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
-# The file is 58,244 s long; the editions and products below are judged
-# against it.
-_LOCAL = 58_244
 _LEAD = "B0LEADREC1"
 _ISBN_SHAPED = "1400193346"
 _WRONG = "B0WRONGREC"
-_WORK = "hardcover-work-0000000010"
-
-
-def _edition(
-    edition_id: int, seconds: int, narrator: str, asin: str | None
-) -> ProviderCandidate:
-    identity = f"hardcover-edition-{edition_id:010d}"
-    values: list[tuple[ClaimKind, str, str | None]] = []
-    if asin is not None:
-        values.append((ClaimKind.ASIN, asin, None))
-    values += [
-        (ClaimKind.DURATION, f"{seconds}.000", None),
-        (ClaimKind.CONTRIBUTOR, narrator, "narrator"),
-    ]
-    return ProviderCandidate(
-        identity,
-        _WORK,
-        tuple(
-            ProviderClaim.create(
-                provider="hardcover",
-                candidate=identity,
-                kind=kind,
-                value=value,
-                state=FieldState.VALID,
-                scope=ClaimScope.EDITION if role is None else ClaimScope.WORK,
-                applicability="not_applicable",
-                role=role,
-                raw_order=order,
-            )
-            for order, (kind, value, role) in enumerate(values)
-        ),
-    )
-
-
-def _hardcover(*editions: ProviderCandidate) -> ProviderObservation:
-    work = ProviderCandidate(
-        _WORK,
-        _WORK,
-        (
-            ProviderClaim.create(
-                provider="hardcover",
-                candidate=_WORK,
-                kind=ClaimKind.TITLE,
-                value=_TITLE,
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-                raw_order=0,
-            ),
-        ),
-    )
-    return ProviderObservation(
-        "hardcover",
-        ProviderStatus.CANDIDATES,
-        candidates=(work,),
-        query_kind=ProviderQueryKind.DISCOVERY,
-        authority="hardcover",
-        audio_editions=tuple(sorted(editions, key=lambda value: value.identity)),
-    )
 
 
 def _wrong_match(claims: tuple[LocalClaim, ...]) -> ProviderObservation:

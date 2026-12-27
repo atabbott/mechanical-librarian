@@ -2902,7 +2902,7 @@ def test_file_health_is_read_only_signed_in_and_closed(
     assert response.headers["cache-control"] == "no-store, private"
     body = response.json()
     assert (body["schema_version"], body["page"], body["total"]) == (
-        "review-file-health-v1",
+        "review-file-health-v2",
         1,
         51,
     )
@@ -5435,6 +5435,51 @@ def test_description_response_rejects_mixed_selected_snapshot(tmp_path, fault):
         changed.update(
             selection=None, selected_advice=None, application_outcome="verified"
         )
+    with pytest.raises(ValidationError):
+        _DescriptionAdviceResponse.model_validate(changed)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "partial-attempt",
+        "candidate-without-attempt",
+        "current-without-attempt",
+        "no-selection-without-attempt",
+    ],
+)
+def test_description_response_without_attempt_carries_only_a_selection(tmp_path, fault):
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from mechanical_librarian.interfaces.web.app import _DescriptionAdviceResponse
+    from tests.support.description_advice import _prepared
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+    advice = store.read(binding.review_case_id)
+    carried = deepcopy(advice)
+    carried.update(
+        state=None,
+        engine=None,
+        model=None,
+        attempt_id=None,
+        failure=None,
+        candidate=None,
+        current=False,
+    )
+    assert _DescriptionAdviceResponse.model_validate(carried).attempt_id is None
+    changed = deepcopy(carried)
+    if fault == "partial-attempt":
+        changed["engine"] = advice["engine"]
+    elif fault == "candidate-without-attempt":
+        changed["candidate"] = advice["candidate"]
+    elif fault == "current-without-attempt":
+        changed["current"] = True
+    else:
+        changed.update(selection=None, selected_advice=None)
     with pytest.raises(ValidationError):
         _DescriptionAdviceResponse.model_validate(changed)
     repository.close()

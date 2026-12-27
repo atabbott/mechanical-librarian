@@ -17,7 +17,9 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
+    ReviewFieldClassification,
     ReviewFieldClassificationCause,
+    ReviewFieldClosure,
     classify_review_field,
 )
 from tests.support.review_cases import _report
@@ -356,12 +358,12 @@ def test_owner_guidance_is_distinct_for_each_typed_unavailable_cause(
         ({}, "unsupported", "nothing_to_decide"),
         ({"owner_entry": True}, "unsupported", "nothing_to_decide"),
         (
-            {"automatic_outcome": "candidate", "override_available": False},
+            {"automatic_outcome": "candidate", "closed": "writing"},
             "automatic_recorded",
             "automatic_decided",
         ),
         (
-            {"has_human_decision": True, "override_available": False},
+            {"has_human_decision": True, "closed": "writing"},
             "human_recorded",
             "human_decided",
         ),
@@ -627,7 +629,7 @@ def test_advanced_automatic_effect_is_inspect_only() -> None:
     value = classify_review_field(
         attention_candidate=True,
         automatic_outcome="candidate",
-        override_available=False,
+        closed="writing",
         has_human_decision=False,
         suspended=False,
         current_value="Current",
@@ -878,39 +880,76 @@ def test_a_repeated_description_says_every_source_repeats_it() -> None:
     )
 
 
+@pytest.mark.parametrize("decider", ("Automatic", "You"))
+@pytest.mark.parametrize("changeable", (True, False))
+def test_a_decided_reason_offers_a_change_only_where_one_is_offered(
+    decider: str, changeable: bool
+) -> None:
+    # "You can change it here" only where a choice or the owner's own value is
+    # offered (BT F1).
+    value = _decided(decider, closed=None, changeable=changeable)
+    assert value.reason == f"{decider} decided this field." + (
+        " You can change it here." if changeable else ""
+    )
+    assert value.editable is True
+
+
+@pytest.mark.parametrize("changeable", (True, False))
 @pytest.mark.parametrize(
-    ("override_available", "changeable", "reason"),
+    ("decider", "closed", "reason"),
     (
-        (True, True, "Automatic decided this field. You can change it here."),
-        (True, False, "Automatic decided this field."),
+        ("You", "writing", "Your choice is being written and cannot be changed yet."),
         (
-            False,
-            True,
+            "You",
+            "written",
+            "Your choice was written and checked. It cannot be changed here.",
+        ),
+        ("You", "earlier_written", "You decided this field."),
+        (
+            "You",
+            "comparison",
+            "You decided this field. You can change it once a cover comparison is "
+            "ready.",
+        ),
+        (
+            "Automatic",
+            "writing",
             "Automatic\u2019s change is being written and cannot be changed yet.",
         ),
         (
-            False,
-            False,
-            "Automatic\u2019s change is being written and cannot be changed yet.",
+            "Automatic",
+            "written",
+            "Automatic\u2019s change was written and checked. It cannot be changed "
+            "here.",
+        ),
+        ("Automatic", "earlier_written", "Automatic decided this field."),
+        (
+            "Automatic",
+            "comparison",
+            "Automatic decided this field. You can change it once a cover "
+            "comparison is ready.",
         ),
     ),
-    ids=("changeable", "nothing_to_change", "applying", "applying_unchangeable"),
 )
-def test_automatic_reason_offers_a_change_only_where_one_is_offered(
-    override_available: bool, changeable: bool, reason: str
+def test_a_closed_field_says_what_closes_it(
+    decider: str, closed: ReviewFieldClosure, reason: str, changeable: bool
 ) -> None:
-    # The same rule as the owner's own line: "You can change it here" only
-    # where a choice or the owner's own value is offered (BT F1).
-    value = classify_review_field(
+    """Only a write in flight reads as being written (#2611)."""
+    value = _decided(decider, closed=closed, changeable=changeable)
+    assert value.reason == reason
+    assert value.editable is False
+
+
+def _decided(
+    decider: str, *, closed: ReviewFieldClosure | None, changeable: bool
+) -> ReviewFieldClassification:
+    return classify_review_field(
         attention_candidate=False,
-        automatic_outcome="keep_current",
-        has_human_decision=False,
+        automatic_outcome="keep_current" if decider == "Automatic" else None,
+        has_human_decision=decider == "You",
         suspended=False,
         current_value="Title",
         proposed_values=("Title",),
-        override_available=override_available,
+        closed=closed,
         changeable=changeable,
     )
-    assert value.state == "automatic_recorded"
-    assert value.reason == reason
-    assert value.editable is override_available

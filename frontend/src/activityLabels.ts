@@ -86,6 +86,7 @@ export const noteLabel: Record<ActivityNote, string> = {
   retry_spent: 'Stopped trying',
   retry_stopped: 'Stopped trying',
   retry_waiting: 'Waiting to retry',
+  title_stopped: 'Stopped',
   waiting_for_check: 'Waiting for check',
   waiting_for_link: 'Waiting for book link',
   waiting_for_preparation: 'Waiting for preparation',
@@ -119,6 +120,10 @@ export const noteSentence: Record<ActivityNote, string> = {
   // Its history has no room for another try, so only choosing again plans it.
   retry_spent:
     'Mechanical Librarian stopped trying this change. Choose the field again from the work’s page.',
+  // Its write with the subtitle stopped and only the subtitle was answered, so
+  // nothing writes the title until it is chosen (#2270).
+  title_stopped:
+    'Mechanical Librarian stopped writing this title when its write with the subtitle stopped. Choose the title again from the work’s page.',
   waiting_for_check:
     'Book matching changed, so this change waits until this work is checked again.',
   waiting_for_link:
@@ -133,3 +138,17 @@ export const noteDetail = (note: ActivityNote) => noteSentence[note]
 // A ledger day heading; each row under it states only its time.
 export const dayHeading = (value: number | null) =>
   value === null ? 'Date not recorded' : formatDay(value)
+
+// Changes wait for their works to be prepared again while the owner has
+// preparation paused, so nothing else moves them (#2260).
+export const preparationPausedPill = 'Preparation paused'
+export const preparationPausedCopy = (waiting: number) =>
+  waiting === 0
+    ? null
+    : {
+        heading: 'Preparation is paused',
+        paragraph:
+          waiting === 1
+            ? '1 change waits until its work is prepared again. Resume preparation to continue.'
+            : `${String(waiting)} changes wait until their works are prepared again. Resume preparation to continue.`,
+      }

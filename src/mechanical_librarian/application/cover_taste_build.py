@@ -64,6 +64,10 @@ class CoverTasteRepository(Protocol):
 
     def pending(self) -> str | None: ...
 
+    def asked_by_owner(self, build_id: str) -> bool: ...
+
+    def refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None: ...
+
     def claim(
         self, build_id: str, now: int, model: str, daily_limit: int
     ) -> TasteBuildFailure | None: ...
@@ -268,7 +272,9 @@ class CoverTasteBuildService:
 
     def _run(self, repository: CoverTasteRepository, build_id: str) -> None:
         try:
-            model, profile, client = self._access.open_taste_build()
+            model, profile, client = self._access.open_taste_build(
+                owner=repository.asked_by_owner(build_id)
+            )
         except ReviewerAccessApplicationError as error:
             _end(
                 repository,
@@ -308,7 +314,17 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
-            if repository.claim(build_id, self._clock(), model, self._daily_limit):
+            now = self._clock()
+            try:
+                # One its own ceiling refuses below is never sent, so it
+                # leaves the paused service's check (#2817).
+                if repository.refusal(now, self._daily_limit) is None:
+                    client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the check, so nothing is counted or sent.
+                repository.fail(build_id, now, "unavailable")
+                return
+            if repository.claim(build_id, now, model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).
             failure = "unknown_charge"

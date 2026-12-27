@@ -335,7 +335,7 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     Its own title differs from the audiobook's, so the owner is told how it
     was found: by the ISBN the EPUB in its folder states.
     """
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     base = _companion_report()
     return MetadataReport.create(
@@ -619,6 +619,7 @@ def _server(
         "retry_succeeded",
         "repeated",
         "hostile",
+        "daily_limit",
     ]
     | None = None,
     long_descriptions: bool = False,
@@ -733,7 +734,7 @@ def _server(
     )
     reviewer_access: ReviewerAccessOperations | Mock | None = None
     if configured_cover_reviewer:
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         assert cover
         reviewer_access = ReviewerAccessOperations(
@@ -1594,7 +1595,7 @@ def _server(
         )
         from tests.support.automatic_decisions import _automatic_decisions
         from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         report, category, option, _ = _automatic_no_change_inputs(
             "description_preserved"
@@ -1797,6 +1798,13 @@ def _server(
                 api_key="synthetic-key",
                 model=description_model,
                 task="description_rewrite",
+            )
+        if description_fixture == "daily_limit":
+            today = int(time.time()) // 86_400
+            repository._connection.executemany(
+                "INSERT INTO reviewer_task_requests(task,day,requests) "
+                "VALUES('description_rewrite',?,5000)",
+                [(today,), (today + 1,)],
             )
         store = repository.description_advice_store()
         store.bind_identity(
@@ -4464,8 +4472,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
     listed as shown, and after half an hour unused those works are no longer
     new while one that arrived unopened still is.
     """
+    from tests.support import library_progress as library_fixture
+    from tests.support import review_cases
     from tests.support.review_cases import _report as work_report
-    from tests.unit import test_library_progress as library_fixture
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -4511,9 +4520,9 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
         def arrive(title: str, item: str, digest: str, file: str) -> None:
             arrivals = open_repository(database)
             try:
-                library_fixture._admit(
+                review_cases._admit(
                     arrivals,
-                    library_fixture._at(
+                    review_cases._at(
                         work_report(title, digest, file, actionable=False),
                         "ebooks",
                         item,
@@ -8779,7 +8788,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
     without that header is the control: no guide, and the Attention queue's
     first row gives the address and focus the guide's last button must match.
     """
-    from tests.unit.test_setup_web import _ready_to_start
+    from tests.support.setup_pages import _ready_to_start
 
     setup, _state, start_headers, revision = _ready_to_start("direct")
     owed = setup.post(
@@ -12517,7 +12526,16 @@ _HOSTILE_DESCRIPTION = (
 
 
 @pytest.mark.parametrize(
-    "state", ("ready", "needs_review", "failed", "automatic", "no_change", "hostile")
+    "state",
+    (
+        "ready",
+        "needs_review",
+        "failed",
+        "daily_limit",
+        "automatic",
+        "no_change",
+        "hostile",
+    ),
 )
 def test_description_advice_displays_real_persisted_outcomes(state):
     with tempfile.TemporaryDirectory() as directory:
@@ -12597,6 +12615,13 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                 if state == "failed":
                     expect(chooser.get_by_role("status")).to_contain_text(
                         "The adviser’s answer could not be read. Retry later."
+                    )
+                    expect(select).to_have_count(0)
+                elif state == "daily_limit":
+                    expect(chooser.get_by_role("status")).to_contain_text(
+                        "Mechanical Librarian reached its daily limit of "
+                        "description suggestions. This suggestion is asked for "
+                        "again when the limit resets."
                     )
                     expect(select).to_have_count(0)
                 else:
@@ -12703,12 +12728,17 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= window.innerWidth"
                     )
-                chooser.get_by_role("button", name="Retry description advice").click()
-                expect(
-                    chooser.get_by_role("status").filter(
-                        has_text="New advice requested"
-                    )
-                ).to_be_visible()
+                retry = chooser.get_by_role("button", name="Retry description advice")
+                if state == "daily_limit":
+                    # A retry would be refused too, so none is offered (#2798).
+                    expect(retry).to_have_count(0)
+                else:
+                    retry.click()
+                    expect(
+                        chooser.get_by_role("status").filter(
+                            has_text="New advice requested"
+                        )
+                    ).to_be_visible()
                 _open_library_history(page)
                 expect(
                     page.get_by_role("heading", name="History", exact=True)
@@ -13595,7 +13625,7 @@ _LONG_TITLE = "The Extraordinarily Long-Winded Chronicle of the Silent Orchard"
 
 def test_owner_enters_a_title_at_enlarged_text():
     """B1: enter a value, see it recorded, with words whole at every width."""
-    from tests.browser.test_live_updates_browser import _widen_text
+    from tests.support.widened_text import _widen_text
 
     with _owner_page(genre_fixture=("Fantasy",), genre_current=("Drama",)) as (
         page,
@@ -14973,6 +15003,43 @@ def test_same_name_series_owner_journey(media, destination):
                 ).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         browser.close()
+
+
+@pytest.mark.parametrize("touch", (None, (390, 844)), ids=("desktop", "phone"))
+def test_the_owner_enters_a_trilogy_and_the_series_around_it(touch):
+    """Rows of a name and an optional number, sent as one answer (#2110)."""
+    with _owner_page(
+        touch=touch, series_fixture="audiobook", series_destination="ask"
+    ) as (page, origin, case_id):
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
+        panel = page.get_by_role("region", name="Your value for Series")
+        panel.get_by_role("button", name="Enter series", exact=True).click()
+        first = panel.get_by_role("textbox", name="Name, series 1")
+        expect(first).to_be_focused()
+        first.fill("Harbour World")
+        panel.get_by_role("textbox", name="Number (optional), series 1").fill("4")
+        panel.get_by_role("button", name="Add a series").click()
+        second = panel.get_by_role("textbox", name="Name, series 2")
+        expect(second).to_be_focused()
+        second.fill("harbour world")
+        panel.get_by_role("button", name="Record these series").click()
+        expect(panel.get_by_role("alert")).to_have_text("Enter each series once.")
+        second.fill("The Harbour World Trilogy")
+        _owner_layout_holds(page)
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as recorded:
+            panel.get_by_role("button", name="Record these series").click()
+        assert recorded.value.status == 200
+        said = panel.get_by_text(
+            "You entered Harbour World (4) and The Harbour World Trilogy."
+        )
+        expect(said).to_be_focused()
+        page.reload()
+        expect(said).to_be_visible()
+        panel.get_by_role("button", name="Change", exact=True).click()
+        expect(first).to_have_value("Harbour World")
+        expect(second).to_have_value("The Harbour World Trilogy")
 
 
 def test_a_prepared_work_route_cover_keeps_the_case_readable():
@@ -17171,7 +17238,7 @@ def test_works_no_provider_matched_have_their_own_lens_and_reasons(
     from mechanical_librarian.domain.metadata_report import ProviderStatus
     from mechanical_librarian.interfaces.web import app as web_app
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_not_matched_lens import (
+    from tests.support.unmatched_books import (
         _ebook,
         _for,
         _publish,
@@ -17246,8 +17313,8 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
     the works with a finding, names each finding on its row, and Back from a
     work keeps the lens."""
     from mechanical_librarian.interfaces.web import app as web_app
+    from tests.support.flagged_library import _publish, _work
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_flagged_lens import _publish, _work
 
     monkeypatch.setattr(
         web_app,

@@ -2,7 +2,7 @@
 upgrade (#2154, Q2 B).
 
 The real `regenerate-derived` run and the real question check build each
-store (`test_cover_choice_carry._upgraded`); the real app serves it. The
+store (`carried_cover_choices._upgraded`); the real app serves it. The
 route names only the case: it serves the preview the record's own cover
 answer names while that case asks it again and it is unwritten, and refuses
 everything else with the not-found the other cover routes use.
@@ -15,53 +15,19 @@ import hashlib
 import secrets
 import sqlite3
 import types
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.configuration import ReviewWebConfiguration
-from tests.integration import test_cover_choice_carry as covers
+from tests.support import carried_cover_choices as covers
+from tests.support import cover_rule_changes
+from tests.support.cover_history_client import _assert_not_found, _client
 from tests.support.owner_field_record import request_resume
-from tests.unit.review_app_fixture import (
-    TEST_REACT_BUILD_IDENTITY,
-    create_transport_test_app,
-)
 
-_ORIGIN = "https://review.test"
-_PASSWORD = "correct horse"
 _ROUTE = "/api/v1/covers/earlier-choice"
-
-
-@contextmanager
-def _client(upgraded: covers._Upgraded, root: Path) -> Iterator[TestClient]:
-    password = root / "owner.hash"
-    password.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
-    password.chmod(0o600)
-    app = create_transport_test_app(
-        upgraded.later.repository,
-        ReviewWebConfiguration(
-            tls_certificate_file="/synthetic/review.crt",
-            tls_private_key_file="/synthetic/review.key",
-            canonical_origin=_ORIGIN,
-            owner_password_hash_file=str(password),
-        ),
-        cover_considerations=upgraded.service,
-    )
-    with TestClient(app, base_url=_ORIGIN) as client:
-        login = client.post(
-            "/api/v1/session/login",
-            json={"password": _PASSWORD},
-            headers={"Origin": _ORIGIN},
-        )
-        assert login.status_code == 200, login.text
-        client.headers["x-ml-build-identity"] = TEST_REACT_BUILD_IDENTITY
-        yield client
 
 
 def _picture(client: TestClient, case: str) -> Any:
@@ -73,15 +39,6 @@ def _asked_cover(client: TestClient, case: str) -> dict[str, Any]:
     assert detail.status_code == 200, detail.text
     (field,) = [row for row in detail.json()["fields"] if row["destination"] == "cover"]
     return dict(field)
-
-
-def _assert_not_found(response: Any) -> None:
-    assert response.status_code == 404, response.text
-    assert response.json() == {
-        "error": {"code": "not_found"},
-        "schema_version": "review-error-v1",
-    }
-    assert response.headers["content-type"].startswith("application/json")
 
 
 def _hostile(path: Path, sql: str, parameters: tuple[object, ...] = ()) -> None:
@@ -235,15 +192,19 @@ def test_a_cover_not_asked_again_serves_nothing(
     """A work with no upgrade behind it whose cover the owner chose: the
     choice is the field's own answer, not asked again, so the field names no
     picture and the route serves none for its case."""
-    with covers._cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
-        covers._service(prepared)
+    with cover_rule_changes._prepared(
+        tmp_path, duplicate_size=(1200, 1800)
+    ) as prepared:
+        cover_rule_changes._service(prepared)
         covers._choose(prepared)
         prepared.repository.close()
     # Cross-thread, so the served client reads it as the product does.
     reopened = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
     try:
         later = dataclasses.replace(prepared, repository=reopened)
-        served = types.SimpleNamespace(later=later, service=covers._service(later))
+        served = types.SimpleNamespace(
+            later=later, service=cover_rule_changes._service(later)
+        )
         with _client(cast("covers._Upgraded", served), tmp_path) as client:
             case = prepared.review_case_id
             assert _asked_cover(client, case)["asked_again"] is None

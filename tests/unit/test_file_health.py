@@ -35,6 +35,7 @@ from tests.support.file_health_library import (
     ebook_file,
     over_512,
 )
+from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.preparation_pipeline import PRODUCER
 from tests.support.signed_in_app import _signed_in
 
@@ -420,6 +421,37 @@ def test_an_encrypted_epub_says_so(library: FileHealthLibrary) -> None:
             "Replace it with an edition sold without DRM, then scan this library again."
         ),
     }
+
+
+def test_an_ebook_whose_header_declares_encryption_is_listed(
+    tmp_path: Path, library: FileHealthLibrary
+) -> None:
+    """The work stays prepared, and one that declares none is not listed (#2845)."""
+    library.publish(
+        kindle_report("locked", "azw3", KindleBook(encryption=2)),
+        kindle_report("older", "mobi", KindleBook(encryption=1)),
+        kindle_report("open", "azw3", KindleBook()),
+        numbered_audiobook_report(library="audiobooks", item="numbered"),
+    )
+    body = _read(tmp_path, library)
+    assert _counts(body)["ebook_encrypted"] == 2
+    assert body["works"] == 3
+    assert {item["item"]: item["ebook_encrypted"] for item in body["items"]} == {
+        "locked": True,
+        "older": True,
+        "numbered": False,
+    }
+    narrowed = _listed(library, "ebook_encrypted")
+    assert sorted(_items(narrowed)) == ["locked", "older"]
+    for item in narrowed["items"]:
+        assert item["link"]["value"] == library_work_id(
+            "primary", "ebooks", item["item"]
+        )
+        assert (item["media_health"], item["preparation"], item["excluded"]) == (
+            [],
+            None,
+            None,
+        )
 
 
 def test_a_library_never_scanned_lists_what_its_reports_state(

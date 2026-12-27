@@ -2115,7 +2115,7 @@ def test_cover_confirmation_refreshes_reviewer_authority_before_transaction(
     from concurrent.futures import ThreadPoolExecutor
 
     from mechanical_librarian.application.review_web import ReviewWebError
-    from tests.unit.test_reviewer_access_application import _OpenRouter
+    from tests.support.reviewer_access_doubles import _OpenRouter
 
     fixture = OwnerResponsivenessFixture(tmp_path, 1)
     entered, release, competing = (

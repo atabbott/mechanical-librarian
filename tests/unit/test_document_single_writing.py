@@ -848,8 +848,9 @@ def test_one_proposal_is_the_one_the_case_projects(
     assert combined.proposal_set.results_set_id() != combined.proposal_set_id
 
 
+@pytest.mark.parametrize("holds", ("both", "combinations", "withheld"))
 def test_a_set_names_its_results_alone_whatever_else_it_holds(
-    combined: ReviewCase,
+    combined: ReviewCase, holds: str
 ) -> None:
     """Only a set of nothing but results is named by its own id (#2852)."""
 
@@ -864,16 +865,17 @@ def test_a_set_names_its_results_alone_whatever_else_it_holds(
             **held,
         )
 
-    both = combined.proposal_set
-    combinations = decide(generated_book(67, "audiobook")).proposal
-    withheld = of_its_results(both, policy_withheld=both.policy_withheld)
-    assert combinations.bibliographic_combinations and not combinations.policy_withheld
-    assert withheld.policy_withheld and not withheld.bibliographic_combinations
-    for whole in (both, combinations, withheld):
-        alone = of_its_results(whole)
-        assert whole.results_set_id() == alone.proposal_set_id
-        assert whole.results_set_id() != whole.proposal_set_id
-        assert alone.results_set_id() == alone.proposal_set_id
+    whole = combined.proposal_set
+    if holds == "combinations":
+        whole = decide(generated_book(67, "audiobook")).proposal
+    elif holds == "withheld":
+        whole = of_its_results(whole, policy_withheld=whole.policy_withheld)
+    assert bool(whole.bibliographic_combinations) == (holds != "withheld")
+    assert bool(whole.policy_withheld) == (holds != "combinations")
+    alone = of_its_results(whole)
+    assert whole.results_set_id() == alone.proposal_set_id
+    assert whole.results_set_id() != whole.proposal_set_id
+    assert alone.results_set_id() == alone.proposal_set_id
 
 
 def test_an_automatic_decision_answers_only_for_the_proposal_it_names(

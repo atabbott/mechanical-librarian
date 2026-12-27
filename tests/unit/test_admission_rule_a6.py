@@ -13,7 +13,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import scripts.admission_rule_a6 as a6
@@ -228,17 +228,58 @@ def test_candidate_and_field_states_are_not_checks() -> None:
     ]
 
 
-def test_the_checkout_engine_is_mirrored_by_the_v23_table() -> None:
+def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
-    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v23"
+    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v38"
+    assert a6.table_for("deterministic-shadow-decision-policy-v37") == "v23"
+    assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v22") == "v22"
     assert a6.table_for("deterministic-shadow-decision-policy-v23") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v9") == "v9"
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v38") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v39") is None
+
+
+def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
+    """Main fills an empty language on two sources alone (#2251), so that is
+    no longer a relaxation; replacing a language on sources alone still is."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    proposal = _proposal(text, "language", [fill])
+    assert a6.failing_checks(proposal, fill, "v23", report_only=True) == (
+        "support_local",
+    )
+    assert a6.failing_checks(proposal, fill, "v38", report_only=True) == ()
+    assert a6.relax(proposal) == ("main_passes", None)
+    publisher = _proposal(text, "publisher", [fill])
+    assert a6.failing_checks(publisher, fill, "v38", report_only=True) == (
+        "support_local",
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "rivals"),
+    [
+        pytest.param({"correlations": 1}, 0, id="one-source"),
+        pytest.param({}, 1, id="competing-languages"),
+        pytest.param({"assessment": "replaces_target"}, 0, id="replaces-a-language"),
+    ],
+)
+def test_the_v38_table_still_wants_local_support_for_other_languages(
+    changed: dict[str, Any], rivals: int
+) -> None:
+    """Only an uncontested fill on two sources passes on them alone (#2251)."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    candidate = dataclasses.replace(fill, **changed)
+    rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
+    proposal = _proposal(text, "language", [candidate, *[rival] * rivals])
+    assert a6.failing_checks(proposal, candidate, "v38", report_only=True) == (
+        "support_local",
+    )
 
 
 def test_a_degraded_candidate_fails_its_own_check_from_v23() -> None:

@@ -45,7 +45,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from tests.integration import test_audiobook_provider_activation as activation
+from tests.support import audiobook_preparation as activation
 from tests.support.audio_grammar_child import GrammarChild
 
 _TITLE = "Ember Tide Protocol"

@@ -69,6 +69,7 @@ from mechanical_librarian.domain.description_advice import (
 from mechanical_librarian.domain.description_formatting import alternative_formatted
 from mechanical_librarian.domain.field_effect import (
     CLEARABLE_DESTINATIONS,
+    SERIES_DESTINATION,
     decision_value_kind,
 )
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
@@ -76,6 +77,8 @@ from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     OWNER_NAMES_DESTINATIONS,
     OWNER_NAMES_MAXIMUM,
+    OWNER_SERIES_MAXIMUM,
+    OWNER_SERIES_NUMBER_BYTES,
     OWNER_SUBSET_DESTINATION,
     OWNER_SUBSET_MAXIMUM,
     OWNER_TEXT_DESTINATIONS,
@@ -91,12 +94,16 @@ from mechanical_librarian.domain.human_decision import (
     genre_subset_available,
     list_union,
     offer_digest,
+    offered_series,
     owner_entry_admitted,
     owner_names,
+    owner_series,
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
     preserved_description,
+    series_enterable,
+    series_writable,
     target_value,
 )
 from mechanical_librarian.domain.library_visit import ListingPositions
@@ -185,9 +192,10 @@ from mechanical_librarian.domain.value_flags import value_flags
 # why, in `sidecars_set_aside` (#1795).
 # v21: a recording a stated runtime admitted says why in
 # `recording_match_basis` (#1300).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v21"]
+# v22: `cover_choice_written` is gone; a closed cover's reason says why (#2611).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v22"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v21"
+    "review-case-detail-v22"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -380,9 +388,9 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
-    # The owner's latest cover choice was written and checked, and no write of
-    # it is in flight (#2611).
-    cover_choice_written: bool = False
+    # The case's cover decisions whose write is checked; none while a cover
+    # write is in flight (#2611).
+    written_cover_decision_ids: frozenset[str] = frozenset()
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -391,7 +399,8 @@ class CurrentReviewCaseSnapshot:
     # document and its own (#1372 PR 4b, J8).
     cover_taste_verdict: tuple[str, str, str, int] | None = None
     cover_history: tuple[dict[str, object], ...] = ()
-    current_cover_selection: tuple[str, str, str | None] | None = None
+    # Its id, whose it is ("owner" or "automatic"), its picture and its decision.
+    current_cover_selection: tuple[str, str, str | None, str] | None = None
     current_cover_automatic_decision_id: str | None = None
     # The stage would switch the current comparison's cover but for the
     # owner's hold or choice, so cover Resume may show (#1372 PR 5, K9).
@@ -443,6 +452,11 @@ class CurrentReviewCaseSnapshot:
     # Held destinations the question check left waiting on this case for a
     # plan in flight or an open Resume: settled meanwhile (ADR-0108).
     carry_waiting_destinations: tuple[str, ...] = ()
+    # The record answer's decision for each held destination the question
+    # check put off on this case while its plan is in flight, unwritten, as
+    # stored: the case shows it as the owner's choice until the check ends
+    # (#2264).
+    put_off_decision_documents: tuple[str, ...] = ()
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
@@ -1609,6 +1623,18 @@ def _classify_field(
         result["outcome"] == "propose_change"
         and destination in snapshot.policy_kept_destinations
     )
+    # A case read again while its cover was being written holds no decision
+    # row: the owner's pointer names the decision shown (#2611).
+    owner_cover = _owner_cover_decision_id(context, destination)
+    shown_decision_id = (
+        decision.decision_id
+        if decision is not None
+        else owner_cover
+        if owner_cover is not None
+        else None
+        if automatic_decision is None
+        else automatic_decision["decision_id"]
+    )
     other_human = _other_human(
         context,
         destination,
@@ -1667,16 +1693,23 @@ def _classify_field(
             if automatic_decision is None
             else str(automatic_decision["outcome"])
         ),
-        override_available=(
-            destination not in snapshot.override_blocked_destinations
-            and (
-                destination != "cover"
-                or (
-                    current_cover_consideration is not None
-                    and current_cover_consideration["current"] is True
-                    and current_cover_consideration["ready"] is True
-                )
+        closed=(
+            (
+                "writing"
+                if destination != "cover" or not snapshot.written_cover_decision_ids
+                else "written"
+                if shown_decision_id in snapshot.written_cover_decision_ids
+                else "earlier_written"
             )
+            if destination in snapshot.override_blocked_destinations
+            else "comparison"
+            if destination == "cover"
+            and (
+                current_cover_consideration is None
+                or current_cover_consideration["current"] is not True
+                or current_cover_consideration["ready"] is not True
+            )
+            else None
         ),
         suspended=destination in snapshot.suspended_destinations,
         cause=(
@@ -1703,7 +1736,6 @@ def _classify_field(
             )
         ),
         changeable=bool(actions) or owner_entry,
-        choice_written=destination == "cover" and snapshot.cover_choice_written,
         # With no alternative to list, an unsupported field is a
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
@@ -1871,20 +1903,28 @@ def _other_human(
             destination in snapshot.carry_waiting_destinations
             and not _automatic_settles(snapshot, destination)
         )
-        # The owner's cover pointer, unless the cover check asked the
-        # record's cover again here, which the pointer then does not settle
-        # (#2154).
-        or (
-            destination == "cover"
-            and context.cover_is_current
-            and snapshot.current_cover_selection is not None
-            and snapshot.current_cover_selection[1] == "owner"
-            and destination not in snapshot.asked_again_destinations
-        )
+        or _owner_cover_decision_id(context, destination) is not None
         or (
             type(authored_selection) is dict
             and authored_selection.get("origin") == "human"
         )
+    )
+
+
+def _owner_cover_decision_id(
+    context: _ReviewCaseReadContext, destination: str
+) -> str | None:
+    """The decision of the owner's cover pointer where it settles the field:
+    not where the cover check asked the record's cover again here (#2154)."""
+    selection = context.snapshot.current_cover_selection
+    return (
+        selection[3]
+        if destination == "cover"
+        and context.cover_is_current
+        and selection is not None
+        and selection[1] == "owner"
+        and destination not in context.snapshot.asked_again_destinations
+        else None
     )
 
 
@@ -2350,6 +2390,22 @@ class InspectCurrentReviewCase:
             )
             else recorded
         )
+        # With no row of the case's own, an answer the question check put off
+        # here while its plan is in flight reads as the owner's choice, as on
+        # the earlier case, unless Automatic settles the field (#2264). Only
+        # the case's own row has a pin state, owner control or no-change.
+        shown = decision
+        if recorded is None and not _automatic_settles(snapshot, destination):
+            shown = next(
+                (
+                    put_off
+                    for put_off in map(
+                        HumanDecision.from_json, snapshot.put_off_decision_documents
+                    )
+                    if put_off.destination == destination
+                ),
+                None,
+            )
         # A pin on the record and the value it keeps, as the current
         # value is shown: in force, waiting for the owner's standing answer
         # to be read back, or changed (ADR-0085, Amendment 2).
@@ -2438,7 +2494,7 @@ class InspectCurrentReviewCase:
             _classify_field,
             context,
             proposal,
-            decision=decision,
+            decision=shown,
             automatic_decision=automatic_decision if settles else None,
             authored_selection=authored_selection
             if settles or _owner_authored(authored_selection)
@@ -2481,7 +2537,8 @@ class InspectCurrentReviewCase:
             references=references,
             eligible_alternatives=eligible_alternatives,
             choice_contexts=choice_contexts,
-            decision=decision,
+            decision=shown,
+            own_decision=decision,
             automatic_decision=automatic_decision,
             automatic_selection_sources=automatic_selection_sources,
             classification=classification,
@@ -2494,7 +2551,7 @@ class InspectCurrentReviewCase:
             and _resume_offered(snapshot, destination)
             and (
                 automatic_decides
-                or decision is not None
+                or shown is not None
                 or destination not in snapshot.own_answer_destinations
                 or destination in snapshot.return_requested_destinations
             ),
@@ -2523,6 +2580,7 @@ class InspectCurrentReviewCase:
         eligible_alternatives: list[Any],
         choice_contexts: list[dict[str, object]],
         decision: HumanDecision | None,
+        own_decision: HumanDecision | None,
         automatic_decision: dict[str, object] | None,
         automatic_selection_sources: list[str],
         classification: ReviewFieldClassification,
@@ -2639,16 +2697,12 @@ class InspectCurrentReviewCase:
             and description_unrestorable(case),
             "pin": pin,
             "pin_control": pin_control,
-            "no_change_required": decision is not None
-            and decision.decision_id in snapshot.no_change_decisions,
+            "no_change_required": own_decision is not None
+            and own_decision.decision_id in snapshot.no_change_decisions,
             # A refused pin waits only for the next scan to read the written
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations
             and destination not in snapshot.write_waiting_destinations,
-            # The owner's cover choice was written and checked, so the cover
-            # stays closed here rather than being written still (#2611).
-            "cover_choice_written": destination == "cover"
-            and snapshot.cover_choice_written,
             # The offer a choice binds: its value, proposal and rule (#1355).
             "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],
@@ -4411,13 +4465,31 @@ def _owner_control(
         else:
             # Only an entered value has a recorded line to keep showing.
             resumed = decision.outcome == "owner_entered"
-    entered = (entry, subset, names) != (None, None, None)
+    series = None
+    if open_ and destination == SERIES_DESTINATION and series_writable(current):
+        # Each series a source gives, and the two earlier lists the owner may
+        # go back to; like every suggestion, they only fill the form (#2110).
+        series = {
+            "max_items": OWNER_SERIES_MAXIMUM,
+            "max_characters": OWNER_TEXT_MAXIMUM,
+            "max_number_bytes": OWNER_SERIES_NUMBER_BYTES,
+            "offered": list(offered_series(proposal, current))[:OWNER_SERIES_MAXIMUM],
+            "previous": previous
+            if previous != current and owner_series(previous)
+            else None,
+            "pinned": pinned
+            if pinned not in (current, previous)
+            and series_enterable(pinned, proposal, current, previous)
+            else None,
+        }
+    entered = (entry, subset, names, series) != (None, None, None, None)
     if not entered and withdraw is None and not resumed:
         return None
     return {
         "entry": entry,
         "subset": subset,
         "names": names,
+        "series": series,
         "clear": entered and destination in CLEARABLE_DESTINATIONS,
         "current": current if entered else None,
         "withdraw": withdraw,

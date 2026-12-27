@@ -37,6 +37,7 @@ from tests.support.audiobook_reports import admitted_audiobook_report
 from tests.support.automatic_title import SOURCES
 from tests.support.automatic_title import activate_policy as _activate
 from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import case_field as _field
 from tests.support.automatic_title import title_profile as _profile
 from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
@@ -48,17 +49,7 @@ from tests.support.owner_field_record import (
 from tests.support.owner_field_writes import _read_back
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import accept, prepared
-
-
-def _outcomes(store: OwnerStore) -> list[tuple[str, str, int, str | None]]:
-    """Every check outcome: answer, case, episode, outcome, carried row."""
-    return [
-        tuple(row)
-        for row in store.repository._connection.execute(
-            "SELECT review_case_id,outcome,episode,carried_decision_id "
-            "FROM carry_outcomes ORDER BY checked_at,episode"
-        )
-    ]
+from tests.support.question_outcomes import _outcomes, _publisher_changed, _record
 
 
 def _carried(store: OwnerStore, decision_id: str) -> HumanDecision:
@@ -66,16 +57,6 @@ def _carried(store: OwnerStore, decision_id: str) -> HumanDecision:
         "SELECT document FROM human_decisions WHERE decision_id=?", (decision_id,)
     ).fetchone()
     return HumanDecision.from_json(document)
-
-
-def _record(store: OwnerStore, destination: str = "title") -> tuple[object, ...]:
-    row = store.repository._connection.execute(
-        "SELECT answer_id,review_case_id,episode,previous_answer_id,carry_eligible "
-        "FROM owner_field_answers WHERE destination=?",
-        (destination,),
-    ).fetchone()
-    assert row is not None
-    return tuple(row)
 
 
 def _review_store(tmp_path: Path, report: MetadataReport) -> OwnerStore:
@@ -91,12 +72,6 @@ def _review_store(tmp_path: Path, report: MetadataReport) -> OwnerStore:
     )
     store.repository._connection.commit()
     return store
-
-
-def _publisher_changed(report: MetadataReport) -> MetadataReport:
-    """The same work read again with only an unrelated field changed, so the
-    later case asks the title question it asked before."""
-    return rewritten(report, publisher="Changed Elsewhere")
 
 
 @pytest.mark.parametrize(
@@ -684,7 +659,7 @@ def test_a_carried_description_plans_only_once_its_case_is_published(
     inside a savepoint, as a projection that has only staged it leaves it),
     it is neither pending nor counted; once the case is published, it is
     pending and the root is not."""
-    from tests.integration import test_authored_description_carry as carry
+    from tests.support import authored_descriptions as carry
 
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         root = library.root
@@ -855,3 +830,119 @@ def test_recovery_and_scan_start_retry_the_question_check(
             (library.case_id(),),
         ).fetchall() == [("carried",)]
         assert_record_recomputes(root._connection)
+
+
+def test_a_put_off_choice_still_reads_as_the_owners_until_it_is_written(
+    tmp_path: Path,
+) -> None:
+    """#2264: while the check is put off over the owner's plan in flight, the
+    later case shows the owner's choice as the earlier case did, with no
+    withdraw of its own, rather than the field's current value. Once the old
+    plan ends and the retry carries it, the carried row is the case's own,
+    and once written the field says so.
+
+    Negative control (main at 2a5b817): the later case shows no human
+    decision while the check is put off."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    later = store.publish(_publisher_changed(report)).review_case_id
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (later, "deferred")
+    ]
+
+    field = _field(store, "title")
+    human = cast("dict[str, Any]", field["human_decision"])
+    assert (human["decision_id"], human["outcome"], human["selected_value"]) == (
+        accepted.decision_id,
+        "accept",
+        {"kind": "text", "value": SOURCES},
+    )
+    assert field["needs_attention"] is False
+    assert field["no_change_required"] is False
+    assert field["pin"] is None
+    assert (
+        field["owner_control"] is None
+        or cast("dict[str, Any]", field["owner_control"])["withdraw"] is None
+    )
+
+    ended = store.service.apply(operation.plan.plan_id)
+    assert (ended.state, ended.failure) == ("stale", "authority")
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((_, outcome, _, carried_id),) = _outcomes(store)
+    assert outcome == "carried"
+    field = _field(store, "title")
+    human = cast("dict[str, Any]", field["human_decision"])
+    assert (human["decision_id"], human["review_case_id"]) == (carried_id, later)
+    assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "available"
+
+    store.write(_carried(store, str(carried_id)))
+    field = _field(store, "title")
+    assert cast("dict[str, Any]", field["human_decision"])["decision_id"] == (
+        carried_id
+    )
+    assert cast("dict[str, Any]", field["owner_control"])["withdraw"] == "written"
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_put_off_choice_already_written_is_not_shown_as_waiting(
+    tmp_path: Path,
+) -> None:
+    """#2264 guard: an answer whose plan lands while the work is read again
+    is written, so the later case does not show it as a choice waiting to be
+    written, though the check put it off."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    published: list[str] = []
+    store.target.before_apply = lambda _: published.append(
+        store.publish(_publisher_changed(report)).review_case_id
+    )
+    written = store.service.apply(operation.plan.plan_id)
+    assert (written.state, written.failure) == ("verified", None)
+    assert [(case, outcome) for case, outcome, *_ in _outcomes(store)] == [
+        (published[0], "deferred")
+    ]
+
+    field = _field(store, "title")
+    assert field["human_decision"] is None
+    assert field["owner_control"] is None or (
+        cast("dict[str, Any]", field["owner_control"])["withdraw"] is None
+    )
+    assert_record_recomputes(store.repository._connection)
+    store.close()
+
+
+def test_a_reading_published_while_its_write_is_sent_asks_nothing(
+    tmp_path: Path,
+) -> None:
+    """#2695: a reading published while the owner's write is being sent (here
+    between its claim and its PATCH, by `before_apply`) saw
+    the value the write replaces. Once that write is verified, the check put
+    off there carries the choice as written instead of asking it again as a
+    changed value.
+
+    Negative control (main at 1cc238b): the retry records `target_changed`
+    and the title is asked again."""
+    store, report, _ = _store(tmp_path, posture="preview")
+    store.publish(report)
+    accepted = store.decide("accept", {"kind": "text", "value": SOURCES})
+    operation = store.plan(accepted)
+    published: list[str] = []
+    store.target.before_apply = lambda _: published.append(
+        store.publish(_publisher_changed(report)).review_case_id
+    )
+    written = store.service.apply(operation.plan.plan_id)
+    assert (written.state, written.failure) == ("verified", None)
+    store.repository.retry_question_checks(None, store.clock(), provisional_only=True)
+    ((case, outcome, _, carried_id),) = _outcomes(store)
+    assert (case, outcome) == (published[0], "carried")
+    field = _field(store, "title")
+    assert field["needs_attention"] is False
+    assert field["asked_again"] is None
+    assert cast("dict[str, Any]", field["human_decision"])["decision_id"] == carried_id
+    assert_record_recomputes(store.repository._connection)
+    store.close()

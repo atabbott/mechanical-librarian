@@ -1,6 +1,6 @@
 """Builders for the tests of writes that wait: the prepared library's write
-lane with its sends counted, an owner's accepted value, and the plans one
-decision has had."""
+lane with its sends counted, an owner's accepted value, the plans one decision
+has had, and a cover write whose field a policy change reopens."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.field_effect_fakes import (
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
@@ -33,7 +34,14 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     FieldEffectPlan,
 )
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
+from tests.support.field_effects import Clock
 from tests.support.prepared_library import Library, accept
+from tests.support.prepared_library import Library as _Library
+from tests.support.waiting_cover_lane import _CoverLane
 
 
 def decision_plans(
@@ -138,3 +146,51 @@ def owner_decision_id(library: Library) -> str:
     library.root.record_human_decision(decision)
     library.root.grant_field_effect_consents("primary", ("ebooks",), (destination,), 12)
     return decision.decision_id
+
+
+_CLOSED = ("superseded", "authority_superseded")
+
+
+def _reopen_fields(library: _Library, tmp_path: Path) -> None:
+    """Reopen the store so startup validation reads every new fact."""
+    library.root.close()
+    open_repository(tmp_path / "application.sqlite3", create=False).close()
+
+
+def _cover_lane(cover: _CoverLane) -> ContinuousGuardedApplication:
+    key = (cover.connection, cover.library)
+    return ContinuousGuardedApplication(
+        cover.repository,
+        {key: cover.application},
+        {key: cover.capabilities},
+        PersistedFieldEffectAuthority(cover.repository),
+        (key,),
+        Clock(),
+        lambda *_: None,
+    )
+
+
+def _activate_cover_policy(
+    cover: _CoverLane, profile: MetadataPolicyProfile, *, reconcile: bool
+) -> None:
+    repository = cover.repository
+    resolved = resolve_policy(profile, cover.library)
+    active, generation = repository._connection.execute(
+        "SELECT active_policy_id,generation FROM metadata_policy_state"
+    ).fetchone()
+    if not reconcile:
+        repository.create_metadata_policy_draft(profile.canonical_json)
+    repository.activate_metadata_policy(
+        profile.policy_id,
+        active,
+        ((cover.library, resolved.resolved_id, resolved.canonical_json),),
+        199 + generation,
+        expected_active_generation=generation,
+        reconcile_current=reconcile,
+    )
+
+
+def _cover_case(repository: SQLiteMetadataReportRepository) -> object:
+    return repository._connection.execute(
+        "SELECT review_case_id FROM current_review_case_lineages"
+    ).fetchone()[0]

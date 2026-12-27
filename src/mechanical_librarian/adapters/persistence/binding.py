@@ -52,7 +52,11 @@ def _elapsed() -> float:
     """Seconds since the machine started, time asleep included.
 
     No change of the wall clock moves it, so none can keep a check for longer.
+    A system without that clock gives its monotonic one, which may leave the
+    time asleep out.
     """
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        return time.monotonic()
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 

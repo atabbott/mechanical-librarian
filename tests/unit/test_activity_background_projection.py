@@ -45,12 +45,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
-from mechanical_librarian.application.configuration import (
-    ApplicationConfiguration,
-    LibraryConfiguration,
-    ReviewWebConfiguration,
-    TargetConnectionConfiguration,
-)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.bootstrap import composition
@@ -90,6 +84,15 @@ from tests.support.activity_fact_witness import (  # noqa: F401
     _record_decision,
     ledger,
 )
+from tests.support.activity_polls import (
+    _bound,
+    _configuration,
+    _early_pages,
+    _page,
+    _poll,
+    _readiness,
+    _settled,
+)
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_retention import add_owner_retry_events
@@ -97,29 +100,6 @@ from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.store_runtime import quiet_store_runtime
-from tests.unit.test_activity_catch_up import (
-    _bound,
-    _page,
-    _readiness,
-)
-from tests.unit.test_activity_reprojection import _early_pages
-
-
-def _configuration() -> ApplicationConfiguration:
-    return ApplicationConfiguration(
-        (TargetConnectionConfiguration("primary", "http://127.0.0.1:1", None),),
-        (LibraryConfiguration("books", "primary", "Books", "ebook", None, ()),),
-        (),
-        (),
-        review=ReviewWebConfiguration("http://127.0.0.1:1", "/synthetic/owner.hash"),
-    )
-
-
-def _poll(monkeypatch: pytest.MonkeyPatch) -> None:
-    # raising=False: the regression below must fail, not error, before #1231.
-    monkeypatch.setattr(
-        field_effect_activity, "_ACTIVITY_PROJECTOR_POLL_SECONDS", 0.01, raising=False
-    )
 
 
 def _reader(value: _Ledger) -> SQLiteMetadataReportRepository:
@@ -184,30 +164,6 @@ def _projecting(repository: SQLiteMetadataReportRepository) -> Callable[[], None
         assert not thread.is_alive()
 
     return halt
-
-
-def _settled(repository: SQLiteMetadataReportRepository, timeout: float = 30) -> bool:
-    """Wait until the store holds this revision complete, or the reader fell back."""
-    activity = repository._field_effect_activity
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        with activity._activity_page_cache_lock:
-            store = activity._activity_facts
-            if store is None:
-                return True
-            head = store.status(activity._activity_fact_borrower)
-            stamp = activity._activity_fact_stamp
-            if (
-                head is not None
-                and head.checked
-                and not head.pending
-                and stamp is not None
-                and stamp[2] == head.version
-                and stamp[0] == activity._activity_projection_revision()
-            ):
-                return True
-        time.sleep(0.005)
-    return False
 
 
 @pytest.fixture

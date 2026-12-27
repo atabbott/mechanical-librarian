@@ -424,17 +424,25 @@ def test_a_failed_service_is_never_a_match_or_no_match(name: str, kind: str) -> 
 
 
 @pytest.mark.parametrize("body", [{}, {"error": "down"}], ids=["empty", "error"])
-@pytest.mark.parametrize("name", _SOURCES)
+@pytest.mark.parametrize(
+    ("name", "by_title"),
+    [
+        pytest.param(name, by_title, id=f"{name}_{'title' if by_title else 'own'}")
+        for name in _SOURCES
+        for by_title in (False, True)
+        # Audnexus and AudioSilo search only what an ASIN names.
+        if not (by_title and name in {"audnexus", "audiosilo"})
+    ],
+)
 def test_an_answer_that_states_no_result_is_never_a_no_match(
-    name: str, body: object
+    name: str, by_title: bool, body: object
 ) -> None:
     """A search that finds nothing says so; this body says nothing (#2585)."""
     source = _SOURCES[name]
-    # Audnexus and AudioSilo search only what an ASIN names.
-    by_title = replace(source, local=_LENGTH if source.audio else ())
-    for asked in (source,) if name in {"audnexus", "audiosilo"} else (source, by_title):
-        statuses = _statuses(_observed(asked, lambda _: httpx.Response(200, json=body)))
-        assert not statuses & {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+    if by_title:
+        source = replace(source, local=_LENGTH if source.audio else ())
+    statuses = _statuses(_observed(source, lambda _: httpx.Response(200, json=body)))
+    assert not statuses & {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
 
 
 @pytest.mark.parametrize("kind", FAILED_ANSWERS)

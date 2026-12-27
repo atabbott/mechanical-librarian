@@ -28,7 +28,6 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_taste_automatic import _keep_cover
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.automatic_title import SOURCES
 from tests.support.automatic_title import title_store as _owner_store
@@ -43,6 +42,7 @@ from tests.support.cover_rule_changes import (
     _selections,
     _service,
 )
+from tests.support.cover_taste_carry import _keep_cover
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     complete_resume,
@@ -669,7 +669,7 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
@@ -1186,15 +1186,15 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
     """One of the audit's cases (P1, P2), set up through the owner-values
     store as its unit test sets it up: the store, its report, the field, and
     the values a later read finds the library holding."""
+    from tests.support import automatic_title as audit
     from tests.support.owner_values import OwnerStore, rewritten
-    from tests.unit import test_owner_answer_holds as audit
 
     if case.startswith("genres"):
         store = OwnerStore(tmp_path, None)
         if case == "genres_after_automatic":
             store.automatic("genres", "replace", audit.GENRES.target.library)
             store.publish(audit.GENRES)
-            queued = audit._queued(store, "genres")
+            queued = audit.queued_write(store, "genres")
             assert queued is not None
             store.write(queued)
             store.publish(rewritten(audit.GENRES, genres=("Fantasy",)))
@@ -1213,13 +1213,13 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
         return store, audit.GENRES, "genres", {}
-    store, report, ask = audit._store(
+    store, report, ask = audit.title_store(
         tmp_path,
         title="ask" if case == "kept_under_ask_me" else "automatic",
         posture="preview" if case.endswith("in_preview") else "automatic",
     )
     if case in {"typed_after_automatic", "original_put_back"}:
-        audit._automatic_writes_first(store, report)
+        audit.automatic_writes_first(store, report)
         value = (
             audit.OWN["value"] if case == "typed_after_automatic" else audit.ORIGINAL
         )
@@ -1242,9 +1242,9 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
     else:
-        audit._activate(
+        audit.activate_policy(
             store,
-            audit._profile("Second policy", "automatic"),
+            audit.title_profile("Second policy", "automatic"),
             ask,
             report.target.library,
         )
@@ -1767,7 +1767,7 @@ def test_resume_completed_with_nothing_to_rearm_asks_the_field(
     from tests.support.automatic_title import case_field as _field
     from tests.support.automatic_title import title_store as _store
     from tests.support.evidence_led_titles import isbn_title_report
-    from tests.unit.test_owner_pins import _asked as asked_in_attention
+    from tests.support.owner_pins import _asked as asked_in_attention
 
     store, _, _ = _store(tmp_path)
     try:
@@ -1884,7 +1884,7 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.unit.test_description_advice_persistence import _publish_successor
+    from tests.support.description_advice import _publish_successor
 
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(

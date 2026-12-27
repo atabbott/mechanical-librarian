@@ -51,6 +51,10 @@ from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.cover_images import synthetic_image
+from tests.support.cover_retention import _automatic_cover
+from tests.support.cover_retention import (
+    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
+)
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
@@ -63,11 +67,7 @@ from tests.support.field_effects import (
     effects as effects,
 )
 from tests.support.owner_field_record import record_recomputes  # noqa: F401
-from tests.unit.test_cover_retention import _automatic_cover
-from tests.unit.test_cover_retention import (
-    _measured_record as _measured_record,  # autouse: a switch is the measured replacement
-)
-from tests.unit.test_not_matched_lens import (
+from tests.support.unmatched_books import (
     _audiobook,
     _completes_without_identity,
     _for,

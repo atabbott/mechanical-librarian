@@ -55,6 +55,7 @@ describe('the write consent offer', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 5,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 0,
@@ -194,6 +195,7 @@ describe('the write consent offer', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 2,
@@ -215,6 +217,7 @@ describe('the write consent offer', () => {
     const reasons = {
       applying: 0,
       awaiting_permission: 0,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 0,
@@ -242,6 +245,7 @@ describe('the write consent offer', () => {
     const waiting = {
       applying: 0,
       awaiting_permission: 4,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 2,
@@ -304,6 +308,7 @@ it('does not offer readiness, a destination or a count from unchecked history', 
     waiting: {
       applying: 0,
       awaiting_permission: 5,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 0,
@@ -374,7 +379,12 @@ describe('the Library notice and Activity state one offer', () => {
             ],
           },
         ],
-        waiting: { ...queue[state], held_for_recovery: 0, retrying: 0 },
+        waiting: {
+          ...queue[state],
+          awaiting_preparation: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+        },
       }
       const { backup_ready, capabilities, configured_libraries, lapsed_consents, paused, waiting } =
         raw

@@ -15,7 +15,7 @@ case can return only as a new episode (#1657).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases drive the real owner cover
-decision of `test_waiting_plan_identity.py`.
+decision of `tests/support/waiting_cover_lane.py`.
 """
 
 from __future__ import annotations
@@ -26,15 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.field_effect_authority import (
-    PersistedFieldEffectAuthority,
-)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
-    open_repository,
-)
-from mechanical_librarian.application.continuous_field_effects import (
-    ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
@@ -42,36 +35,33 @@ from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
-    resolve_policy,
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet
-from tests.support.field_effects import Clock
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import library as library
-from tests.support.waiting_writes import FieldLane as _FieldLane
-from tests.support.waiting_writes import decision_plans as _decision_plans
-from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
-from tests.unit.test_waiting_plan_identity import (
+from tests.support.waiting_cover_lane import (
     _cleanup,
     _CoverLane,
     _signals,
     _waiting_cover,
 )
-from tests.unit.test_waiting_plan_identity import cover as cover
-
-_CLOSED = ("superseded", "authority_superseded")
+from tests.support.waiting_cover_lane import cover as cover
+from tests.support.waiting_writes import (
+    _CLOSED,
+    _activate_cover_policy,
+    _cover_case,
+    _cover_lane,
+    _reopen_fields,
+)
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 
 _WRITE_RECOVERING = {
     ("automatic_recovery", "in_progress"),
     ("automatic_recovery", "reconciliation"),
 }
-
-
-def _reopen_fields(library: _Library, tmp_path: Path) -> None:
-    """Reopen the store so startup validation reads every new fact."""
-    library.root.close()
-    open_repository(tmp_path / "application.sqlite3", create=False).close()
 
 
 def _pending(repository: SQLiteMetadataReportRepository, decision_id: str) -> bool:
@@ -276,39 +266,6 @@ def test_a_policy_change_closes_a_field_write_whose_case_did_not_return(
     _reopen_fields(library, tmp_path)
 
 
-def _cover_lane(cover: _CoverLane) -> ContinuousGuardedApplication:
-    key = (cover.connection, cover.library)
-    return ContinuousGuardedApplication(
-        cover.repository,
-        {key: cover.application},
-        {key: cover.capabilities},
-        PersistedFieldEffectAuthority(cover.repository),
-        (key,),
-        Clock(),
-        lambda *_: None,
-    )
-
-
-def _activate_cover_policy(
-    cover: _CoverLane, profile: MetadataPolicyProfile, *, reconcile: bool
-) -> None:
-    repository = cover.repository
-    resolved = resolve_policy(profile, cover.library)
-    active, generation = repository._connection.execute(
-        "SELECT active_policy_id,generation FROM metadata_policy_state"
-    ).fetchone()
-    if not reconcile:
-        repository.create_metadata_policy_draft(profile.canonical_json)
-    repository.activate_metadata_policy(
-        profile.policy_id,
-        active,
-        ((cover.library, resolved.resolved_id, resolved.canonical_json),),
-        199 + generation,
-        expected_active_generation=generation,
-        reconcile_current=reconcile,
-    )
-
-
 def _all_ask() -> MetadataPolicyProfile:
     return MetadataPolicyProfile.create(
         "All ask",
@@ -318,12 +275,6 @@ def _all_ask() -> MetadataPolicyProfile:
             for name in OPTION_CATALOGUE
         },
     )
-
-
-def _cover_case(repository: SQLiteMetadataReportRepository) -> object:
-    return repository._connection.execute(
-        "SELECT review_case_id FROM current_review_case_lineages"
-    ).fetchone()[0]
 
 
 def test_a_policy_change_closes_a_waiting_cover_and_its_restore_point(

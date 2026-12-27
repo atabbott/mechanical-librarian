@@ -41,12 +41,20 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    TargetSeries,
     default_target_fields,
     finalize_candidate_comparisons,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
 )
+from tests.support.audiobook_reports import (
+    audio_local_claims,
+    audio_target_fields,
+    audiobook_candidate,
+    qualified_audiobook,
+)
+from tests.support.metadata_report_doubles import single_track_audio_facts
 
 
 def _fields(
@@ -1221,4 +1229,63 @@ def file_stated_isbn_report(
         ),
         local_claims=tuple(claims),
         providers=providers,
+    )
+
+
+def _recording_with_series(
+    title: str, current: tuple[str, str] = ("Reading Order", "2")
+) -> MetadataReport:
+    """Two audiobook authorities giving a series, with title.
+
+    The series is the recording's own unless `current` names another.
+    """
+    claims = audio_local_claims()
+    series = ("Reading Order", "2")
+    return MetadataReport.create(
+        target=TargetFacts(
+            "primary",
+            "audio",
+            "item-1",
+            tuple(
+                TargetField(
+                    TargetDestination.SERIES,
+                    TargetFieldState.VALUE,
+                    (TargetSeries(*current),),
+                )
+                if field.destination is TargetDestination.SERIES
+                else field
+                for field in audio_target_fields()
+            ),
+        ),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=tuple(
+            qualified_audiobook(
+                claims,
+                authority=authority,
+                provider=provider,
+                candidates=(
+                    audiobook_candidate(
+                        claims, provider=provider, series=series, title=title
+                    ),
+                ),
+            )
+            for provider, authority in (
+                ("catalogue", "audible_catalog"),
+                ("registry", "audnexus"),
+            )
+        ),
+        audio=single_track_audio_facts("b" * 64),
+    )
+
+
+def _narrator(provider: str, candidate: str) -> ProviderClaim:
+    return _claim(
+        provider,
+        candidate,
+        ClaimKind.CONTRIBUTOR,
+        "Nia Narrator",
+        scope=ClaimScope.WORK,
+        role="narrator",
     )

@@ -13,7 +13,6 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -49,7 +48,9 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.support.activity_fact_witness import _facts_path, _outcome, _pages
+from tests.support.activity_fact_witness import _facts_path, _pages
+from tests.support.activity_ledger_reads import _qualified_no_change_decision
+from tests.support.activity_polls import _early_pages
 from tests.support.activity_seed import SEED_NOW, _report, seed_activity
 from tests.support.audiobook_reports import synthetic_audiobook_isbn_reason_report
 from tests.support.description_advice import _prepared
@@ -57,7 +58,6 @@ from tests.support.field_effects import (  # noqa: F401
     _EffectEnvironment,
     effects,
 )
-from tests.unit.test_activity_end_to_end import _qualified_no_change_decision
 
 
 @dataclass
@@ -405,35 +405,6 @@ def test_isbn_candidates_keep_blob_rows_of_their_own_partition_only(
         assert ("isbn_refusal", twin + ":isbn") in {_candidate(row) for row in rows}
     finally:
         reader.close()
-
-
-def _early_pages(repository: SQLiteMetadataReportRepository) -> list[object]:
-    """Application pages of a ledger recorded at the start of time."""
-    application = ContinuousGuardedApplication(
-        repository,
-        {},
-        {},
-        PersistedFieldEffectAuthority(repository),
-        (("primary", "ebooks"),),
-        lambda: 2000,
-        lambda *_: None,
-        activity_only=True,
-    )
-    pages = []
-    for search, event_type in ((None, "all"), (None, "metadata"), ("title", "all")):
-        pages.append(
-            _outcome(
-                partial(
-                    application.activity,
-                    search=search,
-                    event_type=event_type,
-                    range_days=90,
-                    page=1,
-                    page_size=100,
-                )
-            )
-        )
-    return pages
 
 
 def _cover_ledger(

@@ -20,8 +20,9 @@ import pytest
 from scripts import model_qualifier as mq
 from scripts import qualifier_local as ql
 
-from tests.unit import test_model_qualifier as base
-from tests.unit.test_model_qualifier import (
+from tests.support import qualifier_packs
+from tests.support import qualifier_replies as base
+from tests.support.qualifier_replies import (
     _DEFAULT_REPLIES,
     KEY,
     Fake,
@@ -31,9 +32,9 @@ from tests.unit.test_model_qualifier import (
 
 # The qualifier tests' synthetic, answered and sealed pack and key file.
 key_file = base.key_file
-october_covers = base.october_covers
-october_picks = base.october_picks
-pack = base.pack
+october_covers = qualifier_packs.october_covers
+october_picks = qualifier_packs.october_picks
+pack = qualifier_packs.pack
 sealed = base.sealed
 
 ALIAS = "local-vision-model"

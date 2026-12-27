@@ -33,6 +33,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
 )
 from mechanical_librarian.domain.proposal_set import audiobook_review_scope
+from tests.support.attention_states import _shadow_outcome
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     corroborated_audiobook_report,
@@ -40,7 +41,6 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.proposal_evidence import _claim, _provider, _report
-from tests.unit.test_browse_attention_statements import _shadow_outcome
 
 _FACTS_SQL = (
     "SELECT connection_name,library_name,item_id,report_id,destination,"

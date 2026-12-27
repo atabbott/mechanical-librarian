@@ -45,7 +45,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -75,7 +74,27 @@
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
       "offer_digest": "93cd864c2140af16cff49c5412386b2fd52c2936dc2d543926940540f3b33001",
-      "owner_control": null,
+      "owner_control": {
+        "clear": false,
+        "current": null,
+        "entry": null,
+        "names": null,
+        "series": {
+          "max_characters": 512,
+          "max_items": 16,
+          "max_number_bytes": 128,
+          "offered": [
+            {
+              "name": "Slough House",
+              "sequence": "3"
+            }
+          ],
+          "pinned": null,
+          "previous": null
+        },
+        "subset": null,
+        "withdraw": null
+      },
       "pin": null,
       "pin_control": {
         "pin": "available",
@@ -145,7 +164,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -180,6 +198,7 @@
         "current": null,
         "entry": null,
         "names": null,
+        "series": null,
         "subset": {
           "max_items": 32,
           "options": [
@@ -266,7 +285,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -375,7 +393,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -413,6 +430,7 @@
           "suggestions": []
         },
         "names": null,
+        "series": null,
         "subset": null,
         "withdraw": null
       },
@@ -455,7 +473,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -555,7 +572,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -594,6 +610,7 @@
           "max_items": 32,
           "previous": null
         },
+        "series": null,
         "subset": null,
         "withdraw": null
       },
@@ -636,7 +653,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -706,7 +722,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -806,7 +821,6 @@
       "classification_cause": "owner_choosable",
       "classification_reason": "Every source repeats your current description, so there is nothing to decide. You can still keep it or choose the adviser's text.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -918,7 +932,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -988,7 +1001,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1075,7 +1087,6 @@
       "classification_cause": "owner_choosable",
       "classification_reason": "Tags are off in your settings, so your tags are left as they are and there is nothing to decide. You can still choose proposed tags.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1150,7 +1161,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1201,7 +1211,7 @@
   "recording_identity_basis": null,
   "recording_match_basis": null,
   "review_case_id": "review_case_cfa1327fa72e578d3a3e1ae258fdb698f0814ea0fe19d666ffd5f425aec04799",
-  "schema_version": "review-case-detail-v21",
+  "schema_version": "review-case-detail-v22",
   "sidecars_set_aside": [],
   "target": {
     "authors": ["Mick Herron"],

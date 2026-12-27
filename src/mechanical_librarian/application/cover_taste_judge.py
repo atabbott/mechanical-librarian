@@ -44,6 +44,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
 from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
+from mechanical_librarian.application.reviewer_contracts import (
+    CREDIT_REFUSALS,
+    OpenRouterReviewerError,
+)
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
     TASTE_JUDGE_NOTICE_SECONDS,
@@ -236,6 +240,8 @@ class CoverTasteJudgeRepository(Protocol):
         *,
         stop_day: bool = False,
     ) -> None: ...
+
+    def defer(self, judgement_id: str, now: int) -> None: ...
 
     def succeed(
         self, judgement_id: str, now: int, document: str, *, stop_day: bool = False
@@ -437,6 +443,13 @@ class CoverTasteJudgeService:
                         ),
                     ):
                         return
+            try:
+                client.take_check()
+            except ReviewerAccessApplicationError:
+                # Another question is the paused service's check (#2817), so
+                # nothing is counted, sent or recorded.
+                self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                return
             claimed = repository.claim(
                 due.consideration_id,
                 active.version,
@@ -462,9 +475,18 @@ class CoverTasteJudgeService:
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
                 return
-            except Exception:  # noqa: BLE001 - every other outcome sent no verdict
+            except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False
-                repository.fail(judgement_id, self._clock(), "unavailable")
+                if (
+                    isinstance(error, OpenRouterReviewerError)
+                    and error.code in CREDIT_REFUSALS
+                ):
+                    # The field stays due: it is asked again once its paused
+                    # service lets a question through, so there is always one
+                    # to end the pause (#2817).
+                    repository.defer(judgement_id, self._clock())
+                else:
+                    repository.fail(judgement_id, self._clock(), "unavailable")
                 self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
                 return
             # A reply arrived; without usage its charge is unknown (S9).

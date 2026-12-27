@@ -244,7 +244,7 @@ A field decision names the displayed proposal ID and target fingerprint and
 one outcome: `accept` (with the exact proposed value), `keep_current`,
 `reject`, `owner_entered` (with the owner's value), `withdraw`, `pin` or
 `unpin`. The owner's value is text for a title, subtitle or publisher, a genre
-subset, 1 to 32 names for authors or an audiobook's narrators, or
+subset, 1 to 32 names for authors or an audiobook's narrators, 1 to 16 series, or
 `{"kind":"empty","value":null}`, which clears a subtitle, publisher, genres or
 narrators and is sent to Audiobookshelf as `null` or `[]`. It needs a
 16–128 character `Idempotency-Key` and the session CSRF token. A
@@ -255,7 +255,7 @@ body is refused before parsing.
   Conflicts and stale state fail with no partial decision or event.
 - Errors: `404` for an absent case, `401` for an invalid session, `403` for a
   CSRF mismatch, `503` for a persistence outage. An owner value is refused
-  with `422`: `owner_value_required` for an empty title or authors,
+  with `422`: `owner_value_required` for an empty title, authors or series,
   `owner_value_invalid` for a value outside its bounds and
   `owner_value_unchanged` for the field's current value, which on the case
   that wrote the field is the written value. An accept of the value the
@@ -271,7 +271,7 @@ body is refused before parsing.
   link, the keep is refused with `409 restore_unavailable`, and the field's
   `restore_unavailable` is true. Where the case's latest write already holds
   that value, the keep is recorded as a plain keep and writes nothing.
-- "Use previous value" and the names entry's previous names are offered only
+- "Use previous value" and the previous names and series are offered only
   while the field reads its latest verified write's value, and never when the
   value that write replaced was empty: emptying the field is that choice.
 - In a names value, a name the field already lists (current, proposed by a
@@ -281,6 +281,13 @@ body is refused before parsing.
   mark are offered. A mark in a name the owner types or changes is still
   `owner_value_invalid`. Two names that differ only by such a mark count as one
   name, so a list with both is refused the same way.
+- A series value holds 1 to 16 series, each a name and a number or null. The
+  series the field has come first, in its order and with its capitals, and
+  new ones follow, because Audiobookshelf keeps them so. Any other order, other
+  capitals for one of them, or two names that differ only by case, composition
+  or an invisible mark is `owner_value_invalid`; an empty list is
+  `owner_value_required`. A name or number the field, a source or the previous
+  value lists is taken as it is spelled.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised
@@ -410,14 +417,17 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   checks the saved key, and a passed check ends it too. Each comparison left
   without an answer is then asked again, and each description rewrite that
   failed on that service is asked again once. These refusals do not count
-  toward the failed-answer pace above.
+  toward the failed-answer pace above. Try again on a
+  [taste profile](../product/cover-taste-profile.md) is sent at once, pause or
+  not; a service used only for taste profiles waits for it.
 - Cover comparisons and description rewrites each have a daily limit, 5,000
   requests by default, counted per UTC day whatever the service. At the
   limit nothing more is sent for that task until UTC midnight, books are
   prepared without its advice, and Activity and Settings → Reviewer say so.
-  A comparison refused this way says so and offers no Retry, and no failed
-  comparison is asked again while the limit holds. After midnight each
-  comparison and description left out is asked once more. These refusals do
+  A comparison or description refused this way says so and offers no Retry,
+  and no failed comparison is asked again while the limit holds. After midnight
+  each one left out is asked once more. A description that was sent and failed
+  is not one of them: it offers Retry. These refusals do
   not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison. It is asked again unless the same picture is offered
@@ -433,6 +443,9 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   compared once more at the first library scan that finds no source
   answering for that work, which checks the choice then. A source waiting
   for its next retry after a failure is not answering.
+- A cover or field choice still waiting to be written when its work is
+  prepared again is not checked until that change ends. Meanwhile the new
+  case shows it as the owner's choice, as the earlier case did.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

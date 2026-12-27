@@ -59,7 +59,8 @@ from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
     DESCRIPTION_OUTPUT_SCHEMA,
 )
-from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG
+from tests.support.anthropic_answers import ANTHROPIC
+from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG, _plan
 from tests.support.cover_packet_cases import _packet_case
 from tests.support.damaged_answers import (
     FAILED_ANSWERS,
@@ -72,10 +73,8 @@ from tests.support.damaged_answers import (
     redirect,
 )
 from tests.support.lab_reviewers import KEY, LabCase, description_packet
-from tests.unit.test_anthropic_reviewer import ANTHROPIC
-from tests.unit.test_audiobookshelf_field_effect import _plan
-from tests.unit.test_openai_reviewer import OPENAI
-from tests.unit.test_openrouter_reviewer import (
+from tests.support.openai_answers import OPENAI
+from tests.support.openrouter_answers import (
     _TASTE_OUTPUT,
     _key,
     _models,

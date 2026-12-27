@@ -650,8 +650,8 @@ def test_installed_cover_commands_persist_explicit_confirmation_and_revision(
 
     from mechanical_librarian.domain.metadata_report import MetadataReport
     from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.configuration_sources import _review, _source
     from tests.support.cover_producers import _qualified_cover_report
-    from tests.unit.test_metadata_configuration import _review, _source
 
     tmp_path.chmod(0o700)
     report, _ = _qualified_cover_report(tmp_path)

@@ -773,7 +773,7 @@ def test_a_v4_setup_record_left_mid_setup_fails_closed(tmp_path: Path) -> None:
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,
     )
-    from tests.unit.test_setup_state_store import _retain_v4
+    from tests.support.setup_states import _retain_v4
 
     database = tmp_path / "application.sqlite3"
     _retain_v4(database)

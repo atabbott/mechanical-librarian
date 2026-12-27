@@ -721,6 +721,7 @@ def test_waiting_is_split_into_the_reasons_an_owner_can_act_on(
     assert set(waiting) == {
         "applying",
         "awaiting_permission",
+        "awaiting_preparation",
         "held_for_recovery",
         "retrying",
         "scheduled",

@@ -3,18 +3,33 @@
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
+    FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderCandidate,
+    ProviderClaim,
     TargetDestination,
     TargetFacts,
     TargetField,
     TargetFieldState,
+    finalize_candidate_comparisons,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     audio_local_claims,
+    audio_target_fields,
+    audiobook_candidate,
+    qualified_audiobook,
 )
-from tests.support.proposal_evidence import _report
+from tests.support.metadata_report_doubles import single_track_audio_facts
+from tests.support.proposal_evidence import (
+    _claim,
+    _explicit_local_ebook_isbn,
+    _fields,
+    _provider,
+    _report,
+)
 
 
 def language_report(
@@ -124,3 +139,122 @@ def publish_language_case(
     case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
     repository.persist_shadow_outcome(case_id, 4)
     return case_id, proposal
+
+
+_SOURCE_ISBN = "9780306406157"
+
+
+def sourced_language_report(
+    sources: tuple[tuple[str, str], ...],
+    current: str | None = None,
+    *,
+    local: tuple[str, ...] = (),
+    state: TargetFieldState | None = None,
+) -> MetadataReport:
+    """An ebook whose sources, matched on its own ISBN, each state a language.
+
+    `sources` pairs an upstream authority with the language it states; two
+    entries naming one authority repeat one upstream record. `local` is what
+    the file itself says, and `current` the library's value (#2251).
+    """
+    providers = []
+    for index, (authority, value) in enumerate(sources):
+        name = f"source{index}"
+        edition = f"{name}-edition"
+        providers.append(
+            _provider(
+                name,
+                edition,
+                (
+                    _claim(
+                        name,
+                        edition,
+                        ClaimKind.ISBN,
+                        _SOURCE_ISBN,
+                        scope=ClaimScope.EDITION,
+                        applicability="ebook",
+                    ),
+                    _claim(
+                        name,
+                        edition,
+                        ClaimKind.LANGUAGE,
+                        value,
+                        scope=ClaimScope.EDITION,
+                        order=1,
+                    ),
+                ),
+                authority=authority,
+            )
+        )
+    claims = (_explicit_local_ebook_isbn(),) + tuple(
+        LocalClaim.create(
+            kind=ClaimKind.LANGUAGE,
+            observed=value,
+            canonical=value,
+            excerpt=value,
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.EDITION,
+            basis="opening_matter",
+            occurrence=index + 3,
+        )
+        for index, value in enumerate(local)
+    )
+    field = TargetField(
+        TargetDestination.LANGUAGE,
+        state
+        or (TargetFieldState.MISSING if current is None else TargetFieldState.VALUE),
+        current,
+    )
+    return _report(
+        fields=_fields(language=field), local_claims=claims, providers=tuple(providers)
+    )
+
+
+def recording_language_report(language: str, current: str | None) -> MetadataReport:
+    """An audiobook whose admitted recording states a language its file does
+    not, beside the library's `current` value (#2251)."""
+    claims = tuple(
+        claim for claim in audio_local_claims() if claim.kind is not ClaimKind.LANGUAGE
+    )
+    base = audiobook_candidate(claims)
+    stated = ProviderClaim.create(
+        provider="catalogue",
+        candidate=base.identity,
+        kind=ClaimKind.LANGUAGE,
+        value=language,
+        state=FieldState.VALID,
+        scope=ClaimScope.EDITION,
+        applicability="not_applicable",
+        role=None,
+        raw_order=len(base.claims),
+    )
+    candidate = finalize_candidate_comparisons(
+        ProviderCandidate(
+            base.identity, "unresolved", base.claims + (stated,), base.evidence
+        ),
+        claims,
+        "catalogue",
+    )
+    field = TargetField(
+        TargetDestination.LANGUAGE,
+        TargetFieldState.MISSING if current is None else TargetFieldState.VALUE,
+        current,
+    )
+    return MetadataReport.create(
+        target=TargetFacts(
+            "primary",
+            "audio",
+            "item-1",
+            tuple(
+                field if value.destination is TargetDestination.LANGUAGE else value
+                for value in audio_target_fields()
+            ),
+        ),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=(qualified_audiobook(claims, candidates=(candidate,)),),
+        audio=single_track_audio_facts("b" * 64),
+    )

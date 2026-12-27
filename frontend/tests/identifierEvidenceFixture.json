@@ -62,6 +62,7 @@
             "max_characters": 512,
             "previous": null
           },
+          "series": null,
           "clear": true,
           "current": null,
           "withdraw": null
@@ -70,7 +71,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -200,7 +200,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -318,6 +317,7 @@
           },
           "subset": null,
           "names": null,
+          "series": null,
           "clear": false,
           "current": "Synthetic Journey",
           "withdraw": null
@@ -326,7 +326,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -429,7 +428,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -502,6 +500,7 @@
             "max_characters": 512,
             "previous": null
           },
+          "series": null,
           "clear": false,
           "current": ["Example Author"],
           "withdraw": null
@@ -510,7 +509,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -613,7 +611,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -683,7 +680,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -753,7 +749,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -823,7 +818,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -893,7 +887,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -963,7 +956,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -1033,7 +1025,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -1103,7 +1094,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -1173,7 +1163,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": {
           "pin": "available",
           "unpin": false
@@ -1243,7 +1232,6 @@
         "restore_unavailable": false,
         "pin": null,
         "change_written": false,
-        "cover_choice_written": false,
         "pin_control": null,
         "no_change_required": false,
         "proposed_values": [],
@@ -1277,7 +1265,7 @@
     "media_health": [],
     "sidecars_set_aside": [],
     "review_case_id": "review_case_7a94b5b2b45a3129e7295247fa2d833dc4acfab94410996c78a99c501da11fb8",
-    "schema_version": "review-case-detail-v21",
+    "schema_version": "review-case-detail-v22",
     "target": {
       "authors": ["Example Author"],
       "connection": "primary",

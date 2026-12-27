@@ -104,6 +104,7 @@ from tests.support.proposal_evidence import (
     bibliographic_source as _bibliographic_source,
 )
 from tests.support.review_cases import _report
+from tests.support.terminal_documents import _terminal_document
 
 
 def test_cover_currentness_sql_binding_fails_closed_for_unknown_and_failure(
@@ -849,22 +850,6 @@ def test_terminal_preparation_guidance_is_total_and_closed(
     assert preparation["reason"] == reason
     assert preparation["recovery"] == recovery
     assert "reported condition" not in recovery
-
-
-def _terminal_document(status: str, failure_root: str | None) -> str:
-    return json.dumps(
-        {
-            "attempt": 1,
-            "failure_root": failure_root,
-            "item": "synthetic-item",
-            "lane": "extraction",
-            "library": "Synthetic library",
-            "recovery_attempt": 0,
-            "schema_version": "review-terminal-work-v1",
-            "status": status,
-            "work_id": "review_work_" + "a" * 64,
-        }
-    )
 
 
 def test_a_composed_item_names_the_track_that_refused_it() -> None:

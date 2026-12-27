@@ -11,7 +11,6 @@ import pytest
 from mechanical_librarian.adapters.providers.audiosilo_metadata import (
     AUDIOSILO_BASE_URL,
     AUDIOSILO_ORIGIN,
-    AudioSiloMetadataProvider,
     AudioSiloPacer,
 )
 from mechanical_librarian.application.failure_diagnostics import (
@@ -42,6 +41,7 @@ from tests.support.audiobook_providers import (
     unknown_path_html,
     work_plan,
 )
+from tests.support.audiosilo_answers import _json, _provider
 
 _ASIN = "B0SYNE7P1K"
 _LOOKUP = f"{AUDIOSILO_BASE_URL}/lookup"
@@ -49,38 +49,11 @@ _WORK = f"{AUDIOSILO_BASE_URL}/works/ember-tide-protocol"
 _CHAPTERS = f"{_WORK}/recordings/ilsa-brandt-2021/chapters"
 
 
-def _json(value: object, status_code: int = 200, **headers: str) -> httpx.Response:
-    return httpx.Response(
-        status_code,
-        headers={"content-type": "application/json; charset=utf-8", **headers},
-        json=value,
-    )
-
-
 def _html(status_code: int) -> httpx.Response:
     return httpx.Response(
         status_code,
         headers={"content-type": "text/html; charset=utf-8"},
         content=unknown_path_html(),
-    )
-
-
-def _provider(
-    handler: Callable[[httpx.Request], httpx.Response],
-    *,
-    delays: list[float] | None = None,
-    pacer: AudioSiloPacer | None = None,
-) -> AudioSiloMetadataProvider:
-    return AudioSiloMetadataProvider(
-        "audiosilo",
-        httpx.Client(transport=httpx.MockTransport(handler)),
-        262_144,
-        5.0,
-        pacer=pacer,
-        clock=lambda: 0.0,
-        wall_clock=lambda: 1_700_000_000.0,
-        sleep=(lambda value: None) if delays is None else delays.append,
-        jitter=lambda: 0.0,
     )
 
 

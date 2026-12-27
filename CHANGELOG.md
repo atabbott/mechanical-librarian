@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- You can enter a book's series yourself, each a name and an optional number.
+  Enter series also offers each series a source gives, the previous series and
+  the pinned series. Audiobookshelf keeps the series a book already has first,
+  in its own order and capitals, and adds new ones after them. The field cannot
+  be emptied (#2110).
 - Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
   keys. Another service's `sk-` key is refused, with the same message as any
   key Setup does not recognise, and is sent nowhere (#2777).
@@ -336,9 +341,57 @@ brackets are GitHub issues.
   example with Subtitle on Ask me or Ignore. Preview now shows what is held
   back under "Left to you", with its value, and lists the title's row when a
   draft changes only Subtitle. What Automatic writes has not changed (#2846).
+- **Derived regeneration required.** With Subtitle on Automatic and "Title and
+  subtitle" set to "Ask me before splitting a title", Attention asked about an
+  empty subtitle that one source offered although no title was split. It no
+  longer does. You can still choose that subtitle on the work's page (#2766).
+- A cover you or Automatic chose no longer says that it is being written when
+  no write is under way. It says that the change was written and checked, or
+  that you can change it once a cover comparison is ready. Only the decision
+  shown is said to be written, never an earlier one (#2611).
+- Activity said "No action needed" while changes waited for their works to be
+  prepared again and you had preparation paused. Its status now says that
+  preparation is paused and how many changes wait, with a button to resume
+  preparation. A change closed because you withdrew your choice, or because its
+  work was prepared again, no longer says only that a newer choice replaced it
+  (#2260).
+- Choosing an audiobook's subtitle before its automatic title and subtitle
+  were written together could stop every change behind them. Your subtitle and
+  the later changes are now written. The automatic title is not written alone:
+  it waits until you withdraw your subtitle choice or choose the title. A title
+  and subtitle that cannot be prepared hold back no other change (#2875).
+- When the write of a title and its subtitle stopped and you chose only the
+  subtitle, Activity did not say that the title was left unwritten. The change
+  now says so, and to choose the title again from the work's page (#2270).
+- When writes had failed for 30 minutes, Activity blamed Mechanical Librarian's
+  database, which was not always the cause. It now says that writes keep
+  failing, lists the disk and the database as things to check, and names the
+  container log line that holds the error (#2752).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- The review page now shows the newer answer when a choice you made on a work
+  has since been changed elsewhere. Before, it kept showing your recorded
+  choice while you worked on other works, so coming back could still mark
+  your earlier one after another tab or browser had made a different choice
+  for that field. Retry description advice also keeps showing "Requesting
+  retry…" when you leave a work and come back before the answer arrives,
+  where it used to show as ready again and a second press was refused
+  (#2680).
+- A choice being written to Audiobookshelf could come back in Attention as
+  asked again. If a library check read the work after the write had started
+  but before Audiobookshelf showed it, the check saw the old value, so the
+  field was asked again as "the value changed" with the old value shown as
+  current, until the work was next read. Your choice was still written
+  correctly and only once. Now a reading taken while the field's own write is
+  under way waits for the write's result, and once the write is confirmed your
+  choice stays settled and nothing is asked (#2695).
+- **Derived regeneration required.** A description you chose that was not yet
+  written could be left waiting for good after a settings save, neither
+  written nor asked. A reviewer save that leaves the description adviser as it
+  was now leaves your choice to be written. A changed cleanup option or
+  adviser asks it again in Attention, with your earlier choice still shown
+  (#2175).
 - **Clean rebuild required.** The application database keeps the owner's
   decisions, choices, controls and write plans apart from what preparation
   rebuilds. One record of each field's latest answer keeps Automatic off it on
@@ -793,6 +846,9 @@ brackets are GitHub issues.
   is shown with the reason. A DRM-protected EPUB says so. **Derived
   regeneration required**; the catalogue starts fresh and the next scan fills
   it (#1343, #2430).
+- **Derived regeneration required.** File health lists an AZW3 or MOBI ebook
+  whose header says it is protected by DRM, with what to do about it. The work
+  is still prepared from the details in its header (#2845).
 - **Derived regeneration required.** The audiobook part-number check now reads
   the disc and track numbers Audiobookshelf parsed from each file's tags and
   name, and compares them within each disc. It used to read the play position,
@@ -1773,6 +1829,19 @@ brackets are GitHub issues.
   directory record that its end record does not ask for, and a member listed
   under two different names. Ordinary and ZIP64 archives read as before
   (#2403).
+- A choice of yours that is waiting to be written still shows as your choice
+  in Library after its work is prepared again. While writes were paused, a
+  field showed only its current value, and a cover said no value was chosen
+  for you. Nothing was lost, and both were written once writes resumed
+  (#2264).
+- **Derived regeneration required.** A language of `und`, in any letter case,
+  means the language is not known, and counts as an empty field. When a work's
+  file states no language, the field is now filled once at least two
+  independent sources name one language and nothing names another. An ebook
+  marked `UND` whose sources say English is written as "English" without
+  asking you. One source alone still asks, and so does any disagreement, such
+  as a Dutch tag against English sources. An audiobook's regional tag such as
+  `en-GB` still asks (#2251).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -2681,6 +2750,25 @@ brackets are GitHub issues.
   search that gives no count, now counts as unreadable. An Inventaire search
   that finds the book but gets no answer when it reads the author ends with that
   failure, and is tried again as other unanswered searches are (#2585).
+- A question that OpenRouter blocks, for moderation, one of your guardrails or
+  your region, no longer says that your API key was refused. OpenRouter has
+  accepted the key when it answers this way, so the message now says that the
+  service refused the request, and to retry later or choose another model
+  (#2800).
+- **Derived regeneration required.** A description left out because the daily
+  limit was reached now says so, in its field and in Activity, and that it is
+  asked for again when the limit resets. It no longer sends you to Settings or
+  offers a retry that would be refused. A description that was sent and failed
+  still offers one (#2798).
+- A taste profile build or suggestion that a service refuses for lack of
+  credit now pauses that service, as a cover comparison or description does.
+  Before, another work was tried every 10 minutes and lost its suggestion; now
+  a refused suggestion is asked again. A taste answer ends the pause too, and
+  Try again on a profile is sent at once (#2817).
+- A description you chose from the adviser, kept for a later reading of the
+  work and not yet written, now shows on the work's page as your choice even
+  where no advice was prepared for that reading, as when the description
+  adviser was removed since. It shows the text that will be written (#2172).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -61,6 +61,7 @@ from mechanical_librarian.domain.audio_health import (
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
+from mechanical_librarian.domain.kindle_inspection import EBOOK_ENCRYPTED
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import creator_name_key
 from mechanical_librarian.domain.name_variants import name_form_digest
@@ -690,7 +691,6 @@ def _field(
         "no_change_required": False,
         "restore_unavailable": False,
         "change_written": False,
-        "cover_choice_written": False,
         "uncertainty": [],
         # Absent members the lenient reader took as none.
         "cover_consideration": None,
@@ -756,6 +756,7 @@ def _case(case_id: str) -> dict[str, object]:
                         },
                         "subset": None,
                         "names": None,
+                        "series": None,
                         "clear": False,
                         "current": long_title,
                         "withdraw": None,
@@ -785,8 +786,52 @@ def _case(case_id: str) -> dict[str, object]:
                             ],
                         },
                         "names": None,
+                        "series": None,
                         "clear": True,
                         "current": ["Historiography"],
+                        "withdraw": None,
+                    },
+                ),
+                _field(
+                    "series",
+                    [{"name": "Counterrevolutionary Cartographers", "sequence": "12"}],
+                    [
+                        [
+                            {
+                                "name": "The Incomprehensibilities Sequence",
+                                "sequence": None,
+                            }
+                        ]
+                    ],
+                    owner_control={
+                        "entry": None,
+                        "subset": None,
+                        "names": None,
+                        "series": {
+                            "max_items": 16,
+                            "max_characters": 512,
+                            "max_number_bytes": 128,
+                            "offered": [
+                                {
+                                    "name": "The Incomprehensibilities Sequence",
+                                    "sequence": None,
+                                }
+                            ],
+                            "previous": [
+                                {
+                                    "name": "Uncharacteristically Interdisciplinary",
+                                    "sequence": "3",
+                                }
+                            ],
+                            "pinned": None,
+                        },
+                        "clear": False,
+                        "current": [
+                            {
+                                "name": "Counterrevolutionary Cartographers",
+                                "sequence": "12",
+                            }
+                        ],
                         "withdraw": None,
                     },
                 ),
@@ -2308,6 +2353,7 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         "waiting": {
             "applying": 1,
             "awaiting_permission": 4,
+            "awaiting_preparation": 0,
             "held_for_recovery": 3,
             "retrying": 2,
             "scheduled": 5,
@@ -2952,14 +2998,15 @@ def _names(path: str, query: dict[str, list[str]]) -> dict[str, object]:
 def _file_health_work(
     item: str, title: str, authors: tuple[str, ...] = ("Mara Venn",), **found: object
 ) -> FileHealthWork:
-    library = "ebooks" if item in {"locked", "pdf", "shape"} else "audiobooks"
+    ebooks = {"locked", "kindle", "pdf", "shape"}
+    library = "ebooks" if item in ebooks else "audiobooks"
     return FileHealthWork(
         "primary",
         library,
         item,
         title,
         authors,
-        "observations" in found,
+        bool({"observations", "encrypted"} & set(found)),
         None,
         **found,  # type: ignore[arg-type]
     )
@@ -3004,6 +3051,7 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
             "Paper Moons",
             stopped=("work-locked", "unsupported_media", "encrypted"),
         ),
+        _file_health_work("kindle", "Salt Road", encrypted=True),
         _file_health_work(
             "pdf", "A Field Guide", excluded=("format_not_prepared", "pdf", False)
         ),
@@ -3038,6 +3086,7 @@ class _CohortFileHealthStore:
         listed = _file_health_works()
         kinds = [
             {value.kind.value for value in work.observations}
+            | {EBOOK_ENCRYPTED if work.encrypted else None}
             | {work.stopped[1] if work.stopped else None}
             | {work.excluded[0] if work.excluded else None}
             for work in listed

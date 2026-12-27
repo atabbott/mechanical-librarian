@@ -213,6 +213,11 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
         ).fetchone()
         return (0, None) if row is None else (row[0], row[1])
 
+    @local_operation
+    def refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None:
+        """Why the day's ceiling refuses a build now, if it does."""
+        return self._refusal(now, daily_limit)
+
     def _refusal(self, now: int, daily_limit: int) -> TasteBuildFailure | None:
         requests, stopped = self._requests_today(now)
         if stopped is not None:
@@ -316,6 +321,17 @@ class SQLiteCoverTasteRepository(ConnectionScoped):
             "ORDER BY rowid LIMIT 1"
         ).fetchone()
         return None if row is None else cast(str, row[0])
+
+    @local_operation
+    def asked_by_owner(self, build_id: str) -> bool:
+        """Whether a build is the owner's Try again."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM cover_taste_builds WHERE build_id=? AND trigger='retry'",
+                (build_id,),
+            ).fetchone()
+            is not None
+        )
 
     @local_operation
     def claim(

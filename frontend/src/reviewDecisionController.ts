@@ -161,20 +161,26 @@ export const ownerRefusalCopy = (
         ? `The ${destinationPhrase(field.destination)} cannot be emptied. Choose a new value.`
         : field?.destination === 'authors'
           ? 'Enter at least one author.'
-          : 'Enter a title.',
+          : field?.destination === 'series'
+            ? 'Enter at least one series.'
+            : 'Enter a title.',
     owner_value_invalid:
       field?.destination === 'genres'
         ? 'These genres cannot be recorded. Choose up to 32 from the list.'
         : names
           ? 'These names cannot be recorded. Enter up to 32 different names, one per line, with no links or file paths.'
-          : 'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
+          : field?.destination === 'series'
+            ? 'These series cannot be recorded. Enter up to 16 different series, with no links or file paths.'
+            : 'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
     owner_value_unchanged: isClear(command?.selectedValue)
       ? 'This field is already empty.'
       : names
         ? 'Those are already the current names.'
         : field?.destination === 'genres'
           ? 'Those are already the current genres.'
-          : 'That is already the current value.',
+          : field?.destination === 'series'
+            ? 'Those are already the current series.'
+            : 'That is already the current value.',
     nothing_to_withdraw: 'No choice is recorded for this field.',
     automatic_hold:
       'You asked to resume automatic handling for this field, so this choice cannot be withdrawn.',
@@ -244,6 +250,8 @@ type Phase = 'recording' | 'confirmed' | 'failed'
 interface Entry {
   command: DecisionCommand
   phase: Phase
+  // When confirmed, the time of the case read that confirmed it.
+  readAt?: number | undefined
 }
 // A command stays with the work it was made on: the owner may open another
 // before its answer arrives (#2527).
@@ -402,10 +410,17 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       entries.filter((entry) => !sameCommand(entry.command, command)),
     )
   }
-  const mark = (caseId: string, command: DecisionCommand, phase: Phase) =>
+  const mark = (caseId: string, command: DecisionCommand, phase: Phase) => {
+    const readAt =
+      phase === 'confirmed'
+        ? (queryClient.getQueryState(detailQuery(http, caseId).queryKey)?.dataUpdatedAt ?? 0)
+        : undefined
     changeEntries(caseId, (entries) =>
-      entries.map((entry) => (sameCommand(entry.command, command) ? { command, phase } : entry)),
+      entries.map((entry) =>
+        sameCommand(entry.command, command) ? { command, phase, readAt } : entry,
+      ),
     )
+  }
   // A refusal stops its case advancing any further on its own. Queued choices
   // are dropped rather than resent blindly, and the owner is left with one
   // focused action over an authoritative case.
@@ -629,7 +644,23 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     reconciliation.data && (detailState?.dataUpdatedAt ?? 0) <= reconciliation.data.detailUpdatedAt
       ? reconciliation.data
       : null
-  const entries = acknowledged[reviewCaseId] ?? []
+  // A confirmed choice stands until a later read of its case shows another
+  // answer, as one made in another tab does (#2680). Pending and failed
+  // commands stay: no read can answer for them.
+  const read = queryClient.getQueryData<CaseDetailView>(detailKey)
+  const superseded = (entry: Entry) => {
+    if (entry.phase !== 'confirmed' || ['pin', 'unpin'].includes(entry.command.outcome))
+      return false
+    if ((detailState?.dataUpdatedAt ?? 0) <= (entry.readAt ?? 0)) return false
+    const field = read?.fields.find((item) => item.destination === entry.command.destination)
+    // A read with no answer of its own leaves the choice as it was.
+    return (
+      field !== undefined &&
+      (field.humanDecision !== null || authoredOwnerRecorded(field)) &&
+      !choiceStands(entry.command, field)
+    )
+  }
+  const entries = (acknowledged[reviewCaseId] ?? []).filter((entry) => !superseded(entry))
   const failed = [...entries].reverse().find((entry) => entry.phase === 'failed') ?? null
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>

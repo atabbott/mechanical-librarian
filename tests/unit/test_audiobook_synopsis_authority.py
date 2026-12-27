@@ -789,7 +789,7 @@ def test_synopsis_replacement_uses_persisted_guarded_effect(
 def test_sql_refuses_missing_or_substituted_semantic_bindings(tmp_path, member, value):
     import sqlite3
 
-    from tests.unit.test_review_read_indexes import _representative_database
+    from tests.support.representative_library import _representative_database
 
     connection = _representative_database(tmp_path / "state.sqlite", works=8)
     try:

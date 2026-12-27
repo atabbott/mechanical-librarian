@@ -61,6 +61,8 @@ export interface FileHealthWork {
   /** The Works search that opens the work; null when Library has no row for it. */
   link: FileHealthDto['items'][number]['link']
   mediaHealth: readonly MediaHealthObservationView[]
+  /** The prepared ebook's header declares encryption. */
+  ebookEncrypted: boolean
   preparation: FileHealthDto['items'][number]['preparation']
   excluded: FileHealthDto['items'][number]['excluded']
 }
@@ -963,9 +965,6 @@ export interface ReviewFieldView {
   // A refused pin waits only for the next scan to read the written value
   // back: the field's change is written (#1984).
   changeWritten?: boolean
-  // The owner's cover choice was written and checked, so it stays closed
-  // here (#2611).
-  coverChoiceWritten?: boolean
   // An owner pin on the field with the value it keeps: in force, waiting for
   // the chosen value to be read back, or changed. And whether a pin or an
   // unpin is accepted now (ADR-0085, Amendment 2): a pin is available, or
@@ -990,11 +989,20 @@ export interface OwnerControlView {
   } | null
   // Names entry, one per line: authors, and narrators on an audiobook (#1523).
   names: { maxItems: number; maxCharacters: number; previous: readonly string[] | null } | null
+  // Series entry, each a name and an optional number (#2110).
+  series: {
+    maxItems: number
+    maxCharacters: number
+    maxNumberBytes: number
+    offered: readonly ResponseSchema<'_SeriesValue'>[]
+    previous: readonly ResponseSchema<'_SeriesValue'>[] | null
+    pinned: readonly ResponseSchema<'_SeriesValue'>[] | null
+  } | null
   // An emptied field records a clear here (#1523).
   clear: boolean
   // What owner entry compares with: on the case that wrote the field, the
   // written value (#1523).
-  current: string | readonly string[] | null
+  current: string | readonly string[] | readonly ResponseSchema<'_SeriesValue'>[] | null
   withdraw: 'available' | 'in_progress' | 'written' | null
 }
 export interface CoverObservationView {
@@ -3345,6 +3353,7 @@ const mapFileHealth = (value: FileHealthDto): FileHealthView => ({
     libraryName: work.library_display_name,
     link: work.link,
     mediaHealth: mapMediaHealth(work.media_health),
+    ebookEncrypted: work.ebook_encrypted,
     preparation: work.preparation,
     excluded: work.excluded,
   })),
@@ -3842,7 +3851,6 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   restoreUnavailable: field.restore_unavailable,
   pin: field.pin,
   changeWritten: field.change_written,
-  coverChoiceWritten: field.cover_choice_written,
   pinControl: field.pin_control,
   coverConsideration:
     field.cover_consideration === null ? null : mapCoverConsideration(field.cover_consideration),
@@ -3855,6 +3863,7 @@ const mapOwnerControl = ({
   entry,
   subset,
   names,
+  series,
   clear,
   current,
   withdraw,
@@ -3885,6 +3894,17 @@ const mapOwnerControl = ({
           maxItems: names.max_items,
           maxCharacters: names.max_characters,
           previous: names.previous,
+        },
+  series:
+    series === null
+      ? null
+      : {
+          maxItems: series.max_items,
+          maxCharacters: series.max_characters,
+          maxNumberBytes: series.max_number_bytes,
+          offered: series.offered,
+          previous: series.previous,
+          pinned: series.pinned,
         },
   clear,
   current,

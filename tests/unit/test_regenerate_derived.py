@@ -78,6 +78,7 @@ from mechanical_librarian.domain.owner_settings import (
 )
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import regenerated_stores
+from tests.support.audiobook_pair import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
 from tests.support.field_effects import effects  # noqa: F401  # reason: the companion pair's fixture asks for it.
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain, identity
@@ -115,7 +116,6 @@ from tests.support.regenerated_stores import (
     _store_mode,
 )
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
-from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
 
 owner = regenerated_stores.owner
 
@@ -2454,7 +2454,7 @@ def test_a_run_with_no_report_says_every_answer_is_kept() -> None:
 def test_retry_refuses_and_the_store_reopens_after_a_regeneration(
     tmp_path: Path,
 ) -> None:
-    from tests.unit.test_metadata_policy_activation import _partly_failed_activation
+    from tests.support.policy_activations import _partly_failed_activation
 
     repository, _, _, _, _, failed, _ = _partly_failed_activation(
         tmp_path / "partly.sqlite", "provider"
@@ -2482,7 +2482,7 @@ def test_a_policy_change_still_checking_settles_with_the_flag(tmp_path: Path) ->
         MetadataPolicyProfile,
         resolve_policy,
     )
-    from tests.unit.test_metadata_policy_activation import (
+    from tests.support.policy_activations import (
         _current_case_with_completed_work,
         _draft,
     )

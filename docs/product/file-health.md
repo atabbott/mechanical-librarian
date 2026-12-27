@@ -4,11 +4,13 @@ File health is the fifth Library view, beside Works, Covers, Duplicates and
 Names. It lists every work whose files have a finding. It is read-only:
 nothing is changed in Audiobookshelf or on disk.
 
-A work is listed for one of three causes.
+A work is listed for one of four causes.
 
 - Something unusual was found in an audiobook, such as tracks that carry
   different tags or a running time shorter than the edition's. A work's Media
   health shows these findings with the rule each one broke.
+- An AZW3 or MOBI ebook is protected by DRM, as its header states. Only the
+  text is locked. The work is still prepared from the details in the header.
 - Preparation stopped on a file problem, such as an EPUB protected by DRM or
   an audiobook of more than 512 audio files. A work whose preparation stopped
   lists only why it stopped, with the step that lets it be prepared.

@@ -89,10 +89,9 @@ from tests.support.cover_pipeline import (
     _test_reviewer_access,
 )
 from tests.support.cover_producers import _qualified_cover_report
-from tests.support.description_advice import _prepared
+from tests.support.description_advice import _prepared, _publish_successor
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.prepared_library import accept as _accept
-from tests.unit.test_description_advice_persistence import _publish_successor
 
 C = AutomaticCondition
 _REPOSITORY = Path(__file__).resolve().parents[2]

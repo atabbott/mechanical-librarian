@@ -269,7 +269,9 @@ describe('Activity route', () => {
     ).toBeVisible()
   })
 
-  const stoppedWrite = (note: 'retry_waiting' | 'retry_stopped' | 'retry_spent') =>
+  const stoppedWrite = (
+    note: 'retry_waiting' | 'retry_stopped' | 'retry_spent' | 'title_stopped',
+  ) =>
     activity({
       events: [
         {
@@ -347,6 +349,22 @@ describe('Activity route', () => {
     expect(
       within(row).getByText(
         'Mechanical Librarian stopped writing this cover. Choose the cover again from the work’s page.',
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
+  it('says a title left unwritten when its pair stopped waits to be chosen (#2270)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('title_stopped'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /, stopped,/u)
+    expect(within(row).getByText('Stopped')).toBeVisible()
+    expect(
+      within(row).getByText(
+        'Mechanical Librarian stopped writing this title when its write with the subtitle stopped. Choose the title again from the work’s page.',
       ),
     ).toBeVisible()
     expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
@@ -1394,19 +1412,173 @@ describe('Activity route', () => {
     ['alone', {}, false],
     ['while writes are paused', { paused: true }, false],
     ['while a connection notice holds', {}, true],
-  ] as const)('says once that writes are failing %s (#2711)', async (_name, rest, notice) => {
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
-    }
-    if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
+  ] as const)(
+    'says once that writes are failing %s (#2711, #2752)',
+    async (_name, rest, notice) => {
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
+      }
+      if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
+      renderRoute('/activity', http)
+
+      expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
+      expect(
+        screen.getAllByText(
+          'Writes have kept failing for at least 30 minutes. Nothing is being written to Audiobookshelf. Mechanical Librarian tries again every few seconds, and writes the waiting changes once a try works. Things to check: the disk that holds /data has free space, and no other program has the database open. The container log names the error on a line marked field_application_pass_failed.',
+        ),
+      ).toHaveLength(1)
+      expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
+      expect(screen.queryByText('No action needed')).toBeNull()
+    },
+  )
+
+  it.each([
+    [1, '1 change waits until its work is prepared again. Resume preparation to continue.'],
+    [2, '2 changes wait until their works are prepared again. Resume preparation to continue.'],
+  ])('says %i changes wait for paused preparation (#2260)', async (waiting, paragraph) => {
+    const http = preparationHttp(waiting)
     renderRoute('/activity', http)
 
-    expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
-    expect(screen.getAllByText(writesFailingParagraph)).toHaveLength(1)
-    expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
+    expect(await screen.findByRole('heading', { name: 'Preparation is paused' })).toBeVisible()
+    expect(screen.getAllByText(paragraph)).toHaveLength(1)
+    expect(screen.getAllByText('Preparation paused')).toHaveLength(1)
     expect(screen.queryByText('No action needed')).toBeNull()
   })
+
+  it('resumes paused preparation from the status, which then takes focus (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const running = { ...(await http.getPreparation()), paused: false }
+    renderRoute('/activity', http)
+
+    const resume = await screen.findByRole('button', { name: 'Resume preparation' })
+    vi.mocked(http.preparationAction).mockRejectedValueOnce(new Error('offline'))
+    await user.click(resume)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(resume).toHaveFocus()
+
+    vi.mocked(http.getPreparation).mockResolvedValue(running)
+    await user.click(resume)
+    expect(vi.mocked(http.preparationAction).mock.calls).toEqual([['resume'], ['resume']])
+    const heading = await screen.findByRole('heading', { name: 'No action needed' })
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+    expect(heading).toHaveFocus()
+  })
+
+  it('gives focus to the page when resuming takes the whole status away (#2260)', async () => {
+    const user = userEvent.setup()
+    // The write card says what waits for permission, so paused preparation is
+    // all the status has to say.
+    const view = activity({
+      configured_libraries: ['fiction', 'history'].map((library) => ({
+        connection: 'primary',
+        library,
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+      })),
+      capabilities: ['fiction', 'history'].map((library) => ({
+        connection: 'primary',
+        library,
+        state: 'allowed',
+        destinations: [
+          { destination: 'title', state: 'allowed', consented: library === 'fiction', prepared: 1 },
+        ],
+      })),
+      consented_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      waiting: { ...activity().waiting, awaiting_permission: 1, awaiting_preparation: 1 },
+    })
+    const http: ReviewHttp = {
+      ...preparationHttp(1),
+      getActivity: vi.fn(async () => view),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(view)),
+      getActivityConsent: vi.fn(async () => consentOf(view)),
+    }
+    const running = { ...(await http.getPreparation()), paused: false }
+    renderRoute('/activity', http)
+
+    const resume = await screen.findByRole('button', { name: 'Resume preparation' })
+    expect(document.getElementById('activity-status-title')).toBeVisible()
+    vi.mocked(http.getPreparation).mockResolvedValue(running)
+    await user.click(resume)
+    await waitFor(() => expect(resume).not.toBeInTheDocument())
+    expect(document.getElementById('activity-status-title')).toBeNull()
+    expect(document.querySelector('[data-route-focus]')).toHaveFocus()
+  })
+
+  it('drops a press in the masthead while Activity’s resume is under way (#2260)', async () => {
+    const user = userEvent.setup()
+    const http = preparationHttp(2)
+    const paused: PreparationView = {
+      ...(await http.getPreparation()),
+      libraries: [
+        {
+          blocked: 0,
+          recorded: 0,
+          not_matched: 0,
+          checked: 0,
+          connection: 'primary',
+          library: 'books',
+          library_id: 'books',
+          ready: 0,
+          rescan_requested: false,
+          discovery_failure: null,
+          next_scan_at: null,
+          scan_id: null,
+          state: 'idle',
+          total: 0,
+          stages: [],
+        },
+      ],
+    }
+    vi.mocked(http.getPreparation).mockResolvedValue(paused)
+    let release: () => void = () => undefined
+    vi.mocked(http.preparationAction)
+      .mockReset()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve(paused)
+        }),
+      )
+    renderRoute('/activity', http)
+
+    await user.click(await screen.findByRole('button', { name: 'Resume preparation' }))
+    await user.click(screen.getByRole('button', { name: 'Preparation paused' }))
+    const popover = await screen.findByRole('region', { name: 'Background activity' })
+    const masthead = within(popover).getByRole('button', { name: 'Resume' })
+    expect(masthead).toHaveAttribute('aria-disabled', 'true')
+    await user.click(masthead)
+    expect(http.preparationAction).toHaveBeenCalledTimes(1)
+
+    release()
+    await waitFor(() => expect(masthead).toHaveAttribute('aria-disabled', 'false'))
+  })
+
+  it('offers no resume for preparation that stopped until a restart (#2260)', async () => {
+    const http = preparationHttp(2)
+    const stopped = { ...(await http.getPreparation()), recovery_required: true }
+    vi.mocked(http.getPreparation).mockResolvedValue(stopped)
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: 'Preparation is paused' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Resume preparation' })).toBeNull()
+  })
+
+  it.each([
+    ['nothing waits for it', 0, {}, true, 'No action needed'],
+    ['preparation runs', 2, {}, false, 'No action needed'],
+    ['writes are paused', 2, { paused: true }, true, 'Writes are paused'],
+    ['writes are failing', 2, { writes_failing: true }, true, writesFailingHeading],
+  ] as const)(
+    'leaves paused preparation unsaid while %s (#2260)',
+    async (_name, waiting, rest, paused, heading) => {
+      renderRoute('/activity', preparationHttp(waiting, rest, paused))
+
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(screen.queryByText('Preparation is paused')).toBeNull()
+      expect(screen.queryByText('Preparation paused')).toBeNull()
+    },
+  )
 
   it('says nothing of failing writes once they clear (#2711)', async () => {
     const http: ReviewHttp = {
@@ -2602,6 +2774,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2682,6 +2855,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2714,6 +2888,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2766,6 +2941,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2806,6 +2982,7 @@ describe('Activity route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 3,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -2922,6 +3099,7 @@ describe('Activity route', () => {
           waiting: {
             applying: 0,
             awaiting_permission: 0,
+            awaiting_preparation: 0,
             held_for_recovery: 0,
             retrying: 0,
             scheduled: 3,
@@ -4492,6 +4670,19 @@ it('keeps history usable during checking and discards a late result after close 
   expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
 })
 
+// Changes that wait for their works to be prepared again (#2260).
+const preparationHttp = (
+  awaiting_preparation: number,
+  rest: Parameters<typeof activity>[0] = {},
+  paused = true,
+): ReviewHttp => ({
+  ...createHttp(),
+  getActivity: vi.fn(async () =>
+    activity({ ...rest, waiting: { ...activity().waiting, awaiting_preparation } }),
+  ),
+  getPreparation: vi.fn(async () => ({ ...idlePreparation, paused })),
+})
+
 const pausedConnection = (state: 'paused' | 'recovered'): PreparationView => ({
   ...idlePreparation,
   schema_version: 'review-preparation-v3',
@@ -5694,6 +5885,7 @@ describe('Activity checks rows and filter notice (#1281)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 4,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -5771,6 +5963,7 @@ describe('owner language in Activity (#1286)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -6469,6 +6662,7 @@ describe('owner language in Activity (#1286)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -6849,6 +7043,7 @@ describe('Activity while writes are paused', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 0,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled,
@@ -7034,6 +7229,7 @@ describe('Activity while writes are paused', () => {
         waiting: {
           applying: 1,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 0,

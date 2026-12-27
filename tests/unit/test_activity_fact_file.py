@@ -44,24 +44,22 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from tests.support.activity_fact_witness import (  # noqa: F401
     QUERIES,
+    _assert_served_exactly,
     _facts_path,
     _full_witness,
+    _generation,
     _Ledger,
     _pages,
+    _previous,
     _record_decision,
     ledger,
 )
-from tests.support.store_runtime import quiet_store_runtime
-from tests.unit.test_activity_background_projection import (
+from tests.support.activity_polls import (
     _configuration,
     _poll,
     _settled,
 )
-from tests.unit.test_activity_fact_restart import (
-    _assert_served_exactly,
-    _generation,
-    _previous,
-)
+from tests.support.store_runtime import quiet_store_runtime
 
 
 @pytest.fixture(autouse=True)

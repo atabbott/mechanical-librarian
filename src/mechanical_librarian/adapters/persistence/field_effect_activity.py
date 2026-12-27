@@ -118,6 +118,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_COMPANION_CURRENT_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
+    _STOPPED_WRITE_OWN_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
     _episode_decision_sql,
@@ -127,8 +128,10 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _AUTOMATIC_POSTURE_SQL,
+    _AWAITS_PREPARATION_SQL,
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
+    _FIELD_EFFECT_READY_STATES_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
     _READING_REPLACED_EFFECT_SQL,
@@ -346,6 +349,9 @@ _WAITING_STAMP_APPENDED = (
 _WAITING_STAMP_ROWS = {
     "automatic_cover_pointers": "*",
     "automatic_safety_state": "*",
+    # A chosen description the question check asked again plans nothing
+    # (#2175).
+    "carry_outcomes": "answer_id,review_case_id,episode,outcome",
     "current_cover_considerations": "*",
     "current_description_decisions": "*",
     "current_metadata_report_lineages": "*",
@@ -409,11 +415,41 @@ _OWNER_ACTION_COUNT_SQL = (
 # Only configured libraries' stops ask the owner, as status and the owner word
 # count them (#2208): a removed library's rows stay in the store, and nothing
 # there can be chosen again (#2604). A NULL counts every library's.
-_CONFIGURED_OWNER_ACTION_COUNT_SQL = (
-    _OWNER_ACTION_COUNT_SQL
-    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+_CONFIGURED_EFFECT_SQL = (
+    "(? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
     "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
     "AND json_extract(configured.value,'$[1]')=effect.library_name))"
+)
+_CONFIGURED_OWNER_ACTION_COUNT_SQL = (
+    _OWNER_ACTION_COUNT_SQL + " AND " + _CONFIGURED_EFFECT_SQL
+)
+# The changes only preparation moves: unsent ones, and stopped ones that would
+# otherwise be tried again. While preparation is paused, Activity's status says
+# how many wait for it, of the configured libraries' alone, because resuming
+# reads no other (#2260). Each half is its own read, so the unsent ones are
+# found through their index.
+_AWAITING_PREPARATION_COUNT_SQL = (
+    "SELECT (SELECT count(*) FROM field_effects effect WHERE effect.state IN "
+    + _FIELD_EFFECT_READY_STATES_SQL
+    + " AND "
+    + _AWAITS_PREPARATION_SQL
+    + " AND "
+    + _CONFIGURED_EFFECT_SQL
+    + ")+(SELECT count(*) FROM field_effects effect WHERE "
+    + _RETRIED_STALE_SQL
+    + " AND "
+    + _RETRY_ROUNDS_SQL
+    + f"<{FIELD_EFFECT_RETRY_ROUNDS} AND "
+    + _RETRY_ROOM_SQL
+    + " AND "
+    + _STOPPED_WRITE_CURRENT_SQL
+    + " AND NOT "
+    + _STOPPED_WRITE_BLOCKED_SQL
+    + " AND "
+    + _AWAITS_PREPARATION_SQL
+    + " AND "
+    + _CONFIGURED_EFFECT_SQL
+    + ")"
 )
 # The writes that stopped for the owner, as status names them: read on their
 # own, so the newest effects that status lists cannot push one past its window
@@ -424,10 +460,9 @@ _STOPPED_WRITES_SQL: Final = (
     + _STOPPED_FOR_OWNER_SQL
     + " AND "
     + _STOPPED_WRITE_CURRENT_SQL
-    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
-    "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
-    "AND json_extract(configured.value,'$[1]')=effect.library_name)) "
-    "ORDER BY effect.updated_at DESC,effect.plan_id LIMIT 64"
+    + " AND "
+    + _CONFIGURED_EFFECT_SQL
+    + " ORDER BY effect.updated_at DESC,effect.plan_id LIMIT 64"
 )
 
 # The fields a case's own write can set: a cover is chosen through its
@@ -856,9 +891,16 @@ _RECORD_NAMES_HUMAN_SQL = (
     "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
     "record.source='human' AND record.answer_id=human.decision_id)"
 )
+# An owner's chosen description the question check asked again on the case
+# and episode it was given on plans nothing and is not pending (#2175).
 _RECORD_NAMES_AUTHORED_SQL = (
     "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
-    "record.source='authored_description' AND record.answer_id=d.decision_id)"
+    "record.source='authored_description' AND record.answer_id=d.decision_id "
+    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes asked "
+    "WHERE asked.answer_id=record.answer_id "
+    "AND asked.review_case_id=record.review_case_id "
+    "AND asked.episode=record.episode AND asked.outcome IN "
+    "('question_changed','target_changed','asked_again','invalid')))"
 )
 _AUTOMATIC_UNANSWERED_SQL = (
     "NOT EXISTS (SELECT 1 FROM human_decisions human WHERE "
@@ -4743,7 +4785,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         )
 
     @local_operation
-    def field_effect_consent_summary(self) -> dict[str, object]:
+    def field_effect_consent_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]:
         """Read only the status the consent read states (#2517).
 
         Its counts hold the waiting states alone, through the index that lists
@@ -4751,7 +4795,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         other read is the summary's own, and it refuses the same damage.
         """
         return self.field_effect_activity_data(
-            1, include_events=False, waiting_only=True
+            1, include_events=False, configured=configured, waiting_only=True
         )
 
     @local_operation
@@ -4766,7 +4810,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Project a bounded value-free status and chronological audit ledger.
 
         `configured` names the libraries whose stopped writes can ask the
-        owner; None counts every library's.
+        owner and whose changes resuming preparation moves; None counts every
+        library's.
         """
         if (
             type(limit) is not int
@@ -4924,6 +4969,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _READING_REPLACED_EFFECT_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
+            awaiting_preparation = self._connection.execute(
+                _AWAITING_PREPARATION_COUNT_SQL, (configured_json,) * 4
+            ).fetchone()[0]
             owner_action = (
                 {}
                 if waiting_only
@@ -5022,6 +5070,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ],
                 "counts": counts,
                 "retry_waiting": retry_waiting,
+                "awaiting_preparation": awaiting_preparation,
                 **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
@@ -5591,7 +5640,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "interrupted",
                 }
                 or raw["failure"]
-                not in {None, "unavailable", "invalid_output", "interrupted"}
+                not in {
+                    None,
+                    "unavailable",
+                    "invalid_output",
+                    "daily_limit",
+                    "interrupted",
+                }
                 or row.destination != "description"
                 or row.origin != "adviser"
             ):
@@ -6607,7 +6662,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # current (#2245). The book link's note wins, as it does on an
             # unsent write: the next read replaces the case (#2246). A write
             # that would be tried again waits for preparation instead while
-            # its work's newer reading is not prepared (#2346).
+            # its work's newer reading is not prepared (#2346). A pair with
+            # only its subtitle answered left its title unwritten (#2270).
             rows = self._connection.execute(
                 "SELECT candidate.event_id,"
                 + _RETRY_ROUNDS_SQL
@@ -6619,6 +6675,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _LINK_UNREAD_EFFECT_SQL
                 + ","
                 + _READING_REPLACED_EFFECT_SQL
+                + ","
+                + _STOPPED_WRITE_COMPANION_CURRENT_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -6628,7 +6686,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + ") OR ("
                 + _COVER_STOPPED_SQL
                 + ")) AND "
-                + _STOPPED_WRITE_CURRENT_SQL
+                + _STOPPED_WRITE_OWN_CURRENT_SQL
                 + " AND NOT EXISTS (SELECT 1 FROM field_effect_events recorded "
                 "JOIN field_effect_events later ON later.plan_id=recorded.plan_id "
                 "AND later.sequence>recorded.sequence "
@@ -6643,6 +6701,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     row[0],
                     "waiting_for_link"
                     if row[5]
+                    else "title_stopped"
+                    if not row[7]
                     else "cover_stopped"
                     if row[2] == "cover"
                     else "retry_spent"
@@ -6655,6 +6715,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 )
                 for row in rows
                 if row[5]
+                or not row[7]
                 or row[2] == "cover"
                 or not row[4]
                 or row[1] >= FIELD_EFFECT_RETRY_ROUNDS

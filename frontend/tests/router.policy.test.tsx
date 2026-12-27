@@ -3539,6 +3539,7 @@ it.each([
       waiting: {
         applying: 0,
         awaiting_permission: 0,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,

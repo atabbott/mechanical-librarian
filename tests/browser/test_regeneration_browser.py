@@ -56,7 +56,6 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
-from tests.browser.test_restore_point_browser import _KEPT_UNTIL, _TAKEN
 from tests.browser.test_review_browser import (
     _DEFAULT_SETTINGS_DOCUMENT,
     _PASSWORD,
@@ -65,8 +64,12 @@ from tests.browser.test_review_browser import (
     _owner_search,
 )
 from tests.browser.text_size import set_root_text
-from tests.integration.test_regeneration_notice import _confirmed_start
-from tests.integration.test_screens_across_regeneration import (
+from tests.support import consent_upgrade
+from tests.support.confirmed_reset import _confirmed_start
+from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import FIXTURE
+from tests.support.ledger_partition import regenerate
+from tests.support.owner_answers_across_reset import (
     _A,
     _AFTER,
     _B,
@@ -78,17 +81,14 @@ from tests.integration.test_screens_across_regeneration import (
     _proposed_title,
     _store,
 )
-from tests.support import consent_upgrade
-from tests.support.ledger_chain import chain
-from tests.support.ledger_fixture import FIXTURE
-from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.owner_field_writes import _regenerated
+from tests.support.policy_activations import _draft
 from tests.support.ports import ReservedPort
+from tests.support.restore_point_days import _KEPT_UNTIL, _TAKEN
 from tests.support.review_cases import _report as _policy_report
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import create_transport_test_app
-from tests.unit.test_metadata_policy_activation import _draft
 
 # 1_699_990_000 and the few seconds after it, in en-GB and UTC.
 _EARLIER_DAY = "Tue, 14 Nov 2023"
@@ -831,7 +831,7 @@ def test_a_failed_resume_is_said_outside_the_resume_offer() -> None:
 
 def _policy_store(root: Path) -> None:
     """One policy activation whose one work failed, as
-    tests/unit/test_metadata_policy_activation.py makes it."""
+    tests/support/policy_activations.py makes it."""
     repository = open_repository(root / "owner.sqlite", create=True)
     try:
         report = _policy_report()
@@ -970,7 +970,8 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
     import dataclasses
 
     from mechanical_librarian.domain import cover_qualification_policy
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
+    from tests.support import cover_rule_changes
     from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
     from tests.support.cover_producers import incumbent_identity
 
@@ -985,15 +986,15 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
     baseline_root = tmp_path / "baseline"
     baseline_root.mkdir(mode=0o700)
     with incumbent_identity("conflict", ("edition_work_contradiction",)):
-        with covers._cover_prepared(
+        with cover_rule_changes._prepared(
             baseline_root, duplicate_size=(1200, 1800)
         ) as prepared:
-            covers._service(prepared)
+            cover_rule_changes._service(prepared)
             case_id = prepared.review_case_id
             prepared.repository.close()
         reopened = open_repository(baseline_root / "reports.sqlite", cross_thread=True)
         try:
-            service = covers._service(
+            service = cover_rule_changes._service(
                 dataclasses.replace(prepared, repository=reopened)
             )
             baseline = _cover_offset(baseline_root, reopened, service, case_id, width)
@@ -1054,7 +1055,7 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
     kept."""
     root = tmp_path / "kept"
     root.mkdir(mode=0o700)
-    from tests.integration import test_cover_choice_carry as covers
+    from tests.support import carried_cover_choices as covers
 
     with covers._upgraded(root, monkeypatch, retire_pending=False) as upgraded:
         later = upgraded.later.review_case_id

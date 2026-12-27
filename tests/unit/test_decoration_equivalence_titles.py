@@ -8,24 +8,18 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     TargetDestination,
-    TargetField,
-    TargetFieldState,
     TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
-    ProposalResult,
     evaluate_report,
 )
+from tests.support.decorated_titles import _title_result
 from tests.support.proposal_evidence import (
     _claim,
-    _fields,
     _provider,
     _report,
-)
-from tests.support.proposal_evidence import (
-    consensus_local_title as _local_title,
 )
 from tests.support.proposal_evidence import (
     consensus_provider_title as _provider_title,
@@ -40,36 +34,6 @@ _DECORATIONS = (
     ("parenthesized_year", "Plain Work (2012)"),
     ("subtitle_segment", "Plain Work: A Second Look"),
 )
-
-
-def _title_result(
-    *,
-    current: str,
-    providers: tuple,
-    local: str | None = None,
-    series: tuple[TargetSeries, ...] | None = None,
-) -> ProposalResult:
-    overrides = {
-        "title": TargetField(
-            TargetDestination.TITLE,
-            TargetFieldState.VALUE,
-            current,
-        )
-    }
-    if series is not None:
-        overrides["series"] = TargetField(
-            TargetDestination.SERIES,
-            TargetFieldState.VALUE,
-            series,
-        )
-    report = _report(
-        title=current,
-        fields=_fields(current, **overrides),
-        local_claims=(_local_title(current if local is None else local),),
-        providers=providers,
-    )
-    results = {result.destination: result for result in evaluate_report(report).results}
-    return results[TargetDestination.TITLE]
 
 
 def _pair(decorated: str) -> tuple:

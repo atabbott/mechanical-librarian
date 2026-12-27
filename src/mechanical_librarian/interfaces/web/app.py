@@ -1042,11 +1042,15 @@ class _SelectedDescriptionAdvice(_ClosedModel):
 
 
 class _DescriptionAdviceResponse(_ClosedModel):
-    state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
-    failure: Literal["unavailable", "invalid_output", "interrupted"] | None
-    engine: Literal["anthropic", "openai", "openrouter"]
-    model: str = Field(max_length=256)
-    attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
+    # The attempt's half is null where no advice ran on the case and the
+    # owner's choice carries from an earlier reading (#2172).
+    state: Literal["requested", "running", "succeeded", "failed", "interrupted"] | None
+    failure: (
+        Literal["unavailable", "invalid_output", "daily_limit", "interrupted"] | None
+    )
+    engine: Literal["anthropic", "openai", "openrouter"] | None
+    model: str | None = Field(max_length=256)
+    attempt_id: str | None = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
     current: bool
     candidate: _DescriptionCandidateCopy | None
     binding: DescriptionAdviceBinding
@@ -1076,6 +1080,18 @@ class _DescriptionAdviceResponse(_ClosedModel):
             raise ValueError("description selection snapshot mismatch")
         if self.application_outcome is not None and self.selection is None:
             raise ValueError("description outcome requires selection")
+        attempt = (self.state, self.engine, self.model, self.attempt_id)
+        if any(part is None for part in attempt) and any(
+            part is not None for part in attempt
+        ):
+            raise ValueError("description attempt mismatch")
+        if self.attempt_id is None and (
+            self.failure is not None
+            or self.candidate is not None
+            or self.current
+            or self.selection is None
+        ):
+            raise ValueError("description attempt mismatch")
         if self.candidate is not None and (
             self.candidate.attempt_id != self.attempt_id
             or self.candidate.engine != self.engine
@@ -1132,6 +1148,22 @@ class _OwnerNames(_ClosedModel):
     )
 
 
+class _OwnerSeries(_ClosedModel):
+    """Series entry: names, each with an optional number (#2110).
+
+    It opens with the field's current series. `offered` is each series a source
+    gives that the field does not list so; `previous` is what the field held
+    before its latest verified write, and `pinned` what a changed pin keeps.
+    """
+
+    max_items: Literal[16]
+    max_characters: Literal[512]
+    max_number_bytes: Literal[128]
+    offered: list[_SeriesValue] = Field(max_length=16)
+    previous: list[_SeriesValue] | None = Field(max_length=16)
+    pinned: list[_SeriesValue] | None = Field(max_length=16)
+
+
 class _OwnerControl(_ClosedModel):
     """F59's owner controls for one field; each part is offered or null.
 
@@ -1143,8 +1175,9 @@ class _OwnerControl(_ClosedModel):
     entry: _OwnerEntry | None
     subset: _OwnerSubset | None
     names: _OwnerNames | None
+    series: _OwnerSeries | None
     clear: StrictBool
-    current: StrictStr | list[StrictStr] | None
+    current: StrictStr | list[StrictStr] | list[_SeriesValue] | None
     withdraw: Literal["available", "in_progress", "written"] | None
 
 
@@ -1257,8 +1290,6 @@ class _ReviewField(_ClosedModel):
     pin: _FieldPin | None
     # A refused pin waits only for the next scan: the change is written (#1984).
     change_written: bool
-    # The owner's cover choice was written and checked (#2611).
-    cover_choice_written: bool
     pin_control: _PinControl | None
     # The owner's accept holds the value already written (ADR-0105).
     no_change_required: bool = False
@@ -2511,7 +2542,7 @@ _ExcludedFileKind: TypeAlias = Literal[
     "title_unreadable",
 ]
 _FileHealthKind: TypeAlias = Literal[
-    _MediaHealthKind, _StoppedFileKind, _ExcludedFileKind
+    _MediaHealthKind, "ebook_encrypted", _StoppedFileKind, _ExcludedFileKind
 ]
 
 
@@ -2542,13 +2573,16 @@ class _FileHealthExcluded(_ClosedModel):
 
 
 class _FileHealthWork(_ClosedModel):
-    """One work: its media-health statements, the failure that stopped it, or
-    why the catalogue leaves it unprepared. No path or file name."""
+    """One work: its media-health statements, its ebook's declared encryption,
+    the failure that stopped it, or why the catalogue leaves it unprepared. No
+    path or file name."""
 
     authors: list[Annotated[str, Field(max_length=512)]] = Field(
         max_length=MAX_FILE_HEALTH_AUTHORS
     )
     connection: str = Field(max_length=512)
+    # Whether the prepared ebook's header declares encryption.
+    ebook_encrypted: bool
     excluded: _FileHealthExcluded | None
     item: str = Field(max_length=512)
     library: str = Field(max_length=512)
@@ -3080,7 +3114,9 @@ class _ActivityEvent(_ClosedModel):
     # write's latest row reads `retry_waiting` while it is tried again, and
     # `retry_stopped` once it stopped trying and waits for Try again,
     # `retry_spent` once its history has no room for another try, and a
-    # stopped cover's `cover_stopped` until it is chosen again (#2245).
+    # stopped cover's `cover_stopped` until it is chosen again (#2245). A
+    # stopped title and subtitle write with only its subtitle answered reads
+    # `title_stopped` until the title is chosen (#2270).
     note: (
         Literal[
             "asked_again",
@@ -3097,6 +3133,7 @@ class _ActivityEvent(_ClosedModel):
             "retry_spent",
             "retry_stopped",
             "retry_waiting",
+            "title_stopped",
             "waiting_for_check",
             "waiting_for_link",
             "waiting_for_preparation",
@@ -3180,6 +3217,7 @@ class _ActivityLedger(_ClosedModel):
 class _ActivityWaitingReasons(_ClosedModel):
     applying: int = Field(ge=0)
     awaiting_permission: int = Field(ge=0)
+    awaiting_preparation: int = Field(ge=0)
     held_for_recovery: int = Field(ge=0)
     retrying: int = Field(ge=0)
     scheduled: int = Field(ge=0)

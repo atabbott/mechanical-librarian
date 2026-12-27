@@ -80,13 +80,13 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.support.audiobook_reports import numbered_audiobook_report
 from tests.support.close_recordings import (
     _own_cover_beside,
     cover_library,
     unadmitted_own_asin,
 )
+from tests.support.confirmed_reset import _confirmed_start
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
@@ -99,15 +99,16 @@ from tests.support.file_health_library import (
     ebook_file,
     over_512,
 )
+from tests.support.identifier_import_site import identifier_web
+from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
+from tests.support.name_variants import named_report
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
+from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
 from tests.support.set_aside import set_aside_of_each_kind
 from tests.support.signed_in_app import NOW, _Live, _signed_in
-from tests.unit.test_identifier_import_web import identifier_web
-from tests.unit.test_name_variants import named_report
-from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
@@ -323,6 +324,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
             store, live.access, store.current_settings, lambda: 1_005
         ).prepare(_report_of(live, case_id), binding, current, retry=True)
         retries["succeeded"] = _advice(live, case_id)
+        live.call("POST", f"/api/v1/review-cases/{case_id}/description-advice/retry")
+        attempt, current = _attempt(live, binding, 1_006)
+        assert store.start(attempt, 1_006, current)
+        store.finish(attempt, None, 1_007, current, failure="daily_limit")
+        retries["limited"] = _advice(live, case_id)
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]
@@ -818,11 +824,13 @@ def test_library_duplicates(tmp_path: Path) -> None:
 
 
 def test_library_file_health(tmp_path: Path) -> None:
-    """#1343: a work of each source, with and without a row Library opens."""
+    """#1343, #2845: a work of each source, with and without a row Library opens."""
     library = FileHealthLibrary(tmp_path)
     try:
         cased = numbered_audiobook_report(library="audiobooks", item="numbered")
-        library.publish(cased)
+        library.publish(
+            cased, kindle_report("kindle", "azw3", KindleBook(encryption=2))
+        )
         proposal = evaluate_report(cased)
         library.repository.publish_proposal(proposal)
         library.repository.admit_review_case(proposal)

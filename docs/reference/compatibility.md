@@ -137,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v37` |
-| `deterministic-shadow-decision-policy-v37` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v38` |
+| `deterministic-shadow-decision-policy-v38` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -193,9 +193,9 @@ discarded and written again, so it never needs a clean rebuild.
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v14`, `review-preparation-v3`, `review-case-detail-v21`,
+`review-library-v14`, `review-preparation-v3`, `review-case-detail-v22`,
 `review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
-`review-attention-v2` and `continuous-field-activity-v8`. The generated
+`review-attention-v2` and `continuous-field-activity-v9`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
 

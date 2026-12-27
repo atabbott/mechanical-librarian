@@ -2319,6 +2319,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
         # Prepared against `authors`, which no consent covers: only the owner
         # resolves this, and the `Enable writes` action is what resolves it.
         "awaiting_permission": 3,
+        "awaiting_preparation": 0,
         "scheduled": 4,
         "retrying": 2,
         "held_for_recovery": 0,
@@ -2481,6 +2482,7 @@ def test_a_store_with_no_writes_has_nothing_waiting() -> None:
 
     assert service.activity()["waiting"] == {
         "awaiting_permission": 0,
+        "awaiting_preparation": 0,
         "scheduled": 0,
         "retrying": 0,
         "held_for_recovery": 0,
@@ -3805,6 +3807,52 @@ def test_a_case_that_failed_twice_is_checked_again_where_it_failed_last() -> Non
     _checked(service, repository, now)
     assert repository.whole_reads == 1
     assert service._last_failure == "authority_binding"
+
+
+@pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))
+def test_a_plan_that_no_longer_binds_is_named_and_the_walk_goes_on(error) -> None:
+    """A plan refused for what its decision binds is that decision's failure,
+    whichever step refuses it: the decisions behind it plan (#2875)."""
+    decisions = _decisions(3)
+    refusals = [error("authority_binding")]
+
+    def refused_once():
+        if refusals:
+            raise refusals.pop()
+
+    service, _, planners, _, _ = _walk_service(
+        decisions,
+        consented={value.review_case_id for value in decisions},
+        planned=refused_once,
+    )
+    service._run_until_idle()
+    # Each is tried once; only the first was refused.
+    assert planners[("primary", "beta")].planned == [
+        value.decision_id for value in decisions
+    ]
+    assert service._failed_decision == (decisions[0].decision_id, "authority_binding")
+
+
+@pytest.mark.parametrize("error", (FieldEffectError, GuardedApplicationError))
+@pytest.mark.parametrize("code", ("persistence", "consent", "decision_value"))
+def test_a_planning_failure_of_another_kind_still_stops_the_pass(error, code) -> None:
+    """A storage fault, or any code that is no refusal of one decision's
+    binding, is the pass's failure: the walk stays before that decision."""
+
+    def failing():
+        raise error(code)
+
+    decisions = _decisions(3)
+    service, _, planners, _, _ = _walk_service(
+        decisions,
+        consented={value.review_case_id for value in decisions},
+        planned=failing,
+    )
+    for _ in range(2):
+        with pytest.raises(error, match=f"^{code}$"):
+            service._run_until_idle()
+    assert planners[("primary", "beta")].planned == [decisions[0].decision_id] * 2
+    assert service._failed_decision is None
 
 
 def test_a_check_brings_back_a_plan_refused_for_its_authority() -> None:

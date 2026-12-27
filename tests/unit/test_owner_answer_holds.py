@@ -25,9 +25,11 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from tests.support.automatic_title import (
+    GENRES,
     ORIGINAL,
     OWN,
     SOURCES,  # noqa: F401  # reason: other test modules still import it from here
+    _hold,
 )
 from tests.support.automatic_title import activate_policy as _activate
 from tests.support.automatic_title import automatic_decisions as _automatic
@@ -38,20 +40,12 @@ from tests.support.automatic_title import case_field as _field
 from tests.support.automatic_title import queued_write as _queued
 from tests.support.automatic_title import title_profile as _profile
 from tests.support.automatic_title import title_store as _store
-from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     hold_root,
-    hold_token,
     record_recomputes,  # noqa: F401
     resume,
 )
 from tests.support.owner_values import OwnerStore, rewritten
-
-GENRES = genre_report(current=("Drama",), genres=("Fantasy",))
-
-
-def _hold(store: OwnerStore, destination: str = "title") -> str | None:
-    return hold_token(store.repository, store.case.review_case_id, destination)
 
 
 def _root(store: OwnerStore, destination: str = "title") -> str | None:

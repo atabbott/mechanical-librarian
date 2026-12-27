@@ -45,7 +45,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -75,7 +74,27 @@
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
       "offer_digest": "039483c42377189400a504363fec84f2abac3d947fc9b0030e7808ea52f82826",
-      "owner_control": null,
+      "owner_control": {
+        "clear": false,
+        "current": null,
+        "entry": null,
+        "names": null,
+        "series": {
+          "max_characters": 512,
+          "max_items": 16,
+          "max_number_bytes": 128,
+          "offered": [
+            {
+              "name": "Slough House",
+              "sequence": "3"
+            }
+          ],
+          "pinned": null,
+          "previous": null
+        },
+        "subset": null,
+        "withdraw": null
+      },
       "pin": null,
       "pin_control": {
         "pin": "available",
@@ -145,7 +164,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -180,6 +198,7 @@
         "current": null,
         "entry": null,
         "names": null,
+        "series": null,
         "subset": {
           "max_items": 32,
           "options": [
@@ -266,7 +285,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -375,7 +393,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -413,6 +430,7 @@
           "suggestions": []
         },
         "names": null,
+        "series": null,
         "subset": null,
         "withdraw": null
       },
@@ -455,7 +473,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -555,7 +572,6 @@
       "classification_cause": "review_needed",
       "classification_reason": "This field needs your choice.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -594,6 +610,7 @@
           "max_items": 32,
           "previous": null
         },
+        "series": null,
         "subset": null,
         "withdraw": null
       },
@@ -636,7 +653,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -706,7 +722,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -757,7 +772,7 @@
       "asked_again": null,
       "automatic_decision": {
         "candidate_id": null,
-        "decision_id": "automatic_decision_b19215922cbe8f1b8891da21a05f54e9b93be4e397f663245c72fbd82f5b7c42",
+        "decision_id": "automatic_decision_bcbdae6eb160b1e452099bb38eb9e2c65662bdd48ab4053a8803c82d1cf77161",
         "destination": "description",
         "occurred_at": 4,
         "outcome": "keep_current",
@@ -810,7 +825,6 @@
       "classification_cause": "automatic_decided",
       "classification_reason": "Automatic decided this field. You can change it here.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -927,7 +941,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -997,7 +1010,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1084,7 +1096,6 @@
       "classification_cause": "owner_choosable",
       "classification_reason": "Tags are off in your settings, so your tags are left as they are and there is nothing to decide. You can still choose proposed tags.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1159,7 +1170,6 @@
       "classification_cause": "nothing_to_decide",
       "classification_reason": "Nothing to decide for this field.",
       "corroboration_sources": [],
-      "cover_choice_written": false,
       "cover_consideration": null,
       "cover_taste_suggestion": null,
       "current": {
@@ -1210,7 +1220,7 @@
   "recording_identity_basis": null,
   "recording_match_basis": null,
   "review_case_id": "review_case_7fd063e69b229cfa0280f6128e7bca06b51d93ca83d682a30209c218ee1bbe57",
-  "schema_version": "review-case-detail-v21",
+  "schema_version": "review-case-detail-v22",
   "sidecars_set_aside": [],
   "target": {
     "authors": ["Mick Herron"],

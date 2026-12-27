@@ -37,11 +37,11 @@ from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.infrastructure.configuration import (
     load_configuration_document,
 )
+from tests.support.configuration_sources import _review_with_work_identity
 from tests.support.owner_settings_stores import (
     owner_settings_document as _document,
 )
 from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
-from tests.unit.test_metadata_configuration import _review_with_work_identity
 
 
 def _with_level(revision: int, level: str) -> OwnerSettingsDocument:
