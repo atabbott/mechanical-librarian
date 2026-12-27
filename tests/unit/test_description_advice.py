@@ -393,12 +393,9 @@ def test_rewrite_addresses_and_invisible_characters_need_a_source(
     assert adds_unsourced_address(text, _SOURCES) is adds
 
 
-def test_reading_addresses_takes_linear_time() -> None:
-    """The longest description, in the shapes that once took seconds, reads
-    in under a second each (#2771, review rounds 1 and 2)."""
-    import time
-
-    shapes = (
+@pytest.mark.parametrize(
+    "shape",
+    [
         "a.",
         "a-",
         "a.b-",
@@ -444,13 +441,18 @@ def test_reading_addresses_takes_linear_time() -> None:
         "1.2.3.4詳",
         "1.",
         ".com™",
-    )
-    for shape in shapes:
-        text = (shape * (16_384 // len(shape)))[:16_384]
-        # Processor time, so other work on the machine does not count.
-        started = time.process_time()
-        adds_unsourced_address(text, (text[:4096],) * 4)
-        assert time.process_time() - started < 1, shape
+    ],
+)
+def test_reading_addresses_takes_linear_time(shape: str) -> None:
+    """The longest description, in the shapes that once took seconds, reads
+    in under a second each (#2771, review rounds 1 and 2)."""
+    import time
+
+    text = (shape * (16_384 // len(shape)))[:16_384]
+    # Processor time, so other work on the machine does not count.
+    started = time.process_time()
+    adds_unsourced_address(text, (text[:4096],) * 4)
+    assert time.process_time() - started < 1
 
 
 @pytest.mark.parametrize(
@@ -465,10 +467,19 @@ def test_reading_addresses_takes_linear_time() -> None:
     ],
     ids=["attribute", "paragraph", "line_break", "dash", "japanese", "redirect"],
 )
-def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) -> None:
-    for text in ("More at https://example.com/book.", "More at example.com/book."):
-        assert adds_unsourced_address(text, (source,)) is False
-    assert adds_unsourced_address("More at example.com/other.", (source,)) is True
+@pytest.mark.parametrize(
+    ("text", "adds"),
+    [
+        ("More at https://example.com/book.", False),
+        ("More at example.com/book.", False),
+        ("More at example.com/other.", True),
+    ],
+    ids=["with_scheme", "without_scheme", "another_path"],
+)
+def test_a_source_address_beside_markup_or_other_text_is_sourced(
+    text: str, adds: bool, source: str
+) -> None:
+    assert adds_unsourced_address(text, (source,)) is adds
 
 
 @pytest.mark.parametrize(

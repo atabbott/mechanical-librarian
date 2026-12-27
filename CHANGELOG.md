@@ -2536,8 +2536,9 @@ brackets are GitHub issues.
   publisher, title or subtitle (#2787).
 - **Derived regeneration required.** A title that sources spell with different
   capitals is offered as most of them spell it. One of several words is not
-  offered all in capitals while a source spells it otherwise. Before, one source's "SALT ROADS" was offered and
-  could be written over "Salt Roads" from three others (#2728).
+  offered all in capitals while a source spells it otherwise. Before, one
+  source's "SALT ROADS" was offered and could be written over "Salt Roads"
+  from three others (#2728).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

@@ -43,7 +43,8 @@ def ending_on_stop() -> Iterator[None]:
 
     Uvicorn takes the signal over while it serves and raises it again once it
     has shut down. The handlers stay in place afterwards, for a second signal
-    while Python ends the process.
+    while Python ends the process. One that comes after Python has reset them
+    ends the process by the signal, with every store already closed.
     """
     asked = False
     over = False
