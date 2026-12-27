@@ -74,7 +74,9 @@ not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
 choice to make, the field reads as decided. For a description you chose from
 the adviser, the choices are its sources' descriptions and your cleanup
-choices. A change of reviewer model alone does not ask it again. Withdrawing a
+choices. A change of reviewer model alone does not ask it again, and the
+work's page shows the kept description as your choice even with no
+description adviser set up. Withdrawing a
 decision gives the field back to your answer from an earlier read, if there is
 one, and Automatic stays off it; otherwise Automatic decides it from the next
 read. After Resume automatic handling, Automatic's decision for the field, if
@@ -492,6 +494,14 @@ which still asks: dropping the region is a replacement the audiobook
 qualification never measured. Beside a different language, a value that only
 respells the current one is not offered. Region is not written, and base or
 script disagreements stay your choice. No language is inferred.
+
+A current value of `und`, in any letter case, says the language is not known.
+It counts as an empty field and is never offered as a choice. An empty
+language is filled with the language the work's own file states. When the file
+states none, or states `und`, the field is filled when at least two
+independent sources name one language and nothing names another. With one
+source alone, or two sources that repeat one record, the field still needs
+your choice. An audiobook is also filled from its matched recording.
 
 ## Description
 

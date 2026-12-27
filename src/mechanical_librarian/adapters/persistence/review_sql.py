@@ -714,19 +714,30 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     or left waiting, does not ask by itself (contract Q14). A cover asks only
     by its outcome, which its own check writes (#2154, #2240), and so also
     where the case reads the answer as its own: the check asks a cover chosen
-    on the case again when a later comparison there cannot keep it (#2289)."""
-    return (
-        f"({answer}.pin_fingerprint IS NULL AND ({answer}.destination='cover' "
-        "OR NOT "
-        + _read_as_own_sql(answer, case, destination)
-        + f") AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
-        + _carry_outcome_sql(
-            answer,
-            case,
-            "'question_changed','target_changed','asked_again','invalid'",
-        )
-        + "))"
+    on the case again when a later comparison there cannot keep it (#2289).
+    An owner's chosen description the case reads as its own asks likewise
+    only by its outcome there: the check asks it again once it can no longer
+    be written (#2175)."""
+    asking = _carry_outcome_sql(
+        answer,
+        case,
+        "'question_changed','target_changed','asked_again','invalid'",
     )
+    return (
+        f"({answer}.pin_fingerprint IS NULL AND CASE WHEN "
+        f"{answer}.destination='cover' THEN {asking} WHEN "
+        + _read_as_own_sql(answer, case, destination)
+        + f" THEN {answer}.source='authored_description' AND {asking} "
+        f"ELSE {answer}.carry_eligible=0 OR {asking} END)"
+    )
+
+
+def carry_deferred_sql(answer: str, case: str) -> str:
+    """Whether the question check put the record row `answer` off on case
+    `case` in its current episode, as its plan was still in flight
+    (`deferred`): the case page shows the answer as the owner's meanwhile
+    (#2264)."""
+    return _carry_outcome_sql(answer, case, "'deferred'")
 
 
 def carry_waiting_sql(answer: str, case: str) -> str:
@@ -737,7 +748,7 @@ def carry_waiting_sql(answer: str, case: str) -> str:
     Attention)."""
     return (
         "("
-        + _carry_outcome_sql(answer, case, "'deferred'")
+        + carry_deferred_sql(answer, case)
         + " OR ("
         + _carry_outcome_sql(answer, case, "'resume_pending'")
         + f" AND {answer}.open_resume_id IS NOT NULL AND NOT EXISTS (SELECT 1 "
@@ -1029,6 +1040,18 @@ _COVER_ASKED_AGAIN_SQL = (
 )
 
 
+# The record's answer the case's chosen advice `authored` names, which the
+# question check asked again on case `rc`: the owner's chosen description
+# then settles nothing there (#2175).
+_DESCRIPTION_ASKED_AGAIN_SQL = (
+    "EXISTS (SELECT 1 FROM owner_field_answers description_asked WHERE "
+    + _record_key_sql("description_asked", "c", "'description'")
+    + " AND description_asked.answer_id=authored.decision_id AND "
+    + asked_again_sql("description_asked", "rc.review_case_id", "'description'")
+    + ")"
+)
+
+
 # A field the question check left waiting is settled meanwhile (ADR-0108).
 _CARRY_WAITING_CLEAR_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM owner_field_answers waiting WHERE "
@@ -1056,7 +1079,8 @@ _CARRY_WAITING_CLEAR_SQL = (
 # over the withdrawal completed or is open and has not failed
 # (`_withdrawn_automatic_sql`). A cover pointer, or the case's own cover
 # choice, settles its field unless the cover check asked the record's cover
-# answer again on the case (#2154, #2289). A
+# answer again on the case (#2154, #2289), and the owner's chosen description
+# settles its field unless the check asked it again there (#2175). A
 # pin in force settles its field. A pin or
 # unpin row is never the latest decision, so an answer under a pin settles its
 # field as it would without one, including while its pin waits for the chosen
@@ -1083,7 +1107,9 @@ _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
     + " AND NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=rc.review_case_id AND result.destination='description'"
     " AND NOT " + _PIN_CHANGED_SQL + " AND (EXISTS (SELECT 1 FROM "
     "owner_authored_descriptions owner_authored WHERE "
-    "owner_authored.decision_id=authored.decision_id) OR NOT "
+    "owner_authored.decision_id=authored.decision_id AND NOT "
+    + _DESCRIPTION_ASKED_AGAIN_SQL
+    + ") OR NOT "
     + _record_holds_sql("c", "result.destination")
     + " AND NOT "
     + _withdrawn_automatic_sql("rc.review_case_id", "result.destination", "c")
@@ -1392,6 +1418,7 @@ __all__ = [
     "asked_again_reason_sql",
     "asked_again_unsettled_sql",
     "record_asked_again_sql",
+    "carry_deferred_sql",
     "carry_waiting_sql",
     "_read_as_own_sql",
 ]

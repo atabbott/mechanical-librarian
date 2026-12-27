@@ -711,3 +711,46 @@ def test_an_overtaken_settings_save_is_out_of_date(prepared: _Races) -> None:
             [200, None],
             [409, "settings_stale"],
         ], passed
+
+
+def test_a_reading_published_while_its_write_is_sent_asks_nothing(
+    prepared: _Races,
+) -> None:
+    """A library check that read the book after the owner's title was claimed
+    for writing, and before it was sent, saw the title the write replaces. The
+    choice was written once, then asked again as a changed value until the
+    next reading (#2695)."""
+    title = "Frankenstein, Retold for the Race"
+
+    def scenario(service: RaceService, tabs: Sequence[Tab]) -> Actors:
+        chosen = _choose(tabs[0], _QUIET_BOOK, "title", title)()
+        assert chosen.status == 200, chosen
+
+        def scan() -> object:
+            answer = tabs[1].post(_SCAN)
+            service.run_preparation()
+            return answer
+
+        return {"writes": service.run_writes, "scan": scan}
+
+    alone = prepared.end(scenario, [("writes", None)])
+    labels = [label for actor, label in alone.run.trace if actor == "writes"]
+    sent = [index for index, label in enumerate(labels) if label.startswith("PATCH ")]
+    written = next(
+        index for index, (_, body) in enumerate(alone.writes) if title in body
+    )
+    # From the step after the claim's lock, which writes the claim, through
+    # the PATCH. A reading published before the claim replaces the plan, as
+    # #2264 has it.
+    claim = max(
+        index
+        for index in range(sent[written])
+        if labels[index].startswith("lock application.field_effects")
+    )
+    for passed in range(claim + 2, sent[written] + 2):
+        steps: list[Step] = [("writes", passed), ("scan", None), ("writes", None)]
+        ended = prepared.end(scenario, steps)
+        fields: Any = ended.state["fields"]
+        library: Any = ended.state["library"]
+        assert library[_QUIET_BOOK]["title"] == title, steps
+        assert fields[f"{_QUIET_BOOK} title"][2:4] == [False, "owner_entered"], steps

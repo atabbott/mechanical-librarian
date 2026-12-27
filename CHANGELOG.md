@@ -351,6 +351,28 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- The review page now shows the newer answer when a choice you made on a work
+  has since been changed elsewhere. Before, it kept showing your recorded
+  choice while you worked on other works, so coming back could still mark
+  your earlier one after another tab or browser had made a different choice
+  for that field. Retry description advice also keeps showing "Requesting
+  retry…" when you leave a work and come back before the answer arrives,
+  where it used to show as ready again and a second press was refused
+  (#2680).
+- A choice being written to Audiobookshelf could come back in Attention as
+  asked again. If a library check read the work after the write had started
+  but before Audiobookshelf showed it, the check saw the old value, so the
+  field was asked again as "the value changed" with the old value shown as
+  current, until the work was next read. Your choice was still written
+  correctly and only once. Now a reading taken while the field's own write is
+  under way waits for the write's result, and once the write is confirmed your
+  choice stays settled and nothing is asked (#2695).
+- **Derived regeneration required.** A description you chose that was not yet
+  written could be left waiting for good after a settings save, neither
+  written nor asked. A reviewer save that leaves the description adviser as it
+  was now leaves your choice to be written. A changed cleanup option or
+  adviser asks it again in Attention, with your earlier choice still shown
+  (#2175).
 - **Clean rebuild required.** The application database keeps the owner's
   decisions, choices, controls and write plans apart from what preparation
   rebuilds. One record of each field's latest answer keeps Automatic off it on
@@ -1788,6 +1810,19 @@ brackets are GitHub issues.
   directory record that its end record does not ask for, and a member listed
   under two different names. Ordinary and ZIP64 archives read as before
   (#2403).
+- A choice of yours that is waiting to be written still shows as your choice
+  in Library after its work is prepared again. While writes were paused, a
+  field showed only its current value, and a cover said no value was chosen
+  for you. Nothing was lost, and both were written once writes resumed
+  (#2264).
+- **Derived regeneration required.** A language of `und`, in any letter case,
+  means the language is not known, and counts as an empty field. When a work's
+  file states no language, the field is now filled once at least two
+  independent sources name one language and nothing names another. An ebook
+  marked `UND` whose sources say English is written as "English" without
+  asking you. One source alone still asks, and so does any disagreement, such
+  as a Dutch tag against English sources. An audiobook's regional tag such as
+  `en-GB` still asks (#2251).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -2706,6 +2741,10 @@ brackets are GitHub issues.
   Before, another work was tried every 10 minutes and lost its suggestion; now
   a refused suggestion is asked again. A taste answer ends the pause too, and
   Try again on a profile is sent at once (#2817).
+- A description you chose from the adviser, kept for a later reading of the
+  work and not yet written, now shows on the work's page as your choice even
+  where no advice was prepared for that reading, as when the description
+  adviser was removed since. It shows the text that will be written (#2172).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
