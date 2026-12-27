@@ -323,7 +323,7 @@ def _confirmation_report(
     from tests.support.carried_recordings import (
         _report as _lead_report,
     )
-    from tests.unit.test_hardcover_asin_leads import _hardcover
+    from tests.support.hardcover_asin_leads import _hardcover
 
     claims = _lead_claims(carried=None, narrator=narrator)
     hardcover = _hardcover(*editions)
@@ -353,8 +353,8 @@ def _unconfirmed(report: MetadataReport) -> tuple[str, ...]:
 
 
 def _lead_edition(edition_id: int, asin: str | None, narrator: str = "Ilsa Brandt"):
-    from tests.unit.test_hardcover_asin_leads import _LOCAL as _LEAD_LOCAL
-    from tests.unit.test_hardcover_asin_leads import _edition as _lead
+    from tests.support.hardcover_asin_leads import _LOCAL as _LEAD_LOCAL
+    from tests.support.hardcover_asin_leads import _edition as _lead
 
     return _lead(edition_id, _LEAD_LOCAL, narrator, asin)
 
@@ -414,8 +414,8 @@ def test_an_asin_audible_answers_with_a_product_is_not_unconfirmed(
     )
     from tests.support.carried_recordings import _claims as _lead_claims
     from tests.support.carried_recordings import _report as _lead_report
-    from tests.unit.test_hardcover_asin_leads import _LOCAL as _LEAD_LOCAL
-    from tests.unit.test_hardcover_asin_leads import _hardcover
+    from tests.support.hardcover_asin_leads import _LOCAL as _LEAD_LOCAL
+    from tests.support.hardcover_asin_leads import _hardcover
 
     claims = _lead_claims(carried=None, narrator=None)
     hardcover = _hardcover(_lead_edition(3, "B0LEADREC1"), _lead_edition(5, None))
@@ -487,7 +487,7 @@ def test_an_echoed_sidecar_narrator_still_judges_the_editions_cast(
     from tests.support.carried_recordings import (
         _report as _lead_report,
     )
-    from tests.unit.test_hardcover_asin_leads import _hardcover
+    from tests.support.hardcover_asin_leads import _hardcover
 
     report = _lead_report(
         _lead_claims(carried=None, narrator=None),

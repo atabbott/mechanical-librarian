@@ -11,15 +11,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, cast
+from typing import cast
 
-from mechanical_librarian.adapters.field_effect_authority import (
-    PersistedFieldEffectAuthority,
-)
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.continuous_field_effects import (
-    ContinuousGuardedApplication,
-)
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
     AutomaticDecision,
@@ -27,7 +20,7 @@ from mechanical_librarian.domain.automatic_decision import (
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from mechanical_librarian.interfaces.web.app import _ActivityResponse
+from tests.support.activity_ledger_reads import _activity, _events
 from tests.support.field_effects import (  # noqa: F401
     CAPABILITY,
     DEPENDENCY,
@@ -37,48 +30,6 @@ from tests.support.field_effects import (  # noqa: F401
     envelope,
     metadata_report,
 )
-
-
-def _application(repository: object) -> ContinuousGuardedApplication:
-    store = cast("Any", repository)
-    return ContinuousGuardedApplication(
-        store,
-        {},
-        {},
-        PersistedFieldEffectAuthority(store),
-        (("primary", "books"),),
-        lambda: 2_000,
-        lambda *_: None,
-        activity_only=True,
-    )
-
-
-def _activity(
-    environment: _EffectEnvironment, *, search: str | None = None
-) -> dict[str, object]:
-    """Read Activity as the web transport does, from a fresh page reader too."""
-    reader = open_repository(
-        environment.database_path,
-        create=False,
-        authority=environment.repository.authority,
-    )
-    try:
-        reader.configure_activity_page_reader()
-        actual = _application(reader).activity(search=search)
-        assert actual == _application(environment.repository).activity(search=search)
-        # The response model admits exactly the notes the read produces.
-        _ActivityResponse.model_validate(actual)
-        return actual
-    finally:
-        reader.close()
-
-
-def _events(
-    environment: _EffectEnvironment, *, search: str | None = None
-) -> list[dict[str, object]]:
-    events = _activity(environment, search=search)["events"]
-    assert isinstance(events, list)
-    return events
 
 
 def _admit(

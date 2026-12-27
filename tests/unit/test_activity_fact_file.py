@@ -54,12 +54,12 @@ from tests.support.activity_fact_witness import (  # noqa: F401
     _record_decision,
     ledger,
 )
-from tests.support.store_runtime import quiet_store_runtime
-from tests.unit.test_activity_background_projection import (
+from tests.support.activity_polls import (
     _configuration,
     _poll,
     _settled,
 )
+from tests.support.store_runtime import quiet_store_runtime
 
 
 @pytest.fixture(autouse=True)

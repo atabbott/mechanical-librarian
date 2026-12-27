@@ -53,7 +53,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.audiobook_reports import synthetic_audiobook_bibliographic_report
-from tests.support.automatic_title import ORIGINAL, SOURCES
+from tests.support.automatic_title import ORIGINAL, SOURCES, _hold
 from tests.support.automatic_title import automatic_decisions as _automatic
 from tests.support.automatic_title import case_field as _field
 from tests.support.automatic_title import queued_write as _queued
@@ -67,7 +67,6 @@ from tests.support.owner_field_record import (
 from tests.support.owner_field_record import resume as resume_field
 from tests.support.owner_pins import _ASKED_AGAIN, _asked, _read
 from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
-from tests.unit.test_owner_answer_holds import _hold
 
 ORCHARD = {"kind": "text", "value": "The Silent Orchard"}
 ANOTHER = "Another Example Title"

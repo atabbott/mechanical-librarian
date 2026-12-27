@@ -60,7 +60,7 @@ from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_OUTPUT_SCHEMA,
 )
 from tests.support.anthropic_answers import ANTHROPIC
-from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG
+from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG, _plan
 from tests.support.cover_packet_cases import _packet_case
 from tests.support.damaged_answers import (
     FAILED_ANSWERS,
@@ -80,7 +80,6 @@ from tests.support.openrouter_answers import (
     _models,
     _taste_request,
 )
-from tests.unit.test_audiobookshelf_field_effect import _plan
 
 _SEEDS = range(12)
 _CASES_PER_SEED = 10

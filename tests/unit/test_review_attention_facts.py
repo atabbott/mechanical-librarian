@@ -41,6 +41,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
+from tests.support.attention_facts import _derived, _facts
 from tests.support.attention_states import (
     _automatic_decision,
     _cover_selection,
@@ -67,11 +68,6 @@ from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.representative_library import _plan, _representative_database
 from tests.support.review_cases import _resolve_policies
 
-_FACTS_SQL = (
-    "SELECT connection_name,library_name,item_id,report_id,destination,"
-    "cover_consideration_id,cover_policy_reference,cover_refresh_admits "
-    "FROM review_attention_facts"
-)
 # The derivation reaches these append-only parents only through a child whose
 # immediate foreign key names them, so inserting one reaches no fact.
 _PARENTS = {
@@ -128,14 +124,6 @@ _PRE_1249_WITH_KEPT_COVER_SQL = (
     .replace(_FACT_REFRESH_SQL, _RAW_REFRESH_SQL, 1)
     .replace(MANUAL_READY_COVER_ATTENTION_SQL, MEASURED_COVER_ATTENTION_SQL, 1)
 )
-
-
-def _facts(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
-    return sorted(connection.execute(_FACTS_SQL).fetchall(), key=repr)
-
-
-def _derived(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
-    return sorted(connection.execute(_ATTENTION_FACT_SOURCE_SQL).fetchall(), key=repr)
 
 
 @pytest.fixture(scope="module")

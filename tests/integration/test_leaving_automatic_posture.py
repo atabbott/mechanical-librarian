@@ -69,6 +69,7 @@ from tests.support.audiobook_reports import (
     publish_audiobook_preview,
     synthetic_audiobook_bibliographic_report,
 )
+from tests.support.case_and_activity import _read
 from tests.support.owner_field_record import (  # noqa: F401
     hold_root,
     hold_token,
@@ -681,19 +682,6 @@ def _waiting(scheduler: ContinuousGuardedApplication) -> tuple[int, object]:
     waiting = cast(dict[str, Any], activity["waiting"])
     current = cast(dict[str, Any] | None, activity["current_waiting"])
     return waiting["scheduled"], None if current is None else current["destination"]
-
-
-def _read(library: _Library, scheduler: ContinuousGuardedApplication) -> dict[str, Any]:
-    """Read the case page and Activity as the review API does."""
-    detail = InspectCurrentReviewCase(library.root).run(library.case_id())
-    activity = scheduler.activity(
-        search=None, event_type="all", range_days=30, page=1, page_size=25
-    )
-    fields = {
-        str(field["destination"]): field
-        for field in cast(list[dict[str, Any]], detail["fields"])
-    }
-    return {"fields": fields, "activity": activity}
 
 
 def test_the_case_and_activity_read_after_leaving_automatic(

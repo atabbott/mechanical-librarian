@@ -22,10 +22,10 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.work_identity import work_title_election_matches
+from tests.support.decorated_titles import _title_result
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.language_reports import language_report
 from tests.support.proposal_evidence import consensus_provider_title
-from tests.unit.test_decoration_equivalence_titles import _title_result
 
 
 def _result(report: MetadataReport, destination: TargetDestination) -> ProposalResult:

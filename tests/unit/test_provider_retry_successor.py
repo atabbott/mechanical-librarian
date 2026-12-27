@@ -138,6 +138,7 @@ from tests.support.audiobookshelf_targets import synthetic_audio_file
 from tests.support.hardcover_evidence import hardcover_envelope
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.metadata_report_schemas import synthetic_latin_work_report
+from tests.support.provider_recovery_rail import _RETAINED_AUDIO
 
 
 class _Target:
@@ -154,13 +155,6 @@ class _Inspector:
 
     def unchanged(self, *_args, **_keywords):
         return self.current
-
-
-# One retained manifest for the source report every successor case reopens:
-# currentness re-proves the ordered track set, so the document has to name it.
-_RETAINED_AUDIO = AudioFacts(
-    tracks=(AudioTrackDigest(1, "b" * 64, "c" * 64, "m4b", "book.m4b"),)
-)
 
 
 class _Repository:
@@ -4194,7 +4188,7 @@ def test_a_retry_whose_merge_drops_a_companion_book_still_publishes() -> None:
     refit the successor would carry a companion book no edition links, which
     replay refuses, and the retry would be lost.
     """
-    from tests.unit import test_hardcover_companion_isbn as hardcover_tests
+    from tests.support import hardcover_companion_isbns as hardcover_tests
 
     def editions(book: int, offset: int) -> httpx.Response:
         if offset:

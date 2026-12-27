@@ -41,7 +41,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_leaving_automatic_posture import _read
+from tests.support.case_and_activity import _read
 from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Held as _Held
 from tests.support.prepared_library import Library as _Library

@@ -73,7 +73,7 @@ from tests.support.proposal_evidence import (
     retained_decoration_report,
 )
 from tests.support.review_cases import _report
-from tests.unit.test_review_library_persistence import _terminal_document
+from tests.support.terminal_documents import _terminal_document
 
 Pair = tuple[dict[str, Any], dict[str, Any]]
 

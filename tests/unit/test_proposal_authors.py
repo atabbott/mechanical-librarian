@@ -34,6 +34,7 @@ from tests.support.proposal_evidence import (
     _fields,
     _identity_bound_alias_report,
     _local_creator,
+    _narrator,
     _partially_bound_direct_author_report,
     _provider,
     _report,
@@ -893,17 +894,6 @@ def test_ambiguous_provider_contributor_does_not_become_partial_narrators() -> N
     )
     assert ProposalOutcome.INELIGIBLE == result.outcome
     assert () == result.alternatives
-
-
-def _narrator(provider: str, candidate: str) -> ProviderClaim:
-    return _claim(
-        provider,
-        candidate,
-        ClaimKind.CONTRIBUTOR,
-        "Nia Narrator",
-        scope=ClaimScope.WORK,
-        role="narrator",
-    )
 
 
 def test_a_narrator_cast_one_source_states_is_held_for_the_owner() -> None:

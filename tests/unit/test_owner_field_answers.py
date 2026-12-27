@@ -14,7 +14,6 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
 
 import pytest
 
@@ -22,9 +21,6 @@ from mechanical_librarian.adapters.persistence import (
     decisions,
     owner_field_answers,
     schema,
-)
-from mechanical_librarian.adapters.persistence.level_reconciliation import (
-    HUMAN_DECISION_INSERT_SQL,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -59,6 +55,16 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _description_candidate, _prepared
+from tests.support.field_answer_events import (
+    _CASE,
+    _GENRES,
+    _KEY,
+    _OTHER_CASE,
+    _bare,
+    _decision,
+    _event,
+    _id,
+)
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import copied_store, opens, regenerate, rewrite
 from tests.support.owner_field_record import (
@@ -68,120 +74,7 @@ from tests.support.owner_field_record import (
 from tests.support.owner_values import OwnerStore
 from tests.support.proposal_evidence import _report, _target_work_report
 
-_CASE = "review_case_" + "a" * 64
-_OTHER_CASE = "review_case_" + "b" * 64
-_KEY = ("primary", "books", "work")
-_GENRES = '{"kind":"list","value":["Fantasy"]}'
 _SELECTION = "cover_selection_" + "c" * 64
-
-
-def _id(tag: str) -> str:
-    return "human_decision_" + hashlib.sha256(tag.encode()).hexdigest()
-
-
-def _bare() -> sqlite3.Connection:
-    connection = sqlite3.connect(":memory:")
-    schema._create_schema(connection)
-    return connection
-
-
-def _decision(
-    connection: sqlite3.Connection,
-    tag: str,
-    *,
-    destination: str = "genres",
-    outcome: str = "accept",
-    selected: str = _GENRES,
-    case: str = _CASE,
-    episode: int = 0,
-    cause: str | None = None,
-    key: tuple[str, str, str] = _KEY,
-    carried_from: str | None = None,
-    halves: tuple[str, str] | None = None,
-) -> str:
-    """A ledger decision row as the store writes its columns; the document
-    carries only what the record reads."""
-    decision_id = _id(tag)
-    document: dict[str, object] = {"cause": cause, "episode": episode}
-    if carried_from is not None:
-        document["carried_from"] = carried_from
-        halves = halves or ("1" * 64, "2" * 64)
-    connection.execute(
-        HUMAN_DECISION_INSERT_SQL,
-        (
-            next_ordinal(connection),
-            decision_id,
-            case,
-            "review_proposal_" + "d" * 64,
-            "e" * 64,
-            destination,
-            "owner",
-            outcome,
-            selected,
-            hashlib.sha256(("idempotency" + tag).encode()).hexdigest(),
-            "f" * 64,
-            7,
-            json.dumps(document),
-            *key,
-            case,
-            case,
-            "null",
-            None,
-            carried_from,
-            *(halves or (None, None)),
-        ),
-    )
-    return decision_id
-
-
-def _event(
-    connection: sqlite3.Connection,
-    kind: str,
-    *,
-    request: str | None = None,
-    over: int = 2,
-    destination: str = "genres",
-    key: tuple[str, str, str] = _KEY,
-    event_id: str | None = None,
-    answer: str | None = None,
-) -> str:
-    previous = connection.execute(
-        "SELECT event_id FROM owner_field_events WHERE connection_name=? AND "
-        "library_name=? AND item_id=? AND destination=? ORDER BY rowid DESC LIMIT 1",
-        (*key, destination),
-    ).fetchone()
-    values = {
-        "connection_name": key[0],
-        "library_name": key[1],
-        "item_id": key[2],
-        "destination": destination,
-        "kind": kind,
-        "request_id": request,
-        "over_ordinal": over,
-        "scan_id": "scan-1" if kind == "resume_requested" else None,
-        "answer_id": answer,
-        "occurred_at": 9,
-    }
-    event_id = event_id or owner_field_event_id(
-        connection_name=key[0],
-        library_name=key[1],
-        item_id=key[2],
-        destination=destination,
-        kind=kind,
-        request_id=request,
-        over_ordinal=over,
-        scan_id=cast("str | None", values["scan_id"]),
-        answer_id=answer,
-        occurred_at=9,
-        previous_event_id=None if previous is None else previous[0],
-    )
-    connection.execute(
-        "INSERT INTO owner_field_events(event_id,connection_name,library_name,"
-        "item_id,destination,kind,request_id,over_ordinal,scan_id,answer_id,"
-        "occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        (event_id, *values.values()),
-    )
-    return event_id
 
 
 @pytest.fixture
