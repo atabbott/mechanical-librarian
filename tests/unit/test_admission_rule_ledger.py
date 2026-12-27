@@ -2507,7 +2507,7 @@ def _level_reports() -> tuple[str, str, str]:
     """A refused synopsis only the fold admits, a report with nothing to
     admit, and that second report as the previous schema wrote it."""
     from tests.support import ebook_synopsis
-    from tests.unit import test_level_proposal_sets as level_sets
+    from tests.support import level_answers as level_sets
 
     refused = level_sets._report(level_sets._refused(level_sets._synopsis()))
     plain = ebook_synopsis.synopsis_report()
@@ -2661,7 +2661,7 @@ def test_level_replay_output_is_aggregate_only(tmp_path: Path) -> None:
 
 def _no_level_fixture_strings(text: str) -> bool:
     """No value, title, creator or report identity of the level fixtures."""
-    from tests.unit import test_level_proposal_sets as level_sets
+    from tests.support import level_answers as level_sets
 
     refused, plain, _predecessor_text = _level_reports()
     identities = [json.loads(value)["report_id"] for value in (refused, plain)]

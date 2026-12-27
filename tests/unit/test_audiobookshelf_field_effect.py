@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 from tests.support.audiobookshelf_targets import SYNTHETIC_COVER_PNG as _PNG
 from tests.support.audiobookshelf_targets import FieldEffectTargetCase as _Case
-from tests.support.audiobookshelf_targets import target_snapshot
+from tests.support.audiobookshelf_targets import _plan, target_snapshot
 
 
 @pytest.fixture
@@ -71,54 +71,6 @@ def case() -> Iterator[_Case]:
         yield prepared
     finally:
         prepared.close()
-
-
-def _plan(
-    destination: str,
-    pre_value: object,
-    desired_value: object,
-    target_version: str | None = None,
-    envelope_identity: str = "a" * 64,
-    desired_form: str | None = None,
-    work_id: str = "item-1",
-) -> FieldEffectPlan:
-    authority = EffectAuthority(
-        "human_decision_" + "a" * 64,
-        "review_case_" + "b" * 64,
-        "c" * 64,
-        "fake_service",
-        "human",
-        "candidate",
-        None,
-        None,
-    )
-    consent = EffectConsent.create(
-        connection="primary",
-        library="books",
-        destination=destination,
-        envelope_identity=envelope_identity,
-        granted_at=1,
-    )
-    return FieldEffectPlan.create(
-        connection="primary",
-        library="books",
-        work_id=work_id,
-        destination=destination,
-        pre_value=pre_value,
-        desired_value=desired_value,
-        target_fingerprint="c" * 64,
-        target_version=(
-            target_version
-            if target_version is not None
-            else field_value_version(destination, pre_value)
-        ),
-        dependency_digests=("d" * 64,),
-        authority=authority,
-        consent=consent,
-        capability_digest="e" * 64,
-        created_at=1,
-        desired_form=desired_form,
-    )
 
 
 def test_metadata_effect_is_destination_minimal_and_readable(case: _Case) -> None:

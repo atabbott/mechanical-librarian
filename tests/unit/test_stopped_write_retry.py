@@ -53,6 +53,7 @@ from mechanical_librarian.domain.field_effect import (
     field_hold_seconds,
 )
 from mechanical_librarian.domain.readable_activity import failure_reason
+from tests.support.activity_ledger_reads import _activity, _events
 from tests.support.connection_probes import (
     _automatic_tags_lane,
     _kinds,
@@ -72,7 +73,6 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_activity_notes import _activity, _events
 
 
 def _circuit_open(

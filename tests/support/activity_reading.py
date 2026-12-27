@@ -11,7 +11,10 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.persistence.activity_facts import ActivityFactStore
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -113,3 +116,22 @@ def regenerated_reading(path: Path) -> tuple[dict[str, str], set[str]]:
     return {row_id: str(before[row_id]["author_label"]) for row_id in owner}, set(
         before
     ) - set(owner)
+
+
+def _read(
+    reader: SQLiteMetadataReportRepository,
+    search: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+    event_type: str = "all",
+) -> dict[str, object]:
+    """One page as the composed application reads it: inside one snapshot."""
+    return reader.field_effect_activity_snapshot(
+        lambda: reader.field_effect_activity_page(
+            search=search,
+            event_type=event_type,
+            occurred_after=0,
+            page=page,
+            page_size=page_size,
+        )
+    )

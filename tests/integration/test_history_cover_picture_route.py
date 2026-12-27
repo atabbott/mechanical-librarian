@@ -34,12 +34,13 @@ from mechanical_librarian.domain.cover_evidence import CoverSourceState
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web.app import _HistoryCoverItem
-from tests.integration import test_cover_choice_carry as covers
-from tests.integration.test_earlier_cover_choice_route import (
+from tests.support import carried_cover_choices as covers
+from tests.support import cover_rule_changes
+from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_history_client import (
     _assert_not_found,
     _client,
 )
-from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.cover_rule_changes import (
     _UNDECODABLE,
     _keep_current,
@@ -87,7 +88,9 @@ def _served(prepared: Any, tmp_path: Path) -> Iterator[TestClient]:
     reopened = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
     try:
         later = dataclasses.replace(prepared, repository=reopened)
-        served = types.SimpleNamespace(later=later, service=covers._service(later))
+        served = types.SimpleNamespace(
+            later=later, service=cover_rule_changes._service(later)
+        )
         with _client(cast("covers._Upgraded", served), tmp_path) as client:
             yield client
     finally:
@@ -113,8 +116,10 @@ def _decided(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Decid
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
         SYNTHETIC_MEASURED_RECORD,
     )
-    with covers._cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
-        covers._service(prepared)
+    with cover_rule_changes._prepared(
+        tmp_path, duplicate_size=(1200, 1800)
+    ) as prepared:
+        cover_rule_changes._service(prepared)
         document = prepared.repository.current_cover_consideration_document(
             prepared.review_case_id
         )
@@ -328,9 +333,11 @@ def test_a_case_no_longer_current_serves_nothing(
     its current one. Its chosen event is still stored, but History no longer
     shows it, so its ids serve nothing, under either case; the current
     case's carried choice is served."""
-    with covers._cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+    with cover_rule_changes._prepared(
+        tmp_path, duplicate_size=(1200, 1800)
+    ) as prepared:
         repository = prepared.repository
-        covers._service(prepared)
+        cover_rule_changes._service(prepared)
         decision, chosen = covers._choose(prepared)
         offered = {
             row["artifact_id"]
@@ -345,7 +352,7 @@ def test_a_case_no_longer_current_serves_nothing(
             if source.artifact is not None
             and source.artifact.artifact_id not in offered | {chosen["artifact_id"]}
         )
-        later, _ = covers._read_again(
+        later, _ = cover_rule_changes._read_again(
             prepared.root,
             repository,
             covers._without(prepared.report, other),
@@ -381,7 +388,7 @@ def test_a_kept_cover_that_could_not_be_read_shows_no_picture(
         "UNCONFIRMED_REPLACEMENT_QUALIFICATION_SHA256",
     ):
         monkeypatch.setattr(cover_qualification_policy, record, None)
-    with covers._cover_prepared(
+    with cover_rule_changes._prepared(
         tmp_path,
         readable_current=False,
         abs_state=CoverSourceState.DECODE_FAILED,

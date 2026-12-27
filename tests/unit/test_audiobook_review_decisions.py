@@ -100,6 +100,7 @@ from tests.support.audiobook_reports import (
     synthetic_audiobook_bibliographic_report,
 )
 from tests.support.proposal_evidence import _fields as _proposal_fields
+from tests.support.proposal_evidence import _narrator as _epub_narrator
 from tests.support.proposal_evidence import _provider as _proposal_provider
 from tests.support.proposal_evidence import _report as _proposal_report
 from tests.support.recording_review_reports import (
@@ -108,7 +109,6 @@ from tests.support.recording_review_reports import (
     _routing,
 )
 from tests.support.review_cases import _report as ebook_report
-from tests.unit.test_proposal_authors import _narrator as _epub_narrator
 
 
 def _case(report: MetadataReport) -> ReviewCase:
@@ -2082,7 +2082,7 @@ def test_recording_work_subtitle_reaches_manual_sql_case_only(tmp_path, variant)
     from tests.support.audiobook_reports import (
         publish_audiobook_preview as _audiobook_preview,
     )
-    from tests.unit.test_audnexus_provider import _json, _provider
+    from tests.support.audnexus_answers import _json, _provider
 
     base = _audiosilo_consumer_report(populated=False)
     target = TargetSnapshot(
@@ -2265,7 +2265,7 @@ def test_final_author_target_precedes_lookup_and_normalization_authority(
         provider_candidate_represents_target_work,
     )
     from tests.support.audiobook_reports import publish_audiobook_preview
-    from tests.unit.test_audnexus_provider import _json, _provider
+    from tests.support.audnexus_answers import _json, _provider
 
     base = _audiosilo_consumer_report(populated=False, independent_asin=False)
     from tests.support.audiobook_providers import audio_claim

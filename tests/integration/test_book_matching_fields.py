@@ -51,13 +51,6 @@ from mechanical_librarian.domain.human_decision import (
     offer_digest,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.integration.test_book_matching_recheck import (
-    _PAYLOAD,
-    _cover_stage,
-    _Level,
-    _save,
-    _work,
-)
 from tests.support import refused_identities as retained
 from tests.support.automatic_title import OWN
 from tests.support.automatic_title import title_store as _holds_store
@@ -72,6 +65,13 @@ from tests.support.book_matching_changes import (
     _record,
     _report,
     _store,
+)
+from tests.support.book_matching_rechecks import (
+    _PAYLOAD,
+    _cover_stage,
+    _Level,
+    _save,
+    _work,
 )
 from tests.support.cover_producers import _source
 from tests.support.ledger_copies import assert_ledger_copies

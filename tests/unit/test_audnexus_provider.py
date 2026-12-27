@@ -12,7 +12,6 @@ import pytest
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     AUDNEXUS_BOOKS_URL,
     AUDNEXUS_ORIGIN,
-    AudnexusMetadataProvider,
     AudnexusPacer,
     _candidate,
 )
@@ -71,37 +70,11 @@ from tests.support.audiobook_reports import (
 from tests.support.audiobook_reports import (
     synthetic_audiobook_isbn_reason_report as _isbn_source_report,
 )
+from tests.support.audnexus_answers import _json, _provider
 
 _ASIN = "B0SYNE7P1K"
 _BOOK = f"{AUDNEXUS_BOOKS_URL}/{_ASIN}"
 _CHAPTERS = f"{_BOOK}/chapters"
-
-
-def _json(value: object, status_code: int = 200, **headers: str) -> httpx.Response:
-    return httpx.Response(
-        status_code,
-        headers={"content-type": "application/json; charset=utf-8", **headers},
-        json=value,
-    )
-
-
-def _provider(
-    handler: Callable[[httpx.Request], httpx.Response],
-    *,
-    marketplaces: tuple[str, ...] = ("us",),
-    delays: list[float] | None = None,
-) -> AudnexusMetadataProvider:
-    return AudnexusMetadataProvider(
-        "audnexus",
-        httpx.Client(transport=httpx.MockTransport(handler)),
-        262_144,
-        5.0,
-        marketplaces=marketplaces,
-        clock=lambda: 0.0,
-        wall_clock=lambda: 1_700_000_000.0,
-        sleep=(lambda value: None) if delays is None else delays.append,
-        jitter=lambda: 0.0,
-    )
 
 
 def _recorder(

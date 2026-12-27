@@ -1186,15 +1186,15 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
     """One of the audit's cases (P1, P2), set up through the owner-values
     store as its unit test sets it up: the store, its report, the field, and
     the values a later read finds the library holding."""
+    from tests.support import automatic_title as audit
     from tests.support.owner_values import OwnerStore, rewritten
-    from tests.unit import test_owner_answer_holds as audit
 
     if case.startswith("genres"):
         store = OwnerStore(tmp_path, None)
         if case == "genres_after_automatic":
             store.automatic("genres", "replace", audit.GENRES.target.library)
             store.publish(audit.GENRES)
-            queued = audit._queued(store, "genres")
+            queued = audit.queued_write(store, "genres")
             assert queued is not None
             store.write(queued)
             store.publish(rewritten(audit.GENRES, genres=("Fantasy",)))
@@ -1213,13 +1213,13 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
         return store, audit.GENRES, "genres", {}
-    store, report, ask = audit._store(
+    store, report, ask = audit.title_store(
         tmp_path,
         title="ask" if case == "kept_under_ask_me" else "automatic",
         posture="preview" if case.endswith("in_preview") else "automatic",
     )
     if case in {"typed_after_automatic", "original_put_back"}:
-        audit._automatic_writes_first(store, report)
+        audit.automatic_writes_first(store, report)
         value = (
             audit.OWN["value"] if case == "typed_after_automatic" else audit.ORIGINAL
         )
@@ -1242,9 +1242,9 @@ def _audit_case(tmp_path: Path, case: str) -> tuple[Any, Any, str, dict[str, Any
         store.repository.activate_qualified_automatic(store.clock())
         store.repository.persist_shadow_outcome(first.review_case_id, store.clock())
     else:
-        audit._activate(
+        audit.activate_policy(
             store,
-            audit._profile("Second policy", "automatic"),
+            audit.title_profile("Second policy", "automatic"),
             ask,
             report.target.library,
         )

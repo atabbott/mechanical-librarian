@@ -11,7 +11,9 @@ from mechanical_librarian.application.metadata_report import (
     metadata_discovery_plan,
     provider_observation,
 )
+from mechanical_librarian.domain.audio_inspection import AudioTrackDigest
 from mechanical_librarian.domain.metadata_report import (
+    AudioFacts,
     ClaimKind,
     ClaimScope,
     MetadataReport,
@@ -196,3 +198,10 @@ def _job(member_id: str) -> ProviderRecoveryJob:
         "admitted",
         '["work"]',
     )
+
+
+# One retained manifest for the source report every successor case reopens:
+# currentness re-proves the ordered track set, so the document has to name it.
+_RETAINED_AUDIO = AudioFacts(
+    tracks=(AudioTrackDigest(1, "b" * 64, "c" * 64, "m4b", "book.m4b"),)
+)

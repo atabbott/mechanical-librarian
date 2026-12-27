@@ -324,7 +324,7 @@ def test_preview_reads_a_field_whose_sources_only_repeat_it_as_kept(
         ProposalOutcome,
         evaluate_report,
     )
-    from tests.unit.test_bibliographic_bundles import _recording_with_series
+    from tests.support.proposal_evidence import _recording_with_series
 
     # The title restates the series, so no title/series combination is safe
     # and Series is an unresolved choice for the title's sake.

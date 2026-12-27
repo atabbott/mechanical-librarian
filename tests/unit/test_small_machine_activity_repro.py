@@ -6,8 +6,8 @@ import json
 import resource
 
 from tests.support.activity_fact_witness import _Ledger, ledger  # noqa: F401
+from tests.support.activity_reading import _read
 from tests.support.activity_seed import SEED_NOW
-from tests.unit.test_activity_temp_space import _read
 
 ATTEMPTS = 300_000
 TEMP_BYTES = 64 * 1024 * 1024

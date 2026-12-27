@@ -17,7 +17,6 @@ from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.field_effects import _EffectEnvironment
-from tests.support.field_effects import effects as effects
 
 
 def _sent(effects: _EffectEnvironment) -> list[str]:

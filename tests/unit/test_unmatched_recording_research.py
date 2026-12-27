@@ -57,7 +57,6 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     TargetFacts,
     default_target_fields,
-    provider_access_time,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
@@ -71,7 +70,7 @@ from tests.support.preparation_pipeline import entry as _entry
 from tests.support.preparation_pipeline import (
     install_settings_authority as _install_settings_authority,
 )
-from tests.support.review_cases import _report
+from tests.support.review_cases import _report, _restamped
 
 _WEEK = RESEARCH_INTERVAL_SECONDS
 _PERIOD = REFRESH_INTERVAL_SECONDS
@@ -89,24 +88,6 @@ def application_path() -> Iterator[Path]:
         repository.enter_shadow_preview(1, ())
         repository.close()
         yield path
-
-
-def _restamped(report: MetadataReport, accessed: int) -> MetadataReport:
-    """The same evidence, asked live at another time: a new report id."""
-    return MetadataReport.create(
-        target=report.target,
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=tuple(
-            replace(value, accessed_at=provider_access_time(accessed))
-            for value in report.providers
-        ),
-        cover_sources=report.cover_sources,
-        audio=report.audio,
-        companion=report.companion,
-        library_languages=report.library_languages,
-    )
 
 
 def _failed(

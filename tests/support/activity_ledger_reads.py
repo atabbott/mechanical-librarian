@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any, cast
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
@@ -15,6 +16,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.interfaces.web.app import _ActivityResponse
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.field_effects import _EffectEnvironment, metadata_report
@@ -136,3 +138,45 @@ def _admitted_case(environment: _EffectEnvironment) -> tuple[ReviewCase, dict]:
         if value["result"]["outcome"] == "unresolved_choice"
     )
     return case, proposal
+
+
+def _application(repository: object) -> ContinuousGuardedApplication:
+    store = cast(Any, repository)
+    return ContinuousGuardedApplication(
+        store,
+        {},
+        {},
+        PersistedFieldEffectAuthority(store),
+        (("primary", "books"),),
+        lambda: 2_000,
+        lambda *_: None,
+        activity_only=True,
+    )
+
+
+def _activity(
+    environment: _EffectEnvironment, *, search: str | None = None
+) -> dict[str, object]:
+    """Read Activity as the web transport does, from a fresh page reader too."""
+    reader = open_repository(
+        environment.database_path,
+        create=False,
+        authority=environment.repository.authority,
+    )
+    try:
+        reader.configure_activity_page_reader()
+        actual = _application(reader).activity(search=search)
+        assert actual == _application(environment.repository).activity(search=search)
+        # The response model admits exactly the notes the read produces.
+        _ActivityResponse.model_validate(actual)
+        return actual
+    finally:
+        reader.close()
+
+
+def _events(
+    environment: _EffectEnvironment, *, search: str | None = None
+) -> list[dict[str, object]]:
+    events = _activity(environment, search=search)["events"]
+    assert isinstance(events, list)
+    return events

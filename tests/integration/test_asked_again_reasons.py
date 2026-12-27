@@ -26,11 +26,6 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
 )
 from mechanical_librarian.interfaces.web.app import _AttentionItem, _FieldAskedAgain
-from tests.integration.test_question_check_placement import (
-    _outcomes,
-    _publisher_changed,
-    _record,
-)
 from tests.support.automatic_title import attention_item as _attention
 from tests.support.automatic_title import title_store as _store
 from tests.support.evidence_led_titles import isbn_title_report
@@ -40,6 +35,11 @@ from tests.support.owner_field_record import (
     retire_record_answer,
 )
 from tests.support.owner_values import OwnerStore, rewritten
+from tests.support.question_outcomes import (
+    _outcomes,
+    _publisher_changed,
+    _record,
+)
 
 _NOTES = {
     "question_changed": "asked_again_choices",

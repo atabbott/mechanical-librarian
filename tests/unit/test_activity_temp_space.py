@@ -36,6 +36,7 @@ from tests.support.activity_fact_witness import (  # noqa: F401
     _pages,
     ledger,
 )
+from tests.support.activity_reading import _read
 from tests.support.activity_seed import DAY, SEED_NOW, _environment, _report
 
 ATTEMPTS = 600
@@ -122,25 +123,6 @@ def overflowed(
     finally:
         for reader in readers:
             reader.close()
-
-
-def _read(
-    reader: SQLiteMetadataReportRepository,
-    search: str | None = None,
-    page: int = 1,
-    page_size: int = 25,
-    event_type: str = "all",
-) -> dict[str, object]:
-    """One page as the composed application reads it: inside one snapshot."""
-    return reader.field_effect_activity_snapshot(
-        lambda: reader.field_effect_activity_page(
-            search=search,
-            event_type=event_type,
-            occurred_after=0,
-            page=page,
-            page_size=page_size,
-        )
-    )
 
 
 def _sort_wide_rows(reader: SQLiteMetadataReportRepository) -> None:

@@ -127,6 +127,7 @@ from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
 from tests.support.close_recordings import (
     _EMPTY,
+    _LINK_ALONE,
     _NAMED,
     ASIN,
     CLOSE,
@@ -1155,9 +1156,6 @@ def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
     report = _report(tmp_path)
     assert refused(report) == set()
     assert refused(_unconfirmed(report)) == {"Audible", "Audnexus"}
-
-
-_LINK_ALONE = "Only the book you linked supports this value, so it is left to you."
 
 
 @pytest.mark.parametrize("current", [_EMPTY, _NAMED], ids=["unnamed", "named"])

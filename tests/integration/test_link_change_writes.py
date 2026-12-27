@@ -61,13 +61,13 @@ from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_choice_carry import (
-    _choose,
-    _without,
-)
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
+from tests.support.carried_cover_choices import (
+    _choose,
+    _without,
+)
 from tests.support.cover_rule_changes import (
     _attention,
     _read_again,

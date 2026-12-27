@@ -19,10 +19,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
-    FileFacts,
-    MetadataReport,
     TargetDestination,
-    TargetFacts,
     TargetField,
     TargetFieldState,
     TargetSeries,
@@ -49,14 +46,8 @@ from mechanical_librarian.domain.shadow_review import (
 from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
-from tests.support.audiobook_reports import (
-    audio_local_claims,
-    audio_target_fields,
-    audiobook_candidate,
-    qualified_audiobook,
-)
-from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.proposal_evidence import (
+    _recording_with_series,
     _report,
     consensus_local_title,
     consensus_provider_title,
@@ -396,54 +387,6 @@ def test_sequence_only_duplication_is_also_withheld() -> None:
         for value in proposal.results
         if value.destination is TargetDestination.SERIES
     ).reasons
-
-
-def _recording_with_series(
-    title: str, current: tuple[str, str] = ("Reading Order", "2")
-) -> MetadataReport:
-    """Two audiobook authorities giving a series, with title.
-
-    The series is the recording's own unless `current` names another.
-    """
-    claims = audio_local_claims()
-    series = ("Reading Order", "2")
-    return MetadataReport.create(
-        target=TargetFacts(
-            "primary",
-            "audio",
-            "item-1",
-            tuple(
-                TargetField(
-                    TargetDestination.SERIES,
-                    TargetFieldState.VALUE,
-                    (TargetSeries(*current),),
-                )
-                if field.destination is TargetDestination.SERIES
-                else field
-                for field in audio_target_fields()
-            ),
-        ),
-        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
-        local_claims=claims,
-        local_reasons=("embedded_tag_duration",),
-        providers=tuple(
-            qualified_audiobook(
-                claims,
-                authority=authority,
-                provider=provider,
-                candidates=(
-                    audiobook_candidate(
-                        claims, provider=provider, series=series, title=title
-                    ),
-                ),
-            )
-            for provider, authority in (
-                ("catalogue", "audible_catalog"),
-                ("registry", "audnexus"),
-            )
-        ),
-        audio=single_track_audio_facts("b" * 64),
-    )
 
 
 def test_a_kept_series_left_unresolved_reads_as_disagreement(
@@ -1014,7 +957,6 @@ def test_ignored_members_are_not_resurrected_by_decoration_association(ignored):
 def test_same_name_exception_is_confined_to_supported_empty_series_name(mutation):
     from dataclasses import replace
 
-    from mechanical_librarian.domain.metadata_report import TargetSeries
     from mechanical_librarian.domain.proposal_set import (
         BibliographicSelectionKind,
         _duplicates_bibliographic_component,

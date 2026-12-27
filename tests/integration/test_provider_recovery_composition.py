@@ -1813,7 +1813,7 @@ def test_composed_audio_recovery_currentness_and_staged_cutover(
         ProviderRecoveryActivation,
     )
     from mechanical_librarian.domain.provider_recovery import ProviderRecovery
-    from tests.unit.test_provider_retry_successor import _RETAINED_AUDIO
+    from tests.support.provider_recovery_rail import _RETAINED_AUDIO
 
     database = tmp_path / "application.sqlite"
     recovery = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")

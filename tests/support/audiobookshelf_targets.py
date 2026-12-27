@@ -24,6 +24,12 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
 )
 from mechanical_librarian.domain.cover_evidence import CoverArtifact
+from mechanical_librarian.domain.field_effect import (
+    EffectAuthority,
+    EffectConsent,
+    FieldEffectPlan,
+    field_value_version,
+)
 
 
 def audiobook_snapshot(
@@ -237,3 +243,51 @@ def synthetic_audio_file(
             "ext": extension,
         },
     }
+
+
+def _plan(
+    destination: str,
+    pre_value: object,
+    desired_value: object,
+    target_version: str | None = None,
+    envelope_identity: str = "a" * 64,
+    desired_form: str | None = None,
+    work_id: str = "item-1",
+) -> FieldEffectPlan:
+    authority = EffectAuthority(
+        "human_decision_" + "a" * 64,
+        "review_case_" + "b" * 64,
+        "c" * 64,
+        "fake_service",
+        "human",
+        "candidate",
+        None,
+        None,
+    )
+    consent = EffectConsent.create(
+        connection="primary",
+        library="books",
+        destination=destination,
+        envelope_identity=envelope_identity,
+        granted_at=1,
+    )
+    return FieldEffectPlan.create(
+        connection="primary",
+        library="books",
+        work_id=work_id,
+        destination=destination,
+        pre_value=pre_value,
+        desired_value=desired_value,
+        target_fingerprint="c" * 64,
+        target_version=(
+            target_version
+            if target_version is not None
+            else field_value_version(destination, pre_value)
+        ),
+        dependency_digests=("d" * 64,),
+        authority=authority,
+        consent=consent,
+        capability_digest="e" * 64,
+        created_at=1,
+        desired_form=desired_form,
+    )
