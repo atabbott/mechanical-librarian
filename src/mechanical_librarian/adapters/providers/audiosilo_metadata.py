@@ -29,6 +29,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     _DiscoveryRequestLedger,
     retry_after_seconds,
 )
+from mechanical_librarian.adapters.providers.sdk import UNPROJECTABLE as _UNPROJECTABLE
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
@@ -38,11 +39,15 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_bounds,
     provider_client_lifetime,
 )
+from mechanical_librarian.adapters.providers.sdk import contributor_names as _names
+from mechanical_librarian.adapters.providers.sdk import lane_asin as _lane_asin
+from mechanical_librarian.adapters.providers.sdk import lane_lookup as _lane_lookup
+from mechanical_librarian.adapters.providers.sdk import (
+    whole_minute_duration as _duration,
+)
 from mechanical_librarian.adapters.providers.visible_text import (
-    StatedMembers,
     claim_text,
     stated_description,
-    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryLane,
@@ -53,10 +58,7 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
     qualify_provider_lane,
 )
-from mechanical_librarian.domain.evidence_bounds import (
-    EvidenceValueError,
-    validate_projection_text,
-)
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
 from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_MARKETPLACES,
     MAX_DESCRIPTION_CHARACTERS,
@@ -101,7 +103,6 @@ _MAX_ATTEMPTS_PER_QUERY = 3
 # read, plus retries.
 _MAX_ATTEMPTS_PER_OBSERVATION = 18
 _MAX_RUNTIME_SECONDS = 604_800
-_UNPROJECTABLE = object()
 
 
 class AudioSiloMetadataProvider(SchemaRejections):
@@ -384,36 +385,6 @@ class AudioSiloMetadataProvider(SchemaRejections):
         )
 
 
-def _lane_asin(lane: MetadataDiscoveryLane) -> str:
-    if lane.canonical_asin is None:
-        raise ValueError("provider lookup is invalid")
-    return lane.canonical_asin
-
-
-def _lane_lookup(
-    lane: MetadataDiscoveryLane, plan: MetadataDiscoveryPlan
-) -> MetadataLookup:
-    return MetadataLookup(
-        lane.kind,
-        plan.local_claims,
-        lane.title if lane.kind is ProviderQueryKind.WORK else None,
-        lane.authors if lane.kind is ProviderQueryKind.WORK else (),
-        audio=plan.audio,
-        companion=plan.companion,
-        owner_link=plan.owner_link,
-        owner_link_stands=plan.owner_link_stands,
-        companion_linked_asins=plan.companion_linked_asins,
-        work_title=plan.work_title,
-        work_authors=plan.work_authors,
-        recording_corroboration=plan.recording_corroboration,
-        corroborated_rule=plan.corroborated_rule,
-        library_languages=plan.library_languages,
-        echoed_languages=plan.echoed_languages,
-        echoed_narrators=plan.echoed_narrators,
-        requested_asin=lane.canonical_asin,
-    )
-
-
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     """Read AudioSilo's status vocabulary off one response.
 
@@ -657,28 +628,6 @@ def _chapter_structure(payload: dict[str, Any]) -> ProviderChapterStructure:
     )
 
 
-def _names(
-    value: object, schema_rejections: Callable[[int], None]
-) -> tuple[object, ...]:
-    if value is None:
-        return ()
-    if type(value) is not list or len(value) > _MAX_VALUES:
-        schema_rejections(1)
-        return (_UNPROJECTABLE,)
-    names = StatedMembers[object]()
-    for item in value:
-        if type(item) is not dict:
-            schema_rejections(1)
-            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-            continue
-        try:
-            names.add(item.get("name"), _text(item.get("name")))
-        except (ValueError, EvidenceValueError):
-            schema_rejections(1)
-            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
-    return names.values
-
-
 def _series(
     value: object, schema_rejections: Callable[[int], None]
 ) -> tuple[tuple[object, object], ...]:
@@ -710,15 +659,6 @@ def _series(
     return tuple(pairs)
 
 
-def _duration(value: object, schema_rejections: Callable[[int], None]) -> object:
-    if value is None:
-        return None
-    if type(value) is not int or isinstance(value, bool) or not 1 <= value <= 10_080:
-        schema_rejections(1)
-        return _UNPROJECTABLE
-    return f"{value * 60}.000"
-
-
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
     if kind is ClaimKind.DESCRIPTION:
         # Read once, as every description is (#1424).
@@ -742,12 +682,6 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             else FieldState.MALFORMED,
             None,
         )
-
-
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(
-        trimmed_text(value), "provider evidence value", maximum
-    )
 
 
 AudioSiloPacer = ProviderRequestPacer

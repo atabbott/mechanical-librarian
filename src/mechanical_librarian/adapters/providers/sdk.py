@@ -8,7 +8,8 @@ that keeps session evidence when an observation fails and the schema-rejection
 counter.  What a provider actually
 means -- its URL, its query grammar, its payload schema, and its status
 vocabulary -- stays in the adapter, which supplies the request and one
-classifier for the statuses it recognises.
+classifier for the statuses it recognises.  The small readers that several
+adapters share word for word are at the end of the module.
 """
 
 from __future__ import annotations
@@ -39,7 +40,14 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     retry_after_seconds,
     transient_transport_failure,
 )
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    trimmed_text,
+)
 from mechanical_librarian.application.metadata_report import (
+    MetadataDiscoveryLane,
+    MetadataDiscoveryPlan,
+    MetadataLookup,
     ProviderCoverDescriptor,
     ProviderFailureSnapshot,
     ProviderResult,
@@ -50,6 +58,10 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderIncompleteCauseRecord,
     ProviderOperationalEvidence,
 )
+from mechanical_librarian.domain.evidence_bounds import (
+    EvidenceValueError,
+    validate_projection_text,
+)
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
     FailureCategory,
@@ -58,8 +70,13 @@ from mechanical_librarian.domain.failure_diagnostics import (
     FailureStage,
 )
 from mechanical_librarian.domain.metadata_report import (
+    MAX_SCALAR_CHARACTERS,
+    ClaimKind,
+    LocalClaim,
     ProviderObservation,
+    ProviderQueryKind,
     ProviderStatus,
+    isbn_family,
     provider_access_time,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -71,6 +88,12 @@ from mechanical_librarian.domain.owner_link import (
 )
 
 _MAX_BACKOFF_SECONDS = 16.0
+# Contributors read from one response field by `contributor_names`.
+_MAX_VALUES = 8
+# One value the provider stated that an adapter will not project. It is not
+# an absence: the claim keeps a `MALFORMED` state so the report still records
+# that the provider said something here.
+UNPROJECTABLE = object()
 # The category a session that names its response failures attaches to the one
 # response-shape outcome every session otherwise reports as a generic failure:
 # a deadline reached while reading the body.  Malformed and oversized bodies
@@ -1000,3 +1023,132 @@ def provider_client_lifetime(client: httpx.Client) -> Iterator[None]:
         raise
     else:
         client.close()
+
+
+def projection_text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
+
+
+def contributor_names(
+    value: object, schema_rejections: Callable[[int], None]
+) -> tuple[object, ...]:
+    """Read a contributor list, keeping every member the projection admits."""
+    if value is None:
+        return ()
+    if type(value) is not list or len(value) > _MAX_VALUES:
+        schema_rejections(1)
+        return (UNPROJECTABLE,)
+    names = StatedMembers[object]()
+    for item in value:
+        if type(item) is not dict:
+            schema_rejections(1)
+            names.add(UNPROJECTABLE, UNPROJECTABLE)
+            continue
+        try:
+            names.add(item.get("name"), projection_text(item.get("name")))
+        except (ValueError, EvidenceValueError):
+            schema_rejections(1)
+            names.add(UNPROJECTABLE, UNPROJECTABLE)
+    return names.values
+
+
+def whole_minute_duration(
+    value: object, schema_rejections: Callable[[int], None]
+) -> object:
+    """Turn a stated whole-minute runtime into canonical decimal seconds."""
+    if value is None:
+        return None
+    if type(value) is not int or isinstance(value, bool) or not 1 <= value <= 10_080:
+        schema_rejections(1)
+        return UNPROJECTABLE
+    return f"{value * 60}.000"
+
+
+def lane_asin(lane: MetadataDiscoveryLane) -> str:
+    """Return one ASIN lane's canonical identifier, which the lane guarantees."""
+    if lane.canonical_asin is None:
+        raise ValueError("provider lookup is invalid")
+    return lane.canonical_asin
+
+
+def lane_lookup(
+    lane: MetadataDiscoveryLane, plan: MetadataDiscoveryPlan
+) -> MetadataLookup:
+    return MetadataLookup(
+        lane.kind,
+        plan.local_claims,
+        lane.title if lane.kind is ProviderQueryKind.WORK else None,
+        lane.authors if lane.kind is ProviderQueryKind.WORK else (),
+        audio=plan.audio,
+        companion=plan.companion,
+        owner_link=plan.owner_link,
+        owner_link_stands=plan.owner_link_stands,
+        companion_linked_asins=plan.companion_linked_asins,
+        work_title=plan.work_title,
+        work_authors=plan.work_authors,
+        recording_corroboration=plan.recording_corroboration,
+        corroborated_rule=plan.corroborated_rule,
+        library_languages=plan.library_languages,
+        echoed_languages=plan.echoed_languages,
+        echoed_narrators=plan.echoed_narrators,
+        requested_asin=lane.canonical_asin,
+    )
+
+
+def retained_cover_descriptors(
+    descriptors: tuple[ProviderCoverDescriptor, ...],
+    observation: ProviderObservation,
+) -> tuple[ProviderCoverDescriptor, ...]:
+    """Keep only the covers of the candidates this lane's report retains.
+
+    A work search states up to twenty-five products but the work-identity
+    admission retains few of them, so acquiring the rest would spend the cover
+    budget on candidates no reader will ever see.
+    """
+    if observation.status is not ProviderStatus.CANDIDATES:
+        return ()
+    identities = {candidate.identity for candidate in observation.candidates}
+    return tuple(
+        value
+        for value in descriptors
+        if value.provenance is not None
+        and value.provenance.edition_identity in identities
+    )
+
+
+def usable_isbn_claims(lookup: MetadataLookup) -> tuple[LocalClaim, ...]:
+    """The ISBN claims an ISBN lane asks with, in a stable order."""
+    return tuple(
+        sorted(
+            (
+                claim
+                for claim in lookup.query_claims
+                if claim.kind is ClaimKind.ISBN
+                and claim.canonical is not None
+                and (
+                    (
+                        lookup.matched_family is None
+                        and claim.applicability in {"ebook", "unknown"}
+                        and claim.basis == "opening_matter"
+                        and claim.rear_provenance is None
+                    )
+                    or (
+                        lookup.matched_family is not None
+                        and isbn_family(claim.canonical) == lookup.matched_family
+                    )
+                )
+            ),
+            key=lambda claim: (claim.canonical or "", claim.reference),
+        )
+    )
+
+
+def edition_applicability(values: tuple[str, ...]) -> str:
+    """Reduce only the exact edition's ISBN lanes without strengthening doubt."""
+    if not values or "unknown" in values:
+        return "unknown"
+    if "ambiguous" in values or len(set(values)) != 1:
+        return "ambiguous"
+    return values[0]

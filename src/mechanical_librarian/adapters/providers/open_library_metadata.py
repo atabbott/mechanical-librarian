@@ -33,11 +33,17 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
+from mechanical_librarian.adapters.providers.sdk import (
+    edition_applicability as _edition_applicability,
+)
+from mechanical_librarian.adapters.providers.sdk import projection_text as _text
+from mechanical_librarian.adapters.providers.sdk import (
+    usable_isbn_claims as _usable_isbn_claims,
+)
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
     claim_text,
     stated_description,
-    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     OWNER_LINK_MERGED_DIAGNOSTIC,
@@ -1215,15 +1221,6 @@ def _admitted_work_candidates(
         (edition, work, authors)
         for (edition, work), authors in sorted(admitted.items())
     )
-
-
-def _edition_applicability(values: tuple[str, ...]) -> str:
-    """Reduce only the exact edition's ISBN lanes without strengthening doubt."""
-    if not values or "unknown" in values:
-        return "unknown"
-    if "ambiguous" in values or len(set(values)) != 1:
-        return "ambiguous"
-    return values[0]
 
 
 def _work_first_publication(value: object) -> tuple[str, DatePrecision]:
@@ -2855,12 +2852,6 @@ def _author_identity(key: str) -> str:
     return "open-library-author-" + key.removeprefix("/authors/")
 
 
-def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(
-        trimmed_text(value), "provider evidence value", maximum
-    )
-
-
 __all__ = [
     "OPEN_LIBRARY_COVERS_ORIGIN",
     "OPEN_LIBRARY_ORIGIN",
@@ -2868,30 +2859,3 @@ __all__ = [
     "OpenLibraryMetadataProvider",
     "OpenLibraryPacer",
 ]
-
-
-def _usable_isbn_claims(lookup: MetadataLookup) -> tuple[LocalClaim, ...]:
-    """The ISBN claims an ISBN lookup may ask, in a stable order."""
-    return tuple(
-        sorted(
-            (
-                claim
-                for claim in lookup.query_claims
-                if claim.kind is ClaimKind.ISBN
-                and claim.canonical is not None
-                and (
-                    (
-                        lookup.matched_family is None
-                        and claim.applicability in {"ebook", "unknown"}
-                        and claim.basis == "opening_matter"
-                        and claim.rear_provenance is None
-                    )
-                    or (
-                        lookup.matched_family is not None
-                        and isbn_family(claim.canonical) == lookup.matched_family
-                    )
-                )
-            ),
-            key=lambda claim: (claim.canonical or "", claim.reference),
-        )
-    )
