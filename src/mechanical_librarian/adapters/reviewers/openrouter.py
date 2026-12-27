@@ -275,7 +275,9 @@ class OpenRouterReviewer:
                 or len(content_value.encode("utf-8")) > 65_536
             ):
                 raise ValueError
-            result = json.loads(content_value)
+            # A repeated member is refused, as on every other engine (ADR-0028):
+            # the envelope is canonicalised next, so admission never sees it.
+            result = json.loads(content_value, object_pairs_hook=unique_json_object)
             if type(result) is not dict:
                 raise ValueError
             # Text that cannot be encoded is an unusable reply too (#2584).
