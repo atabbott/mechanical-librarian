@@ -2,7 +2,7 @@
 // figure and, once the limit refused a question, where it stands. The words
 // are in reviewerSpending.ts.
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { ApiError } from '../api/http'
 import type { ReviewHttp, ReviewerSpendingView } from '../api/http'
@@ -11,14 +11,17 @@ import {
   amountHint,
   amountLabel,
   invalidAmount,
+  keepLimitLabel,
   limitNotSaved,
   monthFigure,
   monthlyLimitHeading,
   monthlyLimitIntro,
   parsedAmount,
+  raiseLine,
   reachedHeading,
   reachedParagraph,
   readLine,
+  removalConfirmation,
   removeLimitLabel,
   saveLimitLabel,
   spendingKey,
@@ -56,6 +59,9 @@ export function MonthlyLimit({
   const cache = useQueryClient()
   const [typed, setTyped] = useState(view.limit === null ? '' : String(view.limit))
   const [problem, setProblem] = useState<'invalid' | 'failed' | null>(null)
+  // Removing the limit while questions wait asks first what it sends.
+  const [confirming, setConfirming] = useState(false)
+  const removeButton = useRef<HTMLButtonElement | null>(null)
   const save = useMutation({
     mutationFn: (limit: number | null) =>
       http.setMonthlyLimit({ limit, expected_revision: view.revision }),
@@ -79,6 +85,12 @@ export function MonthlyLimit({
     if (!busy) save.mutate(limit)
   }
   const unconfirmed = unconfirmedLine(view)
+  const raise = raiseLine(view, parsedAmount(typed))
+  const removal = removalConfirmation(view)
+  const keep = () => {
+    setConfirming(false)
+    queueMicrotask(() => removeButton.current?.focus())
+  }
   return (
     <section aria-labelledby="reviewer-monthly-limit-heading">
       <h3 id="reviewer-monthly-limit-heading" className="settings-reviewer-heading">
@@ -124,6 +136,7 @@ export function MonthlyLimit({
             }}
           />
           <small id="reviewer-monthly-limit-hint">{amountHint}</small>
+          {raise ? <p>{raise}</p> : null}
           {problem === 'invalid' ? (
             <p className="settings-field-error" id="reviewer-monthly-limit-error" role="alert">
               {invalidAmount}
@@ -132,8 +145,37 @@ export function MonthlyLimit({
           <button type="submit" aria-disabled={busy || undefined} aria-busy={busy || undefined}>
             {saveLimitLabel}
           </button>
-          {view.limit !== null ? (
-            <button type="button" aria-disabled={busy || undefined} onClick={() => submit(null)}>
+          {view.limit !== null && confirming && removal ? (
+            <div
+              role="group"
+              aria-labelledby="reviewer-monthly-limit-removal"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') keep()
+              }}
+            >
+              <p id="reviewer-monthly-limit-removal">{removal}</p>
+              <button
+                type="button"
+                autoFocus
+                aria-disabled={busy || undefined}
+                onClick={() => {
+                  setConfirming(false)
+                  submit(null)
+                }}
+              >
+                {removeLimitLabel}
+              </button>
+              <button type="button" onClick={keep}>
+                {keepLimitLabel}
+              </button>
+            </div>
+          ) : view.limit !== null ? (
+            <button
+              ref={removeButton}
+              type="button"
+              aria-disabled={busy || undefined}
+              onClick={() => (removal ? setConfirming(true) : submit(null))}
+            >
               {removeLimitLabel}
             </button>
           ) : null}

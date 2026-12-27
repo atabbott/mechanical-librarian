@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import type {
   ProviderRecoveryActivityView,
   ProviderRecoveryDispatchReason,
@@ -12,6 +12,7 @@ import type { activityLimitCopy } from '../reviewerLimits'
 import { usePreparationAction } from '../preparationAction'
 import { useReviewContext } from '../router'
 import { useRetryButton } from '../standingFailure'
+import { askUntilTheLimit, changeTheLimit, spendingKey } from '../reviewerSpending'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -71,6 +72,42 @@ function ResumePreparation() {
   )
 }
 
+// The owner's press for the new questions that wait (decision 16): what fits
+// what is left goes out, once. Focus moves to the heading the status gets.
+function AskUntilTheLimit({ revision }: { revision: number }) {
+  const { http, queryClient } = useReviewContext()
+  const [pending, setPending] = useState(false)
+  const press = () => {
+    if (pending) return
+    setPending(true)
+    http.askUntilTheLimit(revision).then(
+      (saved) => {
+        queryClient.setQueryData(spendingKey, saved)
+        void queryClient.invalidateQueries({ queryKey: spendingKey })
+        setPending(false)
+        queueMicrotask(() =>
+          document.getElementById('activity-status-title')?.focus({ preventScroll: true }),
+        )
+      },
+      () => {
+        void queryClient.invalidateQueries({ queryKey: spendingKey })
+        // No accepted words say a press failed; the status reads afresh.
+        setPending(false)
+      },
+    )
+  }
+  return (
+    <>
+      <button type="button" aria-disabled={pending} aria-busy={pending || undefined} onClick={press}>
+        {askUntilTheLimit}
+      </button>
+      <Link to="/settings" search={{ group: 'reviewer' }}>
+        {changeTheLimit}
+      </Link>
+    </>
+  )
+}
+
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
 // after the owner's own pause and a lapse, which only the owner can end
@@ -108,7 +145,7 @@ export function ActivityStatusCopy({
   /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
   reviewerPause: ReturnType<typeof activityPauseCopy>
   /** A reviewer task at its daily limit, in the words of `activityLimitCopy` (#2773). */
-  reviewerLimit: ReturnType<typeof activityLimitCopy>
+  reviewerLimit: (NonNullable<ReturnType<typeof activityLimitCopy>> & { ask?: number }) | null
   paused: boolean
   writesHeld: boolean
   lapse: string | null
@@ -202,6 +239,8 @@ export function ActivityStatusCopy({
         </Link>
       ) : quiet && preparationPaused && resumable ? (
         <ResumePreparation />
+      ) : limitHeading?.ask !== undefined ? (
+        <AskUntilTheLimit revision={limitHeading.ask} />
       ) : null}
     </>
   )

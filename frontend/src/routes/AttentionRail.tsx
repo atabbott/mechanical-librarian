@@ -3,10 +3,11 @@ import type { RefObject } from 'react'
 import type { InfiniteData, UseInfiniteQueryResult } from '@tanstack/react-query'
 
 import { BuildMismatchError } from '../api/http'
-import type { AttentionItemView, AttentionView, LibrarySearch } from '../api/http'
+import type { AttentionItemView, AttentionView, LibrarySearch, ReviewHttp } from '../api/http'
 import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { UpgradeNotice } from '../components/UpgradeNotice'
+import { attentionWaiting, shownWaiting, useReviewerSpending } from '../reviewerSpending'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
@@ -281,6 +282,7 @@ export const AttentionRail = ({
         <button onClick={closeAttention}>Close</button>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={attentionHeading} brief />
+      <SpendingWaitingLine http={http} />
       {attention.data === undefined && attention.error instanceof BuildMismatchError ? (
         <StaleBuildRead lead="Attention was not loaded." ref={attentionRetry} />
       ) : attention.data === undefined ? (
@@ -393,5 +395,15 @@ export const AttentionRail = ({
         </>
       )}
     </aside>
+  )
+}
+
+// New reviewer questions that wait for the owner's press, beside the upgrade
+// notice: Activity holds the press (decision 16).
+function SpendingWaitingLine({ http }: { http: ReviewHttp }) {
+  const spending = useReviewerSpending(http).data
+  const waiting = shownWaiting(spending)
+  return spending === undefined || waiting === null ? null : (
+    <p>{attentionWaiting(spending, waiting)}</p>
   )
 }

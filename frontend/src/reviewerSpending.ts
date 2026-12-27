@@ -152,3 +152,160 @@ export const tasteAtLimit = (resumes: number, now: Date) =>
 
 export const unpriced = (view: ReviewerSpendingView | undefined, task: ReviewerTask) =>
   view?.limit != null && view.unpriced_tasks.includes(task)
+
+// --- Asking first (ADR-0120 decisions 11 to 16) -------------------------------
+
+export type SpendingWaiting = NonNullable<ReviewerSpendingView['waiting']>
+export type SpendingEstimate = ReviewerSpendingView['estimates'][number]
+
+// An estimate in whole dollars from $1, in cents below, rounded up.
+export const estimated = (nanodollars: number) =>
+  nanodollars >= 1_000_000_000
+    ? `$${count(Math.round(nanodollars / 1_000_000_000))}`
+    : cents(nanodollars, 'up')
+
+export const noEstimate = 'No estimate for this model.'
+
+/** Beside a cover or description model: what its questions would cost. */
+export const modelEstimateLine = (row: SpendingEstimate | undefined) =>
+  row?.estimate == null
+    ? noEstimate
+    : `Estimate for your ${count(row.works)} works: about ${estimated(row.estimate)}`
+
+/** The estimate row for a task's model, if the view gives one. */
+export const estimateFor = (
+  view: ReviewerSpendingView | undefined,
+  task: 'cover_observation' | 'description_rewrite',
+  engine: string,
+  model: string,
+) =>
+  view?.estimates.find((row) => row.task === task && row.engine === engine && row.model === model)
+
+/** Beside the taste models: one profile, and the suggestions due. */
+export const tasteEstimateLines = (view: ReviewerSpendingView) => {
+  const { build, suggestions, suggestions_due: due } = view.taste
+  const lines = [
+    build === null ? noEstimate : `Estimate for one taste profile: about ${estimated(build)}`,
+    ...(due < 1
+      ? []
+      : [
+          suggestions === null
+            ? noEstimate
+            : `Estimate for the ${count(due)} suggestions due: about ${estimated(suggestions)}`,
+        ]),
+  ]
+  return lines.filter((line, index) => lines.indexOf(line) === index)
+}
+
+/** Every question the group holds or leaves out, suggestions included. */
+export const waitingCount = (waiting: SpendingWaiting) =>
+  waiting.cover_observation + waiting.description_rewrite + waiting.cover_taste_judge
+
+// Under the field while questions wait and a higher amount is typed. Its
+// singular form is not in the accepted wording, so it is not said for one.
+export const raiseLine = (view: ReviewerSpendingView, typed: number | null) =>
+  view.waiting === null ||
+  view.limit === null ||
+  typed === null ||
+  typed <= view.limit ||
+  waitingCount(view.waiting) < 2
+    ? null
+    : `Saving a higher limit asks the ${count(waitingCount(view.waiting))} waiting questions if their estimate fits.`
+
+// The confirmation before a removal sends what waits.
+export const removalConfirmation = ({ waiting }: ReviewerSpendingView) =>
+  waiting?.estimate == null || waitingCount(waiting) < 2
+    ? null
+    : `Removing the limit asks the ${count(waitingCount(waiting))} waiting questions, an estimated ${estimated(waiting.estimate)}.`
+export const keepLimitLabel = 'Keep limit'
+
+export const askUntilTheLimit = 'Ask until the limit'
+export const changeTheLimit = 'Change the limit in Settings'
+
+/** Activity and Attention say what waits once it does not fit, or is held. */
+export const shownWaiting = (view: ReviewerSpendingView | undefined) =>
+  view?.limit != null &&
+  view.left !== null &&
+  view.waiting !== null &&
+  (!view.waiting.fits || view.waiting.answer === 'without')
+    ? view.waiting
+    : null
+
+export const waitingHeading = (waiting: SpendingWaiting) => {
+  const total = waitingCount(waiting)
+  return total === 1
+    ? '1 new reviewer question is waiting'
+    : `${count(total)} new reviewer questions are waiting`
+}
+
+const plural = (value: number, one: string, many: string) =>
+  `${count(value)} ${value === 1 ? one : many}`
+
+// "380 cover comparisons and 32 description suggestions", either alone.
+const leftOutKinds = (waiting: SpendingWaiting) =>
+  [
+    waiting.cover_observation > 0
+      ? plural(waiting.cover_observation, 'cover comparison', 'cover comparisons')
+      : null,
+    waiting.description_rewrite > 0
+      ? plural(waiting.description_rewrite, 'description suggestion', 'description suggestions')
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' and ')
+
+// What is left, in whole dollars when it has no cents: "$30 of your $30".
+const leftFigure = (nanodollars: number) => {
+  const shown = cents(nanodollars, 'down')
+  return shown.endsWith('.00') ? shown.slice(0, -3) : shown
+}
+
+const leftOfLimit = (view: ReviewerSpendingView) =>
+  `${leftFigure(view.left ?? 0)} of your ${limitDollars(view.limit ?? 0)} monthly limit is left.`
+
+export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWaiting) => {
+  const kinds = leftOutKinds(waiting)
+  const due = waiting.cover_taste_judge
+  const estimate =
+    waiting.estimate === null
+      ? `There is no estimate for this model. ${leftOfLimit(view)}`
+      : `Their estimate is ${estimated(waiting.estimate)}, and ${leftOfLimit(view)}`
+  if (kinds === '') return `${count(due)} cover suggestions are due. ${estimate}`
+  const lead = waiting.at_limit
+    ? `${kinds} were left out at the monthly limit.`
+    : `The last scan prepared every book and left out ${kinds}.`
+  return [lead, estimate, due > 0 ? `${count(due)} cover suggestions are due too.` : null]
+    .filter(Boolean)
+    .join(' ')
+}
+
+// Attention's line; with no estimate it says only how many wait.
+export const attentionWaiting = (view: ReviewerSpendingView, waiting: SpendingWaiting) =>
+  waiting.estimate === null
+    ? waitingHeading(waiting)
+    : `${count(waitingCount(waiting))} new reviewer questions are estimated at ${estimated(waiting.estimate)}. ${leftOfLimit(view)}`
+
+// The dialog at a model change whose rough number does not fit what is left.
+export const dialogTitle = 'Estimate is more than is left this month'
+export const changeWithoutLabel = 'Change model without new questions'
+export const cancelLabel = 'Cancel'
+
+/** Whether a click's estimate fits what is left: so with no limit or no estimate. */
+export const clickFits = (
+  view: ReviewerSpendingView | undefined,
+  row: SpendingEstimate | undefined,
+) => view?.limit == null || view.left === null || row?.estimate == null || row.estimate <= view.left
+
+export const dialogBody = (view: ReviewerSpendingView, row: SpendingEstimate, name: string) => {
+  const works = count(row.works)
+  const amount = estimated(row.estimate ?? 0)
+  return row.task === 'cover_observation'
+    ? `${name} compares the covers of your ${works} works again, an estimated ${amount}. ${leftOfLimit(view)} At the limit, books are prepared without the remaining comparisons.`
+    : `${name} writes description suggestions for your ${works} works again, an estimated ${amount}. ${leftOfLimit(view)} At the limit, books are prepared without the remaining suggestions.`
+}
+
+// Covers → Taste profile, for the suggestions the limit holds.
+export const suggestionsAtLimit = (resumes: number, now: Date) =>
+  `Mechanical Librarian reached your monthly limit. Suggestions resume on ${formatWhen(resumes, now)}, or sooner if you raise the limit.`
+export const suggestionsWaiting =
+  'Suggestions wait until the new questions fit what is left of your monthly limit.'

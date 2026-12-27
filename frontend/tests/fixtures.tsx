@@ -397,6 +397,9 @@ export const noLimitSpending: ReviewerSpendingView = {
   unpriced_tasks: [],
   reached: null,
   read: null,
+  waiting: null,
+  estimates: [],
+  taste: { build: null, suggestions_due: 0, suggestions: null },
 }
 export const createHttp = (): ReviewHttp => ({
   getOwnerLinkView: vi.fn(async () => unofferedLinkView),
@@ -456,6 +459,9 @@ export const createHttp = (): ReviewHttp => ({
     throw new Error('not configured')
   }),
   getReviewerSpending: vi.fn(async () => noLimitSpending),
+  askUntilTheLimit: vi.fn(async () => {
+    throw new Error('not used')
+  }),
   setMonthlyLimit: vi.fn(async () => {
     throw new Error('not configured')
   }),

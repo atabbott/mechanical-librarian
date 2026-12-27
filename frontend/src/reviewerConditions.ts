@@ -9,16 +9,20 @@ import {
   reachedParagraph,
   reachedPill,
   readLine,
+  shownWaiting,
   tooLargeHeading,
   tooLargeLine,
   useReviewerSpending,
+  waitingHeading,
+  waitingParagraph,
 } from './reviewerSpending'
 
 /**
  * Activity's reviewer conditions: a paused service (#2279), then its limit
  * condition and pill, a task at its daily limit first (#2773), else the
- * monthly limit once it refused a question; no limit while writes are off,
- * which is the owner's to change.
+ * monthly limit once it refused a question, then the new questions that wait
+ * for the owner's press (decision 16), whose `ask` is the revision it answers;
+ * no limit while writes are off, which is the owner's to change.
  */
 export const useReviewerConditions = (
   http: ReviewHttp,
@@ -33,7 +37,17 @@ export const useReviewerConditions = (
   const reached = spending?.reached
   if (!writesHeld) return { pause, limit: null, limitPill: dailyLimitPill }
   if (daily !== null) return { pause, limit: daily, limitPill: dailyLimitPill }
-  if (spending === undefined || reached === null || reached === undefined)
+  if (spending === undefined) return { pause, limit: null, limitPill: dailyLimitPill }
+  const waiting = shownWaiting(spending)
+  if (waiting !== null && (reached?.at ?? null) === null) {
+    const limit = {
+      heading: waitingHeading(waiting),
+      paragraph: waitingParagraph(spending, waiting),
+      ask: spending.revision,
+    }
+    return { pause, limit, limitPill: null }
+  }
+  if (reached === null || reached === undefined)
     return { pause, limit: null, limitPill: dailyLimitPill }
   if (reached.at === null) {
     const tooLarge = tooLargeLine(spending, reached)

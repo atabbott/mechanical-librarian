@@ -160,6 +160,8 @@ export type ModelFamily = ReviewerLabAccessView['families'][number]['family']
 // The month's reviewer figures and the monthly limit (ADR-0120), in
 // nanodollars, the limit in whole dollars.
 export type ReviewerSpendingView = ResponseSchema<'ReviewerSpendingView'>
+// Sent with a model change: ask until the limit, or change without new questions.
+export type SpendingAnswer = 'ask' | 'without'
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -1617,7 +1619,13 @@ export interface ReviewHttp {
   getReviewerAccess(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<ReviewerAccessView>
   refreshOpenRouter(signal?: AbortSignal, task?: ReviewerTask): Promise<ReviewerAccessView>
   configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
+    value: {
+      expected_revision: number
+      api_key: string
+      model?: string
+      task?: ReviewerTask
+      spending?: SpendingAnswer
+    },
     signal?: AbortSignal,
   ): Promise<ReviewerAccessView>
   getReviewerLabAccess(
@@ -1632,6 +1640,8 @@ export interface ReviewHttp {
     limit: number | null
     expected_revision: number
   }): Promise<ReviewerSpendingView>
+  // The owner's press: ask what waits until the monthly limit (decision 16).
+  askUntilTheLimit(expectedRevision: number): Promise<ReviewerSpendingView>
   // Without a family and task only the key is checked and saved.
   configureLab(
     engine: LabEngine,
@@ -1640,6 +1650,7 @@ export interface ReviewHttp {
       api_key: string
       family?: ModelFamily
       task?: ReviewerTask
+      spending?: SpendingAnswer
     },
     signal?: AbortSignal,
   ): Promise<ReviewerLabAccessView>
@@ -2167,7 +2178,13 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
+    value: {
+      expected_revision: number
+      api_key: string
+      model?: string
+      task?: ReviewerTask
+      spending?: SpendingAnswer
+    },
     signal?: AbortSignal,
   ) {
     return this.mutate(
@@ -2192,6 +2209,7 @@ export class ReviewApiClient implements ReviewHttp {
       api_key: string
       family?: ModelFamily
       task?: ReviewerTask
+      spending?: SpendingAnswer
     },
     signal?: AbortSignal,
   ) {
@@ -2292,6 +2310,17 @@ export class ReviewApiClient implements ReviewHttp {
       undefined,
       undefined,
       'PUT',
+      false,
+      false,
+    )
+  }
+  async askUntilTheLimit(expectedRevision: number) {
+    return this.mutate(
+      '/api/v1/reviewer-spending/ask',
+      { expected_revision: expectedRevision },
+      undefined,
+      undefined,
+      'POST',
       false,
       false,
     )
