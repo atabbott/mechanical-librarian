@@ -1714,27 +1714,3 @@ def test_a_recovery_successor_settles_the_link_in_its_own_band(
     assert facts is not None and source.owner_link is not None
     assert facts.runtime_confirmed is source.owner_link.runtime_confirmed
     assert admitted_audiobook_identity(successor) is (outcome[0] == "admitted")
-
-
-@pytest.mark.parametrize("retried", ["audnexus", "audible_catalog"])
-def test_a_retried_link_names_the_reason_one_preparation_names(
-    tmp_path: Path, retried: str
-) -> None:
-    # Audible's product is refused for its narrators and Audnexus's copy on
-    # its running time. Whichever source answers only on a retry, the link
-    # names the reason one preparation given both answers names (#2865).
-    def other_narrator(product: dict[str, Any]) -> None:
-        product["narrators"] = [{"name": "Someone Else"}]
-
-    answers: dict[str, Callable[[httpx.Request], httpx.Response]] = {
-        "audible": _audible(other_narrator),
-        "audnexus": _audnexus(STATED // 60),
-    }
-    at_once = _report(tmp_path / "at-once", CLOSE, *_SAME_VALUES, **answers)
-    assert _outcome(at_once)[0] == "contradicted"
-    failing = "audible" if retried == "audible_catalog" else retried
-    source = _report(
-        tmp_path / "source", CLOSE, *_SAME_VALUES, **{**answers, failing: _fails}
-    )
-    successor, _ = _retried(source, retried, answers[failing], CLOSE, *_SAME_VALUES)
-    assert _outcome(successor) == _outcome(at_once)

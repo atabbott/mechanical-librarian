@@ -307,7 +307,6 @@ def resettled_owner_link(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
     retried: OwnerLinkFacts | None,
-    retried_provider: str | None = None,
 ) -> OwnerLinkFacts:
     """A recovery successor's link facts, over every provider's link lane.
 
@@ -320,7 +319,7 @@ def resettled_owner_link(
     and admitted against it, even when a record the retry newly kept would
     come first or supply the first anchor (`owner_link_anchor_moved`).
     """
-    settled = _resettled(facts, providers, retried, retried_provider)
+    settled = _resettled(facts, providers, retried)
     if (
         facts.outcome == OwnerLinkOutcome.ADMITTED.value
         and settled.outcome == OwnerLinkOutcome.ADMITTED.value
@@ -334,7 +333,6 @@ def owner_link_anchor_moved(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
     retried: OwnerLinkFacts | None,
-    retried_provider: str | None = None,
 ) -> bool:
     """Whether a fresh settlement would read a usable anchor the source lacks.
 
@@ -344,7 +342,7 @@ def owner_link_anchor_moved(
     every source with the anchor it would read now.
     """
     return facts.outcome == OwnerLinkOutcome.ADMITTED.value and _resettled(
-        facts, providers, retried, retried_provider
+        facts, providers, retried
     ).anchor not in (None, facts.anchor)
 
 
@@ -352,7 +350,6 @@ def _resettled(
     facts: OwnerLinkFacts,
     providers: tuple[ProviderObservation, ...],
     retried: OwnerLinkFacts | None,
-    retried_provider: str | None,
 ) -> OwnerLinkFacts:
     lookup = facts.lookup
     identity = owner_link_discovery_lane(lookup).identity
@@ -368,20 +365,7 @@ def _resettled(
                 (observation.provider, candidates[member.edition_identity])
                 for member in lane.candidates
             )
-    # One preparation names the first reason in its sources' order. The
-    # earlier reason is another linked source's, so it comes first where that
-    # source does (#2865).
-    order = [
-        observation.provider
-        for observation in providers
-        if any(lane.identity == identity for lane in observation.lanes)
-    ]
-    earlier_first = retried_provider in order and order.index(retried_provider) > 0
-    read = tuple(
-        value
-        for value in ((facts, retried) if earlier_first else (retried, facts))
-        if value is not None
-    )
+    read = tuple(value for value in (retried, facts) if value is not None)
     waiting = OwnerLinkOutcome.UNAVAILABLE.value
     reasons = [
         OwnerLinkContradiction(value.reason)

@@ -387,12 +387,6 @@ brackets are GitHub issues.
   again. When a later change to the cleanup options or the description
   adviser asked your choice again, nothing was waiting to be written, but
   Pin was still refused as if it were (#2873).
-- A link to an Audible edition now names the same reason for refusing it
-  when a source answers only on a later retry. Before, it could say the
-  running time did not match when one preparation given both answers would
-  say the edition is another version. Only the reason shown was wrong: the
-  link was refused either way, and the next full preparation corrected it
-  (#2865).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
