@@ -45,8 +45,8 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
     Waiting,
     create_upgrade_waiting_app,
 )
-from tests.browser.test_review_browser import _certificate
 from tests.browser.text_size import set_root_text
+from tests.support.browser_session import _certificate
 from tests.support.ports import ReservedPort
 
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"

@@ -18,14 +18,14 @@ from pathlib import Path
 from argon2 import PasswordHasher
 from playwright.sync_api import BrowserContext, Page, Response, sync_playwright
 
-from tests.browser.test_review_browser import (
+from tests.support.browser_session import (
     _PASSWORD,
     _certificate,
     _closing_context,
     _login,
-    _server,
 )
 from tests.support.ports import ReservedPort
+from tests.support.seeded_review_server import _server
 
 
 def _rotate(context: BrowserContext, origin: str) -> None:

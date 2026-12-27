@@ -57,6 +57,20 @@ import {
 import type { FieldDefinition } from '../policyFields'
 import { policyGroups, policyImpactTotals, policyPreviewRows } from '../policyImpact'
 
+// Focus moves to a chapter a frame late, once it is laid out. A control the
+// owner reached in that gap keeps focus, as it does when a route opens.
+const focusChapter = (target: HTMLElement | null, held: Element | null) => {
+  const active = document.activeElement
+  const moved =
+    active !== held &&
+    active !== document.body &&
+    active !== target &&
+    !active?.matches('#main-content, [data-route-focus]')
+  if (moved) return false
+  target?.focus({ preventScroll: true })
+  return true
+}
+
 type PolicyStage = 'editing' | 'validating' | 'preview' | 'activation' | 'activated'
 // What the page's one policy mutation sends: preview and activation with their
 // own request types, and every other command typed by its path.
@@ -340,10 +354,9 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     }
   }
   const openChapter = async (section: PolicySection) => {
+    const held = document.activeElement
     await navigate({ search: { section }, replace: true })
-    requestAnimationFrame(() =>
-      document.getElementById(`policy-${section}`)?.focus({ preventScroll: true }),
-    )
+    requestAnimationFrame(() => focusChapter(document.getElementById(`policy-${section}`), held))
   }
   const automaticAllowed = posture.posture === 'preview' || posture.posture === 'automatic'
   const qualification = policyAutomaticQualification(data.state)
@@ -587,6 +600,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   }, [noticeShown])
 
   useEffect(() => {
+    const held = document.activeElement
     const frame = requestAnimationFrame(() => {
       // Description advice and Current covers are linked to from other pages.
       const linked =
@@ -600,8 +614,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           : undefined
       const descriptionLink = linked !== undefined
       const target = document.getElementById(linked ?? `policy-${activeChapter}`)
-      target?.focus({ preventScroll: true })
-      if (descriptionLink) target?.scrollIntoView({ block: 'start' })
+      if (focusChapter(target, held) && descriptionLink) target?.scrollIntoView({ block: 'start' })
     })
     return () => cancelAnimationFrame(frame)
   }, [activeChapter])
