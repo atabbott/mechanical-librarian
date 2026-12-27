@@ -633,8 +633,20 @@ _NOTHING_FOUND: dict[str, object] = {
 }
 
 
+@pytest.mark.parametrize(
+    ("body", "failure"),
+    [
+        (None, None),
+        ({}, OwnerSearchFailure.UNREADABLE),
+        ({"error": "down"}, OwnerSearchFailure.UNREADABLE),
+    ],
+    ids=["nothing_found", "empty", "error"],
+)
 @pytest.mark.parametrize("source", sorted(_SOURCES), ids=sorted(_SOURCES))
-def test_only_an_answer_that_says_so_found_nothing(source: str) -> None:
+def test_only_an_answer_that_says_so_found_nothing(
+    source: str, body: object, failure: OwnerSearchFailure | None
+) -> None:
+    """No body stands for the source's own way of saying so."""
     query = (
         OwnerSearchQuery(
             "title_authors", title="Current title", authors=("Ada",), marketplace="us"
@@ -642,14 +654,11 @@ def test_only_an_answer_that_says_so_found_nothing(source: str) -> None:
         if source == "audible_catalog"
         else TITLE
     )
-    for body, failure in (
-        (_NOTHING_FOUND[source], None),
-        ({}, OwnerSearchFailure.UNREADABLE),
-        ({"error": "down"}, OwnerSearchFailure.UNREADABLE),
-    ):
-        provider, _ = _SOURCES[source](partial(_answers, body))
-        answer = _search(provider, query)
-        assert (answer.failure, answer.records) == (failure, ()), body
+    provider, _ = _SOURCES[source](
+        partial(_answers, _NOTHING_FOUND[source] if body is None else body)
+    )
+    answer = _search(provider, query)
+    assert (answer.failure, answer.records) == (failure, ())
 
 
 _FIRST_PAGES: dict[str, object] = {

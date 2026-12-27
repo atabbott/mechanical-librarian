@@ -913,7 +913,7 @@ def test_the_dd568e2_episode_and_follows_schema_is_rejected_without_change(
     """A store from dd568e2 floored an episode by field effect row and
     admitted `follows` on a keep only: it needs a clean rebuild and is
     refused before anything is written (ADR-0013, #1973)."""
-    from tests.unit.test_policy_impact_persistence import _case_report
+    from tests.support.policy_impact_cases import _case_report
 
     path = tmp_path / "prior-episodes.sqlite"
     with monkeypatch.context() as prior:
@@ -2642,7 +2642,7 @@ def test_genuine_qualification_predecessor_refused_without_mutation(
 def test_cover_authority_v2_schema_rejects_empty_and_populated_store_before_mutation(
     tmp_path, populated
 ):
-    from tests.unit.test_policy_impact_persistence import _case_report
+    from tests.support.policy_impact_cases import _case_report
 
     fixture = json.loads(
         (Path(__file__).parents[1] / "fixtures/cover-authority-v2.json").read_text()

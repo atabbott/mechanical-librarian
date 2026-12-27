@@ -371,3 +371,62 @@ def _witness_refresh(store: ActivityFactStore, path: Path) -> activity_facts._Co
     contents = store.contents()
     assert contents is not None
     return contents
+
+
+def _generation(
+    root: SQLiteMetadataReportRepository, path: Path, facts: Path
+) -> tuple[SQLiteMetadataReportRepository, ActivityFactStore]:
+    """A new reader generation over ``path`` holding the fact file ``facts``."""
+    store = ActivityFactStore(facts)
+    reader = open_repository(path, create=False, authority=root.authority)
+    reader.configure_activity_page_reader(store)
+    return reader, store
+
+
+def _previous(
+    root: SQLiteMetadataReportRepository, path: Path, facts: Path
+) -> activity_facts._Contents:
+    """Leave ``facts`` as a checked generation that then stopped left it."""
+    reader, store = _generation(root, path, facts)
+    try:
+        reader.initialize_activity_facts()
+        head = store.status(reader._field_effect_activity._activity_fact_borrower)
+        assert head is not None and head.serving
+        contents = store.contents()
+        assert contents is not None
+        return contents
+    finally:
+        reader.close()
+        store.close()
+
+
+def _assert_served_exactly(
+    root: SQLiteMetadataReportRepository,
+    path: Path,
+    reader: SQLiteMetadataReportRepository,
+    store: ActivityFactStore,
+) -> None:
+    """The file is checked, holds what a full witness and a cold build hold,
+    and the reader's pages are the canonical projection's."""
+    head = store.status(reader._field_effect_activity._activity_fact_borrower)
+    assert head is not None and head.serving
+    current = store.contents()
+    assert current is not None and not current.pending
+    full = _full_witness(path)
+    assert current.witnesses == full.witnesses
+    assert current.marks == full.marks
+    cold_path = _facts_path(path)
+    cold, cold_store = _generation(root, path, cold_path)
+    canonical = open_repository(path, create=False, authority=root.authority)
+    try:
+        cold.initialize_activity_facts()
+        rebuilt = cold_store.contents()
+        assert rebuilt is not None
+        assert current.facts == rebuilt.facts
+        assert current.ordered == rebuilt.ordered
+        assert _pages(reader) == _pages(canonical)
+    finally:
+        canonical.close()
+        cold.close()
+        cold_store.close()
+        cold_path.unlink(missing_ok=True)

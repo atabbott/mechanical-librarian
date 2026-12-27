@@ -60,7 +60,7 @@ from tests.support.cover_consideration_store import (
     InMemoryCoverConsiderationStore as _Store,
 )
 from tests.support.cover_producers import _preview
-from tests.unit.test_cover_identity_listed_edition import (
+from tests.support.listed_edition_covers import (
     _candidate,
     _claim,
     _default_source,
@@ -565,7 +565,7 @@ def _reviewing_service(
 def test_a_level_change_refreshes_the_comparison_without_a_reviewer_request(
     first: WorkIdentityLevel, second: WorkIdentityLevel
 ) -> None:
-    from tests.unit.test_cover_consideration import _Case
+    from tests.support.audiobook_cover_case import _Case
 
     case = _Case()
     case_id = "review_case_" + "7" * 64
@@ -596,7 +596,7 @@ def test_a_comparison_made_while_sources_were_fetching_is_reviewed_afresh() -> N
     """A comparison made while providers were still fetching never had the
     observer review that follows fetching; a level change must not reuse its
     output in place of that review (reviewer observation 1)."""
-    from tests.unit.test_cover_consideration import _Case
+    from tests.support.audiobook_cover_case import _Case
 
     case = _Case()
     case_id = "review_case_" + "8" * 64
@@ -710,7 +710,7 @@ def test_the_shadow_election_confirms_a_level_matched_incumbent(
     confirmed current cover: a better level-matched alternative outranks it
     and is named, though the live policy says `unknown` (Codex r5, 1)."""
     from mechanical_librarian.application.cover_consideration import _would_admit
-    from tests.unit.test_cover_identity_listed_edition import _target
+    from tests.support.listed_edition_covers import _target
 
     target = _target()
     fields = tuple(
@@ -1065,6 +1065,6 @@ def test_the_shadow_election_ranks_the_link_outcomes_as_s26_places_them() -> Non
 
 
 def _target_with_no_cover() -> TargetFacts:
-    from tests.unit.test_cover_identity_listed_edition import _target
+    from tests.support.listed_edition_covers import _target
 
     return _target()

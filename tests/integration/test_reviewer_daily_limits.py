@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from tests.support.reviewer_answer_volume import _Volume, prepared_volume
 
 _DAY = 86_400
@@ -103,7 +105,7 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
     ]
     assert _descriptions(volume) == [
         ("item-1", "succeeded", None),
-        ("item-2", "failed", "unavailable"),
+        ("item-2", "failed", "daily_limit"),
     ]
     assert _limited(volume) == [
         ("cover_observation", day, 1, reached, None),
@@ -126,11 +128,11 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
     # Nothing more is asked while the limits hold, hours later too.
     volume.now += 6 * 3_600
     assert _read(volume) == {"cover_observation": 0, "description_rewrite": 0}
-    # Criterion 4: after midnight the comparison left out is asked at once,
-    # and the description once the background lane has asked for it again.
+    # Criterion 4: after midnight each question left out is asked at the
+    # book's next read. The background lane also asks for the description of
+    # a book nothing reads again.
     volume.now = (day + 1) * _DAY + 10
-    assert _read(volume) == {"cover_observation": 1, "description_rewrite": 0}
-    assert _read(volume) == {"cover_observation": 0, "description_rewrite": 1}
+    assert _read(volume) == {"cover_observation": 1, "description_rewrite": 1}
     assert _covers(volume)[1] == ("item-2", "completed", None)
     assert _descriptions(volume)[1] == ("item-2", "succeeded", None)
     # Once, and no more: nothing is left to ask, and the passed day is
@@ -146,6 +148,46 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
         ("item-1", "complete", "complete"),
         ("item-2", "complete", "complete"),
     ]
+
+
+def test_a_description_left_out_is_asked_though_its_book_changes_after_midnight(
+    volume: _Volume,
+) -> None:
+    """The resume asks for a passed day's descriptions once. A book whose
+    file changes before that request is served gets a new case, which asks
+    for itself, once, and not before midnight (#2798)."""
+    _read(volume)
+    day = volume.now // _DAY
+    assert _descriptions(volume)[1] == ("item-2", "failed", "daily_limit")
+
+    def change(identity: str) -> None:
+        report = volume.reports["item-2"]
+        volume.reports["item-2"] = MetadataReport.create(
+            target=report.target,
+            file=replace(report.file, identity=identity * 64),
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=report.providers,
+            cover_sources=report.cover_sources,
+        )
+
+    attempts = "SELECT count(*) FROM description_advice_attempts"
+    assert _query(volume, attempts) == [(2,)]
+    change("d")
+    assert _read(volume)["description_rewrite"] == 0
+    assert _descriptions(volume)[1] == ("item-2", "failed", "daily_limit")
+    # The same day it is not even attempted again.
+    assert _query(volume, attempts) == [(2,)]
+    volume.now = (day + 1) * _DAY + 10
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        assert volume.access(repository).resume_after_daily_limits() is True
+    finally:
+        repository.close()
+    change("e")
+    asked = [_read(volume)["description_rewrite"] for _again in range(3)]
+    assert sum(asked) == 1
+    assert _descriptions(volume)[1] == ("item-2", "succeeded", None)
 
 
 def test_without_a_limit_reached_every_question_is_sent(volume: _Volume) -> None:

@@ -205,7 +205,7 @@ export const activity = (
 ): ActivityView => {
   const { events = [], ...rest } = value
   return {
-    schema_version: 'continuous-field-activity-v8',
+    schema_version: 'continuous-field-activity-v9',
     backup_ready: null,
     owner_action_required: 0,
     paused: false,
@@ -222,6 +222,7 @@ export const activity = (
     waiting: {
       applying: 0,
       awaiting_permission: 0,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 0,

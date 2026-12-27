@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import inspect
 import json
 import shutil
 import sqlite3
@@ -129,6 +130,7 @@ from mechanical_librarian.domain.field_effect import (
     EffectAuthority,
     EffectConsent,
     FieldEffectError,
+    FieldEffectNoChange,
     FieldEffectOperation,
     FieldEffectPlan,
     field_value_version,
@@ -191,6 +193,7 @@ from mechanical_librarian.interfaces.web.app import (
     _ReviewField,
 )
 from mechanical_librarian.interfaces.web.live_stream import stream_frames
+from tests.support.audiobook_cover_case import _audiobook_case
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
@@ -258,7 +261,6 @@ from tests.support.provider_recovery_rail import (
 )
 from tests.support.provider_recovery_rail import _job as _provider_recovery_job
 from tests.support.review_cases import _report
-from tests.unit.test_cover_consideration import _audiobook_case
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
 
@@ -3250,8 +3252,9 @@ def test_one_damaged_comparison_of_two_for_a_report_is_refused(
     assert len(refusal) == 2
 
 
+@pytest.mark.parametrize("held", (True, False), ids=("documents_held", "none_held"))
 def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
-    no_change_works: tuple[Path, str, str], tmp_path: Path
+    no_change_works: tuple[Path, str, str], tmp_path: Path, held: bool
 ) -> None:
     """The try beside the no-change rows raises nothing, so a defect of a check
     between the two is still the one reported (#2852)."""
@@ -3268,12 +3271,13 @@ def test_a_damaged_cover_comparison_is_refused_after_every_earlier_check(
         )
         == 1
     )
-    for documents in (ActivityDocuments(), None):
-        assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
+    documents = ActivityDocuments() if held else None
+    assert _contents_refusal(path, documents) == ((MetadataReportError, _REFUSED),)
 
 
+@pytest.mark.parametrize("held", (True, False), ids=("documents_held", "none_held"))
 def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
-    no_change_works: tuple[Path, str, str],
+    no_change_works: tuple[Path, str, str], held: bool
 ) -> None:
     """One currentness check for each comparison, and no compaction: that is
     what the start saves (#2852)."""
@@ -3281,22 +3285,22 @@ def test_a_passed_cover_comparison_is_neither_checked_nor_written_again(
     connection = sqlite3.connect(path)
     ((comparisons,),) = connection.execute("SELECT count(*) FROM cover_considerations")
     connection.close()
-    for documents in (ActivityDocuments(), None):
-        with (
-            patch.object(
-                schema,
-                "cover_consideration_currentness_document",
-                wraps=schema.cover_consideration_currentness_document,
-            ) as currentness,
-            patch.object(
-                cover_consideration_documents,
-                "compact_cover_consideration",
-                wraps=compact_cover_consideration,
-            ) as compacted,
-        ):
-            assert _contents_refusal(path, documents) == ()
-        assert currentness.call_count == comparisons
-        assert compacted.call_count == 0
+    documents = ActivityDocuments() if held else None
+    with (
+        patch.object(
+            schema,
+            "cover_consideration_currentness_document",
+            wraps=schema.cover_consideration_currentness_document,
+        ) as currentness,
+        patch.object(
+            cover_consideration_documents,
+            "compact_cover_consideration",
+            wraps=compact_cover_consideration,
+        ) as compacted,
+    ):
+        assert _contents_refusal(path, documents) == ()
+    assert currentness.call_count == comparisons
+    assert compacted.call_count == 0
 
 
 def _facts_answer(connection: sqlite3.Connection) -> tuple[type, str] | None:
@@ -3464,6 +3468,53 @@ def test_the_one_read_of_field_facts_only_ever_passes_what_the_full_one_would(
         connection.close()
 
 
+def test_a_fact_stored_as_the_text_of_its_number_is_not_that_number(
+    no_change_works: tuple[Path, str, str], tmp_path: Path
+) -> None:
+    """Each fact is compared as stored, without its column's affinity, as the
+    full comparison does (#2852). A column takes number text only while the
+    table is declared otherwise, and a start's integrity check refuses it too."""
+    path = Path(shutil.copy(no_change_works[0], tmp_path / "copy.sqlite"))
+    connection = sqlite3.connect(path, isolation_level=None)
+    schema._register_casefold(connection)
+
+    def declared(kind: str, now: str) -> None:
+        connection.execute("PRAGMA writable_schema=ON")
+        assert (
+            connection.execute(
+                "UPDATE sqlite_master SET sql=replace(sql,?,?) "
+                "WHERE type='table' AND name='review_case_field_facts'",
+                (f"unresolved_choice {kind}", f"unresolved_choice {now}"),
+            ).rowcount
+            == 1
+        )
+        connection.execute("PRAGMA writable_schema=RESET")
+
+    try:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        for (trigger,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+        assert _facts_answer(connection) is None
+        declared("INTEGER", "BLOB")
+        connection.execute(
+            "UPDATE review_case_field_facts "
+            "SET unresolved_choice=CAST(unresolved_choice AS TEXT) "
+            "WHERE destination='title'"
+        )
+        declared("BLOB", "INTEGER")
+        assert set(
+            connection.execute(
+                "SELECT typeof(unresolved_choice) FROM review_case_field_facts "
+                "WHERE destination='title'"
+            )
+        ) == {("text",)}
+        assert _facts_answer(connection) == (MetadataReportError, _REFUSED)
+    finally:
+        connection.close()
+
+
 def test_matching_field_facts_are_not_compared_in_full(
     no_change_works: tuple[Path, str, str],
 ) -> None:
@@ -3549,6 +3600,168 @@ def test_startup_reports_the_first_defect_in_decision_order(
         assert found[2] is type(None)
     else:
         assert found == (MetadataReportError, _REFUSED, FieldEffectError, "persistence")
+
+
+def test_startup_refuses_a_cover_no_change_row_of_another_proposal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A no-change row's automatic cover decision names its case's cover
+    proposal: the same row over a decision that names another field's proposal
+    closes the store.
+
+    Only an edited store holds a cover row at all. Automatic records none, and
+    the adapter states a cover as its path's digest, never as a picture's id.
+    So this report states the chosen picture's id as the current cover, which
+    makes every other check of the row hold."""
+    _measured_record(monkeypatch)
+    report, _ = _qualified_cover_report(tmp_path, incumbent_size=(200, 300))
+    (chosen,) = (
+        source.artifact.artifact_id
+        for source in report.cover_sources
+        if source.artifact is not None and source.provenance is not None
+    )
+    report = MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                replace(field, value=chosen)
+                if field.destination is TargetDestination.COVER
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=report.cover_sources,
+    )
+    profile = MetadataPolicyProfile.create(
+        "Measured covers",
+        {**DEFAULT_OPTIONS, "cover_order": "fixed_source_order"},
+        {
+            category: "automatic"
+            if category == "cover_order"
+            else "unsupported"
+            if category == "explicit"
+            else "ask"
+            for category in OPTION_CATALOGUE
+        },
+    )
+    resolved = resolve_policy(profile, report.target.library)
+    path = tmp_path / "reports.sqlite"
+    repository = open_repository(path)
+    try:
+        repository.enter_shadow_preview(1, ())
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        case_id = _publish_case(
+            repository,
+            report,
+            evaluate_report(
+                report, resolved.resolved_id, human_review_destinations(resolved)
+            ),
+        )["review_case_id"]
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(case_id))["case"]
+        )
+        proposals = {
+            value["destination"]: value["proposal_id"] for value in case.proposals
+        }
+        composition._compose_cover_considerations(
+            repository,
+            tmp_path / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository),
+        ).ensure(case_id, report.to_json(), {"proposal_id": proposals["cover"]})
+        ((selection,),) = repository._connection.execute(
+            "SELECT document FROM automatic_cover_selections"
+        ).fetchall()
+    finally:
+        repository.close()
+    envelope = json.loads(selection)
+    decision = CoverAutomaticDecision.from_json(envelope["decision_document"])
+    assert (decision.proposal_id, decision.artifact_id) == (proposals["cover"], chosen)
+
+    def store_naming(proposal_id: str) -> Path:
+        """A copy whose cover decision names ``proposal_id``, with every id
+        that change implies, and which holds a no-change row for it."""
+        named = CoverAutomaticDecision.create(
+            **{
+                name: getattr(decision, name)
+                for name in inspect.signature(CoverAutomaticDecision.create).parameters
+            }
+            | {"proposal_id": proposal_id}
+        )
+        document = named.to_json()
+        selection_id = (
+            "cover_selection_" + hashlib.sha256(document.encode()).hexdigest()
+        )
+        record = FieldEffectNoChange.create(
+            decision_id=named.decision_id,
+            review_case_id=case_id,
+            report_id=report.report_id,
+            connection=report.target.connection,
+            library=report.target.library,
+            work_id=report.target.item,
+            destination="cover",
+            target_fingerprint=case.target_fingerprint,
+            target_version=field_value_version("cover", chosen),
+            occurred_at=named.occurred_at,
+        )
+        copied = tmp_path / f"{proposal_id}.sqlite"
+        shutil.copy(path, copied)
+        for sql, parameters in (
+            (
+                "UPDATE automatic_cover_selections "
+                "SET selection_id=?,decision_id=?,document=?",
+                (
+                    selection_id,
+                    named.decision_id,
+                    canonical_packet_json(
+                        envelope
+                        | {
+                            "decision_document": document,
+                            "decision_id": named.decision_id,
+                            "selection_id": selection_id,
+                        }
+                    ),
+                ),
+            ),
+            ("UPDATE automatic_cover_pointers SET selection_id=?", (selection_id,)),
+            (
+                "INSERT INTO field_effect_no_changes(decision_id,review_case_id,"
+                "report_id,connection_name,library_name,work_id,destination,"
+                "target_fingerprint,target_version,origin,occurred_at,event_id,"
+                "display_title,kept_value_document) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'Synthetic title',?)",
+                (
+                    record.decision_id,
+                    record.review_case_id,
+                    record.report_id,
+                    record.connection,
+                    record.library,
+                    record.work_id,
+                    record.destination,
+                    record.target_fingerprint,
+                    record.target_version,
+                    record.origin,
+                    record.occurred_at,
+                    record.event_id,
+                    json.dumps(chosen),
+                ),
+            ),
+        ):
+            assert rewrite(copied, sql, parameters) == 1
+        return copied
+
+    open_repository(store_naming(proposals["cover"])).close()
+    assert _open_refusal(store_naming(proposals["title"]), tmp_path / "refused") == (
+        MetadataReportError,
+        _REFUSED,
+        FieldEffectError,
+        "persistence",
+    )
 
 
 def test_a_proposal_set_unlike_its_cases_is_parsed_on_its_own(
@@ -9237,7 +9450,7 @@ def test_audio_date_selected_projection_survives_reopen_and_effect(
 def test_audio_recording_date_remains_evidence_without_original_date_authority(
     monkeypatch, tmp_path, source, option
 ):
-    from tests.unit.test_audiobook_review_decisions import _recording_date_report
+    from tests.support.recording_review_reports import _recording_date_report
 
     monkeypatch.setattr(
         audiobook_decision_qualification,

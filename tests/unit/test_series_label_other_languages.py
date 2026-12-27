@@ -8,7 +8,7 @@ import pytest
 
 from mechanical_librarian.domain.proposal_set import title_strip_series_label
 from tests.support.audiobook_reports import synthetic_audiobook_bibliographic_report
-from tests.unit.test_audiobook_review_decisions import _recording_outcomes, _routing
+from tests.support.recording_review_reports import _recording_outcomes, _routing
 
 
 @pytest.mark.parametrize(

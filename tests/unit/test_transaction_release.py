@@ -29,8 +29,8 @@ from mechanical_librarian.adapters.persistence.review_sessions import (
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.integration.test_book_matching_fields import _change, _check, _marker
-from tests.integration.test_book_matching_fields import _store as _level_store
+from tests.support.book_matching_changes import _change, _check, _marker
+from tests.support.book_matching_changes import _store as _level_store
 from tests.support.owner_values import OwnerStore
 from tests.support.provider_recovery_rail import _job
 

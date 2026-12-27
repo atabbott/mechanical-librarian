@@ -25,10 +25,11 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthKind,
     AudioHealthObservation,
 )
+from mechanical_librarian.domain.kindle_inspection import EBOOK_ENCRYPTED
 
-ReviewFileHealthSchemaVersion = Literal["review-file-health-v1"]
+ReviewFileHealthSchemaVersion = Literal["review-file-health-v2"]
 REVIEW_FILE_HEALTH_SCHEMA: Final[ReviewFileHealthSchemaVersion] = (
-    "review-file-health-v1"
+    "review-file-health-v2"
 )
 FILE_HEALTH_PAGE_SIZE: Final = 50
 MAX_FILE_HEALTH_AUTHORS: Final = 32
@@ -51,6 +52,7 @@ EXCLUDED_KINDS: Final = (
 )
 FILE_HEALTH_KINDS: Final = (
     *(kind.value for kind in AudioHealthKind),
+    EBOOK_ENCRYPTED,
     *STOPPED_KINDS,
     *EXCLUDED_KINDS,
 )
@@ -60,8 +62,8 @@ Labels = Mapping[tuple[str, str], str]
 
 @dataclass(frozen=True, slots=True)
 class FileHealthWork:
-    """One listed work. Exactly one of `observations`, `stopped` and `excluded`
-    says what is wrong."""
+    """One listed work. Exactly one of `observations`, `encrypted`, `stopped`
+    and `excluded` says what is wrong."""
 
     connection: str
     library: str
@@ -72,6 +74,8 @@ class FileHealthWork:
     reported: bool
     review_case_id: str | None
     observations: tuple[AudioHealthObservation, ...] = ()
+    # The prepared ebook's header declares encryption (#2845).
+    encrypted: bool = False
     # The failed preparation's work id, status and cause.
     stopped: tuple[str, str, str | None] | None = None
     # The catalogue's reason, the item's format where the entry states one, and
@@ -169,6 +173,7 @@ def read_file_health(
                 "authors": list(work.authors[:MAX_FILE_HEALTH_AUTHORS]),
                 "link": _link(work),
                 "media_health": [value.to_data() for value in work.observations],
+                "ebook_encrypted": work.encrypted,
                 "preparation": _preparation(work, configured),
                 "excluded": None
                 if work.excluded is None

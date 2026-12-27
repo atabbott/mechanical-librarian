@@ -133,3 +133,17 @@ export const noteDetail = (note: ActivityNote) => noteSentence[note]
 // A ledger day heading; each row under it states only its time.
 export const dayHeading = (value: number | null) =>
   value === null ? 'Date not recorded' : formatDay(value)
+
+// Changes wait for their works to be prepared again while the owner has
+// preparation paused, so nothing else moves them (#2260).
+export const preparationPausedPill = 'Preparation paused'
+export const preparationPausedCopy = (waiting: number) =>
+  waiting === 0
+    ? null
+    : {
+        heading: 'Preparation is paused',
+        paragraph:
+          waiting === 1
+            ? '1 change waits until its work is prepared again. Resume preparation to continue.'
+            : `${String(waiting)} changes wait until their works are prepared again. Resume preparation to continue.`,
+      }

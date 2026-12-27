@@ -23,8 +23,9 @@ TESTS = Path(__file__).parents[1]
 # builders into tests/support, 275 since the signed-in client joined them, and
 # 269 since the browser tests' cohort page got its own module (#1343), and 232
 # since modules import a helper that lives in tests/support from there, and 177
-# since nine families of helpers moved into tests/support (#2470).
-REMAINING = 177
+# since nine families of helpers moved into tests/support, and 85 since 39 more
+# followed (#2470).
+REMAINING = 85
 
 
 def imported_test_modules(source: str) -> set[str]:

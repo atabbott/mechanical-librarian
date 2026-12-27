@@ -93,15 +93,15 @@ from mechanical_librarian.infrastructure.settings_authority import (
 from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
 from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import rewrite
-from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
-from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
-from tests.support.store_set_aside import _catalogue_earlier
-from tests.unit.test_identity_refused_retention import (
+from tests.support.refused_identities import (
     PROVIDER,
     _candidate,
     _refused_lane,
     _report,
 )
+from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
+from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
+from tests.support.store_set_aside import _catalogue_earlier
 
 
 def _plan() -> FieldEffectPlan:

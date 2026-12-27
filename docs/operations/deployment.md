@@ -487,8 +487,9 @@ and is compared again by itself, after a reviewer change, or at Scan now
 advice but keeps its history.
 
 **Out of credit.** A service that refuses for lack of credit, or at a spending
-limit set on its account, is paused for every task: nothing more is sent to
-it, and books are prepared without its advice. Activity and Settings →
+limit set on its account, is paused for every task: apart from a retry now and
+then nothing more is sent to it, and books are prepared without its advice.
+Activity and Settings →
 Reviewer say so. While a cover comparison is waiting for that service, they
 also give the time of the next automatic retry. Add credit or raise the limit,
 then press **Check again** on its row in Settings → Reviewer. Once the service

@@ -815,7 +815,9 @@ def readable_activity_event(
             facts.append(
                 {
                     "label": "Retry",
-                    "value": "Request it again from Description in Library. It is not retried on its own.",
+                    "value": "It was left out at the daily limit. It is asked for again when the limit resets."
+                    if failure == "daily_limit"
+                    else "Request it again from Description in Library. It is not retried on its own.",
                 }
             )
     elif source_kind == "description_decision":

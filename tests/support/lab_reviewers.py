@@ -358,7 +358,7 @@ def test_an_unusable_description_reply_is_malformed(lab: LabCase, kind: str) -> 
 
 def test_each_task_refuses_another_profile_before_any_request(lab: LabCase) -> None:
     from tests.support.cover_taste import judge_request
-    from tests.unit.test_openrouter_reviewer import _taste_request
+    from tests.support.openrouter_answers import _taste_request
 
     requests: list[httpx.Request] = []
 
@@ -470,7 +470,7 @@ def test_cover_observation_sends_the_sealed_packet_and_its_pngs(lab: LabCase) ->
 def test_taste_build_keeps_openrouters_charge_semantics(
     lab: LabCase, answer: str
 ) -> None:
-    from tests.unit.test_openrouter_reviewer import _TASTE_OUTPUT, _taste_request
+    from tests.support.openrouter_answers import _TASTE_OUTPUT, _taste_request
 
     request = _taste_request()
     posted: list[httpx.Request] = []

@@ -23,14 +23,12 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
 from tests.support.activity_fact_witness import (  # noqa: F401
+    _assert_served_exactly,
     _facts_path,
+    _generation,
     _Ledger,
     _record_decision,
     ledger,
-)
-from tests.unit.test_activity_fact_restart import (
-    _assert_served_exactly,
-    _generation,
 )
 
 

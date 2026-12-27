@@ -751,24 +751,29 @@ def remembered() -> Iterator[Any]:
     evidence_bounds._safe_projection.cache_clear()
 
 
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    (
+        pytest.param(
+            "api_key=abcdefgh12345678", "credential-shaped text", id="credential"
+        ),
+        pytest.param("/srv/books/a", "a production path", id="path"),
+    ),
+)
 def test_a_refused_text_is_refused_each_time_under_its_own_label(
-    remembered: Any,
+    remembered: Any, value: str, reason: str
 ) -> None:
     """Only a text that passed is remembered, so a credential or a path is never
     kept and never answered for (#2852)."""
-    for value, reason in (
-        ("api_key=abcdefgh12345678", "credential-shaped text"),
-        ("/srv/books/a", "a production path"),
-    ):
-        for label in ("title", "author", "title"):
-            with pytest.raises(EvidenceValueError) as refused:
-                validate_projection_text(value, label, 256)
-            assert str(refused.value) == f"{label} must not contain {reason}"
-            assert refused.value.__cause__ is refused.value.__context__ is None
-        assert remembered.cache_info().currsize == 0
+    for label in ("title", "author", "title"):
+        with pytest.raises(EvidenceValueError) as refused:
+            validate_projection_text(value, label, 256)
+        assert str(refused.value) == f"{label} must not contain {reason}"
+        assert refused.value.__cause__ is refused.value.__context__ is None
+    assert remembered.cache_info().currsize == 0
     for _ in range(2):
         assert validate_projection_text("A Quiet Harbour", "title", 256)
-    assert remembered.cache_info()[:2] == (1, 7)
+    assert remembered.cache_info()[:2] == (1, 4)
 
 
 def test_a_text_that_passed_as_markup_is_still_read_as_plain_text(

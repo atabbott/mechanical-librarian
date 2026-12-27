@@ -12,6 +12,24 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
+from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
+    kindle_claims,
+)
+from mechanical_librarian.adapters.evidence_extractors.kindle_header import (
+    read_kindle_header,
+)
+from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
+from mechanical_librarian.domain.kindle_inspection import (
+    KindleHeaderLimits,
+    KindleHeaderSection,
+)
+from mechanical_librarian.domain.metadata_report import (
+    FileFacts,
+    MetadataReport,
+    TargetFacts,
+    default_target_fields,
+)
+
 MOBI_HEADER_LENGTH = 232
 KF8_HEADER_LENGTH = 264
 EXTH_FLAG = 0x40
@@ -149,6 +167,29 @@ def full_book(**changes: object) -> KindleBook:
     return book
 
 
+def kindle_report(item: str, file_format: str, book: KindleBook) -> MetadataReport:
+    """The report a prepared Kindle ebook gets from what its header states."""
+    data = book.build()
+    read = read_kindle_header(
+        lambda offset, length: data[offset : offset + length],
+        len(data),
+        KindleHeaderLimits(),
+        Fingerprint("sha256", SchemaVersion("local-file-v1"), "a" * 64),
+    )
+    assert read.facts is not None
+    claims, records = kindle_claims(read.values)
+    return MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", item, default_target_fields("Kindle work")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64, file_format),
+        local_claims=claims,
+        local_reasons=("kindle_header_title",),
+        providers=(),
+        kindle=KindleHeaderSection(read.facts, records),
+    )
+
+
 __all__ = [
     "KF8_FILLER",
     "KF8_HEADER_LENGTH",
@@ -160,6 +201,7 @@ __all__ = [
     "exth",
     "exth_number",
     "full_book",
+    "kindle_report",
     "patched",
     "record_offsets",
     "record_zero_field",

@@ -3951,34 +3951,38 @@ def test_a_description_the_product_asks_again_is_counted_and_the_owners_is_not(
 
 
 @pytest.mark.parametrize(
-    ("reached_later", "started", "recorded", "again"),
+    ("failure", "started", "recorded", "again"),
     [
-        pytest.param(0, None, None, True, id="refused"),
-        pytest.param(1, None, None, False, id="failed-before-the-limit"),
-        pytest.param(0, -1, 3_599, True, id="recorded-long-after-midnight"),
-        pytest.param(0, -1, None, False, id="left-running-by-a-fault"),
-        pytest.param(0, 0, 0, False, id="started-the-next-day"),
-        pytest.param(0, 0, -1, False, id="failed-the-next-day-before-the-resume"),
+        pytest.param("daily_limit", None, None, True, id="refused"),
+        pytest.param("unavailable", None, None, False, id="sent-and-failed"),
+        pytest.param("daily_limit", -1, 3_599, True, id="recorded-long-after-midnight"),
+        pytest.param("daily_limit", -1, None, False, id="left-running-by-a-fault"),
+        pytest.param("daily_limit", 0, 0, False, id="started-the-next-day"),
+        pytest.param(
+            "daily_limit", 0, -1, False, id="refused-the-next-day-before-the-resume"
+        ),
     ],
 )
 def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
-    tmp_path, reached_later, started, recorded, again
+    tmp_path, failure, started, recorded, again
 ):
     """Criteria 3 and 4 (#2773): at the description limit the question is
     refused unsent, the case finishes with no advice, and it is not counted
     as asked; after the UTC midnight that ends the day, each description
-    that failed from the first refusal on is asked again once, as a retry.
+    refused so is asked again once, as a retry. The attempt says it was the
+    limit (#2798).
 
     DP1: the limit and the attempt read one clock here, as in production.
     One refused at the very end of the day may be recorded after midnight,
     however late: the day waits for it to end, and it is asked again too.
-    Negative controls: an attempt that failed before the first refusal, or
-    that started the next day, is not asked again; and one a fault left
+    Negative controls: an attempt that was sent and failed after the limit
+    was reached, or that started the next day, is not asked again; and one a fault left
     running holds the day for an hour at most."""
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
     )
+    from mechanical_librarian.domain.activity_records import readable_activity_event
 
     captured = []
     repository, store, binding, _original, _ = _prepared(
@@ -4028,7 +4032,20 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     assert (
         store.read(fresh.review_case_id)["state"],
         store.read(fresh.review_case_id)["failure"],
-    ) == ("failed", "unavailable")
+    ) == ("failed", "daily_limit")
+    [event] = [
+        event
+        for event in repository.field_effect_activity_page(
+            search=None, event_type="all", occurred_after=0, page=1, page_size=25
+        )["events"]
+        if event["record"]["source_kind"] == "description_preparation"
+        and event["state"] == "failed"
+    ]
+    readable_activity_event(event, None)
+    assert {fact["label"]: fact["value"] for fact in event["evidence"]}["Retry"] == (
+        "It was left out at the daily limit. It is asked for again when the "
+        "limit resets."
+    )
     assert limited.daily_limits() == (
         {
             "task": "description_rewrite",
@@ -4038,7 +4055,8 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         },
     )
     connection.execute(
-        "UPDATE reviewer_task_requests SET reached_at=?", (now + reached_later,)
+        "UPDATE description_advice_attempts SET failure=? WHERE state='failed'",
+        (failure,),
     )
     midnight = (day + 1) * 86_400
     if started is not None:
@@ -4063,7 +4081,7 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         # Another day's failure is already recorded when this day resumes.
         connection.execute(
             "UPDATE description_advice_attempts SET state='failed',"
-            "failure='unavailable' WHERE state='running'"
+            "failure='daily_limit' WHERE state='running'"
         )
         assert limited.resume_after_daily_limits() is True
         assert pending() == []
@@ -4079,7 +4097,7 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     if recorded is not None and recorded >= 0:
         connection.execute(
             "UPDATE description_advice_attempts SET state='failed',"
-            "failure='unavailable',updated_at=? WHERE state='running'",
+            "failure='daily_limit',updated_at=? WHERE state='running'",
             (clock[0],),
         )
     assert limited.resume_after_daily_limits() is (started != 0)

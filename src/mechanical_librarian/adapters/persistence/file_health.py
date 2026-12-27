@@ -5,7 +5,7 @@ order: the latest preparation failed on the files; the current catalogue keeps
 a reason the item is not prepared; the current report's insert derived
 media-health kinds (`metadata_report_media_health`). It counts every kind and
 returns one page of works. Only the page's reports are read, and only the
-three parts of each that its observations come from (#1343).
+parts of each that its findings come from (#1343).
 """
 
 from __future__ import annotations
@@ -140,7 +140,9 @@ def _file_health_sql(attached: bool) -> str:
         "CASE WHEN page.source='reported' THEN "
         "json_extract(report.document,'$.local.claims') END,"
         "CASE WHEN page.source='reported' THEN "
-        "json_extract(report.document,'$.providers') END "
+        "json_extract(report.document,'$.providers') END,"
+        "page.source='reported' AND "
+        "report.document->>'$.local.kindle.facts.encryption'='declared' "
         "FROM totals LEFT JOIN page ON 1 "
         "LEFT JOIN metadata_reports report ON report.report_id=page.report_id "
         "LEFT JOIN stopped ON "
@@ -164,6 +166,7 @@ def _work(row: tuple[Any, ...]) -> FileHealthWork:
         document_audio_health(row[14], row[15], row[16])
         if source == "reported"
         else (),
+        bool(row[17]),
         (row[8], row[9], row[10]) if source == "stopped" else None,
         (row[11], row[12], bool(row[13])) if source == "excluded" else None,
     )
