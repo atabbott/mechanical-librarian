@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
@@ -26,7 +26,10 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
@@ -170,6 +173,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 "0.0.0.0",
                 8443,
                 first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
+                repository=None,
             )
             # No reviewer directory is made since Codex was removed (#2056).
             assert {value.name for value in root.iterdir()} == {
@@ -185,6 +189,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 "0.0.0.0",
                 8443,
                 first_boot_mode=FirstBootMode.RESUME_SETUP,
+                repository=None,
             )
             assert all(
                 installed.args
@@ -340,9 +345,16 @@ def test_the_start_matrix(
     waiting = expected if type(expected) is Waiting else None
     refusal = expected if isinstance(expected, type) else None
     served: object = FirstBootMode.FILE if mode == "file" else expected
+    # A finished store-mode install is handed on open, as it was checked.
+    handed = served is FirstBootMode.NORMAL
 
-    def server(*_arguments: object, **_keywords: object) -> None:
-        open_repository(database, create=True, recover_stale_bindings=True).close()
+    def server(*_arguments: object, repository: object, **_keywords: object) -> None:
+        if handed:
+            assert type(repository) is SQLiteMetadataReportRepository
+            repository.owner_settings_store().activate_runtime()
+        else:
+            assert repository is None
+            open_repository(database, create=True, recover_stale_bindings=True).close()
 
     with (
         _patched_volume(root),
@@ -376,7 +388,9 @@ def test_the_start_matrix(
         "0.0.0.0",
         8443,
         first_boot_mode=served,
+        repository=ANY if handed else None,
     )
+    open_repository(database).close()
     updated = case.endswith("plain_only")
     regenerated = case in _REGENERATED
     assert sorted(os.listdir(root)) == sorted(
@@ -445,7 +459,8 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
         container.main([])
     page.assert_not_called()
     assert serve.call_args.kwargs == {
-        "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP
+        "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP,
+        "repository": None,
     }
     folders = sorted(os.listdir(root / "set-aside"))
     assert [folder.rsplit("-", 3)[0] for folder in folders] == sorted(SET_ASIDE_PATHS)
@@ -478,7 +493,7 @@ def test_a_clean_rebuild_whose_kept_cover_store_is_set_aside_starts_setup(
         container.main([])
 
     page.assert_not_called()
-    assert serve.call_args.kwargs == {"first_boot_mode": _SETUP}
+    assert serve.call_args.kwargs == {"first_boot_mode": _SETUP, "repository": None}
     assert sorted(os.listdir(root)) == ["private", "set-aside"]
     (folder,) = os.listdir(root / "set-aside")
     assert folder.startswith("cover_downloads-")
@@ -2093,8 +2108,8 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
         assert type(waiting) is ResetPending
         return waiting.digest if confirmed else None
 
-    def server(*_arguments: object, **_keywords: object) -> None:
-        open_repository(database, create=True, recover_stale_bindings=True).close()
+    def server(*_arguments: object, repository: object, **_keywords: object) -> None:
+        assert type(repository) is SQLiteMetadataReportRepository
 
     with (
         _patched_volume(root),
@@ -2114,7 +2129,11 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
         assert database.read_bytes() == digest
         assert events == [checking, waiting]
         return
-    assert serve.call_args.kwargs == {"first_boot_mode": FirstBootMode.NORMAL}
+    assert serve.call_args.kwargs == {
+        "first_boot_mode": FirstBootMode.NORMAL,
+        "repository": ANY,
+    }
+    open_repository(database).close()
     assert events == [
         checking,
         waiting,

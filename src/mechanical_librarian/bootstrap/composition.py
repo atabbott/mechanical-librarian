@@ -2967,32 +2967,29 @@ def run_review_server(
     port: int,
     *,
     first_boot_mode: FirstBootMode | None = None,
+    repository: SQLiteMetadataReportRepository | None = None,
 ) -> None:
+    """Serve until stopped. A start that already opened and checked the store
+    passes it as `repository`, on the terms it is opened with below."""
     configuration, bootstrap, _, identity = _review_listener(config_path)
     with identity as tls:
         if bootstrap is not None:
-            operation_admission = OperationAdmission()
-            activity_documents = (
-                None
-                if first_boot_mode
-                in {FirstBootMode.INITIALIZE_SETUP, FirstBootMode.RESUME_SETUP}
-                else ActivityDocuments()
-            )
-            control = open_repository(
+            in_setup = first_boot_mode in {
+                FirstBootMode.INITIALIZE_SETUP,
+                FirstBootMode.RESUME_SETUP,
+            }
+            control = repository or open_repository(
                 database_path,
                 create=True,
                 cross_thread=True,
-                admission=operation_admission,
+                admission=OperationAdmission(),
                 recover_stale_bindings=True,
-                activity_documents=activity_documents,
+                activity_documents=None if in_setup else ActivityDocuments(),
             )
             setup_session_store: SQLiteReviewSessionRepository | None = None
             activation: _StoreRuntimeActivation | None = None
             try:
-                if first_boot_mode in {
-                    FirstBootMode.INITIALIZE_SETUP,
-                    FirstBootMode.RESUME_SETUP,
-                }:
+                if in_setup:
                     setup_session_store = _open_review_session_store(database_path)
                     runtime, activation = _compose_setup_runtime_generation(
                         bootstrap,
@@ -3005,6 +3002,8 @@ def run_review_server(
                     )
                     acknowledge = None
                 else:
+                    operation_admission = control.operation_admission
+                    assert operation_admission is not None
                     activation = _StoreRuntimeActivation(
                         bootstrap,
                         database_path,
@@ -3013,7 +3012,7 @@ def run_review_server(
                         control.owner_settings_store(),
                         control.authority,
                         operation_admission=operation_admission,
-                        activity_documents=activity_documents,
+                        activity_documents=control.activity_documents,
                     )
                     runtime, _ = compose_store_runtime_generation(
                         bootstrap,

@@ -6,8 +6,10 @@ import os
 import re
 import stat
 from collections.abc import Callable
+from contextlib import closing, suppress
 from enum import Enum
 from pathlib import Path
+from typing import Generic, Protocol, Self, TypeVar
 
 from mechanical_librarian.application.metadata_report import PersistedStateRefusal
 from mechanical_librarian.infrastructure.setup_claim_token import (
@@ -30,6 +32,73 @@ class FirstBootMode(str, Enum):
     NORMAL = "normal"
     INITIALIZE_SETUP = "initialize_setup"
     RESUME_SETUP = "resume_setup"
+
+
+class _OwnerSettings(Protocol):
+    def activate_runtime(self) -> object: ...
+
+
+class _SetupState(Protocol):
+    def read(self) -> object: ...
+    def is_exact_schema_only(self) -> bool: ...
+
+
+class _Store(Protocol):
+    def owner_settings_store(self) -> _OwnerSettings: ...
+    def setup_state_store(self) -> _SetupState: ...
+    def close(self) -> None: ...
+
+
+_StoreT = TypeVar("_StoreT", bound=_Store)
+
+
+class VolumeStore(Generic[_StoreT]):
+    """What the volume's application database says of first boot, and the one
+    open a start hands to its server.
+
+    Every open runs the whole content check, minutes on a large library. So
+    `repository`, once `complete` found a finished setup in it, is opened as
+    the server opens it and stays open: the server uses that one, and nothing
+    else can take the volume in between. A database that is not complete is
+    closed before the next question. Leaving the `with` block closes
+    `repository`, whether or not a server took and closed it.
+    """
+
+    def __init__(
+        self, opened: Callable[[], _StoreT], *, checked: Callable[[], _StoreT]
+    ) -> None:
+        self._opened = opened
+        self._checked = checked
+        self.repository: _StoreT | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exception: object) -> None:
+        if self.repository is not None:
+            self.repository.close()
+
+    def complete(self) -> bool:
+        repository = self._checked()
+        try:
+            repository.owner_settings_store().activate_runtime()
+            self.repository = repository
+        except Exception:
+            return False
+        finally:
+            if self.repository is None:
+                repository.close()
+        return True
+
+    def resumable_setup(self) -> bool:
+        with closing(self._opened()) as repository, suppress(Exception):
+            repository.setup_state_store().read()
+            return True
+        return False
+
+    def uninitialized_setup(self) -> bool:
+        with closing(self._opened()) as repository:
+            return repository.setup_state_store().is_exact_schema_only()
 
 
 def _reviewer_setup_entries(data_path: Path) -> bool:
@@ -354,6 +423,7 @@ def select_first_boot_mode(
 __all__ = [
     "FirstBootError",
     "FirstBootMode",
+    "VolumeStore",
     "VolumeUnrecognised",
     "select_first_boot_mode",
 ]
