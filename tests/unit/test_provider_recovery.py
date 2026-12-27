@@ -7744,13 +7744,14 @@ def test_a_later_wait_of_a_refused_library_is_not_brought_forward(
     store.close()
 
 
+@pytest.mark.parametrize("scope", ("books", "comics"), ids=("same", "another"))
 def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
-    tmp_path: Path,
+    tmp_path: Path, scope: str
 ) -> None:
-    """The refused lookup was sent while another library owned the check."""
+    """The day runs from the refused lookup, not from the check before it."""
     store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
     # "a" is checked first and answered; "b" is then refused.
-    store.enqueue_jobs((_scoped("a"), _scoped("b", "comics")), enqueued_at=0)
+    store.enqueue_jobs((_scoped("a"), _scoped("b", scope)), enqueued_at=0)
     owner = store.claim_one(generation=1, now=7_200, token="owner")
     assert owner is not None and "books" == owner.scope
     canary = store.claim_job(recovery=owner, token="owner", now=7_200)
@@ -7759,7 +7760,7 @@ def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
         job=canary, token="owner", recovery=owner, now=7_200
     )
     sibling = store.claim_job(recovery=fanout, token="owner", now=7_210)
-    assert sibling is not None and "comics" == sibling.scope
+    assert sibling is not None and scope == sibling.scope
     store.interrupt_fanout(
         job=sibling,
         token="owner",
@@ -7768,13 +7769,12 @@ def test_a_refusal_after_the_check_answered_starts_the_day_for_every_library(
         failure="authentication",
         retry_after=None,
     )
-    assert [("books", "recovered", 0, None), ("comics", "dormant", 0, None)] == (
-        _scope_health(store)
-    )
+    recovered = {("books", "recovered", 0, None)} if scope == "comics" else set()
+    assert {*recovered, (scope, "dormant", 0, None)} == set(_scope_health(store))
 
     _answer(store, 7_220)
 
-    assert ("comics", "waiting", 0, 7_210 + _DAY) in _scope_health(store)
+    assert (scope, "waiting", 0, 7_210 + _DAY) in _scope_health(store)
     store.close()
 
 
