@@ -245,7 +245,7 @@ def test_rule_4_takes_off_a_bracketed_series_the_book_keeps(bracket, series) -> 
     result = _title(
         current=current,
         titles=("Example Title", "Example Title", current),
-        target_series=series,
+        target_series=(TargetSeries(series, "5"),),
     )
 
     assert (result.outcome, result.reasons) == (
@@ -339,13 +339,16 @@ def test_the_current_title_stated_most_is_kept_over_a_clean_one() -> None:
         (
             "Saga: A Novel",
             ("Saga", "Saga", "Saga: A Novel"),
-            {"target_series": "Saga"},
+            {"target_series": (TargetSeries("Saga", "5"),)},
             "title_is_series_name",
         ),
         (
             "Saga: The Second Story",
             ("Saga", "Saga"),
-            {"target_series": "Saga", "content_title": "Saga: The Second Story"},
+            {
+                "target_series": (TargetSeries("Saga", "5"),),
+                "content_title": "Saga: The Second Story",
+            },
             "title_is_series_name",
         ),
         (
