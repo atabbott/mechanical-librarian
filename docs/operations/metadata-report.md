@@ -492,21 +492,21 @@ Every provider asks the
 [provider-response store](../architecture/sqlite-topology.md#provider-response-database)
 before sending a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
-An answer held for the same request counts against the same ceilings and passes
-the same decoder and parser as a live one. Only the pacing wait and the request
-are skipped. The provider's `accessed_at` is set by its first request: the
-fetch time of the held answer that served it, or now when it goes live.
+A held answer counts against the same ceilings and passes the same decoder and
+parser as a live one. Only the pacing wait and the request are skipped. The
+provider's `accessed_at` is set by its first request: the fetch time of the
+held answer that served it, or now when it goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
-  ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
-  the session read and the adapter did not refuse. A request that succeeded
-  only on a retry is not kept.
+  ended `candidates`, `no_match`, `insufficient_input` or
+  `candidate_limit_exceeded` (too many results), and only a 200 body the
+  session read and the adapter did not refuse for another reason. A request
+  that succeeded only on a retry is not kept.
 - A held answer is reused until its book is
   [searched again](#after-the-report); that search and every
   [provider recovery](provider-recovery.md) retry ask live and replace or
   remove what is held.
-- A held answer the decoder or the adapter refuses on reuse is
-  removed, and that request next goes live.
+- A held answer refused on reuse is removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
 
 ### Dates, titles and creators

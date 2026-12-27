@@ -23,11 +23,18 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.provider_responses import (
+    SQLiteProviderResponseStore,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     mark_preparation_work_fresh,
 )
 from mechanical_librarian.adapters.providers.google_books_metadata import (
     GoogleBooksMetadataProvider,
+)
+from mechanical_librarian.adapters.providers.response_reuse import (
+    provider_response_reuse,
+    retaining_provider,
 )
 from mechanical_librarian.application.configuration import (
     LibraryConfiguration,
@@ -101,7 +108,11 @@ def _service(
     repository: SQLiteMetadataReportRepository,
     wall_clock: float,
     receipt: Callable[..., None],
+    *,
+    answer: Callable[[httpx.Request], httpx.Response] = _answer,
+    store: SQLiteProviderResponseStore | None = None,
 ) -> GenerateMetadataReport:
+    reuse = provider_response_reuse(store, "google_books", False)
     claims = (
         LocalClaim.create(
             kind=ClaimKind.ISBN,
@@ -136,14 +147,18 @@ def _service(
             ProviderBinding(
                 "google_books",
                 True,
-                lambda: GoogleBooksMetadataProvider(
-                    "google_books",
-                    httpx.Client(transport=httpx.MockTransport(_answer)),
-                    65_536,
-                    clock=lambda: 0.0,
-                    wall_clock=lambda: wall_clock,
-                    sleep=lambda _: None,
-                    jitter=lambda: 0.0,
+                lambda: retaining_provider(
+                    GoogleBooksMetadataProvider(
+                        "google_books",
+                        httpx.Client(transport=httpx.MockTransport(answer)),
+                        65_536,
+                        clock=lambda: 0.0,
+                        wall_clock=lambda: wall_clock,
+                        sleep=lambda _: None,
+                        jitter=lambda: 0.0,
+                        responses=reuse,
+                    ),
+                    reuse,
                 ),
                 "google_books",
             ),
@@ -289,3 +304,36 @@ def test_the_generator_returns_the_report_of_a_search_that_changed_nothing(
         "SELECT report_id FROM metadata_reports"
     ).fetchall() == [(first[3],)]
     repository.close()
+
+
+def test_a_second_scan_after_too_many_results_writes_the_same_report(
+    application_path: Path, tmp_path: Path
+) -> None:
+    """The kept answer gives the report byte for byte, a day later and with
+    no request (#2879)."""
+    store = SQLiteProviderResponseStore.open(tmp_path / "provider-responses.sqlite")
+    sent: list[httpx.Request] = []
+
+    def six(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        (item,) = json.loads(_answer(request).content)["items"]
+        items = [{**item, "id": f"volume_{index}"} for index in range(6)]
+        return httpx.Response(200, json={"totalItems": 6, "items": items})
+
+    def scan(wall_clock: float) -> str:
+        repository = open_repository(application_path)
+        try:
+            return _service(
+                repository, wall_clock, lambda *_: None, answer=six, store=store
+            ).run("item-1", 0, _FILE)
+        finally:
+            repository.close()
+
+    first = scan(1_700_000_000.25)
+    (source,) = json.loads(first)["providers"]
+    assert source["status"] == "candidate_limit_exceeded"
+    asked = len(sent)
+    assert asked > 0
+    assert scan(1_700_086_400.25) == first
+    assert len(sent) == asked
+    store.close()

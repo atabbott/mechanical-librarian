@@ -391,6 +391,10 @@ brackets are GitHub issues.
   nothing, so the database kept growing on a server left alone. A search that
   changes nothing now stores no report. The book, its answers and the time of
   its next search are as before. Reports already stored stay (#2684).
+- A scan no longer repeats a source lookup that found too many results. The
+  answer is now kept like any other, so the next scan reaches the same outcome
+  without a request, which also spares a source's daily allowance. The search
+  every 90 days still asks the source again (#2879).
 
 ## 0.39.0 — Owner trust (in progress)
 
