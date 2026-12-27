@@ -18,9 +18,10 @@ off, and every word on the screen meets its contrast in both themes.
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,7 @@ from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
 from tests.browser.text_size import set_root_text
 from tests.support.genre_list_store import LIBRARY, genre_store, name_token
@@ -217,6 +219,11 @@ class _Served:
     sent: dict[str, str]
     # The path of each read the application answered as unavailable.
     unavailable: list[str]
+    # The store, and each work's stored report and case as it was published.
+    repository: Any
+    published: list[Any]
+    # Live update frames the next subscribe is answered with; empty, it is 204.
+    frames: list[str]
 
     def summary(self) -> dict[str, Any]:
         _, _, _, body = self.live.call(
@@ -234,17 +241,23 @@ class _Served:
 
 @contextmanager
 def _served(
-    browser: Browser, tmp_path: Path, width: int = 1440, scheme: str = "light"
+    browser: Browser,
+    tmp_path: Path,
+    width: int = 1440,
+    scheme: str = "light",
+    works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...] | None = None,
+    url: Callable[[list[Any]], str] | None = None,
 ) -> Iterator[_Served]:
     """A signed-in page on the real application over a real genre store.
 
-    Item 0 holds Weird West and is offered it with Fantasy, item 1 is offered
-    Weird West, item 2 holds Ghosts and item 3 Dark Academia.
+    By default item 0 holds Weird West and is offered it with Fantasy, item 1
+    is offered Weird West, item 2 holds Ghosts and item 3 Dark Academia.
     """
     os.chmod(tmp_path, 0o700)
-    repository, _ = genre_store(
+    repository, published = genre_store(
         tmp_path / "store",
-        (
+        works
+        or (
             (("Weird West", "Fantasy"), ("Weird West",)),
             (("Weird West",), None),
             (("Ghosts",), ("Ghosts",)),
@@ -256,6 +269,7 @@ def _served(
     changes: list[str] = []
     sent: dict[str, str] = {}
     unavailable: list[str] = []
+    frames: list[str] = []
     try:
         with _signed_in(
             tmp_path,
@@ -269,7 +283,15 @@ def _served(
                 request = route.request
                 path = request.url.removeprefix(ORIGIN)
                 if path.startswith("/api/v1/updates"):
-                    route.fulfill(status=204, body="")
+                    if frames:
+                        route.fulfill(
+                            status=200,
+                            headers={"Content-Type": "text/event-stream"},
+                            body="".join(frames),
+                        )
+                        frames.clear()
+                    else:
+                        route.fulfill(status=204, body="")
                     return
                 if urlsplit(path).path == _CHANGES:
                     changes.append(request.post_data or "")
@@ -289,6 +311,14 @@ def _served(
                 )
                 if answer.status_code >= 500:
                     unavailable.append(urlsplit(path).path)
+                # The token a served page carries, until the page sends its own.
+                served_token = re.search(
+                    rb'data-csrf-token="([A-Za-z0-9_-]+)"', answer.content
+                )
+                if served_token and "text/html" in answer.headers.get(
+                    "content-type", ""
+                ):
+                    sent["x-csrf-token"] = served_token.group(1).decode()
                 route.fulfill(
                     status=answer.status_code,
                     headers={
@@ -316,9 +346,20 @@ def _served(
                 page.on("console", console)
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.route("**/*", forward)
-                page.goto(_VIEW_URL)
-                expect(_list(page, "Genres")).to_be_visible()
-                yield _Served(page, live, errors, changes, sent, unavailable)
+                page.goto(_VIEW_URL if url is None else url(published))
+                if url is None:
+                    expect(_list(page, "Genres")).to_be_visible()
+                yield _Served(
+                    page,
+                    live,
+                    errors,
+                    changes,
+                    sent,
+                    unavailable,
+                    repository,
+                    published,
+                    frames,
+                )
             finally:
                 context.close()
     finally:
@@ -680,6 +721,120 @@ def test_each_refusal_an_owner_can_reach_is_said_beside_its_control(
                 "Failed to load resource: the server responded with a status of 409 (Conflict)"
             ]
         )
+
+
+_DROPPED = (
+    "Not recorded. The genre list changed. "
+    "Choose again when this work has been prepared again."
+)
+
+
+def _prepare_again(served: _Served, index: int) -> str:
+    """Run the proposal stage again for one work under the list as it is now,
+    and say so on the live stream as preparation does; return its new case."""
+    report = served.published[index][0]
+    _, reader = served.repository.current_genre_list(LIBRARY)
+    proposal = evaluate_report(report, genre_list=reader)
+    served.repository.publish_proposal(proposal)
+    successor = str(
+        json.loads(served.repository.admit_review_case(proposal))["review_case_id"]
+    )
+    data = json.dumps({"sequence": 1, "subject": successor, "topic": "library"})
+    served.frames.append(f"retry: 200\nid: test-1\nevent: library\ndata: {data}\n\n")
+    return successor
+
+
+def test_a_genres_answer_in_the_gap_waits_on_its_field_until_prepared_again(
+    browser: Browser, tmp_path: Path
+) -> None:
+    """A genres answer sent after the list changed and before the work was
+    prepared again records nothing: the owner stays on the work and its Genres
+    field, told why, and is moved to the work's new case when it is prepared
+    again, where the same choice is recorded."""
+    works = ((("Weird West", "Fantasy"), ("Drama",)),)
+    with _served(
+        browser,
+        tmp_path,
+        works=works,
+        url=lambda published: (
+            f"{ORIGIN}/library?lens=all&preview={published[0][1]}&field=genres"
+        ),
+    ) as served:
+        page = served.page
+        case_id = str(served.published[0][1])
+        field = page.get_by_role("region", name="Your value for Genres")
+        choice = page.get_by_role(
+            "radio", name=re.compile(r"^Choose proposed value: Fantasy")
+        )
+        expect(choice).to_be_visible()
+
+        # The list changes elsewhere: Weird West now reads as Western.
+        changed = served.live.client.post(
+            _CHANGES,
+            json={
+                "library": LIBRARY,
+                "revision": served.summary()["revision"],
+                "change": "map_name",
+                "name_token": name_token("Weird West"),
+                "genres": [_WESTERN],
+                "replace": False,
+            },
+            headers={
+                "Origin": ORIGIN,
+                "X-CSRF-Token": served.sent["x-csrf-token"],
+                "x-ml-build-identity": served.sent["x-ml-build-identity"],
+                "Idempotency-Key": "g" * 32,
+            },
+        )
+        assert changed.status_code == 200, changed.text
+
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as refused:
+            choice.click()
+        assert refused.value.status == 409
+        assert refused.value.json()["error"]["code"] == "genre_list_changed"
+        said = page.get_by_role("alert").filter(has_text=_DROPPED)
+        expect(said).to_have_text(_DROPPED)
+        expect(field).to_be_visible()
+        assert parse_qs(urlsplit(page.url).query) == {
+            "lens": ["all"],
+            "preview": [case_id],
+            "field": ["genres"],
+        }
+        assert page.evaluate("document.activeElement !== document.body")
+
+        successor = _prepare_again(served, 0)
+        assert successor != case_id
+        page.wait_for_url(re.compile(f"preview={successor}"))
+        expect(page.get_by_text(_DROPPED)).to_have_count(0)
+        moved = page.get_by_role(
+            "radio", name=re.compile(r"^Choose proposed value: .*Fantasy")
+        )
+        with page.expect_response(
+            lambda response: response.url.endswith("/decisions")
+        ) as recorded:
+            moved.first.click()
+        assert recorded.value.ok, recorded.value.text()
+        _, _, _, body = served.live.call("GET", f"/api/v1/review-cases/{successor}")
+        (genres,) = (
+            value
+            for value in cast("dict[str, Any]", body)["fields"]
+            if value["destination"] == "genres"
+        )
+        assert genres["human_decision"]["outcome"] == "accept"
+        # The work's page asks for Activity's consent state and its book link,
+        # which this application has no writer or link service to answer.
+        assert set(served.unavailable) == {
+            "/api/v1/activity/consent-state",
+            "/api/v1/library/link",
+        }
+        assert set(served.errors) == {
+            "Failed to load resource: the server responded with a status of 409"
+            " (Conflict)",
+            "Failed to load resource: the server responded with a status of 503"
+            " (Service Unavailable)",
+        }
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
