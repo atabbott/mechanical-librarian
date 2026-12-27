@@ -206,6 +206,13 @@ def test_authors_take_names_in_the_owner_order_and_no_event_carries_one(
         }
 
 
+def test_the_longest_name_is_written_in_any_script(store: OwnerStore) -> None:
+    # Four bytes for each of its 512 code points (#2110).
+    longest = _names("\U00020000" * 512)
+    written = store.write(store.decide("owner_entered", longest, destination="authors"))
+    assert store.target.read(written.plan).value == longest["value"]
+
+
 def test_previous_names_are_offered_once_the_field_moved_on(store: OwnerStore) -> None:
     store.write(
         store.decide(

@@ -192,14 +192,15 @@ def test_corrected_spacing_is_another_series_to_audiobookshelf(tmp_path: Path) -
     store.close()
 
 
-@pytest.mark.parametrize(
-    "held",
-    (("Harbour World", "1" * 200), ("\u6e2f" * 400, None)),
-    ids=("long-number", "long-name"),
-)
-def test_a_field_no_write_can_carry_takes_no_entry(
-    tmp_path: Path, held: tuple[str, str | None]
-) -> None:
+def test_the_longest_name_is_written_in_any_script(store: OwnerStore) -> None:
+    # Four bytes for each of its 512 code points.
+    longest = _value(("\U00020000" * 512, "1"))
+    written = store.write(store.decide("owner_entered", longest, destination="series"))
+    assert store.target.read(written.plan).value == longest["value"]
+
+
+def test_a_field_no_write_can_carry_takes_no_entry(tmp_path: Path) -> None:
+    held = ("Harbour World", "1" * 200)
     assert not series_writable(_list(held))
     store = OwnerStore(tmp_path, _report(held))
     control = _field(store)["owner_control"]
@@ -276,12 +277,18 @@ def test_no_other_shape_is_taken(value: object) -> None:
     assert not owner_series(value)
 
 
-def test_typed_text_meets_the_owner_text_rules(store: OwnerStore) -> None:
-    current = (UMBRELLA, ("Port Tales", None))
-    for refused in (
+@pytest.mark.parametrize(
+    "typed",
+    (
         ("Two  spaces", None),
         ("Tales\u200f", None),
         ("https://example.test/series", None),
         ("Tales", " 1"),
-    ):
-        _refused(store, "owner_value_invalid", _value(*current, refused))
+    ),
+    ids=("double-space", "invisible-mark", "link", "number-with-space"),
+)
+def test_typed_text_meets_the_owner_text_rules(
+    store: OwnerStore, typed: tuple[str, str | None]
+) -> None:
+    current = (UMBRELLA, ("Port Tales", None))
+    _refused(store, "owner_value_invalid", _value(*current, typed))

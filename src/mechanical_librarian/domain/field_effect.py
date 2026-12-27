@@ -212,7 +212,9 @@ def _utf8(minimum: int, maximum: int) -> FieldCheck:
     )
 
 
-_NAME = _utf8(1, 1024)
+# A report and an owner's entry take names of up to 512 code points, which are
+# at most four bytes each, so every name either admits can be written (#2110).
+_NAME = _utf8(1, 4 * 512)
 # Each destination's value shape; every other destination carries text. A
 # list or series also carries at least one member, checked beside the table.
 _EFFECT_VALUES: dict[str, FieldCheck] = {
