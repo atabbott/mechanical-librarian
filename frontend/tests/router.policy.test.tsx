@@ -1095,8 +1095,8 @@ describe('Policy route', () => {
     expect(screen.getByRole('button', { name: /^Publication/ })).not.toHaveAccessibleDescription()
     await user.click(screen.getByRole('button', { name: /Curation/ }))
     await user.click(screen.getByRole('button', { name: /Additional fields/ }))
-    // The chapter takes focus a frame later. Under load that frame can land
-    // after the next press and take focus from its alert, so wait for it.
+    // The chapter takes focus a frame later. Wait for it, so the presses below
+    // start from a settled page.
     const unsupported = globalThis.document.getElementById('policy-unsupported')
     await waitFor(() => expect(unsupported).toHaveFocus())
     const explicit = screen.getByRole('region', { name: 'Explicit-content flag' })
@@ -2911,12 +2911,25 @@ it('leaves focus on a control pressed before the late frame that focuses the cha
     runFrames()
     expect(off).toHaveFocus()
 
-    // Choosing a chapter still moves focus to it.
+    // Choosing a chapter still moves focus to it, and a control reached before
+    // that late frame keeps focus too.
     const chapters = screen.getByRole('navigation', { name: 'Policy chapters' })
-    await user.click(within(chapters).getByRole('button', { name: /^Identity/u }))
-    await waitFor(() => expect(held).not.toHaveLength(0))
+    const choose = async (name: RegExp, id: string) => {
+      await user.click(within(chapters).getByRole('button', { name }))
+      await waitFor(() => expect(document.getElementById(id)).toBeVisible())
+      // The page asks for one frame as the chapter opens and one after the press.
+      await waitFor(() => expect(held.length).toBeGreaterThan(1))
+    }
+    await choose(/^Identity/u, 'policy-identity')
     runFrames()
     expect(document.getElementById('policy-identity')).toHaveFocus()
+
+    await choose(/^Curation/u, 'policy-curation')
+    const again = await screen.findByRole('group', { name: 'Remove marketing material' })
+    const chosen = within(again).getByRole('button', { name: 'Off' })
+    act(() => chosen.focus())
+    runFrames()
+    expect(chosen).toHaveFocus()
   } finally {
     frames.mockRestore()
   }
@@ -3753,8 +3766,7 @@ describe('Policy keyboard focus (#1288)', () => {
     ],
   }
 
-  // The page focuses its chapter one frame after it mounts. An interaction that
-  // starts inside that frame loses its focus to the chapter, so each test lets
+  // The page focuses its chapter one frame after it mounts, so each test lets
   // the page settle first (#1552).
   const renderIdentity = async (http = createHttp()) => {
     renderRoute('/policy?section=identity', http)
