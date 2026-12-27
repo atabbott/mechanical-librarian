@@ -328,6 +328,14 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- The review page now shows the newer answer when a choice you made on a work
+  has since been changed elsewhere. Before, it kept showing your recorded
+  choice while you worked on other works, so coming back could still mark
+  your earlier one after another tab or browser had made a different choice
+  for that field. Retry description advice also keeps showing "Requesting
+  retry…" when you leave a work and come back before the answer arrives,
+  where it used to show as ready again and a second press was refused
+  (#2680).
 - A choice being written to Audiobookshelf could come back in Attention as
   asked again. If a library check read the work after the write had started
   but before Audiobookshelf showed it, the check saw the old value, so the

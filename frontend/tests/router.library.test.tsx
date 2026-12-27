@@ -15289,6 +15289,46 @@ it('says nothing about another work’s requested description advice (#2527)', a
   expect(http.retryDescriptionAdvice).toHaveBeenLastCalledWith('case-2')
 })
 
+it('still shows a running description advice request on returning to its work (#2680)', async () => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async (id: string) => ({ ...authored, id }))
+  let answer!: () => void
+  http.retryDescriptionAdvice = vi.fn<ReviewHttp['retryDescriptionAdvice']>(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+  )
+  const { queryClient, router } = renderRoute(
+    '/library?lens=all&preview=case-1&field=description',
+    http,
+  )
+  await queryClient.query(detailQuery(http, 'case-2'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Retry description advice' }))
+  expect(await screen.findByRole('button', { name: 'Requesting retry…' })).toBeVisible()
+  const open = (id: string) =>
+    act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: id, field: 'description' },
+      }),
+    )
+  await open('case-2')
+  const other = await screen.findByRole('button', { name: 'Retry description advice' })
+  expect(other).not.toHaveAttribute('aria-disabled')
+  await open('case-1')
+  const back = await screen.findByRole('button', { name: 'Requesting retry…' })
+  expect(back).toHaveAttribute('aria-disabled', 'true')
+  await user.click(back)
+  expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
+  await act(async () => answer())
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Retry description advice' })).toBeVisible(),
+  )
+})
+
 it('keeps description advice retry natively disabled while a decision records', async () => {
   const authored = readCaseDetail(descriptionAdviceFixture)
   const http = createHttp()
