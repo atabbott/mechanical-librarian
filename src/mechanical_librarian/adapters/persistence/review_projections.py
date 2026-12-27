@@ -484,7 +484,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report.target.item,
                     {
                         **{
-                            field.destination.value: field.value
+                            field.destination.value: field.to_data()["value"]
                             for field in report.target.fields
                             if field.state is TargetFieldState.VALUE
                         },

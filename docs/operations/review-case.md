@@ -269,7 +269,7 @@ body is refused before parsing.
   link, the keep is refused with `409 restore_unavailable`, and the field's
   `restore_unavailable` is true. Where the case's latest write already holds
   that value, the keep is recorded as a plain keep and writes nothing.
-- "Use previous value" and the names entry's previous names are offered only
+- "Use previous value" and the previous names and series are offered only
   while the field reads its latest verified write's value, and never when the
   value that write replaced was empty: emptying the field is that choice.
 - In a names value, a name the field already lists (current, proposed by a
@@ -279,6 +279,13 @@ body is refused before parsing.
   mark are offered. A mark in a name the owner types or changes is still
   `owner_value_invalid`. Two names that differ only by such a mark count as one
   name, so a list with both is refused the same way.
+- A series value holds 1 to 16 series, each a name and a number or null. The
+  series the field has come first, in its order and as it spells them, and new
+  ones follow, because Audiobookshelf keeps them so. Any other order, another
+  spelling of one of them, or two names that differ only by case, composition
+  or an invisible mark is `owner_value_invalid`; an empty list is
+  `owner_value_required`. A name or number the field, a source or the previous
+  value lists is taken as it is spelled.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised

@@ -14,6 +14,7 @@ import {
 } from './labels'
 import { automaticChoiceSelected, humanChoiceSelected } from './reviewAutomaticSelection'
 import { isFormatted } from './descriptionFormatting'
+import { sameSeries, seriesList } from './seriesEntry'
 
 export type ReviewField = CaseDetailView['fields'][number]
 // A carried hold pauses an automatic authored choice as it pauses a title's
@@ -197,6 +198,7 @@ const wayBackInEntry = (field: ReviewField) => {
   if (control.entry?.suggestions.some(({ rule, value }) => rule === 'previous' && value === before))
     return true
   if (control.names?.previous && sameInOrder(control.names.previous, before)) return true
+  if (control.series?.previous && sameSeries(control.series.previous, before)) return true
   const previousGenres =
     control.subset?.options.filter((option) => option.previous).map((option) => option.value) ?? []
   return previousGenres.length > 0 && sameGenres(previousGenres, before)
@@ -218,8 +220,9 @@ const enteredBack = (field: ReviewField) => {
   if (!selected) return false
   const before = field.currentRaw
   if (selected.kind === 'empty') return emptyRaw(before)
+  if (selected.kind === 'series') return sameSeries(seriesList(selected.value), before)
   return Array.isArray(selected.value)
-    ? sameInOrder(selected.value, before)
+    ? sameInOrder(selected.value as string[], before)
     : selected.value === before
 }
 // The card that keeps the value the case read. Elsewhere it is Keep current

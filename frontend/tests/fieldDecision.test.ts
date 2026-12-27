@@ -228,6 +228,7 @@ describe('the card that keeps the value the case read', () => {
     current: null,
     entry: null,
     names: null,
+    series: null,
     subset: null,
     withdraw: 'written',
     ...value,
@@ -236,6 +237,17 @@ describe('the card that keeps the value the case read', () => {
     control({ entry: { maxCharacters: 512, suggestions: [{ rule, value }] } })
   const previousNames = (...previous: string[]) =>
     control({ names: { maxItems: 32, maxCharacters: 512, previous } })
+  const previousSeries = (...previous: { name: string; sequence: string | null }[]) =>
+    control({
+      series: {
+        maxItems: 16,
+        maxCharacters: 512,
+        maxNumberBytes: 128,
+        offered: [],
+        previous,
+        pinned: null,
+      },
+    })
   const previousGenres = (...values: string[]) =>
     control({
       subset: {
@@ -320,6 +332,36 @@ describe('the card that keeps the value the case read', () => {
         ownerControl: previousGenres('Drama', 'Poetry'),
       },
       'before',
+    ],
+    [
+      'is left out where the previous series are the ones it read',
+      {
+        destination: 'series',
+        currentRaw: [{ name: 'Harbour World', sequence: '4' }],
+        ownerControl: previousSeries({ name: 'Harbour World', sequence: '4' }),
+      },
+      null,
+    ],
+    [
+      'stays where a previous series has another number',
+      {
+        destination: 'series',
+        currentRaw: [{ name: 'Harbour World', sequence: '4' }],
+        ownerControl: previousSeries({ name: 'Harbour World', sequence: null }),
+      },
+      'before',
+    ],
+    [
+      'is left out where the owner entered the series it read',
+      {
+        destination: 'series',
+        currentRaw: [{ name: 'Harbour World', sequence: '4' }],
+        humanDecision: decided('owner_entered', {
+          kind: 'series',
+          value: [{ name: 'Harbour World', sequence: '4' }],
+        }),
+      },
+      null,
     ],
     ['is left out where a title had no value', { currentRaw: null }, null],
     [
