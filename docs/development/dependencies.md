@@ -382,8 +382,9 @@ CodeQL's default setup analyses Python, TypeScript and workflows on every
 pull request and push. The default-branch ruleset requires `dependency-review`
 and CodeQL's `Analyze` checks to pass before a merge.
 
-Not covered: triage and fixes, extra secret scanning, SBOMs and container
-image scanning.
+Not covered: triage and fixes, and extra secret scanning. The gate makes no
+SBOM and does not scan the container image; the
+[release workflow](release-engineering.md#release-workflow) does both.
 
 ## Automation security review
 
@@ -396,7 +397,8 @@ Beyond the update policy above:
 
 - only the `pep621` (Python, with `uv.lock`), `npm`, `dockerfile` and
   `github-actions` managers are enabled, plus `custom.regex` managers for the
-  gate's OSV scanner image and the `Dockerfile`'s FFmpeg version;
+  workflows' OSV scanner image, the release workflow's syft and registry
+  images, and the `Dockerfile`'s FFmpeg version;
 - Renovate pull requests get no Actions secrets or deployment authority;
 - the gate scans `uv.lock` against OSV on every pull request and push to
   `main` (see the scanning boundary in

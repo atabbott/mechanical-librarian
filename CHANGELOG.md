@@ -31,6 +31,17 @@ brackets are GitHub issues.
   install that mounts the file moves its values or keeps it, as
   [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
   `compose.yaml`, `INSTALL.md` and the licences (#2370).
+- A taste build whose reply leaves no rules, or with fewer than 25 choices
+  left once those with missing pictures are dropped, fails and leaves the
+  profile in use (#2531, #2532).
+- No taste rebuild is scheduled while your rules use all 8,192 characters
+  (#2533).
+- On OpenAI and OpenRouter the taste judge can no longer return, and charge
+  for, a confidence the reply check refuses (#2537).
+- An OpenRouter cover reply that names the same field twice is refused, as on
+  the other engines (#2535).
+- A Retry's answer replaces the kept one even after the server's clock was set
+  back (#2536).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;
@@ -584,6 +595,11 @@ brackets are GitHub issues.
   longer listed or replaced when the book is searched again, with what each
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
+- A cover you chose whose saved picture file is gone no longer holds back
+  other changes. Its write was closed, but after a restart every change chosen
+  after it waited too, until you decided that cover again or the book was read
+  again. Activity also no longer says that writes are failing because of such
+  a cover (#2862).
 
 ## 0.38.0 — Owner-directed matching
 
@@ -1424,7 +1440,9 @@ brackets are GitHub issues.
   library and medium, the questions asked per 100 books, the automatic
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
-  `settled-library-report.json` (#2340).
+  `settled-library-report.json` (#2340). It also counts as still to run a work
+  that a written cover or a new book link marked to be prepared again, and a
+  chosen cover the scheduler is about to retire (#2665).
 - EPUB files up to the documented 256 MiB limit for one archive
   (`source_archive_bytes`) are now read. Before, a file larger than about
   100 MB was refused with "The file is too complex for Mechanical Librarian
@@ -2445,6 +2463,12 @@ brackets are GitHub issues.
   beside it is not chosen for you either and you are asked to decide. When your
   sources support the current title, it is still kept automatically, even if
   one source drops its accents (#2555).
+- **Derived regeneration required.** Automatically apply ready description
+  advice no longer writes a rewrite holding a link, an email address or an
+  invisible character, such as a zero-width space, that no source description
+  has; you can still choose it in Library. A rewrite keeping a source's link is
+  written as before. One decided but not yet written by an earlier version is
+  asked in Attention again; one already written is not touched (#2771).
 - **Derived regeneration required.** With Title set to Automatic, a source
   found by the file's ISBN no longer takes the volume number off a title that
   would keep only its series' name. Until now "Stone Saga, Book 2" could become
