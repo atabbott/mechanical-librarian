@@ -3988,6 +3988,7 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         DescriptionAdviceSettings,
         description_digest,
     )
+    from mechanical_librarian.domain.activity_records import readable_activity_event
 
     captured = []
     repository, store, binding, _original, _ = _prepared(
@@ -4038,6 +4039,19 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         store.read(fresh.review_case_id)["state"],
         store.read(fresh.review_case_id)["failure"],
     ) == ("failed", "daily_limit")
+    [event] = [
+        event
+        for event in repository.field_effect_activity_page(
+            search=None, event_type="all", occurred_after=0, page=1, page_size=25
+        )["events"]
+        if event["record"]["source_kind"] == "description_preparation"
+        and event["state"] == "failed"
+    ]
+    readable_activity_event(event, None)
+    assert {fact["label"]: fact["value"] for fact in event["evidence"]}["Retry"] == (
+        "It was left out at the daily limit. It is asked for again when the "
+        "limit resets."
+    )
     assert limited.daily_limits() == (
         {
             "task": "description_rewrite",

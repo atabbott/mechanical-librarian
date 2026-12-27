@@ -928,9 +928,20 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 asked_again = asked_again or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
             prior = self._connection.execute(
-                "SELECT attempt_id,state,binding_document FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
+                "SELECT attempt_id,state,binding_document,failure,created_at FROM description_advice_attempts WHERE request_identity=? ORDER BY rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
+            if (
+                asked_again is None
+                and not reuse_only
+                and prior is not None
+                and prior[3] == "daily_limit"
+                and prior[4] // 86_400 < now // 86_400
+            ):
+                # One an earlier day's limit left out is asked again whatever
+                # became of its request: the resume asks for the case it was
+                # current for, which a new case can have replaced (#2798).
+                asked_again = "product"
             if prior is not None and (
                 (asked_again is None and prior[1] != "succeeded")
                 or prior[1] in {"requested", "running"}
