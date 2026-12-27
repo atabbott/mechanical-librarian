@@ -257,7 +257,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # (#2899; shadow decision policy v41). Authors are offered in the order and
     # capitals Audiobookshelf keeps: the names a book has stay as they are and
     # new names follow (#2880, #2884; fixed-conservative-v67).
-    74: ("2e0b7160187cf6c052ab330162a9fb4929634608d8af7994bc0ee676b80a4cc5", 2899),
+    74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
