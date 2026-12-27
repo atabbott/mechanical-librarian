@@ -395,9 +395,29 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             capability_digest=CAPABILITY,
         )
         assert operation is not None
+
+        def closed_reason() -> str:
+            detail = InspectCurrentReviewCase(repository).run(automatic.review_case_id)
+            cover = next(
+                field for field in detail["fields"] if field["destination"] == "cover"
+            )
+            assert cover["classification"] == "automatic_recorded"
+            assert cover["editable"] is False
+            return cover["classification_reason"]
+
+        # Nothing is in flight: with no comparison ready the cover waits for
+        # one, and once written it was checked (#2611).
+        assert closed_reason() == (
+            "Automatic decided this field. You can change it once a cover "
+            "comparison is ready."
+        )
         target.seed(operation.plan)
         verified = application.apply(operation.plan.plan_id)
         assert verified.state == "verified"
+        assert closed_reason() == (
+            "Automatic\u2019s change was written and checked. It cannot be changed "
+            "here."
+        )
         assert target.read(operation.plan).value == automatic.artifact_id
         assert repository.field_effect_activity_page(
             search=None,
@@ -2095,5 +2115,3 @@ def test_a_written_cover_choice_does_not_read_as_still_being_written(
     assert cover["classification"] == "human_recorded"
     assert cover["editable"] is False
     assert cover["classification_reason"] == reason
-    # The browser says the same words from this (FieldDecisionCover).
-    assert cover["cover_choice_written"] is written

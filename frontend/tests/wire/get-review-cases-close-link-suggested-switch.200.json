@@ -63,7 +63,6 @@
         "classification_cause": "review_needed",
         "classification_reason": "This field needs your choice.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -192,7 +191,6 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "No source offered a different value. You can enter your own.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -294,7 +292,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Only one source suggests this, and nothing else confirms it, so it is not used and there is nothing to decide. You can still choose it.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -424,7 +421,6 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "No source offered a different value. You can enter your own.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -533,7 +529,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -624,7 +619,6 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -723,7 +717,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -838,7 +831,6 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -931,7 +923,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1038,7 +1029,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1142,7 +1132,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1244,7 +1233,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1324,7 +1312,6 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1453,7 +1440,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1618,7 +1604,6 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "You can keep the current cover or choose another one.",
         "corroboration_sources": [],
-        "cover_choice_written": false,
         "cover_consideration": {
           "candidates": [
             {
@@ -1903,7 +1888,7 @@
     "recording_identity_basis": null,
     "recording_match_basis": null,
     "review_case_id": "review_case_19d2fded5125de9f315d2b8d0d83a2cfe1ee4dde5fc06429dcd8976374d6a5d6",
-    "schema_version": "review-case-detail-v21",
+    "schema_version": "review-case-detail-v22",
     "sidecars_set_aside": [],
     "target": {
       "authors": ["Corin Halloway"],

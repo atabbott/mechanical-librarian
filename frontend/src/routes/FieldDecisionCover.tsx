@@ -16,6 +16,7 @@ import {
   coverSourceLabels,
   reviewerFailureCopy,
 } from '../labels'
+import { fieldReason } from '../fieldReasons'
 import { useReviewContext } from '../router'
 import { KeyBadge } from './ReviewKeys'
 import { Button } from '../components/Button'
@@ -929,17 +930,14 @@ function CoverReviewStatus({
       {consideration.reviewerModel ? (
         <p>Reviewer: {coverReviewerLabel(consideration.reviewerModel)}</p>
       ) : null}
-      {field.humanDecision ? (
+      {field.humanDecision || field.automaticDecision ? (
+        // A closed cover says why in the server's words (#2611).
         <p className="reviewer-unavailable-detail">
-          {field.editable
-            ? 'You can change your choice until it is written.'
-            : field.coverChoiceWritten
-              ? 'Your choice was written and checked. It cannot be changed here.'
-              : 'Your choice is being written and cannot be changed yet.'}
-        </p>
-      ) : field.automaticDecision ? (
-        <p className="reviewer-unavailable-detail">
-          Chosen automatically. It changes again only for a fault, or when you choose.
+          {!field.editable
+            ? fieldReason(field)
+            : field.humanDecision
+              ? 'You can change your choice until it is written.'
+              : 'Chosen automatically. It changes again only for a fault, or when you choose.'}
         </p>
       ) : null}
     </>

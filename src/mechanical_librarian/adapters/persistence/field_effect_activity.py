@@ -127,6 +127,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _AUTOMATIC_POSTURE_SQL,
+    _AWAITING_PREPARATION_SQL,
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
@@ -4924,6 +4925,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _READING_REPLACED_EFFECT_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
+            awaiting_preparation = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _AWAITING_PREPARATION_SQL
+            ).fetchone()[0]
             owner_action = (
                 {}
                 if waiting_only
@@ -5022,6 +5027,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ],
                 "counts": counts,
                 "retry_waiting": retry_waiting,
+                "awaiting_preparation": awaiting_preparation,
                 **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,

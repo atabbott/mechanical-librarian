@@ -50,6 +50,7 @@ const work = (n: number): FileHealthWork => ({
   libraryName: 'Books',
   link: null,
   mediaHealth: [],
+  ebookEncrypted: false,
   preparation: null,
   excluded: { reason: 'files_not_located', format: null, audiobook: false },
 })
@@ -122,10 +123,11 @@ describe('Library → File health route (#1343)', () => {
         .getAllByRole('button')
         .map((button) => button.textContent),
     ).toEqual([
-      'All 5 works',
+      'All 6 works',
       'A track is missing from the sequence 1 work',
       'Tracks are out of order 1 work',
       'Unexpected file container 1 work',
+      'Protected by DRM 1 work',
       'Unsupported media 1 work',
       'Audiobook too large to read 1 work',
       'Format not read 2 works',
@@ -140,7 +142,12 @@ describe('Library → File health route (#1343)', () => {
       within(all)
         .getAllByRole('link')
         .map((link) => link.textContent),
-    ).toEqual(['Ember Tide Protocol', 'Synthetic locked work', 'Synthetic wide work'])
+    ).toEqual([
+      'Ember Tide Protocol',
+      'Kindle work',
+      'Synthetic locked work',
+      'Synthetic wide work',
+    ])
     expect(within(all).getByRole('link', { name: 'Ember Tide Protocol' })).toHaveAttribute(
       'href',
       expect.stringContaining('preview=review_case_'),
@@ -150,6 +157,7 @@ describe('Library → File health route (#1343)', () => {
       expect.stringContaining('work=review_work_'),
     )
     for (const text of [
+      'This ebook is protected by DRM. Its title and other details can still be read.',
       'This EPUB is protected by DRM.',
       'Replace it with an edition sold without DRM, then scan this library again.',
       'This audiobook has more than 512 audio files.',
@@ -157,7 +165,7 @@ describe('Library → File health route (#1343)', () => {
       'This ebook is in PDF format, which Mechanical Librarian does not read.',
       'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
     ])
-      expect(within(all).getByText(text)).toBeInTheDocument()
+      expect(within(all).getAllByText(text)[0]).toBeInTheDocument()
     expect(within(all).queryByText('The track numbers run without a gap.')).toBeNull()
   })
 

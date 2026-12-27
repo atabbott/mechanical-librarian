@@ -730,6 +730,7 @@ it('holds Library pending for the library names a consented handoff states', asy
     waiting: {
       applying: 0,
       awaiting_permission: 0,
+      awaiting_preparation: 0,
       held_for_recovery: 0,
       retrying: 0,
       scheduled: 2,
@@ -6367,6 +6368,7 @@ describe('Library route', () => {
         fields: [
           {
             ...coverField,
+            classificationReason: 'Your choice is being written and cannot be changed yet.',
             humanDecision: {
               actor: 'owner' as const,
               application: 'apply' as const,
@@ -6402,7 +6404,7 @@ describe('Library route', () => {
         fields: [
           {
             ...coverField,
-            coverChoiceWritten: true,
+            classificationReason: 'Your choice was written and checked. It cannot be changed here.',
             humanDecision: {
               actor: 'owner' as const,
               application: 'apply' as const,
@@ -14581,6 +14583,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 1,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -14654,6 +14657,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 4,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -14769,6 +14773,7 @@ describe('Library route', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -17854,6 +17859,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       waiting: {
         applying: 0,
         awaiting_permission: 2,
+        awaiting_preparation: 0,
         held_for_recovery: 0,
         retrying: 0,
         scheduled: 0,
@@ -18361,6 +18367,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 2,
@@ -18412,6 +18419,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         waiting: {
           applying: 0,
           awaiting_permission: 0,
+          awaiting_preparation: 0,
           held_for_recovery: 0,
           retrying: 0,
           scheduled: 2,

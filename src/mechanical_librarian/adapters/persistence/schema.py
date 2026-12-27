@@ -145,6 +145,10 @@ from mechanical_librarian.domain.human_decision import (
     owner_cover_selection_kind,
     validate_cover_confirmation,
 )
+from mechanical_librarian.domain.kindle_inspection import (
+    EBOOK_ENCRYPTED,
+    KindleEncryption,
+)
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
@@ -245,13 +249,14 @@ _REPORT_NAME_FORMS_SQL = (
 )
 # #1343: each kind of media-health observation an audiobook's report supports,
 # one row per kind, derived at insert by `document_audio_health`, so File
-# health counts and filters in SQL. Reports never state `media_unreadable`; the
-# CHECK holds the domain's whole vocabulary.
+# health counts and filters in SQL; and `ebook_encrypted` for an AZW3 or MOBI
+# whose header declares encryption (#2845). Reports never state
+# `media_unreadable`; the CHECK holds the domain's whole vocabulary.
 _REPORT_MEDIA_HEALTH_SQL = (
     "CREATE TABLE metadata_report_media_health ("
     "report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), "
     "kind TEXT NOT NULL CHECK(kind IN ("
-    + ",".join(f"'{kind.value}'" for kind in AudioHealthKind)
+    + ",".join(f"'{kind}'" for kind in (*AudioHealthKind, EBOOK_ENCRYPTED))
     + ")), PRIMARY KEY(report_id,kind)) WITHOUT ROWID"
 )
 
@@ -408,8 +413,8 @@ def _report_name_form_values_sql(source: str, document: str) -> str:
 
 
 def _report_media_health_values_sql(source: str, document: str) -> str:
-    """A report's media-health kinds, from the three parts of its document the
-    derivation reads (#1343)."""
+    """A report's media-health kinds, from the four parts of its document the
+    derivation reads (#1343, #2845)."""
     return (
         "health.value FROM "
         + source
@@ -419,7 +424,9 @@ def _report_media_health_values_sql(source: str, document: str) -> str:
         + document
         + ",'$.local.claims'),json_extract("
         + document
-        + ",'$.providers'))) health"
+        + ",'$.providers'),json_extract("
+        + document
+        + ",'$.local.kindle.facts.encryption'))) health"
     )
 
 
@@ -480,23 +487,24 @@ def _review_value_flags(target: object, providers: object) -> str:
     )
 
 
-def _review_media_health(audio: object, claims: object, providers: object) -> str:
-    """A report's distinct media-health kinds as a sorted JSON list, empty for
-    a report with no audio."""
+def _review_media_health(
+    audio: object, claims: object, providers: object, encryption: object
+) -> str:
+    """A report's distinct media-health kinds as a sorted JSON list.
+    `encryption` is what a Kindle header declares, null for any other file."""
     if (
         (audio is not None and type(audio) is not str)
         or type(claims) is not str
         or type(providers) is not str
+        or encryption not in (None, *KindleEncryption)
     ):
         raise ValueError("review media health input is invalid")
-    return json.dumps(
-        sorted(
-            {
-                value.kind.value
-                for value in document_audio_health(audio, claims, providers)
-            }
-        )
-    )
+    kinds = {
+        value.kind.value for value in document_audio_health(audio, claims, providers)
+    }
+    if encryption == KindleEncryption.DECLARED:
+        kinds.add(EBOOK_ENCRYPTED)
+    return json.dumps(sorted(kinds))
 
 
 def _name_form_key(form: object) -> str:
@@ -571,7 +579,7 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
         "ml_value_flags", 2, _review_value_flags, deterministic=True
     )
     connection.create_function(
-        "ml_media_health", 3, _review_media_health, deterministic=True
+        "ml_media_health", 4, _review_media_health, deterministic=True
     )
     connection.create_function(
         "ml_name_form_key", 1, _name_form_key, deterministic=True
@@ -777,16 +785,31 @@ def _single_source_choice_sql(alternatives: str) -> str:
     )
 
 
-def _offer_rule_asking_sql(proposal_set: str) -> str:
+def _title_and_subtitle_pair_sql(case_document: str) -> str:
+    """Whether a source's new subtitle comes with a new title, as a split of
+    the current title does (#2766): some combination the case holds selects
+    another value for both."""
+    return (
+        "EXISTS (SELECT 1 FROM json_each("
+        + case_document
+        + ",'$.relationships.bibliographic_combinations') pair "
+        "WHERE (SELECT count(*) FROM json_each(pair.value,'$.selections') selection "
+        "WHERE json_extract(selection.value,'$.destination') IN ('title','subtitle') "
+        "AND json_extract(selection.value,'$.kind')='candidate')=2)"
+    )
+
+
+def _offer_rule_asking_sql(case_document: str) -> str:
     """Whether the field's policy is Ask me, for `offer_rule` (#2252).
 
     It is the policy the proposal set was evaluated under, and the posture of
     each field a rule reads by it: ISBN form, date precision, and for a
-    subtitle either of its two controls, Subtitle or Title and subtitle, on
-    Ask me. A case with no stored policy row reads as
-    asking, so no rule quiets it before `refresh_policy_settled_field_facts`
-    derives its facts again.
+    subtitle its own setting. Title and subtitle on Ask me asks about a
+    subtitle too, but only one that comes with a new title (#2766). A case
+    with no stored policy row reads as asking, so no rule quiets it before
+    `refresh_policy_settled_field_facts` derives its facts again.
     """
+    proposal_set = case_document.removesuffix(".document") + ".proposal_set_id"
     destinations = "json_extract(offer_policy.document,'$.destinations.{}')"
     title_layout = destinations.format("title_layout")
     subtitle = destinations.format("subtitle")
@@ -800,10 +823,12 @@ def _offer_rule_asking_sql(proposal_set: str) -> str:
         "WHEN 'publishedDate' THEN "
         + destinations.format("date_precision")
         + "<>'ask' WHEN 'subtitle' THEN NOT ("
-        + title_layout
-        + "='ask' OR "
         + subtitle
-        + "='ask') ELSE 1 END)"
+        + "='ask' OR ("
+        + title_layout
+        + "='ask' AND "
+        + _title_and_subtitle_pair_sql(case_document)
+        + ")) ELSE 1 END)"
     )
 
 
@@ -811,7 +836,6 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
     """The rule that offers a case result without asking (#2252): the domain's
     `offer_rule` through `ml_offer_rule`, with the current title passed for a
     subtitle alone."""
-    row = case_document.removesuffix(".document")
     subtitle = "json_extract(result.value,'$.destination')='subtitle'"
     # Every rule reads a choice or a proposed change; skipping the call for
     # any other outcome keeps open-time validation cheap.
@@ -822,7 +846,7 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
         "json_extract("
         + case_document
         + ",'$.proposal_document'),'$.media_kind'),"
-        + _offer_rule_asking_sql(row + ".proposal_set_id")
+        + _offer_rule_asking_sql(case_document)
         + ",CASE WHEN "
         + subtitle
         + " THEN (SELECT json_extract(title_field.value,"
@@ -2010,6 +2034,22 @@ _FIELD_EFFECT_NOT_DEFERRED_SQL = (
     + _FIELD_EFFECT_DEFERRED_SQL
     + ")"
 )
+# A ready effect that waits only for its work to be prepared again, for its
+# current book link or its newer reading. While preparation is paused nothing
+# else moves it, so Activity's status says so (#2260).
+_AWAITING_PREPARATION_SQL = (
+    "(effect.state IN "
+    + _FIELD_EFFECT_READY_STATES_SQL
+    + " AND CASE WHEN json_valid(effect.document) THEN ("
+    + _LINK_UNREAD_EFFECT_SQL
+    + " OR "
+    + _READING_REPLACED_EFFECT_SQL
+    + ") AND NOT ("
+    + _EFFECT_ORIGIN_SQL
+    + "='automatic_policy' AND "
+    + _AUTOMATIC_EFFECT_WAITS_SQL
+    + ") ELSE 0 END)"
+)
 _FIELD_EFFECTS_READY_INDEX_SQL = (
     "CREATE INDEX field_effects_ready ON field_effects(updated_at,plan_id) "
     "WHERE state IN " + _FIELD_EFFECT_READY_STATES_SQL
@@ -2745,7 +2785,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 64
+DERIVED_VERSION = 65
 
 
 def _whole(column: str, minimum: int) -> str:

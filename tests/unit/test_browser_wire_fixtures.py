@@ -99,6 +99,7 @@ from tests.support.file_health_library import (
     ebook_file,
     over_512,
 )
+from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.review_cases import _report
@@ -818,11 +819,13 @@ def test_library_duplicates(tmp_path: Path) -> None:
 
 
 def test_library_file_health(tmp_path: Path) -> None:
-    """#1343: a work of each source, with and without a row Library opens."""
+    """#1343, #2845: a work of each source, with and without a row Library opens."""
     library = FileHealthLibrary(tmp_path)
     try:
         cased = numbered_audiobook_report(library="audiobooks", item="numbered")
-        library.publish(cased)
+        library.publish(
+            cased, kindle_report("kindle", "azw3", KindleBook(encryption=2))
+        )
         proposal = evaluate_report(cased)
         library.repository.publish_proposal(proposal)
         library.repository.admit_review_case(proposal)

@@ -399,11 +399,12 @@
     "total": 0
   },
   "provider_recovery": [],
-  "schema_version": "continuous-field-activity-v8",
+  "schema_version": "continuous-field-activity-v9",
   "suspensions": [],
   "waiting": {
     "applying": 0,
     "awaiting_permission": 0,
+    "awaiting_preparation": 0,
     "held_for_recovery": 0,
     "retrying": 0,
     "scheduled": 0

@@ -670,7 +670,7 @@ def test_a_write_distinguishes_its_lifecycle_while_keeping_one_change(
             "superseded",
             "authority_superseded",
             "Prepared change replaced",
-            "A newer choice replaced the one behind this change",
+            "A newer choice replaced this change, or its work was prepared again",
         ),
         (
             "stale",

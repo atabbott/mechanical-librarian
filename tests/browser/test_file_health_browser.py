@@ -93,11 +93,12 @@ def test_the_wide_view_lists_each_kind_filters_by_one_and_pages(
         expect(page.get_by_role("heading", name="Library", level=1)).to_be_focused()
         expect(_kinds(page)).to_have_text(
             [
-                "All 57 works",
+                "All 58 works",
                 "Shorter than the edition 1 work",
                 "Shorter than every edition 1 work",
                 "Longer than every edition 1 work",
                 "A track is missing from the sequence 49 works",
+                "Protected by DRM 1 work",
                 "Unsupported media 1 work",
                 "Audiobook too large to read 1 work",
                 "Format not read 2 works",
@@ -116,7 +117,7 @@ def test_the_wide_view_lists_each_kind_filters_by_one_and_pages(
         expect(heading).to_be_focused()
         expect(heading).to_be_in_viewport()
 
-        _kinds(page).nth(6).click()
+        _kinds(page).nth(7).click()
         wide = _works(page, "Audiobook too large to read")
         expect(wide.get_by_role("heading", level=3)).to_have_text(
             ["The Collected Lectures"]
@@ -126,7 +127,7 @@ def test_the_wide_view_lists_each_kind_filters_by_one_and_pages(
         ).to_be_visible()
         assert page.url == f"{_VIEW_URL}&kind=multi_file_budget_exceeded"
         page.reload()
-        expect(_kinds(page).nth(6)).to_have_attribute("aria-pressed", "true")
+        expect(_kinds(page).nth(7)).to_have_attribute("aria-pressed", "true")
         page.go_back()
         expect(_works(page).get_by_text("Page 2")).to_be_visible()
     finally:

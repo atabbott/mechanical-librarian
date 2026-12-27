@@ -122,8 +122,10 @@ def test_an_automatic_change_waits_while_a_newer_report_is_current(
             assert work.effects() == waiting
             # Activity says why it waits (#2346).
             assert work.notes() == {"waiting_for_preparation"}
+            assert work.awaiting_preparation() == 1
         _publish(work, work.report, newer)
         assert work.notes() <= {None}
+        assert work.awaiting_preparation() == 0
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1
@@ -202,9 +204,12 @@ def test_a_change_held_while_automatic_is_off_keeps_saying_so(
         assert work.application.schedule() == 1
         _publish(work, _newer(work.report), work.report)
         assert work.notes() == {"waiting_for_preparation"}
+        assert work.awaiting_preparation() == 1
         with work.repository._connection as connection:
             connection.execute("UPDATE metadata_policy_state SET posture='review'")
         assert work.notes() == {"held_back"}
+        # Preparing the work again would not move it.
+        assert work.awaiting_preparation() == 0
 
 
 def test_admitting_the_newer_report_ends_the_wait(

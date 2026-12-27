@@ -14,6 +14,10 @@
         "works": 1
       },
       {
+        "kind": "ebook_encrypted",
+        "works": 1
+      },
+      {
         "kind": "unsupported_media",
         "works": 1
       },
@@ -30,6 +34,7 @@
       {
         "authors": ["Corin Halloway"],
         "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": null,
         "item": "numbered",
         "library": "audiobooks",
@@ -68,8 +73,25 @@
         "title": "Ember Tide Protocol"
       },
       {
+        "authors": [],
+        "connection": "primary",
+        "ebook_encrypted": true,
+        "excluded": null,
+        "item": "kindle",
+        "library": "ebooks",
+        "library_display_name": "Synthetic Shelf",
+        "link": {
+          "key": "work",
+          "value": "library_work_2aa841da0e463702f4209a153bf95dc658558e70cb278d433e57556d87ba4174"
+        },
+        "media_health": [],
+        "preparation": null,
+        "title": "Kindle work"
+      },
+      {
         "authors": ["Ada Example"],
         "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": {
           "audiobook": true,
           "format": "flac",
@@ -86,6 +108,7 @@
       {
         "authors": ["Ada Example"],
         "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": null,
         "item": "locked",
         "library": "ebooks",
@@ -105,6 +128,7 @@
       {
         "authors": ["Ada Example"],
         "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": {
           "audiobook": false,
           "format": "pdf",
@@ -121,6 +145,7 @@
       {
         "authors": ["Ada Example"],
         "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": null,
         "item": "wide",
         "library": "audiobooks",
@@ -139,9 +164,9 @@
       }
     ],
     "page": 1,
-    "schema_version": "review-file-health-v1",
-    "total": 5,
-    "works": 5
+    "schema_version": "review-file-health-v2",
+    "total": 6,
+    "works": 6
   },
   "method": "GET",
   "path": "/api/v1/library/file-health",

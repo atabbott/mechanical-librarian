@@ -2901,7 +2901,7 @@ def test_file_health_is_read_only_signed_in_and_closed(
     assert response.headers["cache-control"] == "no-store, private"
     body = response.json()
     assert (body["schema_version"], body["page"], body["total"]) == (
-        "review-file-health-v1",
+        "review-file-health-v2",
         1,
         51,
     )

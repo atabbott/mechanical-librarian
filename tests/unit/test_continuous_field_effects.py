@@ -2319,6 +2319,7 @@ def test_waiting_is_split_by_next_step_and_counted_per_destination() -> None:
         # Prepared against `authors`, which no consent covers: only the owner
         # resolves this, and the `Enable writes` action is what resolves it.
         "awaiting_permission": 3,
+        "awaiting_preparation": 0,
         "scheduled": 4,
         "retrying": 2,
         "held_for_recovery": 0,
@@ -2481,6 +2482,7 @@ def test_a_store_with_no_writes_has_nothing_waiting() -> None:
 
     assert service.activity()["waiting"] == {
         "awaiting_permission": 0,
+        "awaiting_preparation": 0,
         "scheduled": 0,
         "retrying": 0,
         "held_for_recovery": 0,

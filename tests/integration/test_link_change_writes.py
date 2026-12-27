@@ -223,6 +223,13 @@ class _Work:
             "ORDER BY rowid"
         ).fetchall()
 
+    def awaiting_preparation(self) -> object:
+        """The changes Activity's status counts as waiting only for their
+        works to be prepared again (#2260)."""
+        page = self.application.activity()
+        reasons = cast("dict[str, object]", page["waiting"])
+        return reasons["awaiting_preparation"]
+
     def notes(self) -> set[object]:
         """The notes on the rows of changes not yet sent."""
         page = self.application.activity()
@@ -382,8 +389,10 @@ def test_a_write_waits_until_its_work_is_read_with_the_current_link(
                 else ("planned", None)
             ]
             assert work.notes() == {"waiting_for_link"}
+            assert work.awaiting_preparation() == 1
         work.link(before)
         assert work.notes() <= {None}
+        assert work.awaiting_preparation() == 0
         work.run()
         assert work.effects() == [("verified", None)]
         assert len(work.library.writes) == 1

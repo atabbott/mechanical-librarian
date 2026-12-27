@@ -85,9 +85,9 @@ from mechanical_librarian.domain.validation import prefixed_hex_identity
 # v6: the record's answer asked again says why in its note (#2039).
 # v7: a lapsed consent's reason is never `destinations_changed` (#2184).
 # v8: whether writes have failed for 30 minutes (#2711).
-ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v8"]
+ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v9"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
-    "continuous-field-activity-v8"
+    "continuous-field-activity-v9"
 )
 
 
@@ -369,6 +369,7 @@ def _waiting_reasons(
     *,
     counts: dict[str, int],
     retry_waiting: int = 0,
+    awaiting_preparation: int = 0,
     prepared_by_destination: dict[tuple[str, str, str], int],
     capabilities: list[dict[str, object]],
     suspensions: list[dict[str, object]],
@@ -407,6 +408,9 @@ def _waiting_reasons(
         # earlier version qualified is not here: consent would not apply it
         # (#1261).
         "awaiting_permission": awaiting_permission,
+        # Ready but for its work being prepared again. Preparation moves it,
+        # unless the owner has paused preparation (#2260).
+        "awaiting_preparation": awaiting_preparation,
         # Consented and planned: the queue owns these and needs nothing.
         "scheduled": int(counts.get("planned", 0)),
         # Refused once for a reason a retry can change, or stopped and tried
@@ -2565,6 +2569,9 @@ class ContinuousGuardedApplication:
         retry_waiting = data.pop("retry_waiting", 0)
         if type(retry_waiting) is not int or retry_waiting < 0:
             raise GuardedApplicationError("activity")
+        awaiting_preparation = data.pop("awaiting_preparation", 0)
+        if type(awaiting_preparation) is not int or awaiting_preparation < 0:
+            raise GuardedApplicationError("activity")
         provider_recovery = list(self._provider_recovery_snapshot())
         if len(provider_recovery) > 100 or any(
             type(item) is not dict
@@ -2635,6 +2642,7 @@ class ContinuousGuardedApplication:
         waiting = _waiting_reasons(
             counts=cast("dict[str, int]", data.get("counts", {})),
             retry_waiting=retry_waiting,
+            awaiting_preparation=awaiting_preparation,
             prepared_by_destination=applicable_by_destination,
             capabilities=cast("list[dict[str, object]]", permission["capabilities"]),
             suspensions=cast("list[dict[str, object]]", data.get("suspensions", [])),

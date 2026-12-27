@@ -1617,6 +1617,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "waiting": {
                 "applying": 0,
                 "awaiting_permission": 0 if self.enabled_libraries else 3,
+                "awaiting_preparation": 0,
                 "held_for_recovery": 0,
                 "retrying": 0,
                 "scheduled": 3 if self.enabled_libraries else 0,

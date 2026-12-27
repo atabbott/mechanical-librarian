@@ -2114,7 +2114,10 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
 @pytest.mark.parametrize(
     ("withdrawn", "reason"),
     (
-        ("authority", "A newer choice replaced the one behind this change"),
+        (
+            "authority",
+            "A newer choice replaced this change, or its work was prepared again",
+        ),
         ("consent", "Write permission was removed"),
     ),
 )
