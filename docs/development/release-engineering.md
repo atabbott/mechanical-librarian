@@ -51,7 +51,10 @@ and the rules for persisted state are in
   is itself an annotated tag on the release branch whose `__version__` is its
   own, and nothing is signed or drafted without the install bundle. Scan
   findings do not stop it; the report is attached to the draft for the
-  maintainer to judge before publishing.
+  maintainer to judge before publishing. The scan reads only the image's
+  Debian and Python packages. It does not see the FFmpeg build, the Python
+  interpreter with the Expat it bundles, or the libraries inside Pillow's
+  wheel, so compare those versions with their projects' latest releases too.
 - **Publishing the draft.** The image the Release's `image.txt` names is
   checked against this workflow's signature for that tag, then tagged
   `X.Y.Z` (or `X.Y.Z-rc.N`). A final then moves `latest` only if it is the
