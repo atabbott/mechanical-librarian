@@ -24,6 +24,9 @@ _RELEASING_BLOCKS = {"_rollback_on_failure", "_held"}
 # A transaction these open outlives the call; who releases it is named.
 _HELD_PAST_THE_CALL = {
     ("transactions.py", "begin"): "the scope itself",
+    # `with self._transaction(...)`: its exit commits, or rolls back on every
+    # exception, a failing commit's included (`test_transaction_scope.py`).
+    ("transactions.py", "__enter__"): "the with-block, through `__exit__`",
     ("catalogue.py", "acquire_refresh"): "RefreshCurrentCatalogue",
     ("review_preparation.py", "begin_review_pipeline_output"): (
         "the stage that asked for it, through rollback_review_pipeline_output"
