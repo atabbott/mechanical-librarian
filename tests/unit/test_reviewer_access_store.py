@@ -1520,15 +1520,78 @@ def test_three_different_unconfirmed_questions_in_a_row_pause_their_service(
     # service is asked.
     assert _ask(store, 600, revision=1) == "unconfirmed_charges"
     assert _checked(_ask(store, 600, revision=1, engine="anthropic")) is False
-    # The checked question left unconfirmed paces the pause on; confirmed,
-    # it ends it.
+    # The checked question left unconfirmed paces the pause on as it
+    # settles, each time; confirmed, it ends it.
     checked = _ask(store, 4_100, revision=1)
     assert isinstance(checked, OpenedQuestion) and checked.checked
     assert (
-        store.release_hold("openrouter", 1, 4_100, confirmed=False, checked=True)
+        store.settle_question(
+            checked.charge_id, None, question=a, now=4_100, checked=True
+        )
         is False
     )
     assert _holds(store) == [("openrouter", "unconfirmed_charges", 2, 11_300)]
-    assert store.release_hold("openrouter", 1, 11_300) is True
+    assert store.release_hold("openrouter", 1, 4_200, confirmed=False) is False
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 2, 11_300)]
+    checked = _ask(store, 11_300, revision=1)
+    assert isinstance(checked, OpenedQuestion) and checked.checked
+    store.settle_question(checked.charge_id, None, question=b, now=11_300, checked=True)
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 3, 25_700)]
+    assert store.release_hold("openrouter", 1, 25_700) is True
     assert store.holds() == ()
+    repository.close()
+
+
+def test_a_credit_pause_is_never_replaced_by_unconfirmed_charges(
+    tmp_path: Path,
+) -> None:
+    """While a credit pause stands, unconfirmed answers start no run and
+    neither replace that pause nor reset its pace (decision 10)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    store.record_refusal("openrouter", "quota_exhausted", 1, 100, checked=False)
+    before = _holds(store)
+    for question in _DIGESTS:
+        opened = _ask(store, 200, revision=1, early=True)
+        assert isinstance(opened, OpenedQuestion), opened
+        store.settle_question(opened.charge_id, None, question=question, now=200)
+    assert _holds(store) == before
+    assert before[0][1] == "quota_exhausted"
+    assert (
+        store._connection.execute("SELECT * FROM reviewer_unconfirmed_runs").fetchall()
+        == []
+    )
+    repository.close()
+
+
+def test_confirmed_is_the_stores_reading_of_a_reported_cost(tmp_path: Path) -> None:
+    """A reported cost above ten worst cases counts as no report: the store
+    answers unconfirmed and runs it as one, once (decision 10)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    answers = []
+    for question in _DIGESTS:
+        opened = _ask(store, 200, revision=1, worst_case=1_000)
+        assert isinstance(opened, OpenedQuestion), opened
+        answers.append(
+            store.settle_question(opened.charge_id, 10_001, question=question, now=200)
+        )
+        answers.append(store.settle_question(opened.charge_id, 5, now=200))
+    assert answers == [False, None] * 3
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 1, 3_800)]
+    opened = _ask(store, 3_800, revision=1, worst_case=1_000)
+    assert isinstance(opened, OpenedQuestion)
+    assert store.settle_question(opened.charge_id, 10_000, now=3_800) is True
     repository.close()

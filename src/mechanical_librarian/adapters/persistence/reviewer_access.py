@@ -323,13 +323,12 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         now: int,
         *,
         confirmed: bool = True,
-        checked: bool = False,
     ) -> bool:
         """End the service's pause after an answer at ``revision``, and ask
         once more each current case whose description failed on it (#2279);
         whether a pause ended. An answer whose cost went unconfirmed leaves a
-        pause for unconfirmed charges, and when it was that pause's
-        ``checked`` question paces it on (ADR-0120 decision 10)."""
+        pause for unconfirmed charges; its settlement paced it (ADR-0120
+        decision 10)."""
 
         def release() -> bool:
             transaction = self._transaction("release_reviewer_hold")
@@ -344,12 +343,6 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     ).fetchone()
                     is not None
                 ):
-                    if checked:
-                        self._paused(
-                            "UPDATE reviewer_service_holds SET refusals=refusals+1,"
-                            "next_check_at=? WHERE engine=?",
-                            (now + _hold_pace(self._refusals(engine) + 1), engine),
-                        )
                     transaction.commit()
                     return False
                 released = (
@@ -607,14 +600,6 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             (),
         )
 
-    def _refusals(self, engine: ReviewerEngine) -> int:
-        return int(
-            self._paused(
-                "SELECT refusals FROM reviewer_service_holds WHERE engine=?",
-                (engine,),
-            ).fetchone()[0]
-        )
-
     def settle_question(
         self,
         charge_id: int,
@@ -622,13 +607,17 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         *,
         question: str | None = None,
         now: int | None = None,
-    ) -> None:
+        checked: bool = False,
+    ) -> bool | None:
         """Close an open charge into its month's total: the reported
         ``cost``, or its worst case when the service confirmed none or
         reported more than ten of them or than any question costs; a charge
         already closed is left. The read's count and cost take it, and,
         while a monthly limit is set, the digest of ``question`` joins its
-        service's run of unconfirmed charges (ADR-0120)."""
+        service's run of unconfirmed charges. Left unconfirmed, the
+        ``checked`` question of a pause for unconfirmed charges paces it on.
+        Whether the service confirmed it; None when already closed
+        (ADR-0120 decision 10)."""
         if (
             type(charge_id) is not int
             or (cost is not None and (type(cost) is not int or cost < 0))
@@ -641,15 +630,17 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 )
             )
             or (now is not None and (type(now) is not int or now < 0))
+            or type(checked) is not bool
         ):
             raise ReviewerAccessStoreError("reviewer access is invalid")
-        self._close(
+        return self._close(
             "settle_reviewer_charge",
             charge_id,
             cost,
             settle=True,
             question=question,
             now=int(time.time()) if now is None else now,
+            checked=checked,
         )
 
     def release_question(self, charge_id: int) -> None:
@@ -684,8 +675,10 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         settle: bool,
         question: str | None = None,
         now: int = 0,
-    ) -> None:
-        def close() -> None:
+        checked: bool = False,
+    ) -> bool | None:
+        def close() -> bool | None:
+            confirmed: bool | None = None
             transaction = self._transaction(name)
             try:
                 transaction.begin()
@@ -705,13 +698,30 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                         "read_questions=read_questions+1,read_cost=read_cost+?",
                         (counted,),
                     )
+                    held = (
+                        self._paused(
+                            "SELECT refusals FROM reviewer_service_holds "
+                            "WHERE engine=? AND reason='unconfirmed_charges' "
+                            "AND access_revision=" + _LIVE_REVISION,
+                            (engine,),
+                        ).fetchone()
+                        if checked and not confirmed
+                        else None
+                    )
+                    if held is not None:
+                        self._paused(
+                            "UPDATE reviewer_service_holds SET refusals=?,"
+                            "next_check_at=? WHERE engine=?",
+                            (held[0] + 1, now + _hold_pace(held[0] + 1), engine),
+                        )
                     self._unconfirmed_run(engine, question, confirmed, now)
                 transaction.commit()
             except BaseException:
                 transaction.rollback()
                 raise
+            return confirmed
 
-        self._serialized(close)
+        return self._serialized(close)
 
     def _add_to_month(
         self,
@@ -760,7 +770,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         self, engine: ReviewerEngine, question: str | None, confirmed: bool, now: int
     ) -> None:
         """A confirmed answer ends its service's run of unconfirmed charges.
-        While a monthly limit is set and no pause for them stands, an
+        While a monthly limit is set and no pause of any reason stands, an
         unconfirmed one adds its question's digest, once; the third
         different one in a row pauses the service at the live access
         revision, from ``now``, and ends the run (ADR-0120 decision 10)."""
@@ -774,8 +784,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             or self._limit().limit is None
             or self._paused(
                 "SELECT 1 FROM reviewer_service_holds WHERE engine=? "
-                "AND reason='unconfirmed_charges' AND access_revision="
-                + _LIVE_REVISION,
+                "AND access_revision=" + _LIVE_REVISION,
                 (engine,),
             ).fetchone()
             is not None

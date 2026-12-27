@@ -1915,6 +1915,43 @@ def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -
     operations.open_taste_build()[2].close()
 
 
+def test_a_check_that_times_out_paces_a_pause_for_unconfirmed_charges() -> None:
+    """The checked question of a pause for unconfirmed charges that times
+    out, fails on the server or answers unreadably settles unconfirmed and
+    paces the pause on, check after check; a confirmed answer ends it
+    (ADR-0120 decision 10)."""
+    operations, calls, refusal, now = _paused_operations()
+    store = cast("ReviewerAccessStore", operations._repository)
+    store._connection.execute(
+        "INSERT INTO reviewer_service_holds(engine,reason,access_revision,"
+        "refusals,next_check_at,held_at) SELECT 'anthropic','unconfirmed_charges',"
+        "revision,1,4_600,1_000 FROM reviewer_access"
+    )
+    with pytest.raises(ReviewerAccessApplicationError, match="^unconfirmed_charges$"):
+        _ask(operations)
+    paces = []
+    for at, failure in (
+        (4_600, "timed_out"),
+        (11_800, "transport"),
+        (26_200, "malformed_response"),
+    ):
+        now[0] = at
+        refusal[0] = cast("OpenRouterFailure", failure)
+        with pytest.raises(OpenRouterReviewerError, match=f"^{failure}$"):
+            _ask(operations, "description")
+        with pytest.raises(
+            ReviewerAccessApplicationError, match="^unconfirmed_charges$"
+        ):
+            _ask(operations)
+        paces.append([(hold.refusals, hold.next_check_at) for hold in store.holds()])
+    assert paces == [[(2, 11_800)], [(3, 26_200)], [(4, 55_000)]]
+    assert len([call for call in calls if call[0] == "describe"]) == 3
+    now[0] = 55_000
+    refusal[0] = None
+    assert _ask(operations) == "{}"
+    assert store.holds() == ()
+
+
 def _taste(operations: ReviewerAccessOperations, task: str) -> object:
     """One taste question, as its service asks it."""
     if task == "build":

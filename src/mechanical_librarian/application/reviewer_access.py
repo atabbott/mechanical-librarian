@@ -302,7 +302,6 @@ class ReviewerAccessRepository(Protocol):
         now: int,
         *,
         confirmed: bool = True,
-        checked: bool = False,
     ) -> bool: ...
 
     # The daily limits (#2773), per task and UTC day, in the ledger.
@@ -334,7 +333,8 @@ class ReviewerAccessRepository(Protocol):
         *,
         question: str | None = None,
         now: int | None = None,
-    ) -> None: ...
+        checked: bool = False,
+    ) -> bool | None: ...
 
     def release_question(self, charge_id: int) -> None: ...
 
@@ -483,7 +483,7 @@ class _QuestionCharge:
         self,
         identity: tuple[int, str, str, bytes],
         opening: Callable[[int | None, bool], OpenedQuestion | QuestionRefusal],
-        closing: Callable[[int, int | None, bool, str | None], None],
+        closing: Callable[[int, int | None, bool, str | None, bool], bool | None],
         *,
         exempt: bool,
     ) -> None:
@@ -516,17 +516,21 @@ class _QuestionCharge:
         self._charge_id, self.checked = opened.charge_id, opened.checked
 
     def settle(self, cost: int | None) -> None:
+        # The store's own reading, made once as it settles; unknown when
+        # the settlement failed, and never counted as confirmed.
         if self._charge_id is not None:
-            self.confirmed = cost is not None
-        self._close(cost, settled=True)
+            self.confirmed = self._close(cost, settled=True) is True
+        else:
+            self._close(cost, settled=True)
 
     def release(self) -> None:
         self._close(None, settled=False)
 
-    def _close(self, cost: int | None, *, settled: bool) -> None:
+    def _close(self, cost: int | None, *, settled: bool) -> bool | None:
         charge_id, self._charge_id = self._charge_id, None
-        if charge_id is not None:
-            self._closing(charge_id, cost, settled, self.question)
+        if charge_id is None:
+            return None
+        return self._closing(charge_id, cost, settled, self.question, self.checked)
 
 
 class TasteQuestion:
@@ -1968,12 +1972,20 @@ class ReviewerAccessOperations:
             )
 
         def closing(
-            charge_id: int, cost: int | None, settled: bool, question: str | None
-        ) -> None:
-            self._best_effort(
+            charge_id: int,
+            cost: int | None,
+            settled: bool,
+            question: str | None,
+            checked: bool,
+        ) -> bool | None:
+            return self._best_effort(
                 (
                     lambda: self._repository.settle_question(
-                        charge_id, cost, question=question, now=int(self._clock())
+                        charge_id,
+                        cost,
+                        question=question,
+                        now=int(self._clock()),
+                        checked=checked,
                     )
                 )
                 if settled
@@ -2060,16 +2072,15 @@ class ReviewerAccessOperations:
                 revision,
                 int(self._clock()),
                 confirmed=charge.confirmed is not False,
-                checked=charge.checked,
             )
         )
         return answer
 
-    def _best_effort(self, write: Callable[[], object]) -> None:
+    def _best_effort[Result](self, write: Callable[[], Result]) -> Result | None:
         try:
-            self._serialized(write)
+            return cast("Result", self._serialized(write))
         except Exception:  # noqa: BLE001 - the question's outcome stands
-            return
+            return None
 
     def paused_services(
         self, libraries: Collection[tuple[str, str]] | None = None
