@@ -237,7 +237,7 @@ def _decide(
     )
     result = cast("dict[str, object]", proposal["result"])
     alternatives = cast("list[dict[str, object]]", result["alternatives"])
-    selected = (
+    selected: dict[str, object] | None = (
         cast("dict[str, object]", alternatives[0]["value"])
         if outcome == "accept"
         else {
