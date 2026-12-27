@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -43,6 +43,7 @@ from tests.support.authored_descriptions import (
     _CHOSEN,
     _ITEM,
     _SETTINGS,
+    _access,
     _advise,
     _advising,
     _book,
