@@ -1394,6 +1394,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 writesHeld={writesHeld}
                 lapse={lapse}
                 preparationPaused={preparationPaused}
+                resumable={preparation?.recovery_required === false}
               />
             ) : null}
             {statusEntry ? (

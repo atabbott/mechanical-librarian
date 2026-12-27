@@ -904,6 +904,7 @@ def test_a_decided_reason_offers_a_change_only_where_one_is_offered(
             "written",
             "Your choice was written and checked. It cannot be changed here.",
         ),
+        ("You", "earlier_written", "You decided this field."),
         (
             "You",
             "comparison",
@@ -921,6 +922,7 @@ def test_a_decided_reason_offers_a_change_only_where_one_is_offered(
             "Automatic\u2019s change was written and checked. It cannot be changed "
             "here.",
         ),
+        ("Automatic", "earlier_written", "Automatic decided this field."),
         (
             "Automatic",
             "comparison",
