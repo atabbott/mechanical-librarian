@@ -344,7 +344,7 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
                         "language": None,
                         "observation": "Your current cover.",
                         "role": "local_presence",
-                        "source": "Local library record",
+                        "source": "Audiobookshelf record",
                     }
                 ],
                 "limitations": [],
@@ -2121,6 +2121,7 @@ def test_choice_contexts_classifies_local_identifier_evidence_as_local_presence(
         {"state": "value", "value": "Title"},
         evidence={
             "local_isbn_9780000000000": {
+                "basis": "package_metadata",
                 "candidate": None,
                 "fact": json.dumps({"kind": "isbn", "value": "9780000000000"}),
                 "kind": "evidence",
@@ -2137,9 +2138,57 @@ def test_choice_contexts_classifies_local_identifier_evidence_as_local_presence(
             "language": None,
             "observation": "ISBN: 9780000000000",
             "role": "local_presence",
-            "source": "Local library record",
+            "source": "EPUB metadata",
         }
     ] == evidence
+
+
+def test_a_choice_names_each_file_source_its_value_was_read_from() -> None:
+    """One title in two places of a book's files is two rows, one per place;
+    the same title twice in one place is one row (#1797)."""
+    bases = ("package_metadata", "opening_matter", "path", "path")
+    claims = tuple(
+        LocalClaim.create(
+            kind=ClaimKind.TITLE,
+            observed="New Title",
+            canonical="New Title",
+            excerpt="New Title",
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.WORK,
+            basis=basis,
+            occurrence=occurrence,
+        )
+        for occurrence, basis in enumerate(bases)
+    )
+    alternatives: list[dict[str, object]] = [
+        {
+            "alternative_id": "proposed",
+            "assessment": "proposed",
+            "evidence_references": [claim.reference for claim in claims],
+        }
+    ]
+    current, proposed = _choice_contexts(
+        alternatives,
+        {"alternatives": alternatives, "reasons": []},
+        _proposal_report(local_claims=claims),
+        {"state": "value", "value": "Old Title"},
+    )
+
+    assert [
+        (row["source"], row["observation"])
+        for row in cast("list[dict[str, object]]", current["evidence"])
+    ] == [("Audiobookshelf record", "Your current value.")]
+    assert [
+        (row["source"], row["observation"], row["role"])
+        for row in cast("list[dict[str, object]]", proposed["evidence"])
+    ] == [
+        (source, "Title: New Title", "local_presence")
+        for source in ("EPUB metadata", "Opening pages", "Folder and file name")
+    ]
+    # Only providers are named on the card's own source line.
+    assert proposed["rationale"] == ""
 
 
 def _series_choice_evidence(
@@ -2483,6 +2532,7 @@ def test_automatic_safety_bodies_are_closed_before_control_access(
 def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
     local = [
         {
+            "basis": "opening_matter",
             "kind": "title",
             "observed": f"hostile </pre><script>{index}</script>",
             "reference": f"local_{index:064x}",
@@ -2662,7 +2712,7 @@ def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
     assert shared["destinations"] == ["authors", "title"]
     assert {item["source"] for item in items} >= {
         "Hardcover",
-        "Local library record",
+        "Opening pages",
         "Open Library",
     }
     assert all(len(item["observation"]) <= 188 for item in items)
@@ -2784,7 +2834,7 @@ def test_choice_projection_is_bounded_and_never_leaks_unknown_provider_names() -
                 {"role": "external_corroboration", "source": "Open Library"},
                 {"role": "external_corroboration", "source": "Hardcover"},
                 {"role": "external_observation", "source": "Open Library"},
-                {"role": "local_presence", "source": "Local library record"},
+                {"role": "local_presence", "source": "EPUB metadata"},
                 {
                     "role": "external_observation",
                     "source": "Unnamed source",
@@ -2795,10 +2845,7 @@ def test_choice_projection_is_bounded_and_never_leaks_unknown_provider_names() -
     )
     assert _choice_rationale([]) == ""
     assert (
-        _choice_rationale(
-            [{"role": "local_presence", "source": "Local library record"}]
-        )
-        == ""
+        _choice_rationale([{"role": "local_presence", "source": "EPUB metadata"}]) == ""
     )
     assert _current_value_present("Present title")
     assert _current_value_present(["Ada Example"])

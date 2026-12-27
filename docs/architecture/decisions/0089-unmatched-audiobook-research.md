@@ -9,7 +9,9 @@
 - Supersedes: none
 - Superseded by: none
 - Amended by: [ADR-0102](0102-search-every-finished-book-again.md) (accepted
-  2026-12-07: which works are searched again, and what a search may replace)
+  2026-12-07: which works are searched again, and what a search may replace;
+  its #2684 amendment, accepted 2026-12-27: a search that
+  keeps the case stores no report)
 
 ## Context
 
@@ -62,10 +64,11 @@ the same file, the open case stays as it was. In the same transaction:
 - the work completes on `case` with the case's lineage;
 - the work is marked for the next interval.
 
-The new report is kept only as history. A provider failure in that search is
-treated the same way: it never replaces a case. A search that admits a recording
-goes on to proposal and admission like any refreshed preparation, and admission
-supersedes the case. An item with no case takes the new evidence either way.
+The new report is not stored (#2684, accepted by the owner on 2026-12-27). A
+provider failure in that search is treated the same way: it never replaces a
+case. A search that admits a recording goes on to proposal and admission like
+any refreshed preparation, and admission supersedes the case. An item with no
+case takes the new evidence either way.
 
 **Bounds.** A search is an ordinary preparation, so it uses the existing
 dispatch bounds, pacing and provider recovery. It adds no request, store or
@@ -87,8 +90,8 @@ database is refused before mutation and needs a clean rebuild.
 
 - An unmatched audiobook's audio is re-read and re-hashed about once a week.
   On #1294 that is 124 of 250 audiobooks.
-- A search that keeps a case still leaves its report in the history, so the
-  report history grows by one row per unmatched item per week.
+- A search that keeps a case leaves no report, so what its sources answered
+  cannot be read later (#2684, accepted by the owner on 2026-12-27).
 
 ### Neutral or deferred
 

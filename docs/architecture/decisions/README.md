@@ -63,7 +63,7 @@ status line that says who accepted it and when.
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
 | [0052](0052-record-automatic-no-change.md) | accepted | Record automatic no-change outcomes |
-| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24; quota hold amendment accepted 2026-12-25 | Gate dormant provider recovery on one scoped canary |
+| [0053](0053-dormant-provider-recovery.md) | accepted; #2206 amendment accepted 2026-12-15; amendment accepted 2026-12-24; quota hold amendment accepted 2026-12-25; #2676 amendment accepted 2026-12-27 | Gate dormant provider recovery on one scoped canary |
 | [0054](0054-scoped-provider-successors.md) | accepted | Bind retried provider lanes to scoped successor evidence |
 | [0055](0055-connection-scoped-preparation-recovery.md) | accepted; #2186 amendment accepted 2026-12-14 | Pause review preparation per target connection |
 | [0056](0056-edition-overflow-work-witness.md) | accepted; amendment accepted 2026-12-24 | Keep a work-only witness when editions overflow |
@@ -95,7 +95,7 @@ status line that says who accepted it and when.
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 and 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
 | [0084](0084-persisted-attention-facts.md) | accepted; amended by 0108 | Persist which fields need the owner |
-| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105 and 0108 | Admit owner-entered values, withdrawal and reselection |
+| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105, 0108 and 0119 | Admit owner-entered values, withdrawal and reselection |
 | [0086](0086-deployment-held-setup-claim-token.md) | accepted | Require a deployment-held claim token for the first owner |
 | [0087](0087-operation-bound-qualification-authority.md) | accepted; amended by 0108 | Bind qualification authority to permitted operations |
 | [0088](0088-carried-recording-admission.md) | accepted; amended by 0104 | Carry an admitted audiobook edition into the next preparation |
@@ -111,8 +111,8 @@ status line that says who accepted it and when.
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
-| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
-| [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07; link, failed-search and outage-reading amendments accepted; amended by 0111 | Search every finished book again every 90 days |
+| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; #2879 amendment accepted 2026-12-27; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
+| [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07; link, failed-search and outage-reading amendments accepted; #2684 amendment accepted 2026-12-27; amended by 0111 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
 | [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24; #2429 amendment accepted 2026-12-25 | Link a work to the record that is its book, and read it through that link |
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
@@ -124,7 +124,7 @@ status line that says who accepted it and when.
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113; picture-by-picture amendment accepted 2026-12-27 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
-| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24; #2852 amendment accepted 2026-12-27 | Tell an outside monitor when work waits on the owner |
+| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2245 amendment accepted 2026-12-16; amendment accepted 2026-12-24; #2211 amendment accepted 2026-12-24; #2676 amendment accepted 2026-12-27; #2852 amendment accepted 2026-12-27 | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |

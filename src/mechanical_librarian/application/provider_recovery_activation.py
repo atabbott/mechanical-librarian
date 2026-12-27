@@ -158,9 +158,7 @@ class ProviderRecoveryActivation:
         report_id = (
             staged_report_id
             if staged_report_id is not None
-            else self._generate_successor(
-                pipeline, recovery_state, job, heartbeat, evidence.append
-            )
+            else self._generate_successor(pipeline, job, heartbeat, evidence.append)
         )
         try:
             self._complete_successor(pipeline, job, report_id, heartbeat)
@@ -227,7 +225,6 @@ class ProviderRecoveryActivation:
     def _generate_successor(
         self,
         pipeline: ReviewPreparationPipeline | None,
-        recovery_state: ProviderRecovery,
         job: ProviderRecoveryJob,
         heartbeat: Callable[[], None],
         operational_evidence: Callable[[RecoveryAttemptEvidence], None],
@@ -275,7 +272,12 @@ class ProviderRecoveryActivation:
                 provider_name=job.connection,
                 adapter=job.adapter,
                 generation=job.generation,
-                generation_woken=recovery_state.attempt == 0,
+                # A refusal stops lookups by making their scope dormant, which
+                # is never claimed. A claimed member may therefore ask its
+                # refused lanes whatever attempt its scope is at: a temporary
+                # failure after a wake raises it, and an ebook's first
+                # enrolment starts above 0 (#2881).
+                generation_woken=True,
             )
         except TargetConnectionError as error:
             if pipeline is not None:

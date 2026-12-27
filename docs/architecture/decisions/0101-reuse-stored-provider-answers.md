@@ -12,7 +12,9 @@
   10 and the reviewer observations); [ADR-0113](0113-keep-downloaded-covers.md)
   (accepted 2026-12-13: the cover image bytes and decision 10);
   [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted 2026-12-16: a
-  file of another schema is set aside)
+  file of another schema is set aside); decision 4 and
+  its negative consequence edited in place on 2026-12-27, a lookup that found
+  too many results is kept (#2879, accepted by the owner on 2026-12-27)
 
 ## Context
 
@@ -54,20 +56,27 @@ answer must bring back the time it was fetched for the report to be the same.
    decoded, compressed, with its SHA-256, length and the wall time of its
    observation's first live dispatch in integer microseconds. No request
    text, header or credential.
-4. **Commit.** Answers are held per provider observation and kept only when
-   the observation's status and every lane's status are `candidates`,
-   `no_match` or `insufficient_input`. A failed, incomplete, malformed,
-   oversized, limit-exceeded or provider-declared-error lane keeps nothing
-   from that observation. An answer the adapter refuses after the session
-   returned it (`mark_response_attempt`) is dropped even when its lane ends
-   clean, as in Hardcover's narrowing retry and edition fan-out. So are
-   answers an adapter reads clean one by one and then refuses together, as
-   when two pages of one edition list disagree. An answer to a request one
-   of whose dispatches failed in that observation is not
-   kept either: the failed dispatch is in the live counts and diagnostics,
-   and a held answer would be served in its place. An adapter exception
-   keeps nothing. The commit point is one wrapper in adapters around the
-   adapter's `observe`.
+4. **Commit.** Answers are held per provider observation. A lookup in which a
+   source answered with more results than we read keeps its answers, so the
+   next scan asks nothing. A lookup that failed, or that our own limit on
+   requests, time or bytes stopped, keeps nothing. When the source is then
+   asked once more with only the first author, as Hardcover is, both answers
+   are kept, so the next scan takes the same path without a request.
+   (#2879, accepted by the owner on 2026-12-27.)
+
+   Precisely, an observation's answers are kept only when its status and every
+   lane's status are `candidates`, `no_match`, `insufficient_input` or
+   `candidate_limit_exceeded`. Any other status, `query_limit_exceeded` and
+   `incomplete` included, keeps nothing from that observation. An answer the
+   adapter refuses after the session returned it (`mark_response_attempt`) for
+   anything but too many results is dropped even when its lane ends clean, as
+   in Hardcover's edition fan-out. So are answers an adapter reads clean one
+   by one and then refuses together, as when two pages of one edition list
+   disagree. An answer to a request one of whose dispatches failed in that
+   observation is not kept either: the failed dispatch is in the live counts
+   and diagnostics, and a held answer would be served in its place. An adapter
+   exception keeps nothing. The commit point is one wrapper in adapters around
+   the adapter's `observe`.
 5. **Freshness.** A held answer is reused whatever its age (the owner's
    choice, "until something asks again"). Two things ask live and replace
    what is held. One is an extraction claimed while the item holds ADR-0089's
@@ -130,7 +139,8 @@ answer must bring back the time it was fetched for the report to be the same.
 
 - Answers are reused indefinitely; a source's later correction reaches a book
   only through the weekly re-search, a failed lookup's retry or the store
-  being removed.
+  being removed. A source that found too many results and would now return
+  fewer is seen only when something asks it live.
 - The file reveals library contents: answers name the owner's books, and a
   request digest can be confirmed by guessing a title. It is private evidence
   of the same class as reports, kept out of every report, diagnostic and
@@ -184,10 +194,13 @@ evict a full library's oldest answers and defeat reuse.
   network; a reused observation equals the live one in its observation,
   access time, diagnostics and attempt outcomes; bounds and the deadline
   apply on a hit; unclean, refused, declared-error and adapter-failure cases
-  keep nothing; an answer reached through a retry is not kept; a request
-  refused beside a kept answer is asked again with the live accounting; a
-  live first lane beside held later lanes still observes, and what it keeps
-  reads the same on the next run; a re-search asks live and replaces; a held answer refused on reuse is removed; each varied
+  keep nothing; a lookup that found too many results, also through a narrowing
+  retry, is replayed without a request, while one our own ceiling stopped or
+  another lane failed keeps nothing; an answer reached through a retry is
+  not kept; a request refused beside a kept answer is asked again with the
+  live accounting; a live first lane beside held later lanes still observes,
+  and what it keeps reads the same on the next run; a re-search asks live and
+  replaces; a held answer refused on reuse is removed; each varied
   request fact is in the key; the Google Books key reaches neither the
   digest input nor the store file.
 - `tests/unit/test_provider_response_store.py`: admission, refusal without
@@ -198,7 +211,8 @@ evict a full library's oldest answers and defeat reuse.
 - `tests/unit/test_reused_answer_preparation.py`: one item prepared twice
   through the real pipeline from the same answers converges on the same
   report, proposal and case; a different access time names a different
-  report.
+  report; a scan a day after too many results writes the same report bytes
+  without a request.
 - `tests/unit/test_hardcover_edition_covers.py`: edition pages that
   disagree are not kept, and the next observation asks for them again.
 - `tests/unit/test_batch_composition.py`: preparation binds each adapter to
