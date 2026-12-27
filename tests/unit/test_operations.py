@@ -174,6 +174,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 8443,
                 first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
                 repository=None,
+                start_page=None,
             )
             # No reviewer directory is made since Codex was removed (#2056).
             assert {value.name for value in root.iterdir()} == {
@@ -190,6 +191,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 8443,
                 first_boot_mode=FirstBootMode.RESUME_SETUP,
                 repository=None,
+                start_page=None,
             )
             assert all(
                 installed.args
@@ -389,6 +391,7 @@ def test_the_start_matrix(
         8443,
         first_boot_mode=served,
         repository=ANY if handed else None,
+        start_page=None,
     )
     open_repository(database).close()
     updated = case.endswith("plain_only")
@@ -461,6 +464,7 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
     assert serve.call_args.kwargs == {
         "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP,
         "repository": None,
+        "start_page": None,
     }
     folders = sorted(os.listdir(root / "set-aside"))
     assert [folder.rsplit("-", 3)[0] for folder in folders] == sorted(SET_ASIDE_PATHS)
@@ -493,7 +497,11 @@ def test_a_clean_rebuild_whose_kept_cover_store_is_set_aside_starts_setup(
         container.main([])
 
     page.assert_not_called()
-    assert serve.call_args.kwargs == {"first_boot_mode": _SETUP, "repository": None}
+    assert serve.call_args.kwargs == {
+        "first_boot_mode": _SETUP,
+        "repository": None,
+        "start_page": None,
+    }
     assert sorted(os.listdir(root)) == ["private", "set-aside"]
     (folder,) = os.listdir(root / "set-aside")
     assert folder.startswith("cover_downloads-")
@@ -2132,6 +2140,7 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
     assert serve.call_args.kwargs == {
         "first_boot_mode": FirstBootMode.NORMAL,
         "repository": ANY,
+        "start_page": None,
     }
     open_repository(database).close()
     assert events == [

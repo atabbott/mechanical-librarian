@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+import uvicorn
 from argon2 import PasswordHasher
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
@@ -479,25 +480,27 @@ def test_outer_listener_uses_each_committed_shutdown_budget() -> None:
     dispatcher = MutableRuntimeDispatcher(initial)
 
     class Config:
-        def __init__(self, application: object, **values: object) -> None:
+        def __init__(
+            self, application: object, *_address: object, shutdown_seconds: int
+        ) -> None:
             self.application = application
-            for name, value in values.items():
-                setattr(self, name, value)
+            self.timeout_graceful_shutdown = shutdown_seconds
 
     class Server:
         def __init__(self, config: Config) -> None:
             self.config = config
             self.should_exit = False
 
-        def run(self) -> None:
+        def serve_review(self, start_page: object, *, command: bool) -> None:
+            assert start_page is None and command is False
             assert self.config.timeout_graceful_shutdown == 5
             dispatcher.prepare(successor)
             dispatcher.transition(initial, successor, lambda: None)
             assert self.config.timeout_graceful_shutdown == 17
 
     with (
-        patch.object(composition.uvicorn, "Config", Config),
-        patch.object(composition.uvicorn, "Server", Server),
+        patch.object(composition, "review_listener_config", Config),
+        patch.object(composition, "ReviewServer", Server),
     ):
         composition._serve_runtime_dispatcher(
             dispatcher, "127.0.0.1", 7443, "certificate", "private-key"
@@ -629,7 +632,7 @@ def test_ordinary_server_releases_first_owner_state_for_interruption_and_resume(
         patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(repository, "close", wraps=repository.close) as close,
         patch.object(
-            composition.uvicorn.Server,
+            uvicorn.Server,
             "run",
             autospec=True,
             side_effect=claim_before_shutdown,
@@ -990,7 +993,7 @@ def test_file_server_serving_failure_closes_the_generation_and_keeps_its_error(
         ),
         patch.object(composition, "create_review_app", return_value=Mock()),
         patch.object(
-            composition.uvicorn,
+            uvicorn.Server,
             "run",
             side_effect=_ConstructionFailure("listener"),
         ),

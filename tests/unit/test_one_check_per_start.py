@@ -15,9 +15,10 @@ import signal
 import socket
 import sys
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 import uvicorn
@@ -37,6 +38,7 @@ from mechanical_librarian.infrastructure.first_boot import (
 )
 from mechanical_librarian.infrastructure.settings_authority import VARIABLE_PREFIX
 from tests.support.ledger_partition import opens
+from tests.support.ports import ReservedPort
 from tests.support.start_volume import StartVolume
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
@@ -50,7 +52,9 @@ class _Start:
     def __init__(
         self, tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        self.volume = StartVolume(tmp_path, mode, 8443)
+        with closing(ReservedPort()) as reservation:
+            port = reservation.number
+        self.volume = StartVolume(tmp_path, mode, port)
         self.checks = 0
         self.held: list[bool] = []
         self.on_check: Callable[[], None] = lambda: None
@@ -60,6 +64,8 @@ class _Start:
         monkeypatch.setattr(container, "DATABASE", self.volume.database)
         monkeypatch.setattr(container, "CATALOGUE", data / "catalogue.sqlite3")
         monkeypatch.setattr(container, "ARTIFACTS", data / "artifacts")
+        monkeypatch.setattr(container, "HOST", "127.0.0.1")
+        monkeypatch.setattr(container, "PORT", port)
         monkeypatch.setattr(container, "STOP_GRACE_SECONDS", 0)
         for name in [name for name in os.environ if name.startswith(VARIABLE_PREFIX)]:
             monkeypatch.delenv(name)
@@ -77,6 +83,8 @@ class _Start:
         ) -> None:
             # Uvicorn's own start and stop of the application, and no listener.
             server.started = True
+            for listener in sockets or ():
+                listener.close()
             messages = iter(
                 ({"type": "lifespan.startup"}, {"type": "lifespan.shutdown"})
             )
@@ -121,6 +129,20 @@ def test_a_start_checks_the_database_once_and_serves_what_it_checked(
     # Stopping released the volume and removed the private name it was held by.
     assert started.left_behind() == []
     assert opens(started.volume.database)
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_the_name_a_killed_start_held_the_database_by_is_cleared_away(
+    start: Callable[[str], _Start], mode: str
+) -> None:
+    """The upgrade step clears it too; the server's own open does not rely on
+    that, as before."""
+    started = start(mode)
+    alias = f".metadata-report-binding-{'b' * 32}.sqlite"
+    os.link(started.volume.database, started.volume.data / alias)
+    container._start_server()
+    assert started.held == [True]
+    assert started.left_behind() == []
 
 
 def test_the_start_holds_the_volume_from_the_check_to_the_server(
@@ -205,7 +227,13 @@ def test_an_unfinished_setup_closes_the_store_it_asked_and_opens_setup_as_before
 
     monkeypatch.setattr(container, "run_review_server", server)
     container.main([])
-    assert seen == [{"first_boot_mode": FirstBootMode.RESUME_SETUP, "repository": None}]
+    assert seen == [
+        {
+            "first_boot_mode": FirstBootMode.RESUME_SETUP,
+            "repository": None,
+            "start_page": ANY,
+        }
+    ]
     assert started.left_behind() == []
 
 

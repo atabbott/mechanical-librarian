@@ -40,6 +40,7 @@ from mechanical_librarian.application.restore_point_lapse import (
     sample_process_clock,
 )
 from mechanical_librarian.bootstrap.composition import (
+    checking_page,
     run_review_server,
     serve_upgrade_waiting,
 )
@@ -161,18 +162,22 @@ def _serve() -> None:
 
 def _start_server() -> None:
     # The whole content check runs once per start: the server uses the store
-    # the check admitted, and /data stays locked in between.
-    with VolumeStore(
-        lambda: open_repository(DATABASE, create=False),
-        checked=lambda: open_repository(
-            DATABASE,
-            create=False,
-            cross_thread=True,
-            admission=OperationAdmission(),
-            recover_stale_bindings=True,
-            activity_documents=ActivityDocuments(),
-        ),
-    ) as store:
+    # the check admitted, and /data stays locked in between. The page answers
+    # meanwhile, and closes before a failure reaches the caller.
+    with (
+        checking_page(CONFIG, HOST, PORT) as page,
+        VolumeStore(
+            lambda: open_repository(DATABASE, create=False),
+            checked=lambda: open_repository(
+                DATABASE,
+                create=False,
+                cross_thread=True,
+                admission=OperationAdmission(),
+                recover_stale_bindings=True,
+                activity_documents=ActivityDocuments(),
+            ),
+        ) as store,
+    ):
         mode = select_first_boot_mode(
             DATA,
             complete_store=store.complete,
@@ -188,6 +193,7 @@ def _start_server() -> None:
             PORT,
             first_boot_mode=mode,
             repository=store.repository,
+            start_page=page,
         )
 
 

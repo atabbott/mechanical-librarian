@@ -2603,8 +2603,11 @@ brackets are GitHub issues.
   times. On a synthetic library, a whole pass over 10,000 waiting changes takes
   about 47% less processor time: 88 seconds against 166, measured side by side.
   Every answer is the same (#2829).
-- An install set up in the browser starts sooner: each start checked its whole
-  database twice, and now checks it once (#2852).
+- While a start checks the database, the browser shows a page that says so and
+  then opens Mechanical Librarian; before, the address did not answer. The
+  health endpoints answer `503 checking` meanwhile. An install set up in the
+  browser also starts sooner: each start checked its whole database twice, and
+  now checks it once (#2852).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -229,7 +229,9 @@ request rules are in [security](../architecture/security.md). The application
 never issues or renews certificates; to rotate one, replace the files and
 restart.
 `/health/live`, `/health/ready` and `/health/owner` are the only anonymous data
-([observability](observability.md)).
+([observability](observability.md)). Started this way too, the server checks
+the database before it answers; only the container's start shows a page
+meanwhile.
 
 ## Decisions over the API
 

@@ -31,7 +31,8 @@ build and start it with `docker compose up --build -d`, as in
 [Deployment](deployment.md); `docker compose up -d` alone starts the image
 you already built. When the database needs a regeneration, a ledger
 migration or an index update, the container does it before the server
-starts. Nothing answers at the address until it finishes. The container
+starts. Nothing answers at the address until it finishes. The start's own
+check comes next, with [a page of its own](deployment.md#starting-stopping-and-restarting). The container
 first logs a `derived_regeneration` line with `outcome` `checking`, then
 checks the whole database, which can take minutes on a large library and is
 where a start uses the most memory. After that a regeneration logs a

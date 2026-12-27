@@ -33,11 +33,15 @@ from tests.support.tls import synthetic_tls_identity
 PASSWORD = "synthetic owner password"
 
 # The entry point over another folder and port. `wait` holds each whole content
-# check that long, as a large library does; every check is printed.
+# check that long, as a large library does, and `refuse` makes it refuse as a
+# newer build's ledger does; every check is printed.
+# It waits in short steps, as a check is many short calls: one long sleep can
+# begin just after a stop signal and then hide it to its end.
 _START = """
 import sys, time
 from pathlib import Path
 from mechanical_librarian.adapters.persistence import metadata_reports
+from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.bootstrap import container
 data, port, wait = Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])
 container.DATA, container.CONFIG = data, data / "config.json"
@@ -48,7 +52,11 @@ container.STOP_GRACE_SECONDS = 0
 real = metadata_reports._validate_existing_read_only
 def checked(*arguments, **keywords):
     print("check", flush=True)
-    time.sleep(wait)
+    until = time.monotonic() + wait
+    while time.monotonic() < until:
+        time.sleep(0.02)
+    if sys.argv[4] == "refuse":
+        raise LedgerFromNewerBuild
     return real(*arguments, **keywords)
 metadata_reports._validate_existing_read_only = checked
 container.main([])
@@ -155,7 +163,9 @@ class StartVolume:
         finally:
             repository.close()
 
-    def start(self, wait: float = 0.0) -> subprocess.Popen[str]:
+    def start(
+        self, wait: float = 0.0, *, refuse: bool = False
+    ) -> subprocess.Popen[str]:
         """The container's start over this volume, as its own process."""
         environment = {
             name: value
@@ -163,7 +173,15 @@ class StartVolume:
             if not name.startswith(VARIABLE_PREFIX)
         }
         return subprocess.Popen(
-            [sys.executable, "-c", _START, str(self.data), str(self.port), str(wait)],
+            [
+                sys.executable,
+                "-c",
+                _START,
+                str(self.data),
+                str(self.port),
+                str(wait),
+                "refuse" if refuse else "",
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

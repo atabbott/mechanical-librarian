@@ -144,6 +144,13 @@ def test_the_page_names_the_servers_own_refusals() -> None:
         "guide",
         *Waiting,
         *_RESET_WORDS,
+        # The start's page (#2852), tested in test_checking_page.py.
+        "checking_title",
+        "checking_heading",
+        "checking",
+        "silent_title",
+        "silent_heading",
+        "silent",
     }
     assert COPY[Waiting.NEWER_BUILD] == str(LedgerFromNewerBuild())
 

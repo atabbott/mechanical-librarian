@@ -23,6 +23,7 @@ from typing import Any, cast
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
+import uvicorn
 from argon2 import PasswordHasher
 from argon2.low_level import Type
 from fastapi.testclient import TestClient
@@ -4957,6 +4958,11 @@ def test_argon2i_hash_file_is_rejected(
         create_transport_test_app(web.repository, configuration)
 
 
+def _served(server: uvicorn.Server) -> None:
+    """Uvicorn's own serving, over at once and without a listener."""
+    server.started = True
+
+
 def test_composition_uses_one_application_owner_for_worker_threads(
     web: ReviewWebContext[FakeReviewRepository],
 ) -> None:
@@ -5021,7 +5027,7 @@ def test_composition_uses_one_application_owner_for_worker_threads(
             "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
             return_value=Mock(),
         ),
-        patch("mechanical_librarian.bootstrap.composition.uvicorn.run"),
+        patch("uvicorn.Server.run", _served),
     ):
         run_review_server(
             Path("/config.json"),
@@ -5168,7 +5174,7 @@ def test_served_composition_keeps_automatic_safety_reachable(
                 "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
                 return_value=Mock(),
             ),
-            patch("mechanical_librarian.bootstrap.composition.uvicorn.run"),
+            patch("uvicorn.Server.run", _served),
         ):
             run_review_server(
                 Path("/config.json"),

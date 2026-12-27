@@ -83,7 +83,10 @@ unless the owner password confirms a reset there
 Otherwise it selects the first-boot mode (guided setup, resumed setup, store
 mode or file mode;
 [ADR-0058](decisions/0058-settings-authority-and-first-boot.md)) and starts
-the review server on port 8443. It
+the review server on port 8443. While that start checks the application
+database, a second thread (`infrastructure/start_page.py`) answers on the
+port with one fixed page; it is given no database path or credential, and
+hands the open listener to the server when the check passes. The container
 accepts exactly three argument vectors: none (the server), `regenerate-derived`
 and `regenerate-derived --retire-pending`, which run the offline regeneration
 of [ADR-0108](decisions/0108-ledger-and-derived-state.md) and exit. Anything

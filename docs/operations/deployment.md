@@ -353,8 +353,13 @@ startup. Do not delete journal or alias files by hand. The procedure is in
 **Readiness.** The service reports ready only after the stores open.
 Activity's facts file is checked against the database, or written again after
 an upgrade, in the background; until then Activity answers from the slower
-canonical path. Each start first checks the database's integrity, which adds
-time on a large library. A regeneration or a migration on start answers
+canonical path. Each start first checks the whole database, which takes minutes
+on a large library. While it does, the address shows a page that says so and
+opens Mechanical Librarian when the check is done; the health endpoints answer
+`503 checking` and every API request `503` with the code `checking`. If the
+start refuses the database, the page stops with it. Requests to the page can
+use only a small share of a processor, so they can't hold the check up for
+long. A regeneration or a migration on start answers
 nothing at the address until it finishes. While the waiting page shows, `/health/ready`
 answers `503 upgrade_waiting`. Restart
 resumes in-flight work from its last durable checkpoint.
@@ -379,7 +384,9 @@ time out. If you write your own
 health check, keep that start period. The check stays on
 `/health/ready`, so Docker never restarts a container that only waits for
 you. To hear when work waits on you, point a monitor such as Uptime Kuma at
-`/health/owner`: it answers `503 needs_owner` until you act. Setup mode
+`/health/owner`: it answers `503 needs_owner` until you act. While a start
+checks the database it answers `503 checking`, so have the monitor allow for
+that time, or match the word `needs_owner`. Setup mode
 does not serve it. The endpoints are described in
 [observability](observability.md#health-endpoints).
 
