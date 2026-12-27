@@ -882,6 +882,37 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
     repository.close()
 
 
+@pytest.mark.parametrize("task", ("cover_taste_build", "cover_taste_judge"))
+def test_a_taste_day_stopped_by_an_unknown_charge_refuses_at_open(
+    tmp_path: Path, task: str
+) -> None:
+    """A taste day stopped by an unknown charge refuses its next question in
+    the charge's own transaction too, below its limit, opening no charge
+    and counting nothing; the next UTC day asks again (ADR-0120)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    day = 5 * 86_400
+    store._connection.execute(
+        "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+        "VALUES(?,5,1,'unknown_charge')",
+        (task,),
+    )
+    assert _ask(store, day + 10, task=task, limit=100) == "daily_limit"
+    assert _charges(store) == []
+    assert _counts(store) == [(task, 5, 1, "unknown_charge", None, None)]
+    assert _checked(_ask(store, day + 86_400, task=task, limit=100)) is False
+    assert [row[1:4] for row in _counts(store)] == [
+        (5, 1, "unknown_charge"),
+        (6, 1, None),
+    ]
+    assert len(_charges(store)) == 1
+    repository.close()
+
+
 @pytest.mark.parametrize(
     ("task", "now", "limit", "worst_case"),
     [

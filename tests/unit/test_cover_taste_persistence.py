@@ -656,6 +656,30 @@ def test_a_build_whose_check_another_question_took_is_never_counted(repository) 
     )
 
 
+def test_a_build_refused_at_its_daily_limit_as_its_charge_opens_ends_ceiling(
+    repository,
+) -> None:
+    """A build that passed its claim but is refused at its daily limit as its
+    charge opens was never sent: it ends `ceiling`, not `unknown_charge`,
+    the day is not stopped and nothing more is counted (ADR-0120)."""
+    _Seed(repository).many(25)
+    client = _Client(_VALID, lambda: pytest.fail("nothing is sent"))
+    service = _service(repository, client)
+    client.charging = lambda: RecordingCharge(
+        refuse=ReviewerAccessApplicationError("daily_limit")
+    )
+    service.wake(NOW)
+    assert _state(repository) == [("cadence", "failed", "ceiling")]
+    assert client.closed
+    assert (
+        repository._connection.execute(
+            "SELECT requests,stopped FROM reviewer_task_requests "
+            "WHERE task='cover_taste_build'"
+        ).fetchall()
+        == []
+    )
+
+
 def test_a_build_its_own_ceiling_refuses_leaves_the_services_check(repository) -> None:
     """A build asked for under a limit that is lower once it runs is refused
     unsent, so the paused service's check stays for another question (#2817)."""
