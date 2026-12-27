@@ -637,9 +637,9 @@ time it was kept in microseconds; no request text, header or credential.
   answer is then admitted exactly as a live reply, and one that fails is
   deleted and asked again.
 - An answer is at most 64 KiB. Each is written in one `BEGIN IMMEDIATE`
-  transaction that never replaces a later one, then removes the answers kept
-  longest ago until the stored bytes are under 512 MiB, through a covering
-  index on time and size. A hit writes nothing.
+  transaction that replaces the held answer, keeping the later time, then
+  removes the oldest until the stored bytes are under 512 MiB, through a
+  covering index on time and size. A hit writes nothing.
 - A store that cannot be opened or used leaves every request sent, and is
   otherwise handled as a provider-response store is.
 
