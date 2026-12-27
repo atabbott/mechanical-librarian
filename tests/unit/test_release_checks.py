@@ -74,9 +74,21 @@ def test_the_python_form_of_a_candidate_is_pep_440() -> None:
     assert candidate.python == "1.0.0rc1"
     assert candidate.version == "1.0.0-rc.1"
     assert candidate.branch == "release/1.0"
-    assert parse_python_version("1.0.0rc1") == candidate
-    assert parse_python_version("1.0.0") == Release(1, 0, 0, None)
-    assert parse_python_version("1.0.0-rc.1") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1.0.0rc1", Release(1, 0, 0, 1)),
+        ("1.0.0", Release(1, 0, 0, None)),
+        ("1.0.0-rc.1", None),
+    ],
+    ids=["candidate", "final", "tag_form"],
+)
+def test_a_checkout_version_is_read_in_its_python_form(
+    text: str, expected: Release | None
+) -> None:
+    assert parse_python_version(text) == expected
 
 
 CHANGELOG = """# Changelog

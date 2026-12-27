@@ -181,11 +181,10 @@ class SQLiteReviewerAnswerStore:
         It replaces the one held: writes run one at a time under the store's
         lock, so the last one written is the newest answer, a Retry's
         included, whatever the wall clock says (ADR-0112 s6). Its time never
-        moves back, so a clock stepped back does not make it the first to be
-        removed. An answer over
-        the row bound is not kept. The answers kept longest ago are then
-        removed until the store is under its ceiling; a write that cannot get
-        it there is not kept.
+        moves back, so a clock stepped back does not bring its removal
+        forward. An answer over the row bound is not kept. The answers kept
+        longest ago are then removed until the store is under its ceiling; a
+        write that cannot get it there is not kept.
         """
         with self._lock:
             try:

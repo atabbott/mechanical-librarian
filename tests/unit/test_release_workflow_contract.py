@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from scripts.check_fresh_install import IMAGE_NOTICES, RELEASE_MANIFEST_SIBLINGS
 
-from tests.unit.test_public_gate_contract import step_commands, workflow_steps
+from tests.support.workflows import step_commands, workflow_steps
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
