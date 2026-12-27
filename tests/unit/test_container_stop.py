@@ -100,6 +100,19 @@ with ending_on_stop():
     assert (ended.returncode, ended.stderr) == (0, "")
 
 
+def test_a_failure_while_closing_after_a_stop_is_printed() -> None:
+    ended = _child("""
+with ending_on_stop():
+    try:
+        ask()
+        go_on()
+    finally:
+        raise ValueError("could not close")
+""")
+    assert ended.returncode == 0
+    assert "ValueError: could not close" in ended.stderr
+
+
 def test_a_start_that_ends_by_itself_after_a_lost_stop_ends_with_status_0() -> None:
     ended = _child("""
 with ending_on_stop():

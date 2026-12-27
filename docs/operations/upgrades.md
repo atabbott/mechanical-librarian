@@ -194,8 +194,8 @@ nothing in it is left out:
   none is sent again.
 
 Counts can include answers from earlier reads, so they are upper limits. When
-anything is listed above it, the command stops there and changes nothing.
-Read the report, then run it again with `--retire-pending` to go ahead:
+anything is listed above the report, the command stops after it and changes
+nothing. Read the report, then run it again with `--retire-pending` to go ahead:
 
 ```text
 docker compose run --rm mechanical-librarian regenerate-derived --retire-pending

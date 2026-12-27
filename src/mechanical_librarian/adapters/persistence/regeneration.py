@@ -254,10 +254,17 @@ def _denied(error: BaseException | None) -> bool:
 
 
 def _private_database(database: Path) -> bool:
-    """The database file is this user's with mode 0600, as crash recovery
-    requires; True too where it is no file or cannot be read, which is not
-    a matter of its owner or mode."""
+    """The database file is this user's with mode 0600, and the files a
+    stopped process left beside it are this user's too, as crash recovery
+    requires. True too where a file cannot be read or the database is none,
+    which is not a matter of its owner or mode."""
     try:
+        for left in (
+            *database.parent.glob(f"{database.name}-*"),
+            *database.parent.glob(".metadata-report-binding-*"),
+        ):
+            if left.lstat().st_uid != os.geteuid():
+                return False
         information = database.lstat()
     except OSError:
         return True

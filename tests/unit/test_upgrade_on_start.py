@@ -1686,6 +1686,39 @@ def test_a_folder_that_refuses_the_leftover_link_waits_as_no_access(
     assert not leftover.exists()
 
 
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY])
+def test_sqlite_refused_a_file_waits_as_no_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    path = _fresh(tmp_path / "data")
+
+    def refused(*_arguments: Any, **_keywords: Any) -> None:
+        error = sqlite3.OperationalError("refused")
+        error.sqlite_errorcode = code
+        raise MetadataReportError("database is unavailable") from error
+
+    monkeypatch.setattr(regeneration, "recover_private_bindings", refused)
+    assert _start(path) is Waiting.NO_ACCESS
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def test_a_leftover_journal_of_another_owner_waits_as_no_access(
+    tmp_path: Path,
+) -> None:
+    """Only what a killed run left kept root's name: the recovery refuses it,
+    and goes on once it is this user's."""
+    path = _fresh(tmp_path / "data")
+    leftover = path.parent / f".metadata-report-binding-{'a' * 32}.sqlite"
+    os.link(path, leftover)
+    journal = leftover.with_name(f"{leftover.name}-journal")
+    journal.write_bytes(b"")
+    journal.chmod(0o600)
+    os.chown(journal, os.geteuid() + 1, -1)
+    assert _start(path) is Waiting.NO_ACCESS
+    os.chown(journal, os.geteuid(), -1)
+    assert _start(path) is None
+
+
 def test_the_command_names_files_it_cannot_use(tmp_path: Path) -> None:
     path = _fresh(tmp_path / "data")
     _another_build(path)
