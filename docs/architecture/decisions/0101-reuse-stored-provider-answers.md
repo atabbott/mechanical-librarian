@@ -14,7 +14,7 @@
   [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted 2026-12-16: a
   file of another schema is set aside); decision 4 and
   its negative consequence edited in place on 2026-12-27, a lookup that found
-  too many results is kept (#2879, waits for the owner's acceptance)
+  too many results is kept (#2879, accepted by the owner on 2026-12-27)
 
 ## Context
 
@@ -61,8 +61,8 @@ answer must bring back the time it was fetched for the report to be the same.
    next scan asks nothing. A lookup that failed, or that our own limit on
    requests, time or bytes stopped, keeps nothing. When the source is then
    asked once more with only the first author, as Hardcover is, both answers
-   are kept, so the next scan takes the same path without a request (#2879,
-   waits for the owner's acceptance).
+   are kept, so the next scan takes the same path without a request.
+   (#2879, accepted by the owner on 2026-12-27.)
 
    Precisely, an observation's answers are kept only when its status and every
    lane's status are `candidates`, `no_match`, `insufficient_input` or

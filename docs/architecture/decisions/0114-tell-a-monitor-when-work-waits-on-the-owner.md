@@ -50,7 +50,7 @@ the product sends nothing.
    - a metadata source whose key, permission or setting was refused, or
      whose lookups ended with books still waiting, waits for Retry now or,
      after a refused key or permission, for the source to answer another lookup
-     (#2676, waits for the owner's acceptance);
+     (#2676, accepted by the owner on 2026-12-27);
    - Audiobookshelf's key no longer has permission to write a field the
      owner consented to;
    - Automatic suspended itself because it could not record a decision,
@@ -181,8 +181,8 @@ would be `needs_owner` almost always and a monitor would be ignored.
 This amends "a metadata source whose key, permission or setting was refused,
 or whose lookups ended with books still waiting, waits for Retry now or, after
 a refused key or permission, for the source to answer another lookup" in
-decision 1; its words from "or, after" on came later (#2676, waits for the
-owner's acceptance). A refused source counts only while at least one of its
+decision 1; its words from "or, after" on came later (#2676, accepted by
+the owner on 2026-12-27). A refused source counts only while at least one of its
 lookups waits on it, as the second half already says for lookups that ended.
 With none waiting it does not make the monitor report `needs_owner`.
 

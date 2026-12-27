@@ -268,7 +268,7 @@ shorter `Retry-After` still holds no preparation lookup.
 
 ## Amendment: a refused source wakes when it answers (#2676)
 
-Status: proposed (#2676, waits for the owner's acceptance)
+Status: accepted (accepted by the owner on 2026-12-27) (#2676)
 
 This amends "authentication, authorization, and configuration failures are
 dormant until the operator increments `provider_recovery_generation`" and "The

@@ -18,7 +18,7 @@
   (#2713, accepted by the owner on 2026-12-25);
   [a reading that keeps everything stores no
   report](#amendment-a-reading-that-keeps-everything-stores-no-report-2684)
-  (#2684, waits for the owner's acceptance);
+  (#2684, accepted by the owner on 2026-12-27);
   [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)
   (accepted 2026-12-08: decision 5 gains a record kept through a lookup, and
   decision 6 no longer leaves #1353 out of scope)
@@ -293,7 +293,7 @@ compared with the report from before the outage at the next weekly search.
 
 ## Amendment: a reading that keeps everything stores no report (#2684)
 
-2026-12-27 (#2684, waits for the owner's acceptance).
+2026-12-27 (#2684, accepted by the owner on 2026-12-27).
 
 A reading that keeps the current report no longer stores its own. This covers
 every reading that keeps the current report, including the weekly searches of
