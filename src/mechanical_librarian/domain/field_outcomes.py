@@ -118,6 +118,39 @@ def language_equivalence_class(value: str) -> tuple[str, str | None] | None:
     return identity.base, identity.script
 
 
+# Codes that name a group of languages, several at once, or none (ISO 639-2
+# collective and special codes), so they never name the language of one book.
+_NOT_ONE_LANGUAGE = frozenset(
+    """
+    afa alg apa art ath aus bad bai bat ber bih bnt btk cai cau cel cmc cpe cpf
+    cpp crp cus day dra fiu gem him ijo inc ine ira iro kar khi kro map mis mkh
+    mno mul mun myn nah nai nic nub oto paa phi pra roa sai sal sem sgn sio sit
+    sla smi son ssa tai tup tut wak wen ypk znd zxx
+    """.split()
+)
+# Languages another code in the table also covers (ISO 639-3 macrolanguages,
+# and Tagalog, whose standard form is Filipino).
+_COVERED_BY = {"nb": "no", "nn": "no", "id": "ms", "fil": "tl"}
+
+
+def language_names_one(base: str) -> bool:
+    """Whether a class's base names one language, not a group or none."""
+    return base not in _NOT_ONE_LANGUAGE
+
+
+def languages_exclude(left: str, right: str) -> bool:
+    """Whether a book in one base language cannot be in the other.
+
+    "Norwegian" beside "Norwegian Bokmål" may be the same statement said more
+    exactly, and "Multiple languages" may include the other.
+    """
+    return (
+        language_names_one(left)
+        and language_names_one(right)
+        and _COVERED_BY.get(left, left) != _COVERED_BY.get(right, right)
+    )
+
+
 def language_canonical_tag(value: str) -> str | None:
     """The canonical spelling of one supported tag, recased only (`EN-us` is
     `en-US`, `ENG` is `eng`), or None for a refused tag (#2251). A name that is
@@ -194,7 +227,9 @@ __all__ = [
     "language_identity",
     "language_canonical_name",
     "language_canonical_tag",
+    "language_names_one",
     "language_outcomes_compatible",
+    "languages_exclude",
     "library_languages_valid",
     "publisher_statement_valid",
 ]

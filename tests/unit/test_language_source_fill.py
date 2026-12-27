@@ -10,7 +10,11 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-from mechanical_librarian.domain.field_outcomes import library_languages_valid
+from mechanical_librarian.domain.field_outcomes import (
+    language_names_one,
+    library_languages_valid,
+)
+from mechanical_librarian.domain.language_names import LANGUAGE_BASE_NAMES
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     FieldState,
@@ -241,6 +245,45 @@ def test_a_tag_not_every_source_contradicts_still_asks(
     assert field["notices"] == ["field_policy_conflict"]
     assert field["automatic_decision"] is None
     assert decisions == []
+
+
+@pytest.mark.parametrize(
+    "current, named",
+    (
+        # One name may be the other said more exactly.
+        ("no", "nb"),
+        ("Norwegian Bokmål", "no"),
+        ("nb", "nn"),
+        ("ms", "id"),
+        ("tl", "fil"),
+        # A group, several languages or none may include the other.
+        ("Multiple languages", "en"),
+        ("en", "mul"),
+        ("zxx", "en"),
+        ("fr", "roa"),
+    ),
+)
+def test_a_name_that_may_cover_the_other_still_asks(current, named) -> None:
+    result, _, decision = _decided(
+        sourced_language_report(
+            (("hardcover", named), ("open_library", named)), current, record=_THIS_BOOK
+        )
+    )
+
+    assert result.reasons == ("field_policy_conflict",)
+    assert decision.recommendation == "manual"
+
+
+def test_every_code_named_for_a_group_or_no_language_names_no_one_language() -> None:
+    grouped = {
+        base
+        for base, name in LANGUAGE_BASE_NAMES.items()
+        if name.casefold().endswith("languages")
+        or name.startswith(("Creoles and pidgins", "No linguistic"))
+    }
+    assert grouped == {
+        base for base in LANGUAGE_BASE_NAMES if not language_names_one(base)
+    }
 
 
 @pytest.mark.parametrize("current", ("zh-Hant", "Klingonish"))

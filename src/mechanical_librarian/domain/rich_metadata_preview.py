@@ -19,7 +19,11 @@ from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
-from mechanical_librarian.domain.field_outcomes import language_equivalence_class, language_is_unknown
+from mechanical_librarian.domain.field_outcomes import (
+    language_equivalence_class,
+    language_is_unknown,
+    language_names_one,
+)
 from mechanical_librarian.domain.field_value_comparison import (
     DESCRIPTION_VISIBLE_CUTOFFS,
     SYNOPSIS_MARKUP_TAG,
@@ -572,7 +576,9 @@ def unaccepted_recording_genre_fill(
         or _current_languages(report)
         or _source_languages(report, sources)
     )
-    if not known or any(
+    if not known or not all(language_names_one(base) for base, _ in known):
+        return None
+    if any(
         _source_language_differs(source, known, taxonomy=True) for source in sources
     ):
         return None

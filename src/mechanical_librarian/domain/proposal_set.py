@@ -56,6 +56,7 @@ from mechanical_librarian.domain.field_outcomes import (
     language_identity,
     language_is_unknown,
     language_outcomes_compatible,
+    languages_exclude,
     publisher_statement_valid,
 )
 from mechanical_librarian.domain.field_value_comparison import (
@@ -7593,7 +7594,11 @@ def _language_sources_contradict(
     if len(stated[False]) != 1:
         return None
     (named,) = stated[False]
-    if named is None or named[0] == current[0] or stated[True] - {named, current}:
+    if (
+        named is None
+        or not languages_exclude(named[0], current[0])
+        or stated[True] - {named, current}
+    ):
         return None
     context = report_work_identity_context(report)
     states = {
