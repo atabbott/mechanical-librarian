@@ -335,6 +335,7 @@ def _python_rule(
         cast("list[dict[str, object]]", result["alternatives"]),
         media_kind=proposal.media_kind,
         asking=asking,
+        split_asking=False,
         current_title=canonical_target_fields(report.target.fields)[
             TargetDestination.TITLE
         ].value,
@@ -550,6 +551,38 @@ def test_title_and_subtitle_on_ask_me_leaves_an_unsplit_subtitle_offered(
     assert read["field"]["classification"] == "owner_choosable"
     assert read["field"]["classification_reason"] == OFFER_RULE_REASONS[rule]
     assert "accept" in read["field"]["decision_actions"]
+
+
+@pytest.mark.parametrize(
+    "current_title",
+    ("Hidden Chronicle", "Secrat History", "Secret History (Unabridged)"),
+)
+def test_a_corrected_title_is_not_a_split(tmp_path: Path, current_title: str) -> None:
+    """A source may offer a new title and a subtitle the current title never
+    held. Nothing is split, so with only Title and subtitle on Ask me the
+    subtitle does not ask (#2766)."""
+    report = _bibliographic_report(
+        current_title=current_title,
+        providers=(
+            _source(
+                "catalogue",
+                "edition-1",
+                titles=("Secret History",),
+                subtitle="A Tale of Courage",
+            ),
+        ),
+    )
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, report, ask=("title_layout",))
+        assert repository._connection.execute(
+            "SELECT "
+            + schema._title_and_subtitle_pair_sql("review_cases.document")
+            + " FROM review_cases"
+        ).fetchall() == [(1,)]
+    read = _read_field(database, case_id, "subtitle")
+    assert read["offer_rule"] == "subtitle_single_source"
+    assert read["queued"] is False
 
 
 def test_a_safety_pause_keeps_asking(tmp_path: Path) -> None:
@@ -781,6 +814,7 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
             alternatives,
             media_kind=medium,
             asking=asking,
+            split_asking=False,
             current_title=_TITLE,
         )
         == expected
@@ -788,12 +822,13 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
     assert connection.execute(
-        "SELECT ml_offer_rule(?,?,?,?,?)",
+        "SELECT ml_offer_rule(?,?,?,?,?,?)",
         (
             json.dumps(result),
             json.dumps(alternatives),
             medium,
             int(asking),
+            0,
             _TITLE if destination == "subtitle" else None,
         ),
     ).fetchone() == (expected,)
@@ -811,10 +846,11 @@ def test_the_sql_function_refuses_what_the_facts_never_pass() -> None:
         }
     )
     for arguments in (
-        (1, "[]", "ebook", 0, None),
-        (result, "[]", "paperback", 0, None),
-        (result, "[]", "ebook", 2, None),
-        (result, "{}", "ebook", 0, None),
+        (1, "[]", "ebook", 0, 0, None),
+        (result, "[]", "paperback", 0, 0, None),
+        (result, "[]", "ebook", 2, 0, None),
+        (result, "[]", "ebook", 0, 2, None),
+        (result, "{}", "ebook", 0, 0, None),
     ):
         with pytest.raises(sqlite3.OperationalError):
-            connection.execute("SELECT ml_offer_rule(?,?,?,?,?)", arguments)
+            connection.execute("SELECT ml_offer_rule(?,?,?,?,?,?)", arguments)

@@ -935,7 +935,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               type="search"
               dir="auto"
               value={queryText}
-              placeholder="Work, field or change"
+              placeholder="Work, field or result"
               onChange={(event) => changeQuery(event.target.value)}
             />
           </label>

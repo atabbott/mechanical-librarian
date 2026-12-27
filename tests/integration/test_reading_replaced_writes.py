@@ -175,6 +175,14 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
         _publish(work, newer, work.report)
         assert _stopped(work) == ("stale", 1, {"waiting_for_preparation"})
         assert _retrying(work) == 0
+        assert work.awaiting_preparation() == 1
+        # Resuming reads no library removed from Settings.
+        for libraries, waiting in (
+            ((), 0),
+            (((work.report.target.connection, work.report.target.library),), 1),
+        ):
+            summary = repository.field_effect_activity_summary(configured=libraries)
+            assert summary["awaiting_preparation"] == waiting
 
         work.link(WORK_LINK)
         assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
@@ -193,6 +201,8 @@ def test_a_stopped_change_says_it_waits_for_preparation_until_it_is_tried_again(
             FIELD_EFFECT_RETRY_ROUNDS,
             {"retry_stopped"},
         )
+        # It waits for the owner's Try again first.
+        assert work.awaiting_preparation() == 0
 
 
 def test_a_change_held_while_automatic_is_off_keeps_saying_so(

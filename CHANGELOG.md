@@ -335,10 +335,9 @@ brackets are GitHub issues.
   that you can change it once a cover comparison is ready (#2611).
 - Activity said "No action needed" while changes waited for their works to be
   prepared again and you had preparation paused. Its status now says that
-  preparation is paused and how many changes wait. A change that was closed
-  because its work was prepared again no longer says only that you made a newer
-  choice, and the search box no longer offers to find a result, which it never
-  searched (#2260).
+  preparation is paused and how many changes wait. A change closed because you
+  withdrew your choice, or because its work was prepared again, no longer says
+  only that a newer choice replaced it (#2260).
 
 ## 0.39.0 — Owner trust (in progress)
 

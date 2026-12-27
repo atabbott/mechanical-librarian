@@ -85,6 +85,7 @@ from mechanical_librarian.domain.validation import prefixed_hex_identity
 # v6: the record's answer asked again says why in its note (#2039).
 # v7: a lapsed consent's reason is never `destinations_changed` (#2184).
 # v8: whether writes have failed for 30 minutes (#2711).
+# v9: how many changes wait for their works to be prepared again (#2260).
 ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v9"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
     "continuous-field-activity-v9"
@@ -334,7 +335,9 @@ class ContinuousFieldEffectRepository(Protocol):
     def field_effect_activity_summary(
         self, configured: tuple[tuple[str, str], ...] | None = None
     ) -> dict[str, object]: ...
-    def field_effect_consent_summary(self) -> dict[str, object]: ...
+    def field_effect_consent_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]: ...
     def field_effect_paused(self) -> bool: ...
 
     def field_effect_activity_page(
@@ -2015,7 +2018,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_consent_summary()
+            self._repository.field_effect_consent_summary(self._libraries)
         )
         return {
             "backup_ready": None,

@@ -209,7 +209,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # An empty subtitle one source offers no longer asks unless it comes from
     # splitting the title (#2766), and each AZW3 or MOBI whose header declares
     # encryption is a kind of file problem (#2845).
-    65: ("f42e1ca107d9e2e9c09624d8cdadec1ab64a851686ea648415a88352e0cc2dad", 2766),
+    65: ("9eb0d39758b36a25e2572490710b9d7d440b54b17945a5cfc9fe7db24127b15c", 2766),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

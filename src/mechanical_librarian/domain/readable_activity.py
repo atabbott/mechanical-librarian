@@ -106,14 +106,17 @@ _CHOOSER_LABELS = {
     "policy": "You",
     "unknown": "Not recorded",
 }
-_REPLACED = "A newer choice replaced this change, or its work was prepared again"
+_REPLACED = (
+    "The choice behind this change was replaced or withdrawn, or its work was "
+    "prepared again"
+)
 # Owner-readable causes for the closed durable failure vocabulary. A code the
 # owner cannot act on is still named as something that happened to their
 # library rather than as an internal token.
 _FAILURE_REASONS = {
     "ambiguous": "The current value could not be read back clearly",
-    # Preparing the work again closes a change as a newer choice does, and the
-    # record does not say which it was (#2260).
+    # A withdrawn choice or a new preparation closes a change as a newer choice
+    # does, and the record does not say which it was (#2260).
     "authority": _REPLACED,
     "authority_superseded": _REPLACED,
     "backup": "No backup of the current value could be made",

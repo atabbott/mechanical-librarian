@@ -533,6 +533,7 @@ def _offer_rule(
     alternatives: object,
     media_kind: object,
     asking: object,
+    split_asking: object,
     title: object,
 ) -> str | None:
     """`offer_rule` over one case result as the field facts state it (#2252).
@@ -545,8 +546,10 @@ def _offer_rule(
         type(result) is not str
         or type(alternatives) is not str
         or media_kind not in MEDIA_KINDS
-        or asking not in (0, 1)
-        or type(asking) is not int
+        or any(
+            type(flag) is not int or flag not in (0, 1)
+            for flag in (asking, split_asking)
+        )
         or (title is not None and type(title) is not str)
     ):
         raise ValueError("offer rule input is invalid")
@@ -559,6 +562,7 @@ def _offer_rule(
         offered,
         media_kind=media_kind,
         asking=asking == 1,
+        split_asking=split_asking == 1,
         current_title=title,
     )
 
@@ -590,7 +594,7 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
     )
-    connection.create_function("ml_offer_rule", 5, _offer_rule, deterministic=True)
+    connection.create_function("ml_offer_rule", 6, _offer_rule, deterministic=True)
 
 
 _CURRENT_SQL = (
@@ -786,9 +790,8 @@ def _single_source_choice_sql(alternatives: str) -> str:
 
 
 def _title_and_subtitle_pair_sql(case_document: str) -> str:
-    """Whether a source's new subtitle comes with a new title, as a split of
-    the current title does (#2766): some combination the case holds selects
-    another value for both."""
+    """Whether some combination the case holds selects a new title and a new
+    subtitle, as a split of the current title does (#2766)."""
     return (
         "EXISTS (SELECT 1 FROM json_each("
         + case_document
@@ -804,15 +807,12 @@ def _offer_rule_asking_sql(case_document: str) -> str:
 
     It is the policy the proposal set was evaluated under, and the posture of
     each field a rule reads by it: ISBN form, date precision, and for a
-    subtitle its own setting. Title and subtitle on Ask me asks about a
-    subtitle too, but only one that comes with a new title (#2766). A case
-    with no stored policy row reads as asking, so no rule quiets it before
-    `refresh_policy_settled_field_facts` derives its facts again.
+    subtitle its own setting. A case with no stored policy row reads as
+    asking, so no rule quiets it before `refresh_policy_settled_field_facts`
+    derives its facts again.
     """
     proposal_set = case_document.removesuffix(".document") + ".proposal_set_id"
     destinations = "json_extract(offer_policy.document,'$.destinations.{}')"
-    title_layout = destinations.format("title_layout")
-    subtitle = destinations.format("subtitle")
     return (
         "NOT EXISTS (SELECT 1 FROM proposal_set_browse_facts offer_proposal "
         "JOIN metadata_policy_resolutions offer_policy "
@@ -822,13 +822,27 @@ def _offer_rule_asking_sql(case_document: str) -> str:
         "WHEN 'isbn' THEN " + destinations.format("isbn_form") + "<>'ask' "
         "WHEN 'publishedDate' THEN "
         + destinations.format("date_precision")
-        + "<>'ask' WHEN 'subtitle' THEN NOT ("
-        + subtitle
-        + "='ask' OR ("
-        + title_layout
-        + "='ask' AND "
+        + "<>'ask' WHEN 'subtitle' THEN "
+        + destinations.format("subtitle")
+        + "<>'ask' ELSE 1 END)"
+    )
+
+
+def _split_asking_sql(case_document: str) -> str:
+    """Whether Title and subtitle is Ask me and the case may split its title,
+    for `offer_rule`, which reads whether the subtitle comes out of the title
+    (#2766)."""
+    proposal_set = case_document.removesuffix(".document") + ".proposal_set_id"
+    return (
+        "(EXISTS (SELECT 1 FROM proposal_set_browse_facts split_proposal "
+        "JOIN metadata_policy_resolutions split_policy "
+        "ON split_policy.resolved_policy_id=split_proposal.resolved_policy_id "
+        "WHERE split_proposal.proposal_set_id="
+        + proposal_set
+        + " AND json_extract(split_policy.document,"
+        "'$.destinations.title_layout')='ask') AND "
         + _title_and_subtitle_pair_sql(case_document)
-        + ")) ELSE 1 END)"
+        + ")"
     )
 
 
@@ -848,6 +862,10 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
         + ",'$.proposal_document'),'$.media_kind'),"
         + _offer_rule_asking_sql(case_document)
         + ",CASE WHEN "
+        + subtitle
+        + " THEN "
+        + _split_asking_sql(case_document)
+        + " ELSE 0 END,CASE WHEN "
         + subtitle
         + " THEN (SELECT json_extract(title_field.value,"
         "'$.value') FROM json_each("
@@ -2034,13 +2052,10 @@ _FIELD_EFFECT_NOT_DEFERRED_SQL = (
     + _FIELD_EFFECT_DEFERRED_SQL
     + ")"
 )
-# A ready effect that waits only for its work to be prepared again, for its
-# current book link or its newer reading. While preparation is paused nothing
-# else moves it, so Activity's status says so (#2260).
-_AWAITING_PREPARATION_SQL = (
-    "(effect.state IN "
-    + _FIELD_EFFECT_READY_STATES_SQL
-    + " AND CASE WHEN json_valid(effect.document) THEN ("
+# Whether an effect waits for its work to be prepared again, for its current
+# book link or its newer reading, and for nothing of Automatic's (#2260).
+_AWAITS_PREPARATION_SQL = (
+    "(CASE WHEN json_valid(effect.document) THEN ("
     + _LINK_UNREAD_EFFECT_SQL
     + " OR "
     + _READING_REPLACED_EFFECT_SQL

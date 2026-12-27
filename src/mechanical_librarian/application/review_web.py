@@ -185,6 +185,7 @@ from mechanical_librarian.domain.value_flags import value_flags
 # why, in `sidecars_set_aside` (#1795).
 # v21: a recording a stated runtime admitted says why in
 # `recording_match_basis` (#1300).
+# v22: `cover_choice_written` is gone; a closed cover's reason says why (#2611).
 ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v22"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
     "review-case-detail-v22"
