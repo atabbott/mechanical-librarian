@@ -675,7 +675,8 @@ def _classifier_callers() -> list[tuple[str, int, bool]]:
     [
         caller
         for caller in _classifier_callers()
-        if caller[0] != "domain/proposal_set.py" or not caller[2]
+        if caller[0] not in {"domain/proposal_set.py", "domain/proven_record.py"}
+        or not caller[2]
     ],
     ids=lambda caller: f"{caller[0]}:{caller[1]}",
 )
@@ -683,7 +684,8 @@ def test_every_live_classifier_caller_keeps_the_explicit_default(
     caller: tuple[str, int, bool],
 ) -> None:
     """Guard: only the level path reads the fold (#1780 S9) or partial author
-    lists (#1355)."""
+    lists (#1355), and the one-proven-record check for an empty field, whose
+    dotted initials the owner accepted as one name (#1311)."""
     assert caller[2] is False
 
 

@@ -829,6 +829,10 @@ def test_initials_with_or_without_full_stops_never_contradict_an_audiobook() -> 
     assert _filled(_preview(report)) == _ALL_FILLED
     other = _own_asin_audiobook(_audio_other(author="Other Author"), authors=authors)
     assert _refusals(_preview(other), "target_work_contradicted")
+    initials = _own_asin_audiobook(
+        _audio_other(author="Corin R. A. Halloway"), authors=authors
+    )
+    assert _refusals(_preview(initials), "target_work_contradicted")
 
 
 @pytest.mark.parametrize(
@@ -845,6 +849,29 @@ def test_a_series_position_title_agrees_with_the_records_own_series(
     )
 
     assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    "title",
+    ("Slough House 3", "Slough House Vol. 3", "Slough House, 3"),
+    ids=("bare", "vol", "comma_bare"),
+)
+def test_a_series_title_without_book_or_hash_still_contradicts(title: str) -> None:
+    """Only "Book N", ", Book N" and "#N" were accepted as a series title."""
+    report = _ebook(
+        _candidate("catalogue", title=title), _candidate("other-0"), title=title
+    )
+
+    assert _refusals(_preview(report), "target_work_contradicted")
+
+
+def test_a_series_part_title_still_refuses_as_a_part() -> None:
+    title = "Slough House Part 3"
+    report = _ebook(
+        _candidate("catalogue", title=title), _candidate("other-0"), title=title
+    )
+
+    assert all(value[0] == "abstain" for value in _preview(report).values())
 
 
 @pytest.mark.parametrize(

@@ -687,6 +687,14 @@ _PAREN_SERIES_POSITION = re.compile(
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# A whole title that is only a series and a marked position, the forms the
+# owner accepted (#1311): "Culture Book 8", "Culture, Book 8" and "Culture #8".
+# The marker is required, so "Culture 8" or "Culture Vol. 8" never agree.
+_SERIES_POSITION_TITLE = re.compile(
+    r"(?P<series>.+?)(?:[\t\n\r\f\v ]*,[\t\n\r\f\v ]*|[\t\n\r\f\v ]+)"
+    r"(?:book[\t\n\r\f\v ]*#?|#)[\t\n\r\f\v ]*(?P<sequence>\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 # A parenthetical that gives one marked position in a named series, "(Saga, #3)".
 # The marker is required, because "(Saga Trilogy, 1979)" states a year (#2545).
 MARKED_SERIES_PARENTHETICAL = re.compile(
@@ -2688,12 +2696,11 @@ def series_position_title_agrees(
 ) -> bool:
     """Whether a title that is only a series and a position states a membership.
 
-    "Culture Book 8", "Culture, Book 8" and "Culture #8" are read by the
-    series-position grammar a parenthetical uses (`_PAREN_SERIES_POSITION`);
-    one membership must name that series (closed-equal) at that position as a
+    Only "Culture Book 8", "Culture, Book 8" and "Culture #8" are read
+    (`_SERIES_POSITION_TITLE`, the marker required); one membership must name that series (closed-equal) at that position as a
     decimal number (#1311).
     """
-    match = _PAREN_SERIES_POSITION.fullmatch(_normalized_query_text(title))
+    match = _SERIES_POSITION_TITLE.fullmatch(_normalized_query_text(title))
     if match is None:
         return False
     name = _clean(match.group("series"))
