@@ -700,37 +700,91 @@ def _validate_candidate_order(
         for index, candidate in enumerate(candidates)
         if candidate["incumbent"] is True
     ]
-    if len(incumbent_positions) > 1 or incumbent_positions not in ([], [0]):
+    if (
+        len(incumbent_positions) > 1
+        or incumbent_positions not in ([], [0])
+        or _candidate_order(candidates, facts) != list(range(len(candidates)))
+    ):
         raise ValueError
+
+
+def _candidate_order(
+    candidates: list[dict[str, object]],
+    facts: tuple[tuple[tuple[str, ...], int], ...],
+) -> list[int]:
+    """The positions of `candidates` in packet order: the current cover first,
+    then the greedy source-diverse order."""
     remaining = list(range(len(candidates)))
     expected: list[int] = []
     source_counts = {kind: 0 for kind in _SOURCE_KINDS}
-    if incumbent_positions:
-        index = incumbent_positions[0]
-        remaining.remove(index)
-        expected.append(index)
-        for source_kind in facts[index][0]:
-            source_counts[source_kind] += 1
+    incumbent = [index for index in remaining if candidates[index]["incumbent"] is True]
     while remaining:
-        index = min(
-            remaining,
-            key=lambda position: candidate_priority(
-                source_counts,
-                facts[position][0],
-                facts[position][1],
-                # ``_validate_candidate`` already proved these are bounded
-                # integers and a matched cover reference string.
-                cast("int", candidates[position]["width"]),
-                cast("int", candidates[position]["height"]),
-                cast("str", candidates[position]["reference"]),
-            ),
+        index = (
+            incumbent.pop()
+            if incumbent
+            else min(
+                remaining,
+                key=lambda position: candidate_priority(
+                    source_counts,
+                    facts[position][0],
+                    facts[position][1],
+                    # ``_validate_candidate`` already proved these are bounded
+                    # integers and a matched cover reference string.
+                    cast("int", candidates[position]["width"]),
+                    cast("int", candidates[position]["height"]),
+                    cast("str", candidates[position]["reference"]),
+                ),
+            )
         )
         remaining.remove(index)
         expected.append(index)
         for source_kind in facts[index][0]:
             source_counts[source_kind] += 1
-    if expected != list(range(len(candidates))):
-        raise ValueError
+    return expected
+
+
+def subset_cover_packet(
+    packet_document: str,
+    image_payloads: tuple[tuple[str, str, bytes], ...],
+    transport_digests: frozenset[str],
+) -> AdmittedCoverPacket:
+    """The admitted packet narrowed to the candidates whose pictures are in
+    `transport_digests` (ADR-0112): the same candidates in the order the
+    validator recomputes, with only their own duplicate omissions."""
+    value = read_cover_packet_document(packet_document)
+    candidates = [
+        candidate
+        for candidate in cast("list[dict[str, object]]", value["candidates"])
+        if candidate["transport_sha256"] in transport_digests
+    ]
+    facts = tuple(_validate_candidate(candidate) for candidate in candidates)
+    order = _candidate_order(candidates, facts)
+    kept = {candidate["reference"] for candidate in candidates}
+    body = {
+        "candidates": [candidates[index] for index in order],
+        "omissions": [
+            omission
+            for omission in cast("list[dict[str, object]]", value["omissions"])
+            if omission["reason"] == "duplicate_preview"
+            and omission["retained_reference"] in kept
+        ],
+        "schema_version": COVER_REVIEW_PACKET_SCHEMA,
+    }
+    document = canonical_packet_json(
+        {
+            **body,
+            "packet_reference": "cover_packet_"
+            + hashlib.sha256(canonical_packet_json(body).encode()).hexdigest(),
+        }
+    )
+    by_digest = {image[1]: image for image in image_payloads}
+    return bind_cover_packet(
+        document,
+        tuple(
+            by_digest[cast("str", candidates[index]["transport_sha256"])]
+            for index in order
+        ),
+    )
 
 
 def _validate_omissions(
@@ -844,4 +898,5 @@ __all__ = [
     "packet_designation",
     "provenance_sort_key",
     "read_cover_packet_document",
+    "subset_cover_packet",
 ]
