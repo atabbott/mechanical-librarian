@@ -38,6 +38,7 @@ from mechanical_librarian.domain.review_case import (
     ReviewCase,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support import refused_identities as retained
 from tests.support.level_offers import (
     LEVEL,
     LIVE_SYNOPSIS,
@@ -52,7 +53,6 @@ from tests.support.level_offers import (
     post_choice,
 )
 from tests.support.owner_values import OwnerStore
-from tests.unit import test_identity_refused_retention as retained
 
 
 def resealed(decision: HumanDecision, **changes: object) -> HumanDecision:

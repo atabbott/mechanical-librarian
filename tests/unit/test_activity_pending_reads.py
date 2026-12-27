@@ -34,7 +34,7 @@ from mechanical_librarian.adapters.persistence.transactions import TransactionSc
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.support.owner_field_record import insert_record_row
-from tests.unit.test_pending_field_effect_lookup import (  # noqa: F401
+from tests.support.pending_effect_store import (  # noqa: F401
     _companion,
     _digest,
     _effect,

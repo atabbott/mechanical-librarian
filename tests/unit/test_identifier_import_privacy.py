@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_identifier_import_web import SENTINELS, _Live, identifier_web
+from tests.support.identifier_import_site import SENTINELS, _Live, identifier_web
 
 
 @pytest.fixture

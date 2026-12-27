@@ -344,11 +344,11 @@ def test_oversized_and_special_profiles_fail_before_runner(special: str) -> None
 def test_the_command_and_the_route_return_the_same_comparisons(tmp_path) -> None:
     """One service answers both interfaces, the added rows included (#1524)."""
     from mechanical_librarian.domain.proposal_set import evaluate_report
-    from tests.support.signed_in_app import _signed_in
-    from tests.unit.test_policy_impact_persistence import (
+    from tests.support.policy_impact_cases import (
         _case_report,
         _record_cover_comparison,
     )
+    from tests.support.signed_in_app import _signed_in
 
     config = tmp_path / "config.json"
     config.write_bytes(Path("docs/examples/synthetic-config.json").read_bytes())

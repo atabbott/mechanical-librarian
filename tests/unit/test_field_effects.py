@@ -1269,7 +1269,7 @@ def test_activity_page_cache_declines_valid_reports_over_its_byte_budget(
 def test_plan_entries_list_the_current_published_candidate(
     effects: _EffectEnvironment,
 ) -> None:
-    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+    from tests.support.activity_ledger_reads import _automatic_candidate_decision
 
     decision = _automatic_candidate_decision(effects)
 
@@ -1290,7 +1290,7 @@ def test_plan_entries_list_the_current_published_candidate(
 
 
 def _owner_accepted(effects: _EffectEnvironment) -> None:
-    from tests.unit.test_activity_end_to_end import _admitted_case
+    from tests.support.activity_ledger_reads import _admitted_case
 
     case, proposal = _admitted_case(effects)
     effects.repository.record_human_decision(
@@ -1309,7 +1309,7 @@ def _owner_accepted(effects: _EffectEnvironment) -> None:
 
 
 def _automatic_prepared(effects: _EffectEnvironment) -> None:
-    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+    from tests.support.activity_ledger_reads import _automatic_candidate_decision
 
     _automatic_candidate_decision(effects)
 
@@ -1521,7 +1521,7 @@ def test_a_plan_file_holds_no_transaction_while_it_sends(
 def test_an_automatic_decision_is_planned_under_its_policy_setting(
     effects: _EffectEnvironment,
 ) -> None:
-    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+    from tests.support.activity_ledger_reads import _automatic_candidate_decision
 
     decision = _automatic_candidate_decision(effects)
 
@@ -2363,7 +2363,7 @@ def test_stale_success_does_not_clear_newer_capability_suspension(
 def test_manual_hold_requires_explicit_return_and_later_human_wins(
     effects: _EffectEnvironment,
 ) -> None:
-    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+    from tests.support.activity_ledger_reads import _automatic_candidate_decision
 
     automatic = _automatic_candidate_decision(effects)
     case_id = automatic.review_case_id

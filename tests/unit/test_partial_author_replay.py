@@ -33,7 +33,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support import ebook_synopsis
-from tests.unit import test_identity_refused_retention as retained
+from tests.support import refused_identities as retained
 from tests.unit import test_level_proposal_sets as level_sets
 
 _FIRST = retained.AUTHOR

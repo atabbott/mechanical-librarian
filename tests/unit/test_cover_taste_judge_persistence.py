@@ -89,14 +89,14 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import _Library, _version
-from tests.support.cover_taste_library import WORKS, _library
-from tests.unit.test_cover_taste_suggestions import (
+from tests.support.cover_taste_judgements import (
     _choose,
     _judge,
     _other,
     _suggested,
     _taste,
 )
+from tests.support.cover_taste_library import WORKS, _library
 
 NOW = 1_000_000
 DAY = 86_400

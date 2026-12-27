@@ -193,6 +193,7 @@ from mechanical_librarian.interfaces.web.app import (
     _ReviewField,
 )
 from mechanical_librarian.interfaces.web.live_stream import stream_frames
+from tests.support.audiobook_cover_case import _audiobook_case
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
@@ -260,7 +261,6 @@ from tests.support.provider_recovery_rail import (
 )
 from tests.support.provider_recovery_rail import _job as _provider_recovery_job
 from tests.support.review_cases import _report
-from tests.unit.test_cover_consideration import _audiobook_case
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
 
@@ -9442,7 +9442,7 @@ def test_audio_date_selected_projection_survives_reopen_and_effect(
 def test_audio_recording_date_remains_evidence_without_original_date_authority(
     monkeypatch, tmp_path, source, option
 ):
-    from tests.unit.test_audiobook_review_decisions import _recording_date_report
+    from tests.support.recording_review_reports import _recording_date_report
 
     monkeypatch.setattr(
         audiobook_decision_qualification,

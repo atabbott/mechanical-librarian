@@ -28,18 +28,18 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from tests.integration import test_authored_description_carry as carry
-from tests.integration.test_screens_across_regeneration import _AFTER as _SCREENS_AFTER
-from tests.integration.test_screens_across_regeneration import (
+from tests.support.automatic_title import title_store as _store
+from tests.support.level_offers import field_of
+from tests.support.owner_answers_across_reset import _AFTER as _SCREENS_AFTER
+from tests.support.owner_answers_across_reset import (
     _B_AGAIN,
     _CONFIGURED,
     _answer_six_fields,
 )
-from tests.integration.test_screens_across_regeneration import (
+from tests.support.owner_answers_across_reset import (
     _client as _screens_client,
 )
-from tests.integration.test_screens_across_regeneration import _store as _screens_store
-from tests.support.automatic_title import title_store as _store
-from tests.support.level_offers import field_of
+from tests.support.owner_answers_across_reset import _store as _screens_store
 from tests.support.owner_field_writes import _regenerated
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate

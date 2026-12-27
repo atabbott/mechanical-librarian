@@ -4036,7 +4036,7 @@ def test_a_companion_isbn_feed_retry_rebuilds_its_leads_on_the_isbn() -> None:
     The per-ASIN binding's own plan drops that lane, so recovery rebuilds the
     feed from the whole plan, exactly as preparation built it.
     """
-    from tests.unit import test_companion_epub_matching as companion_tests
+    from tests.support import companion_editions as companion_tests
 
     companion = companion_tests._companion(title=None)
     fields = companion_tests._fields(None, ())
@@ -4106,8 +4106,8 @@ def test_a_failed_companion_isbn_lane_at_hardcover_is_retried() -> None:
     serves only the ISBN lane, and its rebuilt plan names only that lane, so a
     transient failure of the lookup reconciles and is asked again.
     """
+    from tests.support import companion_editions as companion_tests
     from tests.support.audiobook_providers import audio_claim
-    from tests.unit import test_companion_epub_matching as companion_tests
 
     companion = companion_tests._companion()
     fields = companion_tests._fields("Asserted Title", ("Ada Author",))

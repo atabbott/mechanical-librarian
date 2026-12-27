@@ -42,14 +42,14 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from tests.support.audiobook_reports import recorded_dispatch
 from tests.support.hardcover_evidence import hardcover_answer
-from tests.unit import test_carried_recording_admission as carried
-from tests.unit.test_work_route_measurement import (
+from tests.support.work_route_reports import (
     _OPEN_LIBRARY_PAYLOAD,
     AUTHOR,
     TITLE,
     _plan,
     _report,
 )
+from tests.unit import test_carried_recording_admission as carried
 
 _START = 1_700_000_000.0
 _DAY = 86_400.0

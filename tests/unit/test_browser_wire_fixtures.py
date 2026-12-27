@@ -80,13 +80,13 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.support.audiobook_reports import numbered_audiobook_report
 from tests.support.close_recordings import (
     _own_cover_beside,
     cover_library,
     unadmitted_own_asin,
 )
+from tests.support.confirmed_reset import _confirmed_start
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
@@ -99,15 +99,15 @@ from tests.support.file_health_library import (
     ebook_file,
     over_512,
 )
+from tests.support.identifier_import_site import identifier_web
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
+from tests.support.name_variants import named_report
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
+from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
 from tests.support.set_aside import set_aside_of_each_kind
 from tests.support.signed_in_app import NOW, _Live, _signed_in
-from tests.unit.test_identifier_import_web import identifier_web
-from tests.unit.test_name_variants import named_report
-from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"

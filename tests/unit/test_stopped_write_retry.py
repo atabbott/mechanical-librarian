@@ -52,6 +52,12 @@ from mechanical_librarian.domain.field_effect import (
     field_hold_seconds,
 )
 from mechanical_librarian.domain.readable_activity import failure_reason
+from tests.support.connection_probes import (
+    _automatic_tags_lane,
+    _kinds,
+    _probes,
+    _sent,
+)
 from tests.support.field_effects import (
     _current_case,
     _EffectEnvironment,
@@ -66,12 +72,6 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_activity_notes import _activity, _events
-from tests.unit.test_connection_replan import (
-    _automatic_tags_lane,
-    _kinds,
-    _probes,
-    _sent,
-)
 
 
 def _circuit_open(

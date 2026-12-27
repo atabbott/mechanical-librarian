@@ -39,7 +39,7 @@ from mechanical_librarian.bootstrap.composition import (
     compose_field_effect_activity_projection,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from tests.unit.test_pending_field_effect_lookup import (  # noqa: F401
+from tests.support.pending_effect_store import (  # noqa: F401
     _digest,
     _effect,
     store,

@@ -335,7 +335,7 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     Its own title differs from the audiobook's, so the owner is told how it
     was found: by the ISBN the EPUB in its folder states.
     """
-    from tests.unit.test_recording_admission_basis import _companion_report
+    from tests.support.companion_recordings import _companion_report
 
     base = _companion_report()
     return MetadataReport.create(
@@ -733,7 +733,7 @@ def _server(
     )
     reviewer_access: ReviewerAccessOperations | Mock | None = None
     if configured_cover_reviewer:
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         assert cover
         reviewer_access = ReviewerAccessOperations(
@@ -1594,7 +1594,7 @@ def _server(
         )
         from tests.support.automatic_decisions import _automatic_decisions
         from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.unit.test_reviewer_access_application import _OpenRouter
+        from tests.support.reviewer_access_doubles import _OpenRouter
 
         report, category, option, _ = _automatic_no_change_inputs(
             "description_preserved"
@@ -17171,7 +17171,7 @@ def test_works_no_provider_matched_have_their_own_lens_and_reasons(
     from mechanical_librarian.domain.metadata_report import ProviderStatus
     from mechanical_librarian.interfaces.web import app as web_app
     from tests.support.owner_responsiveness import running_owner_fixture
-    from tests.unit.test_not_matched_lens import (
+    from tests.support.unmatched_books import (
         _ebook,
         _for,
         _publish,

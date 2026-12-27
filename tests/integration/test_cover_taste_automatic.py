@@ -12,7 +12,6 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -67,14 +66,11 @@ from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
-    ResolvedMetadataPolicy,
     human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
-    TargetField,
-    TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -90,6 +86,8 @@ from tests.support.cover_rule_changes import (
     _service,
 )
 from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
+from tests.support.cover_taste_carry import _keep_cover, _republished
+from tests.support.cover_taste_judgements import _detail_suggestion
 from tests.support.cover_taste_library import WORKS, _report
 from tests.support.owner_field_record import (
     complete_resume,
@@ -99,7 +97,6 @@ from tests.support.owner_field_record import (
     resume,
 )
 from tests.support.waiting_stamp import assert_stamp_lists_what_evaluation_reads
-from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
 TASTE = "cover_order:fixed_source_order:taste_replacement"
 
@@ -557,41 +554,6 @@ def _successor_case(library: _Library, item: str) -> None:
     library.service.refresh_authority()
 
 
-def _republished(repository: Any, report: MetadataReport) -> tuple[str, MetadataReport]:
-    """Publish `report`'s work again with another publisher and admit it as
-    a new review case; return that case and the report it reviews."""
-    target = report.target
-    fields = tuple(
-        TargetField(field.destination, TargetFieldState.VALUE, "Another Publisher")
-        if field.destination.value == "publisher"
-        else field
-        for field in target.fields
-    )
-    successor = MetadataReport.create(
-        target=replace(target, fields=fields),
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=report.providers,
-        cover_sources=report.cover_sources,
-    )
-    row = repository._connection.execute(
-        "SELECT resolution.document FROM metadata_policy_state state "
-        "JOIN metadata_policy_resolutions resolution "
-        "ON resolution.generation=state.generation AND resolution.library_name=? "
-        "WHERE state.singleton=1",
-        (target.library,),
-    ).fetchone()
-    resolved = ResolvedMetadataPolicy.from_data(json.loads(row[0]))
-    repository.publish(successor, lambda: True, expected_current=report.report_id)
-    proposal_set = evaluate_report(
-        successor, resolved.resolved_id, human_review_destinations(resolved)
-    )
-    repository.publish_proposal(proposal_set)
-    case_id = json.loads(repository.admit_review_case(proposal_set))["review_case_id"]
-    return case_id, successor
-
-
 def replace_policy(library: _Library, item: str) -> CoverConsiderationService:
     """Prepare `item` again under a changed cover policy: a new comparison."""
     repository = library.repository
@@ -923,34 +885,6 @@ def _cover_field(prepared: Any, service: CoverConsiderationService) -> dict[str,
         row
         for row in cast("list[dict[str, Any]]", detail["fields"])
         if row["destination"] == "cover"
-    )
-
-
-def _keep_cover(prepared: Any, expected_selection_id: str | None) -> None:
-    """The owner keeps the current cover, over a switch when one is named."""
-    repository = prepared.repository
-    case = ReviewCase.create_from_data(
-        json.loads(repository.get_review_case(prepared.review_case_id))["case"]
-    )
-    proposal = next(row for row in case.proposals if row["destination"] == "cover")
-    document = repository.current_cover_consideration_document(prepared.review_case_id)
-    repository.record_human_decision(
-        HumanDecision.create(
-            case,
-            proposal_id=str(proposal["proposal_id"]),
-            target_fingerprint=case.target_fingerprint,
-            destination="cover",
-            actor="owner",
-            outcome="keep_current",
-            selected_value=None,
-            idempotency_key="synthetic-owner-keeps-cover-0001",
-            occurred_at=11,
-        ),
-        cover_consideration_id=json.loads(document)["consideration_id"],
-        cover_confirmation={
-            "expected_selection_id": expected_selection_id,
-            "confirm_unverified_match": False,
-        },
     )
 
 
