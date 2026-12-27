@@ -2605,10 +2605,10 @@ brackets are GitHub issues.
   Every answer is the same (#2829).
 - A server with nothing to do uses less of the processor when the library has
   history. It read every stored change 28 times a minute to see whether a
-  stopped one was due to be tried again. It now does so only after something
-  is saved, or when one is due. On a synthetic library of 10,000 books with
-  100,000 finished changes, idle use fell from about 10% of one processor core
-  to 3% (#2854).
+  stopped one was due to be tried again; it now does so after something is
+  saved, when one is due, and otherwise every 15 minutes, so an idle server
+  can report damaged stored changes up to 15 minutes later. On a synthetic
+  10,000-book library idle use fell from about 10% of one core to 3% (#2854).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

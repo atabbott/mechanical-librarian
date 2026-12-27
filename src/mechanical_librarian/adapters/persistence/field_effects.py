@@ -46,11 +46,15 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import cast
 
-from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.binding import (
+    _FULL_CHECK_SECONDS,
+    _LinuxDatabaseBinding,
+)
 from mechanical_librarian.adapters.persistence.consent_libraries import (
     ConsentLibraryIds,
     bind_consent_library,
@@ -294,7 +298,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         super().__init__(connection, binding)
         # A revival pass that found nothing to try: the database revision it
         # read, and the last second at which nothing can be due (#2854).
-        self._no_retry_due: tuple[tuple[int, int], float] | None = None
+        self._no_retry_due: tuple[tuple[int, int], float, float] | None = None
         self._consent_library_ids = consent_library_ids
         self._keep_authority_source = keep_authority_source
         self._record_field_effect_event = record_field_effect_event
@@ -2378,6 +2382,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         is due at any second before that one either, so a clock moved back
         changes nothing. An edit that makes a write's turn depend on anything
         outside the database must stop keeping the answer (#2854).
+
+        A kept answer reads no stored write, so it cannot notice one that was
+        damaged where it lies. It therefore answers for `_FULL_CHECK_SECONDS`
+        of running time at most, the time a full check answers for the writes
+        after it (ADR-0039, #2654); the pass after that reads them all again
+        and refuses as it always has.
         """
         if (
             type(now) is not int
@@ -2391,9 +2401,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         if (
             kept is not None
             and now <= kept[1]
+            and 0 <= time.monotonic() - kept[2] < _FULL_CHECK_SECONDS
             and database_revision(self._connection) == kept[0]
         ):
             return 0
+        self._no_retry_due = None
+        read_at = time.monotonic()
         transaction = self._transaction("revive_due_field_effect_retries")
         try:
             transaction.begin()
@@ -2433,7 +2446,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     revived += 1
             transaction.commit()
             if revived == 0 and revision is not None:
-                self._no_retry_due = revision, none_due_until
+                self._no_retry_due = revision, none_due_until, read_at
             return revived
         except (
             sqlite3.Error,

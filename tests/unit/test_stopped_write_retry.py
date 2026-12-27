@@ -18,6 +18,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from argon2 import PasswordHasher
@@ -1657,6 +1658,74 @@ def test_nothing_a_revival_reads_in_an_open_transaction_is_kept(
     assert _revival(effects, until + 1) == (0, 1)
     assert _revival(effects, until + 1) == (0, 1)
     connection.execute("ROLLBACK")
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def _running_time(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Put the kept answer's running time under the test's hand."""
+    running = [50_000.0]
+    monkeypatch.setattr(
+        field_effects, "time", SimpleNamespace(monotonic=lambda: running[0])
+    )
+    return running
+
+
+def test_a_kept_revival_answer_lasts_as_long_as_a_full_check_at_most(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing committed and nothing due, the stored writes are still
+    read again once the time a full check answers for has run (#2854)."""
+    running = _running_time(monkeypatch)
+    until = _waiting(effects)
+    now = effects.clock()
+    assert now < until
+    assert _revival(effects, now) == (0, 1)
+    running[0] += field_effects._FULL_CHECK_SECONDS - 1
+    assert _revival(effects, now) == (0, 0)
+    running[0] += 1
+    assert _revival(effects, now) == (0, 1)
+    # The new answer counts from its own read, and a running time that went
+    # back is no reason to trust an answer either.
+    running[0] += field_effects._FULL_CHECK_SECONDS - 1
+    assert _revival(effects, now) == (0, 0)
+    running[0] -= field_effects._FULL_CHECK_SECONDS
+    assert _revival(effects, now) == (0, 1)
+    assert _revival(effects, until + 1) == (1, 1)
+
+
+def test_stored_writes_that_can_no_longer_be_read_are_refused_within_the_bound(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept answer cannot notice stored writes damaged where they lie: no
+    commit says so. The pass after the bound reads them and refuses, and a
+    refused pass keeps nothing. The authorizer stands in for the damage."""
+    running = _running_time(monkeypatch)
+    until = _waiting(effects)
+    now = effects.clock()
+    assert _revival(effects, now) == (0, 1)
+
+    def unreadable(action: int, table: str | None, *_rest: object) -> int:
+        if action == sqlite3.SQLITE_READ and table == "field_effects":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connection = effects.repository._connection
+    connection.set_authorizer(unreadable)
+    try:
+        running[0] += field_effects._FULL_CHECK_SECONDS - 1
+        assert effects.repository.revive_due_field_effect_retries(now) == 0
+        running[0] += 1
+        for _ in range(2):
+            with pytest.raises(FieldEffectError, match="persistence"):
+                effects.repository.revive_due_field_effect_retries(now)
+            assert not connection.in_transaction
+        # The answer from before the refusal is gone, whatever the time says.
+        running[0] -= 1
+        with pytest.raises(FieldEffectError, match="persistence"):
+            effects.repository.revive_due_field_effect_retries(now)
+    finally:
+        connection.set_authorizer(None)
+    assert _revival(effects, now) == (0, 1)
     assert _revival(effects, until + 1) == (1, 1)
 
 
