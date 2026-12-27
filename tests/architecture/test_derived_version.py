@@ -232,6 +232,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # or undetermined language is filled on two independent sources with no
     # local evidence (#2251; shadow decision policy v38).
     68: ("190e433a76454f6effa3654e337ee5492d9515043e6bf354afbfa713af206372", 2175),
+    # The genres offered to the owner are read through the shipped starter
+    # list, whose version joins the digest (#1347; fixed-conservative-v64).
+    69: ("f50f3ed5dc0d07b91b8eb1e759943fa0d1927ac5c02944e6f1f8467423ebf09c", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -254,6 +257,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
         (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
         (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "starter_genres", "STARTER_GENRE_LIST_VERSION"),
         (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
         (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
         (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),

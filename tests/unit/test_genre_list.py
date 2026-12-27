@@ -10,18 +10,12 @@ from mechanical_librarian.domain.genre_list import (
     parse_genre_list,
     starter_genre_list,
 )
-from mechanical_librarian.domain.starter_genres import (
-    STARTER_GENRE_LIST_TEXT,
-    STARTER_GENRE_LIST_VERSION,
-)
+from mechanical_librarian.domain.starter_genres import STARTER_GENRE_LIST_TEXT
 
-# Each version names one accepted text. Editing a row without a new version
-# fails here (ADR-0118, decision 2).
-_DIGESTS = {
-    "starter-genre-list-v1": (
-        "39f8c2c5ee6f051b20c502de014457829c2009b8ec9b0dc44aa33854d2190b53"
-    ),
-}
+# The accepted text of the version the document-version pins name. Editing a
+# row without a new version fails here (ADR-0118, decision 2); a new version
+# names its own text.
+_DIGEST = "39f8c2c5ee6f051b20c502de014457829c2009b8ec9b0dc44aa33854d2190b53"
 
 _SMALL = """# Fiction
 Mystery: Detective
@@ -38,7 +32,7 @@ Romance + Fantasy: Romantasy
 def test_the_shipped_text_is_the_accepted_one_for_its_version() -> None:
     digest = hashlib.sha256(STARTER_GENRE_LIST_TEXT.encode("utf-8")).hexdigest()
 
-    assert _DIGESTS[STARTER_GENRE_LIST_VERSION] == digest
+    assert _DIGEST == digest
     assert 11008 == len(STARTER_GENRE_LIST_TEXT.encode("utf-8"))
 
 
