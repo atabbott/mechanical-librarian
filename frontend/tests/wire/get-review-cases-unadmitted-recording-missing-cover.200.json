@@ -221,7 +221,7 @@
                   "observation": "Your current cover.",
                   "passage": null,
                   "role": "local_presence",
-                  "source": "Local library record"
+                  "source": "Audiobookshelf record"
                 }
               ],
               "limitations": [],
@@ -363,7 +363,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               }
             ],
             "limitations": [],
@@ -509,7 +509,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               }
             ],
             "limitations": [],

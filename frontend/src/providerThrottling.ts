@@ -28,11 +28,20 @@ export const throttleReasonCopy: readonly (readonly [Reason, string])[] = [
   ['transient', 'Did not answer.'],
 ]
 export const providerLabels: Readonly<Record<string, string>> = settingsVocabulary.provider_labels
+/**
+ * A refused key or permission wakes when its source answers another lookup; a
+ * wrong setting never does, so an entry that merges both keeps the older line.
+ */
+const wakesOnAnswer = ({ reasons }: ProviderThrottleEntry) =>
+  (reasons.includes('authentication') || reasons.includes('authorization')) &&
+  !reasons.includes('configuration')
 export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
   entry.state === 'checking'
     ? 'Retrying now.'
     : entry.state === 'dormant'
-      ? 'No automatic retry. Fix the source, then retry.'
+      ? wakesOnAnswer(entry)
+        ? 'Retried once the source answers another lookup. Otherwise fix the source, then retry.'
+        : 'No automatic retry. Fix the source, then retry.'
       : entry.state === 'exhausted'
         ? 'No automatic retry remains.'
         : entry.next_retry_at === null || entry.next_retry_at * 1000 <= now.getTime()

@@ -13529,8 +13529,43 @@ class _Observer:
     def observe_failure(self, **keywords: object) -> None:
         self._recorded.append(keywords)
 
+    def observe_answer(self, **keywords: object) -> None:
+        self._recorded.append(keywords)
 
-def test_an_audiobook_records_its_recovery_evidence_at_extraction() -> None:
+
+@pytest.mark.parametrize(
+    ("status", "accessed_at", "recorded"),
+    (
+        (
+            ProviderStatus.UNAVAILABLE,
+            None,
+            {
+                "connection": "catalogue",
+                "adapter": "audible_catalog",
+                "scope": "audio",
+                "generation": 3,
+                "failure": "transient",
+                "now": 7,
+                "retry_after": None,
+            },
+        ),
+        (
+            ProviderStatus.NO_MATCH,
+            "1970-01-01T00:00:05.000000Z",
+            {
+                "connection": "catalogue",
+                "adapter": "audible_catalog",
+                "generation": 3,
+                "answered_at": 5,
+                "now": 7,
+            },
+        ),
+    ),
+    ids=("failure", "answer"),
+)
+def test_an_audiobook_records_its_recovery_evidence_at_extraction(
+    status: ProviderStatus, accessed_at: str | None, recorded: dict[str, object]
+) -> None:
     """The audio path's observations are recorded where they first exist.
 
     An audiobook's preparation ends in the transaction that published its
@@ -13552,8 +13587,9 @@ def test_an_audiobook_records_its_recovery_evidence_at_extraction() -> None:
         providers=(
             ProviderObservation(
                 "catalogue",
-                ProviderStatus.UNAVAILABLE,
+                status,
                 query_kind=ProviderQueryKind.ASIN,
+                accessed_at=accessed_at,
                 authority="audible_catalog",
             ),
         ),
@@ -13601,17 +13637,7 @@ def test_an_audiobook_records_its_recovery_evidence_at_extraction() -> None:
         )
 
     assert (report.report_id, True) == (published, claimed)
-    assert [
-        {
-            "connection": "catalogue",
-            "adapter": "audible_catalog",
-            "scope": "audio",
-            "generation": 3,
-            "failure": "transient",
-            "now": 7,
-            "retry_after": None,
-        }
-    ] == observations
+    assert [recorded] == observations
 
 
 def test_empty_library_addition_drain_preserves_database_bytes(

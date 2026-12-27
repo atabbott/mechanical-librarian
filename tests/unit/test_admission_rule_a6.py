@@ -232,6 +232,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
     assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v38"
+    assert a6.table_for("deterministic-shadow-decision-policy-v38") == "v38"
     assert a6.table_for("deterministic-shadow-decision-policy-v37") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v22") == "v22"
@@ -240,7 +241,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v40") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v41") is None
 
 
 def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:

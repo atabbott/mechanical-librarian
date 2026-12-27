@@ -455,10 +455,11 @@ def test_a_row_admits_every_source_name_a_plan_can_carry() -> None:
     from pydantic import ValidationError
 
     from mechanical_librarian.application.write_plan import (
-        LOCAL_LIBRARY_RECORD,
         PLAN_SOURCE_LABELS,
     )
     from mechanical_librarian.domain.owner_settings import (
+        LOCAL_COVER_LABELS,
+        LOCAL_SOURCE_LABELS,
         PROVIDER_LABELS,
         audio_edition_label,
         provider_label,
@@ -469,8 +470,9 @@ def test_a_row_admits_every_source_name_a_plan_can_carry() -> None:
     for authority in (*PROVIDER_LABELS, "unknown_provider", None):
         assert provider_label(authority) in PLAN_SOURCE_LABELS
         assert audio_edition_label(authority) in PLAN_SOURCE_LABELS
-    assert LOCAL_LIBRARY_RECORD in PLAN_SOURCE_LABELS
-    assert len(PLAN_SOURCE_LABELS) == 2 * (len(PROVIDER_LABELS) + 1) + 1
+    local = {*LOCAL_SOURCE_LABELS.values(), *LOCAL_COVER_LABELS.values()}
+    assert local < PLAN_SOURCE_LABELS
+    assert len(PLAN_SOURCE_LABELS) == 2 * (len(PROVIDER_LABELS) + 1) + len(local)
     row = {
         "work": "A Work",
         "authors": "An Author",

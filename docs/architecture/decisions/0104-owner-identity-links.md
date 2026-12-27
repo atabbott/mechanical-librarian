@@ -366,7 +366,7 @@ decision. What follows from it:
 Works linked before the upgrade are decided again from their links, because the
 start regenerates every document that held the old outcome. The ledger does not
 change. The versions are `fixed-conservative-v65`,
-`deterministic-shadow-decision-policy-v39`, `shadow-review-packet-v11`,
+`deterministic-shadow-decision-policy-v40`, `shadow-review-packet-v11`,
 `shadow-outcome-set-v13`, `cover-identity-report-v5`,
 `cover-policy-report-v7`, `cover-consideration-v13` and
 `review-case-detail-v23`.

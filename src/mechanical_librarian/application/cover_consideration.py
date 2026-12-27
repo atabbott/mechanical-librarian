@@ -87,7 +87,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
+from mechanical_librarian.domain.owner_settings import (
+    LOCAL_COVER_LABELS,
+    PROVIDER_LABELS,
+)
 from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_recording,
     work_route_cover_offered,
@@ -786,12 +789,12 @@ _COVER_EVIDENCE_STATEMENTS: Final[Mapping[CoverSourceKind, tuple[str, str, str]]
     MappingProxyType(
         {
             CoverSourceKind.ABS: (
-                "Local library record",
+                LOCAL_COVER_LABELS["abs"],
                 "local_presence",
                 "Your current cover.",
             ),
             CoverSourceKind.EPUB: (
-                "EPUB file",
+                LOCAL_COVER_LABELS["epub"],
                 "local_presence",
                 "The cover inside this file.",
             ),
@@ -2658,7 +2661,7 @@ def _cover_choice_contexts(
         return rows or (
             [
                 {
-                    "source": "Local library record",
+                    "source": LOCAL_COVER_LABELS["abs"],
                     "role": "local_presence",
                     "observation": "Your current cover.",
                     "language": None,

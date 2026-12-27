@@ -371,6 +371,7 @@ class InventaireMetadataProvider(SchemaRejections):
             WorkDispatchLineage.from_query(narrowed),
             deadline=deadline,
             query_retry=True,
+            narrowed=True,
         )
 
     def _observe_kind(

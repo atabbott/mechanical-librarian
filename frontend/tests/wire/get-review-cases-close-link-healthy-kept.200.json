@@ -154,7 +154,7 @@
                 "observation": "ASIN: B0SYNE7P2K",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audio file tags"
               },
               {
                 "language": null,
@@ -285,7 +285,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
@@ -523,7 +523,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
@@ -1604,7 +1604,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
@@ -1807,7 +1807,7 @@
                   "observation": "Your current cover.",
                   "passage": null,
                   "role": "local_presence",
-                  "source": "Local library record"
+                  "source": "Audiobookshelf record"
                 }
               ],
               "limitations": [],

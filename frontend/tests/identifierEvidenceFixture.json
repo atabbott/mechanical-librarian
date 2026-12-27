@@ -348,7 +348,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
@@ -534,7 +534,7 @@
                 "observation": "Your current value.",
                 "passage": null,
                 "role": "local_presence",
-                "source": "Local library record"
+                "source": "Audiobookshelf record"
               },
               {
                 "language": null,
