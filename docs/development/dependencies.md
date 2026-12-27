@@ -204,7 +204,7 @@ with its licence, text source and whether it is in the image. The same inputs
 give the same bytes. The sections, in order:
 
 - **FFmpeg.** The `ffprobe` build, with the URL and SHA-256 of its source
-  release, its `COPYING.LGPLv2.1` and `LICENSE.md`, and the Independent JPEG
+  release, which every release attaches, its `COPYING.LGPLv2.1` and `LICENSE.md`, and the Independent JPEG
   Group notice and acknowledgement its libjpeg-derived DCT code needs. The
   stage runs `ffprobe -L` and `-buildconf`, requires LGPL version 2.1 and
   refuses `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
