@@ -360,6 +360,7 @@ def _automatic_decision_value(
         typed_preservation: tuple[ProposalAlternative, ...] = ()
         preservation_combinations: tuple[str, ...] = ()
         combination_citations: set[str] = set()
+        alternative_citations: dict[str, set[str]] = {}
         identifier_preservation = False
         try:
             proposal_result = next(
@@ -416,33 +417,38 @@ def _automatic_decision_value(
                 )
             except (StopIteration, RichMetadataPreviewError):
                 identifier_preservation = False
+        # More than one alternative may hold the current value, as two
+        # spellings of one publisher do, and the keep cites them all (#2916).
         typed_preservation_matches = False
-        if len(preservation) == len(typed_preservation) == 1:
+        if typed_preservation:
             try:
-                preserved_value = project_decision_value(
-                    decision.destination, typed_preservation[0].value.to_data()
+                preserved_values = tuple(
+                    project_decision_value(
+                        decision.destination, alternative.value.to_data()
+                    )
+                    for alternative in typed_preservation
                 )
             except FieldEffectError:
                 pass
             else:
                 typed_preservation_matches = (
-                    preservation[0] == typed_preservation[0].to_data()
-                    and values_match(
-                        TargetDestination(decision.destination),
-                        pre_value,
-                        preserved_value,
+                    preservation
+                    == tuple(value.to_data() for value in typed_preservation)
+                    and all(
+                        values_match(
+                            TargetDestination(decision.destination), pre_value, value
+                        )
+                        for value in preserved_values
                     )
-                    and source is not None
                     and source.citation_ids
                     == tuple(
                         sorted(
-                            set(typed_preservation[0].evidence_references)
-                            | creator_role_evidence(
-                                report,
-                                decision.destination,
-                                typed_preservation[0].to_data(),
-                            )[1]
-                            | combination_citations
+                            combination_citations.union(
+                                *(
+                                    alternative_citations[alternative.alternative_id]
+                                    for alternative in typed_preservation
+                                )
+                            )
                         )
                     )
                     and source.combination_ids == preservation_combinations

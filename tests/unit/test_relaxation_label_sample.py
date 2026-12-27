@@ -32,7 +32,7 @@ from tests.support.admission_ledgers import (
     _database,
     _no_series,
 )
-from tests.unit.test_admission_rule_a6 import (
+from tests.support.admission_replays import (
     SCALAR,
     admitting_fixture,
     product_store,

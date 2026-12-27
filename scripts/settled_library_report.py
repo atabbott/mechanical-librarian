@@ -79,6 +79,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     _ANSWERING_ENDED_SQL,
     _FAILED_ANSWER_PACE_SQL,
     _FAILED_ANSWER_SQL,
+    _UNREAD_WORK,
     _proposal_actionable,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
@@ -235,13 +236,31 @@ _WORK_STATES_SQL = (
     "SELECT connection_name,library_name,state,count(*) "
     "FROM review_preparation_work GROUP BY 1,2,3"
 )
+# A failed work discovery recorded for an item it could not read: no file,
+# unreadable, oversized or an audiobook of too many files. It stays failed
+# until the owner changes the item, and no pass claims it, whatever its
+# `failed_retry_at` (`_record_unread_items`, #2913).
+_UNREAD_FAILURE_SQL = (
+    "("
+    + " OR ".join(
+        f"(work.failure_code='{code}' AND work.failure_root "
+        + ("IS NULL)" if root is None else f"='{root}')")
+        for state, code, root in _UNREAD_WORK.values()
+        if state == "failed"
+    )
+    + ")"
+)
 # A failed work's medium is its report's, when it has one; the library's
-# configured medium otherwise.
+# configured medium otherwise. One waits for the owner when only the owner
+# can have it tried again: a refused key or setting (no retry time) or an
+# item discovery could not read.
 _FAILED_WORKS_SQL = (
     "SELECT work.connection_name,work.library_name,work.stage,"
     "CASE WHEN mr.report_id IS NULL THEN NULL ELSE "
     + cold_start._MEDIUM_SQL
-    + "END,work.failure_code,work.failed_retry_at IS NULL,"
+    + "END,work.failure_code,(work.failed_retry_at IS NULL OR "
+    + _UNREAD_FAILURE_SQL
+    + "),"
     "work.failure_count>=5,work.failure_root GLOB 'track_*',count(*) "
     "FROM review_preparation_work work "
     "LEFT JOIN metadata_reports mr ON mr.report_id=work.report_id "
@@ -751,6 +770,39 @@ def _kept_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
     ]
 
 
+class _CoverCheckNotHeld(RuntimeError):
+    """The owner's cover check, which reads the live cover rules and the
+    picture's file: the copies hold neither."""
+
+
+def _cover_check_not_held(_document: str, _artifact_id: str | None) -> None:
+    raise _CoverCheckNotHeld
+
+
+# The library a decision's case belongs to, as authority reads it.
+_CASE_LIBRARY_SQL = (
+    "SELECT connection_name,library_name FROM current_review_case_lineages "
+    "WHERE review_case_id=?"
+)
+
+
+def _unpermitted(
+    repository: SQLiteMetadataReportRepository,
+    connection: str,
+    library: str,
+    destination: str,
+) -> bool:
+    """Whether the library's field lacks the owner's consent, as the
+    scheduler reads it. A storage fault is raised."""
+    try:
+        repository.current_field_effect_consent(connection, library, destination)
+    except FieldEffectError as error:
+        if error.code == "persistence":
+            raise
+        return error.code == "consent"
+    return False
+
+
 def _write_decision_rows(
     repository: SQLiteMetadataReportRepository,
 ) -> list[tuple[object, ...]]:
@@ -768,10 +820,14 @@ def _write_decision_rows(
     ten minutes have passed since the last one ended, asks again about every
     ten minutes. A cover decision whose case is no longer current is
     `retiring`: the scheduler's next walk retires it, consented or not
-    (`retire_stale_cover_decision`). One on a current case stays
-    `unresolved`, as does any other the report cannot bind, because a cover's
-    authority also stands on the live cover rules and the picture's file,
-    which the copies do not hold. Both are counted for no library. One it
+    (`retire_stale_cover_decision`). One on a current case binds but for the
+    owner's cover check, which stands on the live cover rules and the
+    picture's file, which the copies do not hold: without its library's
+    consent to write covers it is `unpermitted`, since it writes nothing
+    whether the check holds or not (#2913), though the live rules may retire
+    it instead; with it, it stays `unresolved`,
+    as does any other the report cannot bind. Both are counted for no
+    library. One it
     cannot read stops the walk there, as it stops the scheduler's. A storage
     fault is raised, as the scheduler raises it.
     """
@@ -794,6 +850,18 @@ def _write_decision_rows(
             except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                 if getattr(error, "code", None) == "persistence":
                     raise
+                lineage = (
+                    repository._connection.execute(
+                        _CASE_LIBRARY_SQL, (decision.review_case_id,)
+                    ).fetchone()
+                    if isinstance(error.__cause__, _CoverCheckNotHeld)
+                    else None
+                )
+                if lineage is not None and _unpermitted(
+                    repository, lineage[0], lineage[1], decision.destination
+                ):
+                    counts[(lineage[0], lineage[1], "unpermitted")] += 1
+                    continue
                 retiring = (
                     decision.destination == "cover"
                     and not repository._review_case_accepts_authority(
@@ -843,6 +911,7 @@ def settled_snapshot(
     # Bound outside the transaction, as the app binds it once at start.
     repository = SQLiteMetadataReportRepository(connection)
     _bind_description_authority(repository, review)
+    repository._cover_considerations.require_owner_cover = _cover_check_not_held
     connection.execute("BEGIN")
     try:
         return {
