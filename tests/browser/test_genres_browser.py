@@ -52,7 +52,7 @@ from tests.support.genre_list_store import LIBRARY, genre_store, name_token
 from tests.support.review_web_doubles import idle_preparation
 from tests.support.signed_in_app import ORIGIN, _Live, _signed_in
 
-_VIEW_URL = f"{ORIGIN}/library?lens=all&view=genres"
+_VIEW_URL = f"{ORIGIN}/library?lens=all&view=genres&library={LIBRARY}"
 _CHANGES = "/api/v1/library/genres/changes"
 _HORROR = genre_id_for_starter("Horror")
 _WESTERN = genre_id_for_starter("Western")
@@ -70,6 +70,32 @@ _CUT_OFF = """() => Array.from(
   return box.width > 0
     && (node.scrollWidth > node.clientWidth + 1 || box.right > window.innerWidth + 0.5)
 }).map((node) => node.textContent.slice(0, 40) || node.outerHTML.slice(0, 60))"""
+# What a narrow column does wrong: a list row's name squeezed under 4rem or
+# broken across more lines than it has words, because its count would not
+# move under it, and a list panel, or the library picker in it, wider than
+# the panel's own box.
+_SQUEEZED = """() => {
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+  const found = []
+  for (const name of document.querySelectorAll('.names-list .names-row-form')) {
+    const box = name.getBoundingClientRect()
+    if (box.width === 0) continue
+    const range = document.createRange()
+    range.selectNodeContents(name.querySelector('bdi') ?? name)
+    const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size
+    const words = name.textContent.trim().split(/[\\s\\u2010-]+/).length
+    if (box.width < 4 * rem || lines > words)
+      found.push(`${name.textContent.slice(0, 30)}: ${Math.round(box.width)}px, ${lines} lines`)
+  }
+  const panel = document.querySelector('.library-works')
+  if (panel && panel.scrollWidth > panel.clientWidth + 1)
+    found.push(`the list panel scrolls ${panel.scrollWidth - panel.clientWidth}px sideways`)
+  const picker = document.querySelector('.genres-library')
+  if (panel && picker && picker.getBoundingClientRect().right
+      > panel.getBoundingClientRect().right + 0.5)
+    found.push('the library picker is wider than its panel')
+  return found
+}"""
 # Each visible run of text in the view whose contrast with the background it
 # sits on is under WCAG AA: 4.5:1, or 3:1 for large text, leaving out a
 # control that is not usable yet. A canvas turns any
@@ -139,7 +165,8 @@ _LOW_CONTRAST = """() => {
 
 
 def _settings() -> OwnerSettingsOperations:
-    """One connection with the store's one ebook library."""
+    """One connection with the store's ebook library and an audiobook one,
+    so the list offers its library picker."""
     return OwnerSettingsOperations(
         FileOwnerSettingsRepository(
             OwnerSettingsDocument.model_validate(
@@ -151,11 +178,17 @@ def _settings() -> OwnerSettingsOperations:
                     ],
                     "libraries": [
                         {
+                            "name": "audiobooks",
+                            "connection": "primary",
+                            "library_id": "audio-id",
+                            "media_kind": "audiobook",
+                        },
+                        {
                             "name": LIBRARY,
                             "connection": "primary",
                             "library_id": "library-id",
                             "media_kind": "ebook",
-                        }
+                        },
                     ],
                 }
             )
@@ -186,7 +219,9 @@ class _Served:
     unavailable: list[str]
 
     def summary(self) -> dict[str, Any]:
-        _, _, _, body = self.live.call("GET", "/api/v1/library/genres")
+        _, _, _, body = self.live.call(
+            "GET", f"/api/v1/library/genres?library={LIBRARY}"
+        )
         return cast("dict[str, Any]", body)
 
     def names_of(self, genre_id: str) -> list[str]:
@@ -472,6 +507,38 @@ def test_an_unknown_name_maps_to_two_genres_and_opens_a_work_that_holds_it(
         }
 
 
+def test_an_unknown_name_added_as_a_genre_opens_that_genre(
+    browser: Browser, tmp_path: Path
+) -> None:
+    with _served(browser, tmp_path) as served:
+        page = served.page
+        _row(page, "Unknown names", "Dark Academia").click()
+        expect(_heading(page, "Dark Academia")).to_be_focused()
+        page.get_by_role("button", name="Add as a genre").click()
+        # The server keeps no name row for a genre's own name, so the genre
+        # itself opens, its heading focused and Remove to take it back.
+        added = _heading(page, re.compile(r"^Dark Academia\s*Added by you$"))
+        expect(added).to_be_focused()
+        (genre,) = [
+            genre
+            for genre in served.summary()["genres"]
+            if genre["name"] == "Dark Academia"
+        ]
+        assert genre["state"] == "added"
+        assert _open(page) == f"genre:{genre['id']}"
+        expect(page.get_by_role("button", name="Remove", exact=True)).to_be_visible()
+        expect(page.get_by_text("Choose a name or a genre.")).to_have_count(0)
+        # Its mark has the type it has on the genre's row, not the heading's.
+        mark = "el => { const s = getComputedStyle(el); return [s.fontFamily, s.fontSize] }"
+        heading_mark = added.locator(".status-pill").evaluate(mark)
+        row_mark = (
+            _row(page, "Genres", "Dark Academia").locator(".status-pill").evaluate(mark)
+        )
+        assert heading_mark == row_mark
+        assert "Georgia" not in heading_mark[0]
+        assert served.errors == []
+
+
 def test_removing_a_genre_asks_first_and_undo_brings_it_back(
     browser: Browser, tmp_path: Path
 ) -> None:
@@ -624,6 +691,8 @@ def test_a_phone_at_320_pixels_with_200_percent_text_never_scrolls_sideways(
         set_root_text(page, "200%")
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
         assert page.evaluate(_CUT_OFF) == []
+        expect(page.get_by_role("combobox", name="Library")).to_be_visible()
+        assert page.evaluate(_SQUEEZED) == []
 
         row = _row(page, "Unknown names", "Weird West")
         row.click()
