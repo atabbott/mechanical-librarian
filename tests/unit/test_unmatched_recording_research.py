@@ -7,9 +7,9 @@ audiobook that admitted no recording also weekly, after
 `RESEARCH_INTERVAL_SECONDS`. A search whose proposals equal the current ones,
 one in which a source that answered before could not answer (compared source
 by source, #2357), and a weekly search that still admits no recording leave
-everything as it was, unless the search read a book link the
-owner changed while it was queued; any other search flows through like any
-refreshed preparation.
+everything as it was and store no report (#2684), unless the search read a
+book link the owner changed while it was queued; any other search flows
+through like any refreshed preparation.
 
 The persistence mechanics are media-blind, so the case-bearing tests drive the
 synthetic ebook cohort through the real pipeline and say what the publication
@@ -21,13 +21,19 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import patch
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.cover_artifacts import (
+    CoverArtifactStore,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -44,12 +50,20 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 )
 from mechanical_librarian.adapters.persistence.schema import _link_unread_case_sql
 from mechanical_librarian.application.catalogue import CatalogueEntry
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    ProviderConnectionConfiguration,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPreparationPipeline,
 )
+from mechanical_librarian.application.review_pipeline_stages import (
+    ReviewPipelineStages,
+)
 from mechanical_librarian.domain.audiobook_corroboration import recording_admitted
+from mechanical_librarian.domain.cover_evidence import CoverArtifact
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -63,6 +77,8 @@ from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_repor
 from tests.support.catalogue_entries import _audio_entry
 from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
 from tests.support.close_recordings import _report as _linked_report
+from tests.support.cover_producers import _preview as _cover_preview
+from tests.support.cover_producers import _source as _cover_source
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
@@ -71,6 +87,12 @@ from tests.support.preparation_pipeline import (
     install_settings_authority as _install_settings_authority,
 )
 from tests.support.review_cases import _report, _restamped
+
+if TYPE_CHECKING:
+    from mechanical_librarian.application.catalogue import CatalogueReader
+    from mechanical_librarian.application.provider_recovery_evidence import (
+        ProviderFailureObserver,
+    )
 
 _WEEK = RESEARCH_INTERVAL_SECONDS
 _PERIOD = REFRESH_INTERVAL_SECONDS
@@ -252,8 +274,8 @@ def test_an_unchanged_research_keeps_the_open_case(application_path: Path) -> No
     assert _state(application_path)[0] == work
 
     # Once it has passed, the item is extracted again. Still unmatched, the
-    # new report is kept only as history: the case and its report stay
-    # current, and the next search waits another interval.
+    # new report is not stored: the case and its report stay current, and the
+    # next search waits another interval.
     later = 20 + _WEEK
     # A count left from failures before it finished goes with a kept search
     # too (#2198).
@@ -280,7 +302,8 @@ def test_an_unchanged_research_keeps_the_open_case(application_path: Path) -> No
     assert package == (old.report_id, case)
     repository = open_repository(application_path)
     assert json.loads(repository.get_review_case(case))["current"]
-    assert repository.get(new.report_id)
+    with pytest.raises(MetadataReportError):
+        repository.get(new.report_id)
     repository.close()
 
     # And the scan after that rests on the kept case: no work is queued.
@@ -365,9 +388,9 @@ def test_an_extraction_says_its_work_ended_only_once_that_is_committed(
 
         def settle_then_fail(
             self: SQLiteReviewPreparationRepository, *args: Any, **kwargs: Any
-        ) -> None:
+        ) -> bool:
             settle(self, *args, **kwargs)
-            fail()
+            raise MetadataReportError("report persistence failed")
 
         monkeypatch.setattr(
             SQLiteReviewPreparationRepository,
@@ -788,10 +811,11 @@ def test_a_slot_search_with_the_same_proposals_keeps_everything(
         lineage,
         package,
     )
-    # The new report is kept as history only.
+    # The new report is not stored (#2684).
     repository = open_repository(application_path)
     try:
-        assert repository.get(again.report_id)
+        with pytest.raises(MetadataReportError):
+            repository.get(again.report_id)
         assert json.loads(repository.get_review_case(str(work[4])))["current"]
     finally:
         repository.close()
@@ -1440,3 +1464,423 @@ def _publish_receipt(
             )
         ),
     )
+
+
+# What a reading that changes nothing may still write: its scan, its work, the
+# claim and the run the owner watches. Everything else stays as it was (#2684).
+_READING_TABLES = {
+    "review_preparation_control",
+    "review_preparation_work",
+    "review_preparation_scans",
+    "review_preparation_presentation",
+}
+
+
+def _stored(path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every other table, `change_numbers` and the report's
+    browse facts and cover references among them."""
+    repository = open_repository(path)
+    try:
+        connection = repository._connection
+        return {
+            table: sorted(connection.execute(f"SELECT * FROM {table}"), key=repr)
+            for (table,) in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            if table not in _READING_TABLES
+        }
+    finally:
+        repository.close()
+
+
+def _covered(report: MetadataReport, *covers: int) -> MetadataReport:
+    """The same reading, having also read these synthetic covers."""
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            sorted(
+                (_cover_source(cover, _cover_preview(cover)) for cover in covers),
+                key=lambda source: source.source_id,
+            )
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "reason", ["same", "failed", "failed_unscheduled", "weekly", "nothing"]
+)
+def test_a_reading_that_keeps_everything_stores_nothing(
+    application_path: Path, reason: str
+) -> None:
+    """Whatever keeps the current report, the new one leaves no row: no
+    report, browse fact, cover reference, change number or moved pointer.
+    Only a changed reading stores its report (#2684, ADR-0102)."""
+    weekly = reason == "weekly"
+    report = _covered(_answering(_report("Prepared once", "a", "b")), 1)
+    _drain(_pipeline(application_path, report, 20, unmatched=weekly))
+    work = _state(application_path)[0]
+    at = work[5]
+    assert type(at) is int
+    before = _stored(application_path)
+    assert len(before["metadata_reports"]) == 1
+    assert len(before["metadata_report_cover_references"]) == 1
+    assert len(before["metadata_report_browse_facts"]) == 1
+
+    if reason == "failed_unscheduled":
+        at -= 1
+        repository = open_repository(application_path)
+        mark_preparation_work_fresh(
+            repository._connection, "primary", "ebooks", "item-1"
+        )
+        repository.close()
+    changed = _report("Titled differently", "a", "b")
+    new = {
+        "same": _covered(_restamped(report, 1), 1),
+        "failed": _covered(_failed(changed), 2),
+        "failed_unscheduled": _covered(_failed(changed), 2),
+        "weekly": _covered(_answering(changed), 2),
+        "nothing": _covered(_answering(changed), 2),
+    }[reason]
+    assert new.report_id != report.report_id
+    assert 2 == _drain(
+        _pipeline(
+            application_path,
+            new,
+            at,
+            unmatched=weekly,
+            disposition="evidence_only" if reason == "nothing" else None,
+        )
+    )
+    assert _stored(application_path) == before
+    kept = _state(application_path)[0]
+    assert kept[:5] == work[:5]
+    assert type(kept[5]) is int and kept[5] > at
+
+    # A search that changes something still stores its report and covers.
+    found = _covered(_answering(changed), 3)
+    _drain(_pipeline(application_path, found, kept[5], unmatched=False))
+    after = _stored(application_path)
+    assert {row[0] for row in after["metadata_reports"]} == {
+        report.report_id,
+        found.report_id,
+    }
+    assert len(after["metadata_report_cover_references"]) == 2
+    assert _state(application_path)[1] == found.report_id
+
+
+def test_ten_searches_that_change_nothing_leave_the_store_as_it_was(
+    application_path: Path,
+) -> None:
+    report = _report("Prepared once", "a", "b")
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    before = _stored(application_path)
+    for search in range(1, 11):
+        due = _state(application_path)[0][5]
+        assert type(due) is int
+        again = _restamped(report, search)
+        assert 2 == _drain(_pipeline(application_path, again, due, unmatched=False))
+    assert _stored(application_path) == before
+
+
+def test_a_kept_search_reselecting_a_replaced_report_leaves_it_stored(
+    application_path: Path,
+) -> None:
+    """A search can bring back, byte for byte, a report a later one replaced.
+    That one was stored before the search, so it stays, and is not current."""
+    replaced = _answering(_report("Prepared once", "a", "b"))
+    current = _answering(_report("Titled differently", "a", "b"))
+    _drain(_pipeline(application_path, replaced, 20, unmatched=False))
+    due = _state(application_path)[0][5]
+    _drain(_pipeline(application_path, current, due, unmatched=False))
+    due = _state(application_path)[0][5]
+    before = _stored(application_path)
+    assert len(before["metadata_reports"]) == 2
+    _drain(
+        _pipeline(
+            application_path,
+            replaced,
+            due,
+            unmatched=False,
+            disposition="evidence_only",
+        )
+    )
+    assert _stored(application_path) == before
+    assert _state(application_path)[1] == current.report_id
+
+
+def test_a_kept_reading_returns_to_the_report_its_case_was_made_from(
+    application_path: Path,
+) -> None:
+    """A reading can publish its report and stop before it has a case. When
+    the next one keeps the case, the current report is that case's again, not
+    the one in between (#2684)."""
+    report = _answering(_report("Prepared once", "a", "b"))
+    between = _answering(_report("Titled differently", "a", "b"))
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    work, *pointers = _state(application_path)
+    assert type(work[5]) is int
+    pipeline = _pipeline(application_path, between, work[5], unmatched=False)
+    pipeline.request("primary", "ebooks")
+    assert pipeline.run_next(1) and pipeline.run_next(1)
+    stopped = _state(application_path)
+    assert stopped[1] == stopped[2] == between.report_id
+    assert stopped[3] == pointers[2]
+    repository = open_repository(application_path)
+    mark_preparation_work_fresh(repository._connection, "primary", "ebooks", "item-1")
+    repository._connection.execute(
+        "UPDATE review_preparation_work SET stage='extraction',state='queued'"
+    )
+    repository.close()
+
+    again = _failed(between)
+    _drain(_pipeline(application_path, again, work[5] + 1, unmatched=False))
+    kept, *after = _state(application_path)
+    assert kept[:5] == work[:5]
+    assert after == pointers
+    assert {row[0] for row in _stored(application_path)["metadata_reports"]} == {
+        report.report_id,
+        between.report_id,
+    }
+
+
+def test_a_stop_after_the_new_report_is_undone_leaves_the_search_to_run(
+    application_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Undoing the new report and finishing the work commit together: stopped
+    between them, the work is still the claimed search, and it runs again."""
+    report = _report("Prepared once", "a", "b")
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    work = _state(application_path)[0]
+    due = work[5]
+    assert type(due) is int
+    before = _stored(application_path)
+
+    class Stopped(BaseException):
+        pass
+
+    reports: list[int] = []
+
+    def stop(repository: SQLiteReviewPreparationRepository, *_: object) -> None:
+        # The new report is gone and the work already reads complete.
+        reports.extend(
+            repository._connection.execute(
+                "SELECT count(*) FROM metadata_reports"
+            ).fetchone()
+        )
+        assert repository._connection.execute(
+            "SELECT state FROM review_preparation_work"
+        ).fetchone() == ("complete",)
+        raise Stopped
+
+    monkeypatch.setattr(
+        SQLiteReviewPreparationRepository, "_settle_extracted_transition_item", stop
+    )
+    again = _restamped(report, 1)
+    pipeline = _pipeline(application_path, again, due, unmatched=False)
+    pipeline.request("primary", "ebooks")
+    assert pipeline.run_next(1)
+    with pytest.raises(Stopped):
+        pipeline.run_next(1)
+    monkeypatch.undo()
+    assert reports == [1]
+    assert _stored(application_path) == before
+    stopped = _state(application_path)[0]
+    assert stopped[:2] == ("extraction", "running")
+    assert stopped[5] == due
+
+    repository = open_repository(application_path)
+    repository.recover_review_pipeline((("primary", "ebooks", "lib-1", _PRODUCER),))
+    repository.close()
+    _drain(_pipeline(application_path, again, due, unmatched=False))
+    assert _stored(application_path) == before
+    assert _state(application_path)[0] == (*work[:5], due + _PERIOD)
+
+
+def test_the_next_start_removes_only_the_covers_a_kept_search_fetched(
+    application_path: Path,
+) -> None:
+    """A search stages its covers before it is compared, so one that is not
+    stored leaves files nothing names. The sweep a start runs removes them,
+    and a later search that is stored fetches and stages its own."""
+    artifacts = CoverArtifactStore(application_path.parent / "artifacts")
+
+    def staged(report: MetadataReport) -> list[CoverArtifact]:
+        found = []
+        for source in report.cover_sources:
+            assert source.artifact is not None
+            index = source.artifact.width - 300
+            artifacts.stage(
+                source.artifact, f"original-{index}".encode(), _cover_preview(index)
+            )
+            found.append(source.artifact)
+        return found
+
+    def sweep() -> None:
+        repository = open_repository(application_path)
+        artifacts.recover_unreferenced(
+            repository.artifact_reference_check(application_path.parent / "artifacts")
+        )
+        repository.close()
+
+    report = _covered(_answering(_report("Prepared once", "a", "b")), 1)
+    (current,) = staged(report)
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    due = _state(application_path)[0][5]
+    down = _covered(_failed(report), 2)
+    (orphan,) = staged(down)
+    _drain(_pipeline(application_path, down, due, unmatched=False))
+    # The running process still holds the file, and nothing asks for it.
+    artifacts.require_artifact(orphan)
+    sweep()
+    artifacts.require_artifact(current)
+    with pytest.raises(MetadataReportError):
+        artifacts.require_artifact(orphan)
+
+    found = _covered(_answering(_report("Titled differently", "a", "b")), 2)
+    assert staged(found) == [orphan]
+    due = _state(application_path)[0][5]
+    _drain(_pipeline(application_path, found, due, unmatched=False))
+    assert _state(application_path)[1] == found.report_id
+    sweep()
+    artifacts.require_artifact(current)
+    artifacts.require_artifact(orphan)
+
+
+def test_a_search_that_reads_other_covers_is_stored(application_path: Path) -> None:
+    """The proposals compared include the covers, so a cover the owner is
+    offered always has its reference on a stored report (#2684)."""
+    report = _covered(_report("Prepared once", "a", "b"), 1)
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    due = _state(application_path)[0][5]
+    more = _covered(_restamped(report, 1), 1, 2)
+    _drain(_pipeline(application_path, more, due, unmatched=False))
+    assert _state(application_path)[1] == more.report_id
+    assert len(_stored(application_path)["metadata_report_cover_references"]) == 3
+
+
+def test_the_book_link_row_names_the_current_report_after_a_kept_search(
+    application_path: Path,
+) -> None:
+    """Activity names a linked book by its latest stored report, which after a
+    search that changed nothing is the current one (#2684)."""
+    report = read_under(_report("Prepared once", "a", "b"), WORK_LINK)
+    _relink(application_path, report, WORK_LINK)
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    due = _state(application_path)[0][5]
+    again = read_under(_restamped(report, 1), WORK_LINK)
+    assert 2 == _drain(_pipeline(application_path, again, due, unmatched=False))
+    repository = open_repository(application_path)
+    try:
+        page = repository.field_effect_activity_page(
+            search=None, event_type="all", occurred_after=0, page=1, page_size=100
+        )
+    finally:
+        repository.close()
+    (row,) = (
+        event
+        for event in cast("list[dict[str, Any]]", page["events"])
+        if event["record"]["source_kind"] == "owner_link"
+    )
+    assert row["report_id"] == report.report_id
+
+
+def test_a_kept_audiobook_search_still_records_which_source_failed(
+    application_path: Path,
+) -> None:
+    """Provider recovery learns of an outage from the report just read, also
+    when that report is not stored (#2684)."""
+
+    def read(status: ProviderStatus) -> MetadataReport:
+        return MetadataReport.create(
+            target=TargetFacts(
+                "primary", "ebooks", "item-1", default_target_fields("Recorded work")
+            ),
+            file=FileFacts(0, "1" * 64, "b" * 64, "m4b"),
+            local_claims=(),
+            local_reasons=("no_local_audio_claims",),
+            providers=(
+                ProviderObservation("audible", status, authority="audible_catalog"),
+            ),
+            audio=single_track_audio_facts(),
+        )
+
+    def unused(*_args: object, **_kwargs: object) -> Any:
+        raise AssertionError("unrelated stage")
+
+    report, down = read(ProviderStatus.NO_MATCH), read(ProviderStatus.UNAVAILABLE)
+    _drain(
+        _pipeline(
+            application_path, report, 20, unmatched=True, disposition="evidence_only"
+        )
+    )
+    before = _stored(application_path)
+    due = 20 + _WEEK
+    failures: list[dict[str, object]] = []
+
+    def generate(action: PipelineAction, claim_next: bool, repository: Any) -> str:
+        return cast(
+            str,
+            repository.publish(
+                down,
+                lambda: True,
+                report.report_id,
+                lambda bound, value: bound.complete_review_extraction_publication(
+                    action,
+                    value.report_id,
+                    due,
+                    0,
+                    "evidence_only",
+                    claim_next,
+                    None,
+                    True,
+                ),
+            ),
+        )
+
+    stages = ReviewPipelineStages(
+        configuration=ApplicationConfiguration(
+            (),
+            (),
+            (),
+            (
+                ProviderConnectionConfiguration(
+                    "audible",
+                    True,
+                    False,
+                    None,
+                    "audible_catalog",
+                    marketplaces=("us",),
+                ),
+            ),
+        ),
+        catalogue=unused,
+        catalogue_reader=cast("CatalogueReader", None),
+        probe_connection=unused,
+        connections=frozenset(),
+        repository_factory=unused,
+        recover_artifacts=lambda: None,
+        generate_report=generate,
+        create_proposal_set=unused,
+        admit_review_case=unused,
+        cover_considerations=unused,
+        recovery_observer=cast(
+            "ProviderFailureObserver",
+            SimpleNamespace(observe_failure=lambda **values: failures.append(values)),
+        ),
+        drain_outbox=unused,
+        discovery_lock=threading.Lock(),
+        clock=lambda: due,
+    )
+    pipeline = _pipeline(application_path, down, due, unmatched=True)
+    pipeline._extract = stages.extract
+    with patch.object(stages, "_require_eligible_entry", lambda _action: None):
+        _drain(pipeline)
+    assert [(value["connection"], value["failure"]) for value in failures] == [
+        ("audible", "transient")
+    ]
+    assert _stored(application_path) == before
+    assert _state(application_path)[0][:3] == ("complete", "complete", "evidence_only")

@@ -2740,7 +2740,7 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
         )
         monkeypatch.setattr(activation, "_admit", lambda _: (True, None))
 
-        def generate(_pipeline, _health, _job, _heartbeat, capture):
+        def generate(_pipeline, _job, _heartbeat, capture):
             capture(invoke())
             return retry.repository.current_id
 
@@ -2868,7 +2868,7 @@ def test_held_successor_holds_the_member_for_a_later_attempt(
     )
     monkeypatch.setattr(activation, "_admit", lambda _: (True, None))
 
-    def generate(_pipeline, _health, _job, _heartbeat, capture):
+    def generate(_pipeline, _job, _heartbeat, capture):
         service.run(
             retry.report.report_id,
             (retry.failed.identity,),

@@ -39,6 +39,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _validate_report_row,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
+    REPORT_SAVEPOINT,
     ConnectionScoped,
     local_operation,
     sqlite_busy,
@@ -111,7 +112,7 @@ class SQLiteReportRepository(ConnectionScoped):
         report: MetadataReport,
         currentness: Callable[[], bool],
         expected_current: str | None = None,
-        after_publication: Callable[[ReportRepository, MetadataReport], None]
+        after_publication: Callable[[ReportRepository, MetadataReport], bool | None]
         | None = None,
         *,
         expected_package: tuple[str | None, str, str | None, int | None, str]
@@ -123,6 +124,12 @@ class SQLiteReportRepository(ConnectionScoped):
         committed_claim: Callable[[], None] | None = None,
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> str:
+        """Store a report as its item's current one and return its document.
+
+        `after_publication` returns True when it kept what the item has and
+        rolled back to `REPORT_SAVEPOINT`: the report is then returned, and
+        neither it nor its cover references and facts are stored (#2684).
+        """
         if type(report) is not MetadataReport or not callable(currentness):
             raise MetadataReportError("report publication failed")
         document = report.to_json()
@@ -184,6 +191,8 @@ class SQLiteReportRepository(ConnectionScoped):
                             raise CurrentnessError("current report changed")
                     elif expected_current is not None:
                         raise CurrentnessError("current report changed")
+                    # Ended with the transaction, by its commit or rollback.
+                    self._connection.execute(f"SAVEPOINT {REPORT_SAVEPOINT}")
                     existing = self._connection.execute(
                         "SELECT connection_name,library_name,item_id,file_identity,content_digest,schema_version,document_digest,document FROM metadata_reports WHERE report_id=?",
                         (report.report_id,),
@@ -275,15 +284,17 @@ class SQLiteReportRepository(ConnectionScoped):
                                 report.report_id,
                             ),
                         )
-                    if after_publication is not None:
-                        after_publication(bound, report)
+                    kept = (
+                        after_publication is not None
+                        and after_publication(bound, report) is True
+                    )
                     if self._binding is not None:
                         self._binding.require_current()
                     transaction.commit(after_commit=committed_claim)
                 except BaseException:
                     transaction.rollback()
                     raise
-            return self.get(report.report_id)
+            return values[-1] if kept else self.get(report.report_id)
         except BaseException as error:
             transaction.rollback()
             failure = error

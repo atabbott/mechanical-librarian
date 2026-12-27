@@ -388,9 +388,34 @@ brackets are GitHub issues.
   you accepted such a value, no write went out for any book. Every name of up
   to 512 characters is now written, in any script. A value too large to write
   at all is left unwritten, and holds back no other change (#2110).
+- A value read from a book's own files names where it was read, such as "Audio
+  file tags" or "EPUB metadata", and Audiobookshelf's own value reads
+  "Audiobookshelf record". Both read "Local library record" before. A value
+  only the book's own files suggest says so, not "Only one source" (#1797).
+- Every search of a finished book stored a new report, also when it changed
+  nothing, so the database kept growing on a server left alone. A search that
+  changes nothing now stores no report. The book, its answers and the time of
+  its next search are as before. Reports already stored stay (#2684).
+- A scan no longer repeats a source lookup that found too many results. The
+  answer is now kept like any other, so the next scan reaches the same outcome
+  without a request, which also spares a source's daily allowance. The search
+  every 90 days still asks the source again (#2879).
+- A lookup whose source had refused its key or permission could be given up
+  without the source being asked again: an ebook's on its first retry, and any
+  book's when the retry after Retry now met a temporary failure. The source is
+  now asked (#2881).
+- Lookups stopped by a refused key or permission are retried once the source
+  answers another lookup, in every library that uses it, without Retry now. If
+  that check does not end the refusal, the next one comes no sooner than 24
+  hours later. The source's waiting line says so. The source stops counting as
+  waiting on you as soon as it answers, and counts again if it refuses (#2676).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- You can now pin an advised description after its choice has been asked
+  again. When a later change to the cleanup options or the description
+  adviser asked your choice again, nothing was waiting to be written, but
+  Pin was still refused as if it were (#2873).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
