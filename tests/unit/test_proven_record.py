@@ -899,8 +899,21 @@ def test_a_numbered_part_of_a_split_book_never_proves(title: str) -> None:
         "Real Tigers: Free Preview",
         "Real Tigers: Two Novels",
         "Real Tigers: And Other Stories",
+        "Real Tigers: Eleven Stories",
+        "Real Tigers: Twelve Novellas",
+        "Real Tigers: Twenty Novels",
+        "Real Tigers: 13 Stories",
     ),
-    ids=("bracketed_preview", "colon_preview", "two_novels", "other_stories"),
+    ids=(
+        "bracketed_preview",
+        "colon_preview",
+        "two_novels",
+        "other_stories",
+        "eleven_stories",
+        "twelve_novellas",
+        "twenty_novels",
+        "digits_stories",
+    ),
 )
 def test_a_preview_or_several_stories_never_proves_decorated(title: str) -> None:
     report = _ebook(_candidate("catalogue"), title=title)

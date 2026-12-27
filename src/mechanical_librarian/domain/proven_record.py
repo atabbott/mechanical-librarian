@@ -146,7 +146,9 @@ _ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000
 # count of novels, novellas or stories ("Two Novels"), which `_COLLECTION`
 # does not list.
 _NOT_ONE_BOOK: Final = re.compile(
-    r"\b(?:previews?|(?:two|three|four|five|six|seven|eight|nine|ten|[0-9]{1,3})"
+    r"\b(?:previews?|(?:two|three|four|five|six|seven|eight|nine|ten|eleven"
+    r"|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
+    r"|twenty|[0-9]{1,3})"
     r"[\t\n\r\f\v ]+(?:novels|novellas|stories)|(?:and|&)[\t\n\r\f\v ]+other"
     r"[\t\n\r\f\v ]+(?:stories|novellas))\b",
     re.IGNORECASE,
