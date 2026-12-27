@@ -476,6 +476,38 @@ describe('names entry', () => {
     })
   })
 
+  it('offers no authors Audiobookshelf would store in another order', async () => {
+    // The case read Ada Example and Bo Writer; its write left Bo Writer alone.
+    // Neither the value before the change nor Ada Example, Bo Writer would
+    // read back as sent (#2884).
+    const http = owner(
+      field('authors', ['Ada Example', 'Bo Writer'], namesControl(['Bo Writer'], false), {
+        classification: base.classification,
+        classificationCause: base.classificationCause,
+        classificationReason: base.classificationReason,
+        decisionActions: ['keep_current', 'accept'],
+        editable: base.editable,
+        needsAttention: base.needsAttention,
+        navigationRole: base.navigationRole,
+        writtenByCase: true,
+        proposedValues: [
+          { kind: 'list', value: ['Ada Example', 'Bo Writer'] },
+          { kind: 'list', value: ['Bo Writer', 'Cy Writer'] },
+        ],
+      }),
+    )
+    await open(http, 'authors')
+    expect(
+      await screen.findByRole('radio', { name: 'Choose proposed value: Bo Writer · Cy Writer' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('radio', { name: 'Choose proposed value: Ada Example · Bo Writer' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('radio', { name: /value before your change/u }),
+    ).not.toBeInTheDocument()
+  })
+
   it('records narrators in the order entered', async () => {
     const user = userEvent.setup()
     const current = ['Ada Reader', 'Bo Reader']
