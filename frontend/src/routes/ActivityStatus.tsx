@@ -4,6 +4,7 @@ import type {
   ProviderRecoveryDispatchReason,
   ProviderRecoveryFailureReason,
 } from '../api/http'
+import type { preparationPausedCopy } from '../activityLabels'
 import { formatWhen } from '../dates'
 import type { activityPauseCopy } from '../reviewerPauses'
 import type { activityLimitCopy } from '../reviewerLimits'
@@ -31,20 +32,6 @@ export const writesFailingPill = 'Writes failing'
 export const writesFailingHeading = 'Writes are failing'
 export const writesFailingParagraph =
   'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
-
-// Changes wait for their works to be prepared again while the owner has
-// preparation paused, so nothing else moves them (#2260).
-export const preparationPausedPill = 'Preparation paused'
-export const preparationPausedCopy = (waiting: number) =>
-  waiting === 0
-    ? null
-    : {
-        heading: 'Preparation is paused',
-        paragraph:
-          waiting === 1
-            ? '1 change waits until its work is prepared again. Resume preparation to continue.'
-            : `${String(waiting)} changes wait until their works are prepared again. Resume preparation to continue.`,
-      }
 
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
