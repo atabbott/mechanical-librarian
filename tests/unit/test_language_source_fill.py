@@ -15,6 +15,7 @@ from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     FieldState,
     MetadataReport,
+    ProviderClaim,
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -296,7 +297,17 @@ def test_a_source_whose_language_cannot_be_read_stops_the_replacement() -> None:
     broken = replace(
         candidate,
         claims=tuple(
-            replace(claim, value=None, state=FieldState.MALFORMED)
+            ProviderClaim.create(
+                provider=provider.provider,
+                candidate=candidate.identity,
+                kind=claim.kind,
+                value=None,
+                state=FieldState.MALFORMED,
+                scope=claim.scope,
+                applicability=claim.applicability,
+                role=claim.role,
+                raw_order=claim.raw_order,
+            )
             if claim.kind is ClaimKind.LANGUAGE
             else claim
             for claim in candidate.claims
