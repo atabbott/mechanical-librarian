@@ -8483,7 +8483,10 @@ def test_an_unaccepted_recording_writes_its_one_genre_list(
     from tests.support.genre_reports import audiobook_genre_report
 
     report = audiobook_genre_report(
-        ("Audiobook",), ("Fantasy",), recording_runtime="40000.000"
+        ("Audiobook",),
+        ("Fantasy",),
+        recording_runtime="40000.000",
+        language="English",
     )
     case_id, _ = publish_audiobook_preview(
         effects.repository, report, ("genres", "description_fill", "title_layout")

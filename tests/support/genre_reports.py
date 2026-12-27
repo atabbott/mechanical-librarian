@@ -286,11 +286,15 @@ def audiobook_genre_report(
     second: tuple[str, ...] | None = None,
     *,
     recording_runtime: str = "58200.000",
+    language: str | None = None,
+    source_language: str | None = None,
+    library_languages: tuple[str, ...] = (),
 ) -> MetadataReport:
     """A recording-admitted audiobook whose two products state these genres.
 
     The second product states `second` instead when it is given. Another
     `recording_runtime` is one the running-time rule refuses for both.
+    `language` is the item's current value and `source_language` the products'.
     """
     base = synthetic_audiobook_product_lookup_report(
         tuple(
@@ -300,6 +304,7 @@ def audiobook_genre_report(
                 "title": "Synthetic Journey",
                 "authors": [{"name": "Example Author"}],
                 "summary": "A voyage reveals a hidden city.",
+                **({} if source_language is None else {"language": source_language}),
                 "genres": [
                     {"type": "genre", "name": name}
                     for name in (genres if index == 1 or second is None else second)
@@ -321,6 +326,9 @@ def audiobook_genre_report(
                     current,
                 )
                 if field.destination is TargetDestination.GENRES
+                else TargetField(field.destination, TargetFieldState.VALUE, language)
+                if field.destination is TargetDestination.LANGUAGE
+                and language is not None
                 else field
                 for field in base.target.fields
             ),
@@ -330,4 +338,5 @@ def audiobook_genre_report(
         local_reasons=base.local_reasons,
         providers=base.providers,
         audio=base.audio,
+        library_languages=library_languages,
     )

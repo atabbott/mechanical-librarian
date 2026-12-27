@@ -22,6 +22,7 @@ from tests.support.language_reports import (
     sourced_language_report,
 )
 
+_THIS_BOOK = ("Current title", "Ada Writer")
 _TWO_AGREE = (("hardcover", "en"), ("open_library", "eng"))
 _NO_LANGUAGE = (
     ("und", None),
@@ -182,7 +183,9 @@ def test_a_disagreeing_source_still_asks(tmp_path, sources, local, current) -> N
     ((), ("nl",), ("nl", "en-US"), ("und",)),
 )
 def test_a_tag_every_source_contradicts_is_replaced(tmp_path, local, current) -> None:
-    report = sourced_language_report(_TWO_AGREE, current, local=local)
+    report = sourced_language_report(
+        _TWO_AGREE, current, local=local, record=_THIS_BOOK
+    )
     result, candidates, decision = _decided(report)
 
     assert result.reasons == ("language_sources_contradict_current",)
@@ -219,7 +222,7 @@ def test_a_tag_every_source_contradicts_is_replaced(tmp_path, local, current) ->
 def test_a_tag_not_every_source_contradicts_still_asks(
     tmp_path, sources, local, current
 ) -> None:
-    report = sourced_language_report(sources, current, local=local)
+    report = sourced_language_report(sources, current, local=local, record=_THIS_BOOK)
     result, _, decision = _decided(report)
 
     assert result.reasons == ("field_policy_conflict",)
@@ -234,27 +237,45 @@ def test_a_tag_not_every_source_contradicts_still_asks(
 def test_a_script_or_an_unreadable_tag_is_not_another_language(current) -> None:
     """Only a tag naming another base language is contradicted."""
     sources = (("hardcover", "zh-Hans"), ("open_library", "zh-Hans"))
-    result, _, decision = _decided(sourced_language_report(sources, current))
+    result, _, decision = _decided(
+        sourced_language_report(sources, current, record=_THIS_BOOK)
+    )
 
     assert result.reasons == ("field_policy_conflict",)
     assert decision.recommendation == "manual"
 
 
 @pytest.mark.parametrize(
-    "record, reason",
+    "record, library, replaced",
     (
-        (("Current title", "Ada Writer"), "language_sources_contradict_current"),
+        (_THIS_BOOK, _THIS_BOOK, True),
         # A translation that carries the original's ISBN: the sources describe
         # the original, which its own title gives away.
-        (("Original Title", "Ada Writer"), "field_policy_conflict"),
-        (("Current title", "Someone Else"), "field_policy_conflict"),
+        (("Original Title", "Ada Writer"), _THIS_BOOK, False),
+        (("Current title", "Someone Else"), _THIS_BOOK, False),
+        # A record or a library item that leaves either open proves nothing.
+        (("Original Title", None), _THIS_BOOK, False),
+        ((None, "Ada Writer"), _THIS_BOOK, False),
+        ((None, None), _THIS_BOOK, False),
+        (_THIS_BOOK, ("Current title", None), False),
+        (_THIS_BOOK, ("Current title (Abridged)", "Ada Writer"), False),
     ),
 )
-def test_a_record_that_names_another_book_is_no_witness(record, reason) -> None:
-    report = sourced_language_report(_TWO_AGREE, "nl", local=("nl",), record=record)
+def test_only_a_record_that_names_this_book_is_a_witness(
+    record, library, replaced
+) -> None:
+    report = sourced_language_report(
+        _TWO_AGREE,
+        "nl",
+        local=("nl",),
+        record=record,
+        library=(library[0], None if library[1] is None else (library[1],)),
+    )
     result, _, _ = _decided(report)
 
-    assert result.reasons == (reason,)
+    assert result.reasons == (
+        "language_sources_contradict_current" if replaced else "field_policy_conflict",
+    )
 
 
 def test_an_audiobook_language_is_never_replaced_on_sources(tmp_path) -> None:

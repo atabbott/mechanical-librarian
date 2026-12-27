@@ -4158,20 +4158,43 @@ def test_a_format_only_genre_alternative_does_not_make_a_real_one_ambiguous(
     ) == {"kind": "list", "value": ["Fantasy"]}
 
 
+_IN_ENGLISH = {"language": "English", "source_language": "english"}
+
+
 @pytest.mark.parametrize(
-    ("current", "genres", "second", "filled"),
+    ("current", "genres", "second", "options", "filled"),
     (
-        (("Audiobook",), ("Fantasy",), None, "Fantasy"),
+        (("Audiobook",), ("Fantasy",), None, _IN_ENGLISH, "Fantasy"),
         # A second list, a set or empty list: each still asks.
-        (("Audiobook",), ("Fantasy",), ("Mystery",), None),
-        (("Drama",), ("Fantasy",), None, None),
-        (None, ("Fantasy",), None, None),
+        (("Audiobook",), ("Fantasy",), ("Mystery",), _IN_ENGLISH, None),
+        (("Drama",), ("Fantasy",), None, _IN_ENGLISH, None),
+        (None, ("Fantasy",), None, _IN_ENGLISH, None),
         # A format-only list beside the real one is no second list.
-        (("Audiobook",), ("Fantasy",), ("Unabridged",), "Fantasy"),
+        (("Audiobook",), ("Fantasy",), ("Unabridged",), _IN_ENGLISH, "Fantasy"),
+        # A list that mixes a format word into its genres.
+        (("Audiobook",), ("Fantasy", "Audiobook"), None, _IN_ENGLISH, None),
+        # The library's one declared language stands in for the item's.
+        (("Audiobook",), ("Fantasy",), None, {"library_languages": ("en",)}, "Fantasy"),
+        # A book whose language nothing names, and a list in another one.
+        (("Audiobook",), ("Fantasy",), None, {}, None),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"language": "English", "source_language": "german"},
+            None,
+        ),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"source_language": "german", "library_languages": ("de", "en")},
+            None,
+        ),
     ),
 )
 def test_an_unaccepted_recording_fills_only_format_only_genres(
-    current, genres, second, filled
+    current, genres, second, options, filled
 ) -> None:
     """The one automatic value beside a refused running time (#2898)."""
     from mechanical_librarian.domain.audiobook_corroboration import (
@@ -4183,7 +4206,7 @@ def test_an_unaccepted_recording_fills_only_format_only_genres(
     from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 
     report = audiobook_genre_report(
-        current, genres, second, recording_runtime="40000.000"
+        current, genres, second, recording_runtime="40000.000", **options
     )
     assert not admitted_audiobook_identity(report)
 

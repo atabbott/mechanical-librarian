@@ -197,13 +197,18 @@ Status: accepted (accepted by the owner on 2026-12-27) (#2898)
 
 An audiobook with no accepted recording may have its genres filled
 automatically when its current list holds only format words such as "Audiobook"
-and exactly one source list, in the book's language, is offered. Every other
-field on such an audiobook still asks.
+and exactly one source list, in the book's language, is offered. The book's
+files, its library's one declared language or its current value must name that
+language, and the source must not state or imply another. A list that holds a
+format word itself still asks. Every other field on such an audiobook still
+asks.
 
 A genre list describes the work and not the recording, so a list from another
 recording of the same work still fits. On one full library this fills 11
 audiobooks: 10 from an Audible record whose running time the matching rule
-refuses, 1 from a Hardcover work record. No value was checked by hand; the
+refuses, 1 from a Hardcover work record. All 11 were checked against public
+sources, not by the owner: 10 lists fit the book, and 1 held a character's name
+and the word "Audiobook", which is why a list with a format word asks. The
 owner's decision stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for. The known
 risk is that a record refused for its running time describes another book,

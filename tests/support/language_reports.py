@@ -150,15 +150,16 @@ def sourced_language_report(
     *,
     local: tuple[str, ...] = (),
     state: TargetFieldState | None = None,
-    record: tuple[str, str] | None = None,
+    record: tuple[str | None, str | None] | None = None,
+    library: tuple[str, tuple[str, ...] | None] = ("Current title", ("Ada Writer",)),
 ) -> MetadataReport:
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
     entries naming one authority repeat one upstream record. `local` is what
     the file itself says, and `current` the library's value (#2251). `record`
-    is the title and author each source gives the book the library calls
-    "Current title" by "Ada Writer" (#2256).
+    is the title and author each source gives the book, either left out as
+    `None`, and `library` the title and authors the library gives it (#2256).
     """
     providers = []
     for index, (authority, value) in enumerate(sources):
@@ -187,7 +188,7 @@ def sourced_language_report(
                     ),
                     *(
                         ()
-                        if record is None
+                        if record is None or record[0] is None
                         else (
                             _claim(
                                 name,
@@ -197,6 +198,12 @@ def sourced_language_report(
                                 scope=ClaimScope.WORK,
                                 order=2,
                             ),
+                        )
+                    ),
+                    *(
+                        ()
+                        if record is None or record[1] is None
+                        else (
                             _claim(
                                 name,
                                 edition,
@@ -240,11 +247,16 @@ def sourced_language_report(
                 {}
                 if record is None
                 else {
+                    "title": TargetField(
+                        TargetDestination.TITLE, TargetFieldState.VALUE, library[0]
+                    ),
                     "authors": TargetField(
                         TargetDestination.AUTHORS,
-                        TargetFieldState.VALUE,
-                        ("Ada Writer",),
-                    )
+                        TargetFieldState.MISSING
+                        if library[1] is None
+                        else TargetFieldState.VALUE,
+                        library[1],
+                    ),
                 }
             ),
         ),

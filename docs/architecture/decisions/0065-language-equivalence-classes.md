@@ -204,7 +204,7 @@ holds:
    language or a third, and none states one that cannot be read.
 3. At least two independent sources name it on a record the book's own ISBN
    reached. Sources repeating one upstream record count once, and a record
-   that names another title or author does not count.
+   counts only when it names this book's title and author.
 4. The file names no third language.
 
 The file's package stating the current language does not stop this, because
@@ -214,8 +214,9 @@ ask.
 
 On one full library 13 ebooks have such a language, each contradicted by two to
 five sources. The package states the current language in all 13, and the
-sources' language as well in 5. No value was checked by hand. The owner's
-decision stands in place of the fresh measurement
+sources' language as well in 5. All 13 were checked, not by the owner: each
+book is in the language its sources name, and none is a translation. The
+owner's decision stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for before a
 broader write. The known risk is a translation that carries the original
 edition's ISBN: the sources then describe the original. It still asks when

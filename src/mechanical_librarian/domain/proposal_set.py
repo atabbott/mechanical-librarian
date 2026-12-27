@@ -6734,7 +6734,9 @@ def _language_sources_contradict(
 
     Every source that states a language names this one, and at least two
     independent sources do so on a record the book's own ISBN reached that
-    does not name another book. The observations are read rather than the
+    names this book's title and author. A record that leaves either open is no
+    witness: it may be the original edition of a translation carrying its ISBN.
+    The observations are read rather than the
     alternatives, because one that only respells the current value is no longer
     an alternative here. The file's own package stating the current language does
     not count for it, because Audiobookshelf read the current value there.
@@ -6759,6 +6761,15 @@ def _language_sources_contradict(
     if named is None or named[0] == current[0] or stated[True] - {named, current}:
         return None
     context = report_work_identity_context(report)
+    states = {
+        claim.state
+        for provider in field_evidence_providers(report)
+        for candidate in provider.candidates
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.LANGUAGE and claim.scope is ClaimScope.EDITION
+    }
+    if context is None or states & {FieldState.MALFORMED, FieldState.OVERSIZED}:
+        return None
     witnesses = {
         _provider_correlation(provider)
         for provider in field_evidence_providers(report)
@@ -6772,11 +6783,8 @@ def _language_sources_contradict(
         and _accepted_provider_manifestation_anchor(
             report, provider.provider, candidate
         )
-        and (
-            context is None
-            or provider_candidate_work_identity_contradiction(candidate, *context)
-            is not WorkIdentityContradiction.EXPLICIT
-        )
+        and provider_candidate_work_identity_contradiction(candidate, *context)
+        is WorkIdentityContradiction.NOT_CONTRADICTED
     }
     if len(witnesses) < 2:
         return None

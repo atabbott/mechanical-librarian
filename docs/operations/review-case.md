@@ -98,8 +98,10 @@ title, description, genre, publication date and cover choices, and a narrator
 choice from an audio edition Audible cannot confirm, never subtitle
 ([review experience](../product/review-experience.md)). Such a case prepares
 its cover consideration with no image observer, and never an authored
-description. This work-only scope gives no authority to Automatic or to any
-other field.
+description. This work-only scope gives no authority to Automatic, except the
+genre fill over a list of format words
+([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
+or to any other field.
 
 Audiobook Automatic needs the exact field, option and operation named by the
 audiobook qualification record

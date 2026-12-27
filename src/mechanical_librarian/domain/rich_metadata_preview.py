@@ -492,8 +492,12 @@ def unaccepted_recording_genre_fill(
 
     A genre list describes the work, so the current list's format words are
     replaced when exactly one source list is offered and Automatic would elect
-    it: in the item's language, from a record that does not contradict the
-    work (ADR-0073 amendment, #2898). Nothing else is automatic there.
+    it, from a record that does not contradict the work (ADR-0073 amendment,
+    #2898). The list must be in the book's language, so a book whose language
+    neither its files, its library nor its current value names still asks. So
+    does a list that holds a format word itself: its source mixes other labels
+    into its genres.
+    Nothing else is automatic there.
     """
     if report.audio is None or admitted_audiobook_identity(report):
         return None
@@ -508,12 +512,41 @@ def unaccepted_recording_genre_fill(
             if not audiobook_format_only_genres(alternative.value.value)
         ),
     )
-    if offered is None:
+    if offered is None or any(
+        audiobook_format_only_genres((genre,))
+        for genre in cast("tuple[str, ...]", offered.value.value)
+    ):
         return None
-    elected, _ = select_automatic_taxonomy_candidate(
+    elected, evidence = select_automatic_taxonomy_candidate(
         report, result, "genres", option, level
     )
-    return offered if elected == offered else None
+    known = _item_languages(report) or _current_languages(report)
+    retained = _retained_claims(report, level)
+    if (
+        elected != offered
+        or not known
+        or any(
+            type(source := retained[reference].candidate) is ProviderCandidate
+            and _source_language_differs(source, known, taxonomy=True)
+            for reference in evidence.references[offered.alternative_id]
+            if reference in retained
+        )
+    ):
+        return None
+    return offered
+
+
+def _current_languages(
+    report: MetadataReport,
+) -> frozenset[tuple[str, str | None]]:
+    """The language the item's current value names, if it names one."""
+    current = canonical_target_fields(report.target.fields)[TargetDestination.LANGUAGE]
+    language = (
+        language_equivalence_class(current.value)
+        if type(current.value) is str
+        else None
+    )
+    return frozenset() if language is None else frozenset({language})
 
 
 def _project(

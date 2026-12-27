@@ -497,8 +497,8 @@ disagreements stay your choice. No language is inferred.
 An ebook's language that no source names is replaced. At least two independent
 sources, on records your book's own ISBN reached, must name one other language,
 and no source may name the current one or a third. Sources that repeat one
-record count once, and a record with another title or author does not count.
-The file's own details stating the current language do not stop this, because
+record count once, and each must have this title and author. The
+file's own details stating the current language do not stop this, because
 Audiobookshelf read it there. Any other disagreement about the language, and
 every one on an audiobook, needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
@@ -548,8 +548,8 @@ abstains. Under `fill_empty`, genres already set are kept.
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
 list of only format words does not count. This is the one automatic fill beside
-an audiobook with no accepted recording, and only when one source list, in the
-book's language, is offered.
+an audiobook with no accepted recording, when only one source list is offered,
+in the book's known language and without format words.
 
 Compatible complete tag lists may be combined per source for fill or Add,
 keeping your tags and every reference. Tags are off by default. While they are
