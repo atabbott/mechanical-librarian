@@ -527,7 +527,6 @@ def select_automatic_taxonomy_candidate(
 
 def unaccepted_recording_genre_fill(
     report: MetadataReport,
-    result: ProposalResult,
     option: str,
     level: LevelEvidence | None = None,
 ) -> ProposalAlternative | None:
@@ -539,7 +538,8 @@ def unaccepted_recording_genre_fill(
     #2898). The list must be in the book's language, which its files, its
     library or its current value names, or with none of them its source. A list
     that holds a format word itself still asks: its source mixes other labels
-    into its genres.
+    into its genres. The lists are read as their sources name them (ADR-0118,
+    decision 10).
     Nothing else is automatic there.
     """
     if report.audio is None or admitted_audiobook_identity(report):
@@ -547,6 +547,7 @@ def unaccepted_recording_genre_fill(
     current = canonical_target_fields(report.target.fields)[TargetDestination.GENRES]
     if not audiobook_format_only_genres(_data_value(current.value)):
         return None
+    result = source_named_genre_result(report, level)
     offered = _one_list_candidate(
         result,
         tuple(
@@ -677,7 +678,7 @@ def _project_at(
         and destination == "automatic"
         and (
             field != "genres"
-            or unaccepted_recording_genre_fill(report, result, option, level) is None
+            or unaccepted_recording_genre_fill(report, option, level) is None
         )
     ):
         destination = "ask"

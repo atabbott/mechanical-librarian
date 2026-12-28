@@ -46,6 +46,7 @@ from mechanical_librarian.domain.proposal_set import (
     canonical_target_fields,
     evaluate_report,
     level_evidence,
+    source_named_genre_result,
     with_level_fills,
 )
 from mechanical_librarian.domain.review_case import (
@@ -329,7 +330,8 @@ def live_proposal_set(
         work_identity_level=level,
         derived_epoch=derived_epoch,
     )
-    admitted = cast("LevelEvidence", level_evidence(report, level)).references()
+    evidence = cast("LevelEvidence", level_evidence(report, level))
+    admitted = evidence.references()
     preview = compile_rich_metadata_preview(
         policy, report, level_set, work_identity_level=level
     )
@@ -341,7 +343,7 @@ def live_proposal_set(
             and RICH_PREVIEW_DESTINATIONS[field.field] is destination
             and field.outcome == "projected"
             and admitted.intersection(field.source_evidence_references)
-            and not _mixes_format_words(level_set, destination, field)
+            and not _mixes_format_words(report, evidence, destination, field)
             for field in preview.fields
         )
     )
@@ -392,20 +394,22 @@ def _unfilled(
 
 
 def _mixes_format_words(
-    level_set: ProposalSet, destination: TargetDestination, field: RichFieldPreview
+    report: MetadataReport,
+    level: LevelEvidence,
+    destination: TargetDestination,
+    field: RichFieldPreview,
 ) -> bool:
     """Whether the elected genre list holds a format word such as "Audiobook".
 
     Such a source mixes other labels into its genres, so its list stays the
-    owner's choice (#2898).
+    owner's choice (#2898). The list is read as its source names it, as
+    Automatic reads it (ADR-0118, decision 10).
     """
     if destination is not TargetDestination.GENRES:
         return False
     return any(
         audiobook_format_only_genres((genre,))
-        for result in level_set.results
-        if result.destination is destination
-        for alternative in result.alternatives
+        for alternative in source_named_genre_result(report, level).alternatives
         if alternative.alternative_id == field.source_candidate_id
         for genre in cast("Sequence[object]", alternative.value.value)
     )

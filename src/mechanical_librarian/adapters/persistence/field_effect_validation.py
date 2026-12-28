@@ -183,11 +183,6 @@ def _unaccepted_recording_genres(
         return False
     fill = unaccepted_recording_genre_fill(
         report,
-        next(
-            value
-            for value in proposal_set.results
-            if value.destination is TargetDestination.GENRES
-        ),
         decision.policy_option.split(":", 1)[0],
         level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
     )
@@ -581,7 +576,10 @@ def _automatic_decision_value(
         selected = next(
             (
                 item.to_data()
-                for item in source_named_genre_result(report).alternatives
+                for item in source_named_genre_result(
+                    report,
+                    level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
+                ).alternatives
                 if item.alternative_id == decision.candidate_id
             ),
             None,

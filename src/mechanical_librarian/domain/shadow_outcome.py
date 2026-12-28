@@ -829,18 +829,12 @@ def _current_values(report: MetadataReport) -> dict[str, object]:
 
 def _unaccepted_recording_genres(
     report: MetadataReport,
-    proposal: ProposalSet,
     option: str,
     preview: RichFieldPreview,
     level: LevelEvidence | None,
 ) -> bool:
     """Whether the genre fill beside an unaccepted recording is this value's."""
-    result = next(
-        value
-        for value in proposal.results
-        if value.destination is TargetDestination.GENRES
-    )
-    fill = unaccepted_recording_genre_fill(report, result, option, level)
+    fill = unaccepted_recording_genre_fill(report, option, level)
     return fill is not None and fill.alternative_id == preview.source_candidate_id
 
 
@@ -918,7 +912,6 @@ def _rich_routing(
                     rich_category == "genres"
                     and _unaccepted_recording_genres(
                         report,
-                        proposal,
                         options["genres"],
                         rich["genres"],
                         level

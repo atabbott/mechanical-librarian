@@ -4227,7 +4227,9 @@ def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
     }
     named = tuple(
         alternative
-        for alternative in source_named_genre_result(report).alternatives
+        for alternative in source_named_genre_result(
+            report, level_fill_evidence(report, proposal, TargetDestination.GENRES)
+        ).alternatives
         if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
     )
     return len(named) > 1 and all(
