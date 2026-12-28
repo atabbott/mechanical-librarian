@@ -543,6 +543,31 @@ def test_any_other_failure_between_jobs_stops_and_says_so(
     } == {("persistence", "discovery", None, sqlite3.SQLITE_IOERR)}
 
 
+@pytest.mark.parametrize("step", ("recover_review_pipeline", "drain_library_additions"))
+def test_a_start_that_fails_for_good_says_which_database_error(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    pipeline = _pipeline(store)
+    commit = TransactionScope.commit
+
+    def failing(scope: TransactionScope, **kwargs: object) -> None:
+        if scope._savepoint.startswith(step):
+            raise _error(sqlite3.SQLITE_IOERR)
+        commit(scope, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(TransactionScope, "commit", failing)
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        supervisor.start()
+    assert pipeline.recovery_required
+    (stop,) = store.events("preparation_stopped")
+    assert (stop["code"], stop["stage"], stop["sqlite_error_code"]) == (
+        "persistence",
+        "discovery",
+        sqlite3.SQLITE_IOERR,
+    )
+
+
 @pytest.mark.parametrize("holder", ("exclusive", "none"), ids=("held", "free"))
 def test_only_a_busy_open_of_a_live_store_is_worth_trying_again(
     store: _Store, monkeypatch: pytest.MonkeyPatch, holder: str

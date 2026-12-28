@@ -231,6 +231,19 @@ def request_source_scans(
             )
 
 
+def _coded_failure(message: str, failure: Exception) -> MetadataReportError:
+    """A refusal that keeps the failure's SQLite code and nothing else of it.
+
+    A start that fails can print its whole exception chain, so the failure
+    itself stays off it; the code is what the stop's log line reads (#2963).
+    """
+    refused = MetadataReportError(message)
+    code = getattr(failure, "sqlite_errorcode", None)
+    if type(code) is int:
+        refused.sqlite_errorcode = code  # type: ignore[attr-defined]
+    return refused
+
+
 class SQLiteReviewScanRepository(ConnectionScoped):
     """Admit, pause, recover and gate the scans review preparation may run."""
 
@@ -817,7 +830,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             # Nothing was taken in, so the start tries again (#2466).
             raise ReviewPipelineStartContention() from failure
         if isinstance(failure, Exception):
-            raise MetadataReportError("review preparation persistence failed") from None
+            raise _coded_failure(
+                "review preparation persistence failed", failure
+            ) from None
         if failure is not None:
             raise failure from None
 
@@ -1229,7 +1244,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             if released_plain_busy(sqlite_failure, transaction):
                 # Nothing was reset, so the start tries again (#2466).
                 raise ReviewPipelineStartContention() from sqlite_failure
-            raise MetadataReportError("review preparation recovery failed") from None
+            raise _coded_failure(
+                "review preparation recovery failed", sqlite_failure
+            ) from None
 
     @local_operation
     def target_connection_conditions(self) -> tuple[TargetConnectionCondition, ...]:
