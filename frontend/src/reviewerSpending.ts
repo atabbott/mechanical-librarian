@@ -203,24 +203,34 @@ export const waitingCount = (waiting: SpendingWaiting) =>
 
 // Under the field while questions wait and a higher amount is typed. Its
 // singular form is not in the accepted wording, so it is not said for one.
+// "the 1 waiting question" or "the 412 waiting questions".
+const theWaiting = (waiting: SpendingWaiting) => {
+  const total = waitingCount(waiting)
+  return total === 1 ? 'the 1 waiting question' : `the ${count(total)} waiting questions`
+}
+
 export const raiseLine = (view: ReviewerSpendingView, typed: number | null) =>
   view.waiting === null ||
   view.limit === null ||
   typed === null ||
   typed <= view.limit ||
-  waitingCount(view.waiting) < 2
+  waitingCount(view.waiting) < 1
     ? null
-    : `Saving a higher limit asks the ${count(waitingCount(view.waiting))} waiting questions if their estimate fits.`
+    : `Saving a higher limit asks ${theWaiting(view.waiting)} if ${waitingCount(view.waiting) === 1 ? 'its' : 'their'} estimate fits.`
 
-// The confirmation before a removal sends what waits.
+// The confirmation before a removal sends what waits (decision 15): always
+// asked first while questions wait.
 export const removalConfirmation = ({ waiting }: ReviewerSpendingView) =>
-  waiting?.estimate == null || waitingCount(waiting) < 2
+  waiting === null || waitingCount(waiting) < 1
     ? null
-    : `Removing the limit asks the ${count(waitingCount(waiting))} waiting questions, an estimated ${estimated(waiting.estimate)}.`
+    : waiting.estimate === null
+      ? `Removing the limit asks ${theWaiting(waiting)}. There is no estimate for this model.`
+      : `Removing the limit asks ${theWaiting(waiting)}, an estimated ${estimated(waiting.estimate)}.`
 export const keepLimitLabel = 'Keep limit'
 
 export const askUntilTheLimit = 'Ask until the limit'
 export const changeTheLimit = 'Change the limit in Settings'
+export const pressFailed = 'The questions were not asked. Try again.'
 
 /** Activity and Attention say what waits once it does not fit, or is held. */
 export const shownWaiting = (view: ReviewerSpendingView | undefined) =>
@@ -266,24 +276,25 @@ const leftOfLimit = (view: ReviewerSpendingView) =>
 export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWaiting) => {
   const kinds = leftOutKinds(waiting)
   const due = waiting.cover_taste_judge
+  const one = waitingCount(waiting) === 1
   const estimate =
     waiting.estimate === null
       ? `There is no estimate for this model. ${leftOfLimit(view)}`
-      : `Their estimate is ${estimated(waiting.estimate)}, and ${leftOfLimit(view)}`
-  if (kinds === '') return `${count(due)} cover suggestions are due. ${estimate}`
+      : `${one ? 'Its' : 'Their'} estimate is ${estimated(waiting.estimate)}, and ${leftOfLimit(view)}`
+  const suggestions =
+    due === 1 ? '1 cover suggestion is due' : `${count(due)} cover suggestions are due`
+  if (kinds === '') return `${suggestions}. ${estimate}`
   const lead = waiting.at_limit
-    ? `${kinds} were left out at the monthly limit.`
+    ? `${kinds} ${one ? 'was' : 'were'} left out at the monthly limit.`
     : `The last scan prepared every book and left out ${kinds}.`
-  return [lead, estimate, due > 0 ? `${count(due)} cover suggestions are due too.` : null]
-    .filter(Boolean)
-    .join(' ')
+  return [lead, estimate, due > 0 ? `${suggestions} too.` : null].filter(Boolean).join(' ')
 }
 
 // Attention's line; with no estimate it says only how many wait.
 export const attentionWaiting = (view: ReviewerSpendingView, waiting: SpendingWaiting) =>
   waiting.estimate === null
     ? waitingHeading(waiting)
-    : `${count(waitingCount(waiting))} new reviewer questions are estimated at ${estimated(waiting.estimate)}. ${leftOfLimit(view)}`
+    : `${waitingCount(waiting) === 1 ? '1 new reviewer question is' : `${count(waitingCount(waiting))} new reviewer questions are`} estimated at ${estimated(waiting.estimate)}. ${leftOfLimit(view)}`
 
 // The dialog at a model change whose rough number does not fit what is left.
 export const dialogTitle = 'Estimate is more than is left this month'

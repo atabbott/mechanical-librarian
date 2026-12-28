@@ -12,6 +12,8 @@ import { MonthlyLimit } from '../src/components/MonthlyLimit'
 import { useReviewerConditions } from '../src/reviewerConditions'
 import {
   attentionWaiting,
+  raiseLine,
+  removalConfirmation,
   dialogBody,
   modelEstimateLine,
   shownWaiting,
@@ -210,6 +212,37 @@ describe('Activity’s condition while questions wait', () => {
   })
 })
 
+describe('the words for one question, and for no estimate', () => {
+  it('says the singular lines and the removal with no estimate as accepted', () => {
+    const one = waiting({
+      cover_observation: 0,
+      description_rewrite: 0,
+      cover_taste_judge: 1,
+      estimate: 20_000_000,
+    })
+    const view = limited({ left: 10_000_000, waiting: one })
+    expect(waitingParagraph(view, one)).toBe(
+      '1 cover suggestion is due. Its estimate is $0.02, and $0.01 of your $30 monthly limit is left.',
+    )
+    expect(
+      waitingParagraph(view, waiting({ description_rewrite: 0, cover_taste_judge: 1 })),
+    ).toMatch(/ 1 cover suggestion is due too\.$/u)
+    const single = limited({
+      waiting: waiting({ cover_observation: 1, description_rewrite: 0, estimate: 50_000_000 }),
+    })
+    expect(raiseLine(single, 50)).toBe(
+      'Saving a higher limit asks the 1 waiting question if its estimate fits.',
+    )
+    expect(removalConfirmation(single)).toBe(
+      'Removing the limit asks the 1 waiting question, an estimated $0.05.',
+    )
+    expect(removalConfirmation(limited({ waiting: waiting({ estimate: null }) }))).toBe(
+      'Removing the limit asks the 412 waiting questions. There is no estimate for this model.',
+    )
+    expect(removalConfirmation(limited({ waiting: null }))).toBeNull()
+  })
+})
+
 describe('the press on Activity', () => {
   it('asks what waits once, then says the status the answer leaves', async () => {
     const view = limited({ revision: 7 })
@@ -231,8 +264,26 @@ describe('the press on Activity', () => {
       expect(screen.queryByRole('button', { name: 'Ask until the limit' })).toBeNull(),
     )
     expect(http.askUntilTheLimit).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('The questions were not asked. Try again.')).toBeNull()
     await waitFor(() =>
       expect(screen.getByRole('heading', { level: 2, name: 'No action needed' })).toHaveFocus(),
     )
+  })
+})
+
+describe('a press that fails', () => {
+  it('says the questions were not asked, and the press stays', async () => {
+    const http = createHttp()
+    http.getReviewerSpending = vi.fn().mockResolvedValue(limited({ revision: 7 }))
+    http.askUntilTheLimit = vi.fn(async () => {
+      throw new Error('unavailable')
+    })
+    renderRoute('/activity', http)
+    const press = await screen.findByRole('button', { name: 'Ask until the limit' })
+    await userEvent.setup().click(press)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The questions were not asked. Try again.',
+    )
+    expect(screen.getByRole('button', { name: 'Ask until the limit' })).toBeVisible()
   })
 })

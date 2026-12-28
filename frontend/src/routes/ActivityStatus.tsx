@@ -12,7 +12,7 @@ import type { activityLimitCopy } from '../reviewerLimits'
 import { usePreparationAction } from '../preparationAction'
 import { useReviewContext } from '../router'
 import { useRetryButton } from '../standingFailure'
-import { askUntilTheLimit, changeTheLimit, spendingKey } from '../reviewerSpending'
+import { askUntilTheLimit, changeTheLimit, pressFailed, spendingKey } from '../reviewerSpending'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -77,9 +77,11 @@ function ResumePreparation() {
 function AskUntilTheLimit({ revision }: { revision: number }) {
   const { http, queryClient } = useReviewContext()
   const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState(false)
   const press = () => {
     if (pending) return
     setPending(true)
+    setFailure(false)
     http.askUntilTheLimit(revision).then(
       (saved) => {
         queryClient.setQueryData(spendingKey, saved)
@@ -91,8 +93,8 @@ function AskUntilTheLimit({ revision }: { revision: number }) {
       },
       () => {
         void queryClient.invalidateQueries({ queryKey: spendingKey })
-        // No accepted words say a press failed; the status reads afresh.
         setPending(false)
+        setFailure(true)
       },
     )
   }
@@ -109,6 +111,7 @@ function AskUntilTheLimit({ revision }: { revision: number }) {
       <Link to="/settings" search={{ group: 'reviewer' }}>
         {changeTheLimit}
       </Link>
+      {failure ? <p role="alert">{pressFailed}</p> : null}
     </>
   )
 }
