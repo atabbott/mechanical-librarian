@@ -261,7 +261,8 @@ PINNED: dict[int, tuple[str, int]] = {
     # The genres offered to the owner are read through the shipped starter
     # list, whose version joins the digest (#1347; fixed-conservative-v68). One
     # proven record fills an empty series, description or genres field, and the
-    # refusals it adds decide those fields again (#1311).
+    # refusals it adds decide those fields again (#1311). An empty series takes
+    # the one the evidence agrees on (#1746, #1748).
     75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

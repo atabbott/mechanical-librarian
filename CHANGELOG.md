@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** Automatic fills an empty series, with its
+  number, when two independent sources agree on both and no other series has
+  as many, or when one source gives them and the book's title names the series
+  too. Collections, numbers that are not whole and conflicting numbers still
+  ask you. With Book matching set wider than "Confirmed matches only", records
+  with the book's title and author count too (#1746, #1748).
 - **Derived regeneration required.** With Book matching set wider than
   "Confirmed matches only", Automatic fills an empty description or empty
   genres from a record with the book's title and author. A short note such as

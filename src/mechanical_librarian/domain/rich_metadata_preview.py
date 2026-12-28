@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from collections.abc import Sequence
 from typing import Final, Literal, TypeGuard, cast
 
+from mechanical_librarian.domain.agreed_series import agreed_series
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
     qualified_policy_bases,
@@ -131,6 +132,8 @@ RICH_PREVIEW_DESTINATIONS: Final = {
 _EMPTY: Final = frozenset(
     {TargetFieldState.MISSING, TargetFieldState.NULL, TargetFieldState.EMPTY}
 )
+# The options that write one series, the first of the chosen list.
+_FIRST_SERIES_OPTIONS: Final = frozenset({"primary_narrative", "source_order"})
 _ISBN13: Final = re.compile(r"^97[89][0-9]{10}$")
 _SUBTITLE_SEPARATORS: Final = (": ", " — ", " – ", " - ")
 _DESCRIPTION_AUTHORITY_ORDER: Final = (
@@ -898,6 +901,18 @@ def _project_at(
         reason = _automatic_series_abstention(
             report, result, candidate, retained_claims, target, level
         )
+        agreed = _agreed_series_fill(
+            field,
+            option,
+            target,
+            result,
+            proposal,
+            report,
+            level,
+            None if reason is not None else candidate,
+        )
+        if agreed is not None:
+            return agreed
         # A fill writes the first series alone and Automatic could not add the
         # rest later, so an ebook's list of several is the owner's (ADR-0119).
         if (
@@ -955,6 +970,75 @@ def _project_at(
         )
     return _candidate_preview(
         field, option, destination, target, proposal, candidate, references, current, format_only_genres
+    )
+
+
+def _agreed_series_fill(
+    field: str,
+    option: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    report: MetadataReport,
+    level: LevelEvidence | None,
+    chosen: ProposalAlternative | None,
+) -> RichFieldPreview | None:
+    """The empty series the evidence agrees on, unless ``chosen`` starts with it
+    already (ADR-0097, the agreed series amendment).
+
+    It fills with the one agreed series, taken from an offered list that starts
+    with it. For an ebook that list holds nothing else, because Automatic could
+    not add the rest later (ADR-0119); offered only with others, the agreed
+    series leaves the choice to the owner. It cites every record that gives it, whichever list each is in, so
+    the record that proves the book is always among them.
+    """
+    if target.state not in EMPTY_TARGET_STATES or option not in _FIRST_SERIES_OPTIONS:
+        return None
+    agreed = agreed_series(report, level)
+    if agreed is None:
+        return None
+    offers = tuple(
+        alternative
+        for alternative in result.alternatives
+        if alternative.value.kind is ProposalValueKind.SERIES
+        and agreed.leads(cast("tuple[TargetSeries, ...]", alternative.value.value))
+    )
+    if proposal.media_kind != "audiobook":
+        alone = tuple(
+            offer
+            for offer in offers
+            if len(cast("tuple[TargetSeries, ...]", offer.value.value)) == 1
+        )
+        if offers and not alone:
+            return _abstain(
+                field,
+                option,
+                target,
+                _data_value(target.value),
+                "series_several_offered",
+            )
+        offers = alone
+    if not offers or chosen in offers:
+        return None
+    # The offer most sources give; its identifier only settles a tie between
+    # lists that start with the same series.
+    offer = min(
+        offers,
+        key=lambda value: (-len(value.correlations), value.alternative_id),
+    )
+    return RichFieldPreview(
+        field,
+        option,
+        target.state.value,
+        _data_value(target.value),
+        "projected",
+        _data_value((offer.value.value[0],)),
+        None,
+        False,
+        None,
+        offer.alternative_id,
+        agreed.references(),
+        _candidate_combination_ids(proposal, offer),
     )
 
 

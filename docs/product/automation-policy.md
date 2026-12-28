@@ -240,8 +240,8 @@ automatically true, and a catalogue value does not always apply to this edition.
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
 subtitle, authors, description, genres, tags, series and cover. Automatic fills
-an empty description or genre list from such a record when confirmed matches
-cannot. Its other values are offered only in fields Automatic does not decide,
+an empty description, genre list or [agreed series](#series) from such a record
+when confirmed matches cannot. Its other values are offered only in fields Automatic does not decide,
 and take no part in an automatic choice until the qualification in #1418
 passes. Edition details need a confirmed match
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
@@ -502,6 +502,17 @@ writes one series. When the chosen list has several, an audiobook gets the first
 listed. An ebook is left to you, because Automatic cannot add the others later
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
 You can accept the whole list.
+
+Before that, `primary_narrative` and `source_order` fill an empty series with
+the one the evidence agrees on. Two independent sources give its name and
+whole number, and more sources than give any other series; or one does, and
+the book's title names the series beside its own title, as in "Title: Saga
+Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
+number for it in a source, the title or the subtitle, a source title naming a
+collection, a name ending in "verse" or "universe", and the refusals under
+[Empty fields](#empty-fields) stop this rule. An ebook also needs a list
+offering that series alone
+([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 A series source must describe this work. A record already admitted as this work
 or recording qualifies. Any other needs a successful lookup by the book's own
