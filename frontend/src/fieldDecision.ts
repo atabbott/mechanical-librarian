@@ -15,6 +15,7 @@ import {
 import { automaticChoiceSelected, humanChoiceSelected } from './reviewAutomaticSelection'
 import { isFormatted } from './descriptionFormatting'
 import { sameSeries, seriesList, storedSeries } from './seriesEntry'
+import { storedAuthors } from './ownerText'
 
 export type ReviewField = CaseDetailView['fields'][number]
 // A carried hold pauses an automatic authored choice as it pauses a title's
@@ -247,10 +248,11 @@ export const keepCard = (field: ReviewField): 'keep' | 'before' | null =>
           restoredElseHow(field)
         ? null
         : 'before'
-// Whether writing back the series the case read would leave them in another
-// order: Audiobookshelf keeps the ones the book has now first, so the write
-// would not read back as sent (#2110).
+// Whether writing back the series or authors the case read would leave them in
+// another order or spelling: Audiobookshelf keeps the ones the book has now
+// first, so the write would not read back as sent (#2110, #2884).
 const restoredElseHow = (field: ReviewField) => {
+  if (field.destination === 'authors') return authorsElseHow(field, field.currentRaw)
   const before = seriesList(field.currentRaw)
   return (
     field.destination === 'series' &&
@@ -258,6 +260,16 @@ const restoredElseHow = (field: ReviewField) => {
     !sameSeries(storedSeries(before, field.ownerControl.current), before)
   )
 }
+// Whether these authors, written on the case that already wrote the field,
+// would be stored in another order or spelling beside what that write left
+// (#2884).
+export const authorsElseHow = (field: ReviewField, value: unknown) =>
+  field.destination === 'authors' &&
+  field.writtenByCase === true &&
+  field.ownerControl != null &&
+  Array.isArray(value) &&
+  value.every((name) => typeof name === 'string') &&
+  !sameInOrder(storedAuthors(field.ownerControl.current, value), value)
 // Whether the description this case wrote over has a link or formatting a
 // restore from here would lose, so there is no way back to it here (#1424,
 // #1995).

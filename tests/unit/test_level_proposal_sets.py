@@ -33,11 +33,6 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
-    ProviderLaneResult,
-    TargetSnapshot,
-    audiobook_discovery_plan,
-    metadata_discovery_plan,
-    provider_observation,
 )
 from mechanical_librarian.domain import (
     audiobook_decision_qualification,
@@ -67,8 +62,6 @@ from mechanical_librarian.domain.metadata_report import (
     LocalClaim,
     MetadataReport,
     ProviderEvidenceKind,
-    ProviderQueryKind,
-    ProviderStatus,
     TargetDestination,
     WorkIdentityContradiction,
     canonical_json,
@@ -103,15 +96,24 @@ from tests.support import (
 )
 from tests.support import refused_identities as retained
 from tests.support.level_answers import (
+    SECOND_AUTHOR,
     SYNOPSIS,
     _claim,
     _policy,
     _refused,
     _report,
     _synopsis,
+    with_coauthored_refusal,
 )
 
 _IDENTIFIER = WorkIdentityLevel.IDENTIFIER
+# A level fills an empty description only where Automatic writes it (#2899), so
+# these cases keep one ProposalSet at every level.
+_ASK_DESCRIPTIONS = MetadataPolicyProfile.create(
+    "Ask for descriptions",
+    dict(MetadataPolicyProfile.builtin().options),
+    {**dict(MetadataPolicyProfile.builtin().destinations), "description_fill": "ask"},
+)
 _WIDER = (
     WorkIdentityLevel.TITLE_AND_CREATOR_EXACT,
     WorkIdentityLevel.TITLE_AND_CREATOR,
@@ -316,14 +318,11 @@ def test_refused_description_offered_at_level_with_would_admit_note(
     )
 
 
-_SECOND_AUTHOR = "Bea Example"
-
-
 def test_a_nested_author_description_is_offered_only_at_the_wide_level() -> None:
     """A refused answer naming one of the item's two authors is offered at
     `title_and_creator` with its lineage and note, and not at the exact
     level; the live set is unchanged (#1355)."""
-    report = _report(_refused(_synopsis()), authors=(retained.AUTHOR, _SECOND_AUTHOR))
+    report = _report(_refused(_synopsis()), authors=(retained.AUTHOR, SECOND_AUTHOR))
     live, case = _sources(report)
     before = live.to_json()
     exact = derive_level(
@@ -363,7 +362,7 @@ def test_level_genre_evidence_keeps_a_nested_record_only_at_the_wide_level() -> 
     alternative and not the exact one's."""
     genre = _claim("refused-1", ClaimKind.GENRE, "Fantasy", raw_order=3)
     report = _report(
-        _refused(_synopsis(), genre), authors=(retained.AUTHOR, _SECOND_AUTHOR)
+        _refused(_synopsis(), genre), authors=(retained.AUTHOR, SECOND_AUTHOR)
     )
     record = report.providers[0].identity_refused_candidates[0]
     context = target_work_identity_context(report.target)
@@ -480,87 +479,11 @@ def test_automatic_field_keeps_live_proposal_at_every_level() -> None:
         )
 
 
-def _with_coauthored_refusal(
-    report: MetadataReport,
-    second_author: str = _SECOND_AUTHOR,
-) -> MetadataReport:
-    """The report beside an answer refused for naming a second author.
-
-    Only `title_and_creator` admits it, by the closed creator comparison."""
-    title = report.target.current_title
-    assert title is not None
-    (author,) = (
-        name
-        for field in report.target.fields
-        if field.destination is TargetDestination.AUTHORS and type(field.value) is tuple
-        for name in field.value
-    )
-    snapshot = TargetSnapshot(
-        "ebook" if report.audio is None else "audiobook",
-        title,
-        (),
-        fields=report.target.fields,
-    )
-    plan = (
-        metadata_discovery_plan(snapshot, report.local_claims)
-        if report.audio is None
-        else audiobook_discovery_plan(snapshot, report.local_claims, audio=report.audio)
-    )
-    lane = next(value for value in plan.lanes if value.kind is ProviderQueryKind.WORK)
-    source, identity = "hardcover", "coauthored-1"
-    base = retained._candidate(
-        identity, title=title, author=str(author), provider=source
-    )
-    refused = replace(
-        base,
-        claims=(
-            *base.claims,
-            _claim(
-                identity,
-                ClaimKind.CREATOR,
-                second_author,
-                provider=source,
-                role="author",
-                raw_order=2,
-            ),
-            _claim(
-                identity,
-                ClaimKind.DESCRIPTION,
-                SYNOPSIS,
-                provider=source,
-                raw_order=3,
-            ),
-        ),
-    )
-    observation = provider_observation(
-        source,
-        (
-            ProviderLaneResult(
-                lane, ProviderStatus.NO_MATCH, identity_refused_candidates=(refused,)
-            ),
-        ),
-        authority=source,
-    )
-    if report.audio is not None:
-        observation = audiobook_reports.recorded_dispatch(observation)
-    created = MetadataReport.create(
-        target=report.target,
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=tuple(
-            sorted((*report.providers, observation), key=lambda value: value.provider)
-        ),
-        audio=report.audio,
-    )
-    return MetadataReport.from_json(created.to_json())
-
-
 def test_a_description_the_live_policy_fills_is_not_asked_at_the_level() -> None:
     """S10, S13: the live set fills this description on its own, so the level's
     further synopsis is no question for the owner. The level set still names
     the refused answer behind each of its alternatives."""
-    report = _with_coauthored_refusal(ebook_synopsis.synopsis_report())
+    report = with_coauthored_refusal(ebook_synopsis.synopsis_report())
     live, case = _sources(report)
     derivation = derive_level(
         report, live, case, _policy(report), 1, WorkIdentityLevel.TITLE_AND_CREATOR
@@ -581,7 +504,7 @@ def test_a_description_the_live_policy_fills_is_not_asked_at_the_level() -> None
 
 @pytest.mark.parametrize(
     ("listed", "offered"),
-    ((_SECOND_AUTHOR, True), ("Example Bea", False)),
+    ((SECOND_AUTHOR, True), ("Example Bea", False)),
     ids=("as_the_book_names_it", "rotated"),
 )
 def test_a_level_leaves_out_a_rotated_author_list(listed: str, offered: bool) -> None:
@@ -601,9 +524,9 @@ def test_a_level_leaves_out_a_rotated_author_list(listed: str, offered: bool) ->
             checksum="not_applicable",
             applicability_basis="not_applicable",
         )
-        for name in ("Ada Example", _SECOND_AUTHOR)
+        for name in ("Ada Example", SECOND_AUTHOR)
     )
-    report = _with_coauthored_refusal(
+    report = with_coauthored_refusal(
         MetadataReport.create(
             target=base.target,
             file=base.file,
@@ -642,7 +565,7 @@ def test_a_recording_is_decided_automatically_only_by_a_qualified_option(
     """#966: the live decision keeps this recording's authors, so the level
     asks only about its description. With no qualified audiobook option
     nothing is decided automatically, live or at the level."""
-    report = _with_coauthored_refusal(
+    report = with_coauthored_refusal(
         audiobook_reports.synthetic_audiobook_bibliographic_report()
     )
     live, case = _sources(report)
@@ -985,13 +908,13 @@ def test_level_decision_note_provenance_checked(column: str) -> None:
 
 
 def _assert_born_reconciled(
-    repository: Any, case_id: str, level: WorkIdentityLevel
+    repository: Any, case_id: str, level: WorkIdentityLevel, *, notes: bool
 ) -> None:
     rows = _rows(repository)
     assert rows["review_case_level_reconciliation"] == [(case_id, level.value)]
     offers = [row for row in rows["review_case_level_offers"] if row[0] == case_id]
     assert [row[1] for row in offers] == [level.value]
-    assert rows["level_decision_notes"]
+    assert bool(rows["level_decision_notes"]) is notes
     assert rows["level_proposal_sets"]
     # Born reconciled: never checking, so neither choices nor owner writes
     # wait (17f).
@@ -1009,7 +932,8 @@ def test_case_created_at_wider_level_is_born_reconciled(path: str) -> None:
     report = _report(_refused(_synopsis()))
     with _store(_IDENTIFIER) as repository:
         repository.publish(report, lambda: True)
-        builtin = MetadataPolicyProfile.builtin()
+        if path != "new_scan":
+            policy = _ask_for_descriptions(repository, report)
         if path == "new_scan":
             _bind(repository, level)
             case_id = _admit(repository, report)
@@ -1017,26 +941,26 @@ def test_case_created_at_wider_level_is_born_reconciled(path: str) -> None:
             # Admitted at `identifier`, the work's case leaves through another
             # policy and comes back as itself while the level is wider: the
             # case row already exists and starts a new episode.
-            case_id = _admit(repository, report)
+            case_id = _admit_under(repository, policy, report)
             assert _rows(repository) == {key: [] for key in _rows(repository)}
             changed = MetadataPolicyProfile.create(
                 "Changed",
-                {**dict(builtin.options), "date_precision": "full_date"},
-                dict(builtin.destinations),
+                {**dict(policy.options), "date_precision": "full_date"},
+                dict(policy.destinations),
             )
             repository.create_metadata_policy_draft(changed.canonical_json)
-            _activate(repository, changed, builtin, 1, report)
+            _activate(repository, changed, policy, 2, report)
             _admit_under(repository, changed, report)
-            _activate(repository, builtin, changed, 2, report)
+            _activate(repository, policy, changed, 3, report)
             _bind(repository, level)
-            assert _admit_under(repository, builtin, report) == case_id
+            assert _admit_under(repository, policy, report) == case_id
             assert _episodes(repository, case_id) == (1,)
         else:
-            _admit(repository, report)
+            _admit_under(repository, policy, report)
             _bind(repository, level)
             successor = _report(_refused(_synopsis()), content="c")
             repository.publish(successor, lambda: True)
-            case_id = _admit(repository, successor)
+            case_id = _admit_under(repository, policy, successor)
             assert _rows(repository)["review_case_level_reconciliation"] == [
                 (case_id, level.value)
             ]
@@ -1044,7 +968,7 @@ def test_case_created_at_wider_level_is_born_reconciled(path: str) -> None:
                 row[0] for row in _rows(repository)["review_case_level_offers"]
             ] == [case_id]
             return
-        _assert_born_reconciled(repository, case_id, level)
+        _assert_born_reconciled(repository, case_id, level, notes=path == "new_scan")
 
 
 def test_a_case_admitted_again_at_identifier_is_born_reconciled() -> None:
@@ -1056,15 +980,15 @@ def test_a_case_admitted_again_at_identifier_is_born_reconciled() -> None:
     report = _report(_refused(_synopsis()))
     with _store(level) as repository:
         repository.publish(report, lambda: True)
-        builtin = MetadataPolicyProfile.builtin()
-        case_id = _admit_under(repository, builtin, report)
+        policy = _ask_for_descriptions(repository, report)
+        case_id = _admit_under(repository, policy, report)
         assert _rows(repository)["review_case_level_reconciliation"] == [
             (case_id, level.value)
         ]
-        _activate(repository, builtin, builtin, 1, report)
+        _activate(repository, policy, policy, 2, report)
         _bind(repository, _IDENTIFIER)
         assert case_level_unreconciled(repository._connection, case_id)
-        assert _admit_under(repository, builtin, report) == case_id
+        assert _admit_under(repository, policy, report) == case_id
         assert _rows(repository)["review_case_level_reconciliation"] == [
             (case_id, _IDENTIFIER.value)
         ]
@@ -1082,13 +1006,13 @@ def test_a_reactivated_case_continuing_its_episode_is_reconciled() -> None:
     report = _report(_refused(_synopsis()))
     with _store(_IDENTIFIER) as repository:
         repository.publish(report, lambda: True)
-        builtin = MetadataPolicyProfile.builtin()
-        case_id = _admit_under(repository, builtin, report)
-        _activate(repository, builtin, builtin, 1, report)
+        policy = _ask_for_descriptions(repository, report)
+        case_id = _admit_under(repository, policy, report)
+        _activate(repository, policy, policy, 2, report)
         _bind(repository, level)
-        assert _admit_under(repository, builtin, report) == case_id
+        assert _admit_under(repository, policy, report) == case_id
         assert _episodes(repository, case_id) == (0,)
-        _assert_born_reconciled(repository, case_id, level)
+        _assert_born_reconciled(repository, case_id, level, notes=False)
 
 
 def test_identifier_admission_writes_no_level_storage() -> None:
@@ -1143,6 +1067,13 @@ def _activate(
         expected_active_generation=generation,
         reconcile_current=True,
     )
+
+
+def _ask_for_descriptions(repository: Any, report: MetadataReport) -> Any:
+    """Make the policy that asks for descriptions the active one."""
+    repository.create_metadata_policy_draft(_ASK_DESCRIPTIONS.canonical_json)
+    _activate(repository, _ASK_DESCRIPTIONS, MetadataPolicyProfile.builtin(), 1, report)
+    return _ASK_DESCRIPTIONS
 
 
 def _admit_under(repository: Any, profile: Any, report: MetadataReport) -> str:

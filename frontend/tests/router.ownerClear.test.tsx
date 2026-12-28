@@ -392,17 +392,20 @@ describe('names entry', () => {
     expect(names).toHaveFocus()
     expect(names).toHaveValue('Ada Example')
     expect(names).toHaveAccessibleDescription(/One name per line/u)
+    expect(names).toHaveAccessibleDescription(/new names go after them/u)
     await user.click(within(panel).getByRole('button', { name: 'Use previous names “Old Writer”' }))
     expect(names).toHaveValue('Old Writer')
     expect(names).toHaveFocus()
     await user.type(names, '{Enter}  Ada   Example ')
     await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    // The name the work has keeps its place before the new one (#2880).
+    expect(names).toHaveValue('Ada Example\nOld Writer')
     expect(sent(http)[0]).toMatchObject({
       destination: 'authors',
       outcome: 'owner_entered',
-      selectedValue: { kind: 'list', value: ['Old Writer', 'Ada Example'] },
+      selectedValue: { kind: 'list', value: ['Ada Example', 'Old Writer'] },
     })
-    const recorded = await within(panel).findByText('You entered Old Writer and Ada Example.')
+    const recorded = await within(panel).findByText('You entered Ada Example and Old Writer.')
     await waitFor(() => expect(recorded).toHaveFocus())
   })
 
@@ -422,6 +425,103 @@ describe('names entry', () => {
     await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
     expect(sent(http)[0]).toMatchObject({
       selectedValue: { kind: 'list', value: [listed, 'Bo Writer'] },
+    })
+  })
+
+  it('records authors in the order Audiobookshelf keeps', async () => {
+    const user = userEvent.setup()
+    const current = ['Ada Example', 'Bo Writer']
+    const http = owner(field('authors', current, namesControl(current, false)))
+    const panel = await open(http, 'authors')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Authors' })
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('Bo Writer\nAda Example')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(within(panel).getByRole('alert')).toHaveTextContent(
+      'Audiobookshelf cannot change the order of authors, so there is nothing to write.',
+    )
+    expect(http.recordDecision).not.toHaveBeenCalled()
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('Cy Writer\nbo writer\nAda Example')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: ['Ada Example', 'Bo Writer', 'Cy Writer'] },
+    })
+  })
+
+  it('records authors in the capitals Audiobookshelf keeps', async () => {
+    const user = userEvent.setup()
+    const current = ['Ada Example', 'Bo Writer']
+    const http = owner(field('authors', current, namesControl(current, false)))
+    const panel = await open(http, 'authors')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Authors' })
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('ada example\nBo Writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(within(panel).getByRole('alert')).toHaveTextContent(
+      'Audiobookshelf keeps the capitals it already has for an author, so there is nothing to write.',
+    )
+    expect(http.recordDecision).not.toHaveBeenCalled()
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('Cy Writer\nbo writer')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: ['Bo Writer', 'Cy Writer'] },
+    })
+  })
+
+  it('offers no authors Audiobookshelf would store in another order', async () => {
+    // The case read Ada Example and Bo Writer; its write left Bo Writer alone.
+    // Neither the value before the change nor Ada Example, Bo Writer would
+    // read back as sent (#2884).
+    const http = owner(
+      field('authors', ['Ada Example', 'Bo Writer'], namesControl(['Bo Writer'], false), {
+        classification: base.classification,
+        classificationCause: base.classificationCause,
+        classificationReason: base.classificationReason,
+        decisionActions: ['keep_current', 'accept'],
+        editable: base.editable,
+        needsAttention: base.needsAttention,
+        navigationRole: base.navigationRole,
+        writtenByCase: true,
+        proposedValues: [
+          { kind: 'list', value: ['Ada Example', 'Bo Writer'] },
+          { kind: 'list', value: ['Bo Writer', 'Cy Writer'] },
+        ],
+      }),
+    )
+    await open(http, 'authors')
+    expect(
+      await screen.findByRole('radio', { name: 'Choose proposed value: Bo Writer · Cy Writer' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('radio', { name: 'Choose proposed value: Ada Example · Bo Writer' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('radio', { name: /value before your change/u }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('records narrators in the order entered', async () => {
+    const user = userEvent.setup()
+    const current = ['Ada Reader', 'Bo Reader']
+    const http = owner(field('narrators', current, namesControl(current, true)))
+    const panel = await open(http, 'narrators')
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const names = within(panel).getByRole('textbox', { name: 'Your value for Narrators' })
+    expect(names).not.toHaveAccessibleDescription(/Audiobookshelf/u)
+    await user.clear(names)
+    await user.click(names)
+    await user.paste('Bo Reader\nAda Reader')
+    await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
+    expect(sent(http)[0]).toMatchObject({
+      selectedValue: { kind: 'list', value: ['Bo Reader', 'Ada Reader'] },
     })
   })
 

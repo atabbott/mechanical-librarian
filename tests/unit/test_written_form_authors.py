@@ -1,7 +1,12 @@
 """Authors that differ only in how they are written (#2250, rule 5)."""
 
+from typing import cast
+
 import pytest
 
+from mechanical_librarian.domain.field_value_comparison import (
+    audiobookshelf_author_order,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
@@ -78,9 +83,49 @@ def test_the_same_people_in_another_order_keep_the_current_list(
 
     assert (result.outcome, result.reasons) == (
         ProposalOutcome.KEEP,
-        ("contributor_names_written_alike",),
+        ("positive_preservation_evidence",),
     )
     assert [a.value.value for a in result.alternatives] == [current]
+
+
+@pytest.mark.parametrize(
+    ("current", "sources", "outcome"),
+    (
+        (
+            ("ada example", "Smith, Jane"),
+            (("Ada Example", "Jane Smith"), ("Ada Example", "Jane Smith")),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("Smith, Jane", "Ada Example"),
+            (("Jane Smith", "Ada Example"), ("Jane Smith", "Ada Example")),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("Smith, Jane", "Ada Example"),
+            (("Jane Smith", "Ada Example"),),
+            ProposalOutcome.UNRESOLVED_CHOICE,
+        ),
+        (
+            ("ada example",),
+            (("Ada Example",), ("Ada Example",)),
+            ProposalOutcome.KEEP,
+        ),
+    ),
+    ids=("held_capitals", "held_order", "held_order_isbn_alone", "capitals_alone"),
+)
+def test_automatic_writes_no_authors_audiobookshelf_would_store_otherwise(
+    current, sources, outcome
+) -> None:
+    """Audiobookshelf keeps the names a book has in their order and capitals
+    and adds new names after them (#2880, #2884)."""
+    result = _authors(current, sources)
+
+    assert result.outcome is outcome
+    assert result.selected_alternative_id is None
+    for alternative in result.alternatives:
+        value = cast("tuple[str, ...]", alternative.value.value)
+        assert audiobookshelf_author_order(current, value) == value
 
 
 def test_a_list_adding_a_name_still_asks() -> None:

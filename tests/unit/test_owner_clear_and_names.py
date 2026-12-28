@@ -213,6 +213,26 @@ def test_the_longest_name_is_written_in_any_script(store: OwnerStore) -> None:
     assert store.target.read(written.plan).value == longest["value"]
 
 
+def test_authors_are_taken_only_in_the_order_audiobookshelf_keeps(
+    store: OwnerStore,
+) -> None:
+    """Audiobookshelf keeps the authors a work has in their order and adds new
+    names after them, so a list in another order is refused (#2880)."""
+    _refused(
+        store,
+        "owner_value_invalid",
+        "owner_entered",
+        _names("Bo Writer", "Ada Example"),
+        destination="authors",
+    )
+    written = store.write(
+        store.decide(
+            "owner_entered", _names("Ada Example", "Bo Writer"), destination="authors"
+        )
+    )
+    assert written.plan.desired_value == ["Ada Example", "Bo Writer"]
+
+
 def test_previous_names_are_offered_once_the_field_moved_on(store: OwnerStore) -> None:
     store.write(
         store.decide(
@@ -367,7 +387,7 @@ def test_a_name_is_added_beside_one_with_an_invisible_mark(marked: OwnerStore) -
     assert marked.target.read(written.plan).value == [listed, "Bo Writer"]
     # The case now holds what it wrote, so the next change starts from there.
     marked.decide(
-        "owner_entered", _names("Cy Writer", listed, "Bo Writer"), destination="authors"
+        "owner_entered", _names(listed, "Bo Writer", "Cy Writer"), destination="authors"
     )
 
 

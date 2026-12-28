@@ -34,6 +34,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueKind,
     evaluate_report,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.metadata_report_schemas import (
     forged_latin_work_report_json,
     synthetic_latin_work_report,
@@ -77,6 +78,10 @@ class _Repository:
     def derived_epoch(self) -> int:
         self.events.append("derived_epoch")
         return 0
+
+    def book_matching_level(self) -> WorkIdentityLevel:
+        self.events.append("book_matching_level")
+        return WorkIdentityLevel.IDENTIFIER
 
     def publish_proposal(self, proposal_set) -> str:
         self.events.append("publish")

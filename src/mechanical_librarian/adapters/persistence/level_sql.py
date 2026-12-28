@@ -44,3 +44,19 @@ _LEVEL_OFFERS_TABLE = "review_case_level_offers"
 def _unreconciled_case_sql(case: str) -> str:
     """Whether the case ``case`` names waits for its Book matching check."""
     return "(" + _reconciled_level_sql(case) + "<>" + _TARGET_LEVEL_SQL + ")"
+
+
+def _unchecked_effect_case_sql(case: str) -> str:
+    """Whether an effect's case ``case`` is its work's current case and waits
+    for its Book matching check.
+
+    A check may propose the work again as a new case (#2899). The case the work
+    has left keeps its old level and never waits, so the ordinary guards end
+    its effects.
+    """
+    return (
+        "(EXISTS (SELECT 1 FROM current_review_case_lineages unchecked "
+        f"WHERE unchecked.review_case_id={case}) AND "
+        + _unreconciled_case_sql(case)
+        + ")"
+    )

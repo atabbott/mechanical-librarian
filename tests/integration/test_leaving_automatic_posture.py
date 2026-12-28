@@ -1282,7 +1282,8 @@ def test_an_owner_row_on_one_field_of_a_bundle_hides_every_earlier_choice_of_it(
             "FROM automatic_decisions WHERE policy_generation=2"
         ).fetchall()
         assert bundle[0] is not None
-        assert root.enter_shadow_preview(5, ("ebooks",)) == "preview"
+        libraries = (report.target.library,)
+        assert root.enter_shadow_preview(5, libraries) == "preview"
         proposal = evaluate_report(
             report, policy.resolved_id, human_review_destinations(policy)
         )
