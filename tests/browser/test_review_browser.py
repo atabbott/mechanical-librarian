@@ -11695,7 +11695,8 @@ def test_owner_enters_names_one_per_line():
         box = panel.get_by_role("textbox", name="Your value for Authors")
         expect(box).to_be_focused()
         expect(box).to_have_value("Ada Example")
-        expect(panel.get_by_text("One name per line", exact=True)).to_be_visible()
+        # The sentence says how Audiobookshelf keeps the authors (#2880, #2884).
+        expect(panel.get_by_text("One name per line. Authors")).to_be_visible()
         sent: list[dict] = []
         page.on(
             "request",
