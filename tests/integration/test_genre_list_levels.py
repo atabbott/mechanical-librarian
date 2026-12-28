@@ -28,6 +28,7 @@ from tests.support.book_matching_rechecks import _save, _work
 from tests.support.level_answers import _claim, _refused, _report
 from tests.support.prepared_library import Library, prepared
 
+FANTASY = genre_id_for_starter("Fantasy")
 HORROR = genre_id_for_starter("Horror")
 ROMANCE = genre_id_for_starter("Romance")
 
@@ -140,6 +141,44 @@ def test_a_work_finishes_when_its_level_moves_after_a_change(
     library.drain()
     assert library.case().proposal_set_id == before
     assert _offered(library, "title_and_creator") == [["Fantasy", "Horror"]]
+
+
+@pytest.mark.parametrize("level", ("title_and_creator_exact", "title_and_creator"))
+@pytest.mark.parametrize("mapped", (False, True), ids=("shipped-names", "mapped-name"))
+def test_a_genre_removed_and_added_again_keeps_the_list_order(
+    library: Library, level: str, mapped: bool
+) -> None:
+    """A genre added again goes to the end of the list, so each name reads as
+    before and an offer that joins two of them turns: that is another reading,
+    of the shipped list and of one already changed."""
+    _level(library, level)
+    if mapped:
+        assert _change(library, "map_name", name="Dragonlore", genres=(HORROR,)) == 1
+        library.drain()
+    earlier = library.case().proposal_set_id
+    assert _offered(library, level) == [["Fantasy", "Horror"]]
+    assert _change(library, "remove_genre", genre_id=FANTASY) == 1
+    library.drain()
+    assert _offered(library, level) == [["Horror"]]
+    assert _change(library, "add_genre", name="Fantasy") == 1
+    library.drain()
+    assert _work(library) == ("complete", "complete")
+    assert _offered(library, level) == [["Horror", "Fantasy"]]
+    assert library.case().proposal_set_id != earlier
+
+
+def test_the_library_page_lists_a_work_whose_set_names_its_reading(
+    library: Library,
+) -> None:
+    _level(library, "title_and_creator")
+    (before,) = library.library("all")
+    assert _change(library, "rename_genre", genre_id=HORROR, name="Scary") == 1
+    library.drain()
+    stored = library.root.get_proposal(library.case().proposal_set_id)
+    assert ProposalSet.from_json(stored).genre_reading is not None
+    (row,) = library.library("all")
+    assert row["item"] == before["item"]
+    assert library.case_id() in {case_id for case_id, _ in library.attention()}
 
 
 def _save_policy(library: Library, subtitle: str) -> None:

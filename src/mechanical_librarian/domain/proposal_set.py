@@ -2068,7 +2068,8 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
 
 def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str | None:
     """The digest of what `genre_list` reads each genre name the report's
-    sources send as, or None where the shipped list reads them all alike."""
+    sources send as, and of the order it gives those genres in, or None where
+    the shipped list reads them all alike and in the same order."""
     starter = starter_genre_list()
     if genre_list is None or genre_list is starter:
         return None
@@ -2091,9 +2092,16 @@ def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str 
         if claim.kind is ClaimKind.GENRE and type(claim.canonical) is str
     }
     read = [(name, list(genre_list.read(name) or ())) for name in sorted(names)]
-    if all(genres == list(starter.read(name) or ()) for name, genres in read):
+    # A genre removed and added again moves to the end: each name reads as
+    # before, and an offer that joins several names does not.
+    order = list(genre_list.genres_of(names))
+    if order == list(starter.genres_of(names)) and all(
+        genres == list(starter.read(name) or ()) for name, genres in read
+    ):
         return None
-    return hashlib.sha256(canonical_json({"read": read}).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        canonical_json({"order": order, "read": read}).encode("utf-8")
+    ).hexdigest()
 
 
 def evaluate_report(
