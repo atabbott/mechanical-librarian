@@ -58,7 +58,7 @@ status line that says who accepted it and when.
 | [0045](0045-bind-report-cover-packets.md) | accepted; partly superseded by 0049 | Bind report cover packets to isolated reviewer images |
 | [0046](0046-observe-report-bound-covers.md) | accepted; partly superseded by 0049 | Observe covers with a small closed vocabulary |
 | [0047](0047-adjudicate-closed-cover-policy.md) | accepted; partly superseded by 0049 | Adjudicate cover policy deterministically |
-| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26 | Compile rich-metadata policy previews |
+| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26; amended by 0118 | Compile rich-metadata policy previews |
 | [0049](0049-owner-confirmed-cover-considerations.md) | accepted; partly superseded by 0059; amended by 0108 | Activate owner-confirmed cover considerations |
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
@@ -95,7 +95,7 @@ status line that says who accepted it and when.
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 and 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
 | [0084](0084-persisted-attention-facts.md) | accepted; amended by 0108 | Persist which fields need the owner |
-| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105, 0108 and 0119 | Admit owner-entered values, withdrawal and reselection |
+| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105, 0108, 0118 and 0119 | Admit owner-entered values, withdrawal and reselection |
 | [0086](0086-deployment-held-setup-claim-token.md) | accepted | Require a deployment-held claim token for the first owner |
 | [0087](0087-operation-bound-qualification-authority.md) | accepted; amended by 0108; Amendment 1 accepted 2026-12-27 | Bind qualification authority to permitted operations |
 | [0088](0088-carried-recording-admission.md) | accepted; amended by 0104 | Carry an admitted audiobook edition into the next preparation |
@@ -128,5 +128,6 @@ status line that says who accepted it and when.
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
+| [0118](0118-a-genre-list-for-each-library.md) | accepted 2026-12-27 | Give each library a genre list, starting from a shipped one |
 | [0119](0119-one-identity-for-each-series.md) | accepted | Give each series one identity and keep every series a source gives |
 | [0120](0120-limit-what-the-reviewer-spends.md) | accepted | Limit what the reviewer spends in a month |

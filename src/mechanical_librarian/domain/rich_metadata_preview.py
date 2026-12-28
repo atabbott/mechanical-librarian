@@ -95,6 +95,7 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_work,
     segment_corroboration,
     series_name_equivalence_key,
+    source_named_genre_result,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
@@ -680,6 +681,10 @@ def _project_at(
         )
     ):
         destination = "ask"
+    if field == "genres" and destination == "automatic":
+        # Automatic reads genres as their sources name them until the owner
+        # has checked the genre list (ADR-0118, decision 10).
+        result = source_named_genre_result(report, level)
     current = _data_value(target.value)
     # An audiobook genre list naming only the recording's format says nothing
     # about the work, so it is empty-equivalent like an unknown language (#1250).

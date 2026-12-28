@@ -556,11 +556,18 @@ excerpt". A current description of praise is kept.
 
 ## Genres and tags
 
-Genres and tags copy one complete, ordered list from a source tied to this
-work, with nothing added or renamed. For an automatic genre fill, creator names
-that differ only in display form count as no contradiction. They do not prove
-the same work. When real alternatives compete, Automatic abstains. Under
-`fill_empty`, genres already set are kept.
+The genres offered to you are read through the genre list Mechanical
+Librarian ships. Each name a source sends means one genre on the list, two
+when the name states both, such as "Romantasy" for Romance and Fantasy, or
+none. A name the list leaves out or does not know is never offered. Audnexus
+is read for its top shelf and the shelves under it, and Hardcover for its
+Genre names. Two sources that share a genre are offered as one list in the
+list's order. Two that share none are offered side by side.
+
+Automatic does not read the list. It copies one complete, ordered list as its
+source wrote it, with nothing added or renamed. For an automatic genre fill,
+creator names that differ only in display form count as no contradiction. They do not prove the same work. When real alternatives
+compete, Automatic abstains. Under `fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
@@ -572,6 +579,9 @@ Compatible complete tag lists may be combined per source for fill or Add,
 keeping your tags and every reference. Tags are off by default. While they are
 off, no tags choice asks for review, whatever the field's setting. Tag
 replacement is a separate option and never uses genres as tags.
+
+An Audnexus shelf under the top one is read both as a tag and, through the
+list, as a genre.
 
 ## Identifiers
 

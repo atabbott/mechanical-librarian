@@ -258,6 +258,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # capitals Audiobookshelf keeps: the names a book has stay as they are and
     # new names follow (#2880, #2884; fixed-conservative-v67).
     74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
+    # The genres offered to the owner are read through the shipped starter
+    # list, whose version joins the digest (#1347; fixed-conservative-v68).
+    75: ("15aa6d770f4280ec437b6a54724e5a05eb74c6dc9fe33abc9656c1186c93bd18", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -280,6 +283,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
         (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
         (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "starter_genres", "STARTER_GENRE_LIST_VERSION"),
         (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
         (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
         (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),

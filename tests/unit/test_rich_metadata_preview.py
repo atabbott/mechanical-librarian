@@ -5,10 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain import (
+    audiobook_decision_qualification,
+    rich_metadata_preview,
+)
 from mechanical_librarian.domain.cover_evidence import CoverSourceState
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -60,7 +64,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
 from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.description_advice import _description_candidate
-from tests.support.genre_reports import audiobook_genre_report
+from tests.support.genre_reports import audiobook_genre_report, audnexus_book_report
 from tests.support.proposal_evidence import (
     FILE_STATED_ISBN,
     _claim,
@@ -1645,11 +1649,18 @@ def _list_preview(field, option, current, alternatives=1, state=None):
         resolved_policy_id=policy.resolved_id,
         bibliographic_combinations=base.bibliographic_combinations,
     )
-    return next(
-        value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
-        if value.field == field
-    )
+    # Automatic projects genres from the sources' own names (#1347), so the
+    # result made up here stands for that reading too.
+    with patch.object(
+        rich_metadata_preview,
+        "source_named_genre_result",
+        lambda _report, _level=None: result,
+    ):
+        return next(
+            value
+            for value in compile_rich_metadata_preview(policy, report, proposal).fields
+            if value.field == field
+        )
 
 
 def test_exact_pair_compiles_all_eight_fields_in_closed_order() -> None:
@@ -4439,4 +4450,62 @@ def test_an_ebook_credit_line_candidate_is_not_held_to_the_audiobook_floor() -> 
     assert (field.outcome, field.desired_value) == (
         "projected",
         "Narrated by Example Narrator",
+    )
+
+
+@pytest.mark.parametrize("option", ("fill_empty", "add", "replace"))
+def test_automatic_genres_copy_the_source_while_the_owner_is_offered_the_list(
+    option: str,
+) -> None:
+    """Until the owner checks the list, Automatic writes genres as the source
+    names them, and only the owner is offered the list's reading (#1347)."""
+    from mechanical_librarian.domain.metadata_policy import human_review_destinations
+    from mechanical_librarian.domain.proposal_set import source_named_genre_result
+
+    report = audnexus_book_report()
+    builtin = MetadataPolicyProfile.builtin()
+
+    def genres(destination: str):
+        profile = MetadataPolicyProfile.create(
+            "Genres",
+            {**dict(builtin.options), "genres": option},
+            {**dict(builtin.destinations), "genres": destination},
+        )
+        policy = resolve_policy(profile, report.target.library)
+        proposal = evaluate_report(
+            report, policy.resolved_id, human_review_destinations(policy)
+        )
+        preview = compile_rich_metadata_preview(policy, report, proposal)
+        return proposal, next(
+            value for value in preview.fields if value.field == "genres"
+        )
+
+    proposal, automatic = genres("automatic")
+    (offered,) = next(
+        result.alternatives
+        for result in proposal.results
+        if result.destination is TargetDestination.GENRES
+    )
+    (source_named,) = source_named_genre_result(report).alternatives
+    assert (automatic.outcome, automatic.desired_value) == (
+        "projected",
+        (
+            "Literature & Fiction",
+            "Mystery, Thriller & Suspense",
+            "Science Fiction & Fantasy",
+        ),
+    )
+    assert automatic.source_candidate_id == source_named.alternative_id
+    assert automatic.source_candidate_id != offered.alternative_id
+    _, asked = genres("ask")
+    assert (asked.outcome, asked.desired_value, asked.source_candidate_id) == (
+        "projected",
+        (
+            "Adventure",
+            "Hard Science Fiction",
+            "Science Fiction",
+            "Space Opera",
+            "Thriller",
+        ),
+        offered.alternative_id,
     )

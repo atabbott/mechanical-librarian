@@ -81,6 +81,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     with_library_spelling,
     without_format_characters,
 )
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.letter_case import single_case, title_single_case
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -197,7 +198,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v67"
+POLICY_VERSION = "fixed-conservative-v68"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -225,6 +226,9 @@ BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
 MAX_BIBLIOGRAPHIC_COMBINATIONS = 256
 MAX_PROPOSAL_BYTES = 2_097_152
 HARDCOVER_AUTHORITY = "hardcover"
+_AUDNEXUS_AUTHORITY: Final = "audnexus"
+# A list proposal holds at most this many members, a genre list's reading too.
+_MOST_GENRES: Final = 32
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _REPORT_ID = re.compile(r"^report_[0-9a-f]{64}$")
 _PROPOSAL_SET_ID = re.compile(r"^proposal_set_[0-9a-f]{64}$")
@@ -2103,6 +2107,12 @@ def evaluate_report(
             TargetDestination.COVER,
         }:
             continue
+        if destination is TargetDestination.GENRES:
+            results[destination] = _apply_policy_destination(
+                _genre_result(report, targets, level, work_only, starter_genre_list()),
+                ignored,
+            )
+            continue
         observations = _observations(report, destination, level)
         if work_only and destination is TargetDestination.TITLE:
             # Book evidence offers only a cleanup; any other title it states
@@ -2212,10 +2222,10 @@ def evaluate_report(
         else:
             observed_by_destination = {}
             title_associations = {}
-        for destination in (TargetDestination.DESCRIPTION, TargetDestination.GENRES):
-            results[destination] = _bound_immaterial_work_alternatives(
-                results[destination], targets[destination]
-            )
+        results[TargetDestination.DESCRIPTION] = _bound_immaterial_work_alternatives(
+            results[TargetDestination.DESCRIPTION],
+            targets[TargetDestination.DESCRIPTION],
+        )
     combinations, unresolved = _bibliographic_combinations(
         targets,
         results,
@@ -2245,10 +2255,9 @@ def evaluate_report(
     combinations = _withhold_unoffered_title(
         report, targets, results, combinations, level
     )
-    for destination in (TargetDestination.DESCRIPTION, TargetDestination.GENRES):
-        results[destination] = _populated_value_meets_floor(
-            results[destination], targets[destination]
-        )
+    results[TargetDestination.DESCRIPTION] = _populated_value_meets_floor(
+        results[TargetDestination.DESCRIPTION], targets[TargetDestination.DESCRIPTION]
+    )
     # Only now is an ignored subtitle or series cut down: the title above was
     # decided as with it on Ask me, and that result is kept for the decision
     # alone (#2722, #2729).
@@ -2283,6 +2292,70 @@ def evaluate_report(
         derived_epoch=derived_epoch,
         policy_withheld=policy_withheld,
     )
+
+
+def source_named_genre_result(
+    report: MetadataReport, level: LevelEvidence | None = None
+) -> ProposalResult:
+    """The genres result read without the genre list (ADR-0118, decision 10).
+
+    Automatic reads genres as each source names them until the owner-run
+    check passes, so its projection, candidate ids and writes stay what they
+    were. The owner is offered the list's reading in `evaluate_report`.
+    """
+    if type(report) is not MetadataReport:
+        raise ProposalValueError("proposal report is invalid")
+    work_only = report.audio is not None and not admitted_audiobook_identity(report)
+    return _genre_result(
+        report, canonical_target_fields(report.target.fields), level, work_only, None
+    )
+
+
+def _genre_result(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    level: LevelEvidence | None,
+    work_only: bool,
+    genre_list: GenreList | None,
+) -> ProposalResult:
+    """One genres result, read through `genre_list` or, without one, as named."""
+    destination = TargetDestination.GENRES
+    target = targets[destination]
+    # Read as named, a source whose name cannot be a value offers nothing,
+    # and the result chooses nothing (#1347): the list's reading had already
+    # dropped that name and published the case, so the reading Automatic
+    # previews and binds must be total over every report.
+    unrepresentable: set[str] | None = set() if genre_list is None else None
+    observations = _list_observations(
+        report, destination, level, genre_list, unrepresentable
+    )
+    result = _evaluate(
+        destination, target, observations, report, _dependencies(destination), level
+    )
+    unoffered = _unoffered_references(report, destination, level)
+    if unoffered:
+        result = _withhold_unoffered(result, unoffered, target)
+    if work_only:
+        result = _bound_immaterial_work_alternatives(result, target)
+    result = _populated_value_meets_floor(result, target)
+    if unrepresentable:
+        # Automatic abstains rather than decide from the other sources as if
+        # that one had said nothing: no alternative is left to elect, so the
+        # current value stays, as when no source is supported.
+        defer = target.state is TargetFieldState.VALUE
+        result = ProposalResult(
+            result.destination,
+            ProposalOutcome.DEFER if defer else ProposalOutcome.INELIGIBLE,
+            (),
+            None,
+            (
+                "no_positive_preservation_evidence"
+                if defer
+                else "no_supported_evidence",
+            ),
+            result.dependencies,
+        )
+    return result
 
 
 def _title_result(
@@ -5218,6 +5291,8 @@ def _list_observations(
     report: MetadataReport,
     destination: TargetDestination,
     level: LevelEvidence | None = None,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> tuple[_Observed, ...]:
     if destination is TargetDestination.AUTHORS:
         kind, role, scope = ClaimKind.CREATOR, "author", ClaimScope.WORK
@@ -5237,15 +5312,34 @@ def _list_observations(
     )
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
     values = _local_list_observations(
-        report, destination, kind, role, scope, observed_scope, work_only
+        report,
+        destination,
+        kind,
+        role,
+        scope,
+        observed_scope,
+        work_only,
+        genre_list,
+        unrepresentable,
     )
     if work_only and destination is TargetDestination.NARRATORS:
         return _unconfirmed_edition_narrators(report)
     values.extend(
         _provider_list_observations(
-            report, destination, kind, role, scope, observed_scope, work_only, level
+            report,
+            destination,
+            kind,
+            role,
+            scope,
+            observed_scope,
+            work_only,
+            level,
+            genre_list,
+            unrepresentable,
         )
     )
+    if genre_list is not None:
+        return _combined_genres(values, genre_list)
     if destination is TargetDestination.AUTHORS:
         # Neutral package metadata is not an author assertion. Admit its complete
         # set only when an already-admitted explicit set supplies the role.
@@ -5303,6 +5397,8 @@ def _local_list_observations(
     scope: ClaimScope,
     observed_scope: ProposalScope,
     work_only: bool,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per local basis."""
     values: list[_Observed] = []
@@ -5369,13 +5465,36 @@ def _local_list_observations(
             {creator_comparison_key(cast("str", claim.canonical)) for claim in claims}
         ) != len(claims):
             continue
+        if genre_list is not None:
+            listed = _listed_genres(
+                tuple(
+                    (cast("str", claim.canonical), claim.reference) for claim in claims
+                ),
+                genre_list,
+            )
+            if listed is not None:
+                values.append(
+                    _Observed(
+                        _value(destination, listed[0]),
+                        listed[1],
+                        _local_correlation(report),
+                        observed_scope,
+                        _local_representation(basis),
+                    )
+                )
+            continue
         if claims:
+            named = _named_list_value(
+                destination,
+                tuple(cast("str", claim.canonical) for claim in claims),
+                tuple(claim.reference for claim in claims),
+                unrepresentable,
+            )
+            if named is None:
+                continue
             values.append(
                 _Observed(
-                    _value(
-                        destination,
-                        tuple(cast("str", claim.canonical) for claim in claims),
-                    ),
+                    named,
                     tuple(claim.reference for claim in claims),
                     _local_correlation(report),
                     observed_scope,
@@ -5394,8 +5513,14 @@ def _provider_list_observations(
     observed_scope: ProposalScope,
     work_only: bool,
     level: LevelEvidence | None,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
-    """One list observation per provider candidate."""
+    """One list observation per provider candidate.
+
+    Read through a genre list, an Audnexus candidate's tags count as genre
+    names beside its genres (ADR-0118, decision 5).
+    """
     values: list[_Observed] = []
     level = level if destination in LEVEL_READ_DESTINATIONS else None
     for provider in field_evidence_providers(report):
@@ -5452,7 +5577,14 @@ def _provider_list_observations(
             members = tuple(
                 claim
                 for claim in candidate.claims
-                if claim.kind is kind and claim.scope is scope and claim.role == role
+                if (
+                    claim.kind is kind
+                    or genre_list is not None
+                    and claim.kind is ClaimKind.TAG
+                    and provider.authority == _AUDNEXUS_AUTHORITY
+                )
+                and claim.scope is scope
+                and claim.role == role
             )
             if any(
                 claim.state is not FieldState.VALID or claim.value is None
@@ -5475,13 +5607,36 @@ def _provider_list_observations(
                 {creator_comparison_key(cast("str", claim.value)) for claim in claims}
             ) != len(claims):
                 continue
+            if genre_list is not None:
+                listed = _listed_genres(
+                    tuple(
+                        (cast("str", claim.value), claim.reference) for claim in claims
+                    ),
+                    genre_list,
+                )
+                if listed is not None:
+                    values.append(
+                        _Observed(
+                            _value(destination, listed[0]),
+                            listed[1],
+                            _provider_correlation(provider),
+                            observed_scope,
+                            _provider_representation(provider, candidate),
+                        )
+                    )
+                continue
             if claims:
+                named = _named_list_value(
+                    destination,
+                    tuple(cast("str", claim.value) for claim in claims),
+                    tuple(claim.reference for claim in claims),
+                    unrepresentable,
+                )
+                if named is None:
+                    continue
                 values.append(
                     _Observed(
-                        _value(
-                            destination,
-                            tuple(cast("str", claim.value) for claim in claims),
-                        ),
+                        named,
                         tuple(claim.reference for claim in claims),
                         _provider_correlation(provider),
                         observed_scope,
@@ -5489,6 +5644,83 @@ def _provider_list_observations(
                     )
                 )
     return values
+
+
+def _named_list_value(
+    destination: TargetDestination,
+    names: tuple[str, ...],
+    references: tuple[str, ...],
+    unrepresentable: set[str] | None,
+) -> ProposalValue | None:
+    """One source's list as it names it.
+
+    Without `unrepresentable` a name that cannot be a value raises, as it
+    always has. With it (the source-named genres reading) the source offers
+    nothing at all, never a partial list, and its claims are recorded there.
+    """
+    if unrepresentable is None:
+        return _value(destination, names)
+    try:
+        return _value(destination, names)
+    except ValueError:
+        unrepresentable.update(references)
+        return None
+
+
+def _listed_genres(
+    named: tuple[tuple[str, str], ...], genre_list: GenreList
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """One source's genres in list order and the claims that gave them.
+
+    A source whose names give no genre, or more than a list holds, offers
+    nothing (ADR-0118, decisions 5 and 12).
+    """
+    readings = tuple(
+        (genre_list.read(value) or (), reference) for value, reference in named
+    )
+    genres = genre_list.genres_of(genre for read, _ in readings for genre in read)
+    if not genres or len(genres) > _MOST_GENRES:
+        return None
+    return genres, tuple(reference for read, reference in readings if read)
+
+
+def _combined_genres(
+    values: list[_Observed], genre_list: GenreList
+) -> tuple[_Observed, ...]:
+    """Give sources that share a genre, directly or through another, one list.
+
+    Each observation states every genre of its group in list order, so the
+    group becomes one alternative carrying each source's evidence. Sources
+    that share none stay apart (ADR-0118, decision 6). A group whose genres
+    would overrun a list stays apart too.
+    """
+    group = list(range(len(values)))
+
+    def root(index: int) -> int:
+        while group[index] != index:
+            index = group[index]
+        return index
+
+    for index, value in enumerate(values):
+        for other in range(index):
+            if set(cast("tuple[str, ...]", value.value.value)) & set(
+                cast("tuple[str, ...]", values[other].value.value)
+            ):
+                group[root(index)] = root(other)
+    members: dict[int, set[str]] = {}
+    for index, value in enumerate(values):
+        members.setdefault(root(index), set()).update(
+            cast("tuple[str, ...]", value.value.value)
+        )
+    combined: list[_Observed] = []
+    for index, value in enumerate(values):
+        genres = genre_list.genres_of(members[root(index)])
+        combined.append(
+            value
+            if len(genres) > _MOST_GENRES
+            else replace(value, value=_value(TargetDestination.GENRES, genres))
+        )
+    return tuple(combined)
 
 
 def _corroborated_untyped_author_observations(
@@ -10244,6 +10476,7 @@ __all__ = [
     "ProposalValueKind",
     "case_series_names",
     "evaluate_report",
+    "source_named_genre_result",
     "ignored_policy_targets",
     "mark_stripped_letters",
     "mark_stripped_member",

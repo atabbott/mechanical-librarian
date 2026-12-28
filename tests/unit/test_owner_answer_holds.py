@@ -40,6 +40,7 @@ from tests.support.automatic_title import case_field as _field
 from tests.support.automatic_title import queued_write as _queued
 from tests.support.automatic_title import title_profile as _profile
 from tests.support.automatic_title import title_store as _store
+from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     hold_root,
     record_recomputes,  # noqa: F401
@@ -241,6 +242,36 @@ def test_genres_chosen_after_an_automatic_change_stay(tmp_path: Path) -> None:
     store.publish(rewritten(GENRES, genres=("Drama",)))
     assert _queued(store, "genres") is None
     store.publish(rewritten(GENRES, genres=("Drama",), publisher="Changed Elsewhere"))
+    assert _queued(store, "genres") is None
+    store.close()
+
+
+# Genres the owner picks from the list's reading stay, though Automatic's
+# replace still reads the sources' own names (#1347).
+def test_genres_picked_from_the_list_stay_against_automatic_replace(
+    tmp_path: Path,
+) -> None:
+    report = genre_report(
+        current=("Drama",), genres=("Fantasy Fiction", "Ghost Stories")
+    )
+    store = OwnerStore(tmp_path, None)
+    store.automatic("genres", "replace", report.target.library)
+    store.publish(report)
+    queued = _queued(store, "genres")
+    assert queued is not None
+    assert store.plan(queued).plan.desired_value == ["Fantasy Fiction", "Ghost Stories"]
+    listed = {"kind": "list", "value": ["Fantasy", "Horror"]}
+    proposed = _field(store, "genres")["proposed_values"]
+    assert isinstance(proposed, list)
+    assert listed in proposed
+    decision = store.decide("accept", listed, destination="genres")
+    store.write(decision)
+    assert _hold(store, "genres") == decision.decision_id
+    store.publish(rewritten(report, genres=("Fantasy", "Horror")))
+    assert _queued(store, "genres") is None
+    store.publish(
+        rewritten(report, genres=("Fantasy", "Horror"), publisher="Elsewhere")
+    )
     assert _queued(store, "genres") is None
     store.close()
 

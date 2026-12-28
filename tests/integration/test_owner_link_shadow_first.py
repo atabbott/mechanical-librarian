@@ -687,7 +687,7 @@ def test_a_link_record_stays_when_the_phases_together_pass_the_bound(
 # --- The live automatic policy: rich fields decide nothing a link reached ---
 
 
-_GENRES = ["Synthetic Fantasy"]
+_GENRES = ["Fantasy"]
 _DESCRIPTION = (
     "A lighthouse keeper on a drowned coast finds a ledger that records the"
     " tides of a sea that no longer exists, and follows it inland."

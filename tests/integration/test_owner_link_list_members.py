@@ -295,7 +295,7 @@ def test_a_genre_only_the_link_supports_is_never_written(
 ) -> None:
     """Genres choose one source's list, and the link's longer list disagrees
     with the item's own, so nothing is chosen with or without the gate."""
-    terms = ((_FANTASY, ()), ((*_FANTASY, "Linked Genre"), ()))
+    terms = ((_FANTASY, ()), ((*_FANTASY, "Horror"), ()))
     outcome, decided, field = _automatic(
         tmp_path / "report", terms, "genres", option, current, ungated=ungated
     )
@@ -304,7 +304,7 @@ def test_a_genre_only_the_link_supports_is_never_written(
     assert outcome["reason_code"] == "ambiguous_evidence"
     assert "genres" not in decided
     assert _written(field) is None
-    assert ["Fantasy", "Linked Genre"] in [
+    assert ["Fantasy", "Horror"] in [
         value["value"] for value in field["proposed_values"]
     ]
 

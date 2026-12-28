@@ -944,6 +944,14 @@ brackets are GitHub issues.
   alone. If the value changes there, the field asks again and shows what you
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
+- **Derived regeneration required.** Genres offered for your choice are read
+  through a shipped list of 62 genres. Each source name becomes the genre it
+  means, or two where it states both ("Romantasy" is Romance and Fantasy). A
+  name the list leaves out or does not know is not offered, Audible's shelves
+  under the top one now count, and two sources that share a genre are offered
+  as one list. Automatic still writes genres as the source named them. After
+  the upgrade, a genres answer is asked again where the list reads that book's
+  genres differently from its sources' names (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 
