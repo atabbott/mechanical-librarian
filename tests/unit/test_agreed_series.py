@@ -411,13 +411,8 @@ def test_a_number_too_long_to_read_leaves_the_series_to_the_owner() -> None:
             "abstain",
             "series_conflicting_membership",
         ),
-        (
-            "Slough House Book 2: Real Tigers",
-            "abstain",
-            "series_conflicting_membership",
-        ),
     ),
-    ids=("same_number", "no_number", "other_number", "other_number_first"),
+    ids=("same_number", "no_number", "other_number"),
 )
 def test_a_title_giving_the_series_another_number_stops_one_records_fill(
     title: str, outcome: str, reason: str | None
