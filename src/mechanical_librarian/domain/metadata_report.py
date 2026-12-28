@@ -5704,7 +5704,7 @@ def _provider_candidate_work_identity_claims(
             claim for claim in typed if claim.state is not FieldState.ABSENT
         )
         lifted = True
-    variant_excluded = _provider_candidate_has_work_identity_veto(
+    variant_excluded = provider_candidate_has_work_identity_veto(
         candidate, lifted=lifted
     )
     if (
@@ -5823,7 +5823,7 @@ def listed_translation_local_authors(
     )
 
 
-def _provider_candidate_has_work_identity_veto(
+def provider_candidate_has_work_identity_veto(
     candidate: ProviderCandidate, *, lifted: bool = False
 ) -> bool:
     """Whether a product names an abridged, adapted or translated work.
@@ -6117,7 +6117,7 @@ def _corroborated_set_admission(
     eligible = tuple(
         candidate
         for candidate in candidates
-        if not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        if not provider_candidate_has_work_identity_veto(candidate, lifted=True)
     )
 
     def admitted_by(
@@ -6126,7 +6126,7 @@ def _corroborated_set_admission(
         return tuple(
             candidate
             for candidate in candidates
-            if not _provider_candidate_has_work_identity_veto(
+            if not provider_candidate_has_work_identity_veto(
                 candidate, lifted=as_listed(candidate) or lifted(candidate)
             )
             and (
@@ -6364,7 +6364,7 @@ def _provider_candidate_set_work_identity_admission(
             if candidate.work_identity == "unresolved"
             else candidate.work_identity
         )
-        if _provider_candidate_has_work_identity_veto(
+        if provider_candidate_has_work_identity_veto(
             candidate, lifted=audiobook and lifted(candidate)
         ):
             blocked_work_identities.add(work_identity)
@@ -6816,72 +6816,6 @@ def owner_link_lanes(
         if lane.kind is ProviderQueryKind.LINK
         or (reference is not None and reference in lane.input_references)
     )
-
-
-def owner_link_admission(
-    report: MetadataReport, provider: str, candidate: str
-) -> str | None:
-    """How a report kept one record through the owner link's lanes, if it did.
-
-    `owner_link` for a record a link lane admitted, `owner_link_anchor` for
-    one only lanes the anchor reached admitted: the anchored WORK lane, and an
-    ASIN lane every input of which is that lane's (an ASIN it promoted or
-    returned, or a Hardcover audio-edition lead, #1477). `None` for any record
-    another lane also kept. Derived and never stored, like
-    `candidate_admission_basis`. `proposal_set.owner_link_reached` adds the
-    records whose own lane admission or work representation holds only
-    against the anchor.
-    """
-    facts = report.owner_link
-    if facts is None or not facts.stands:
-        return None
-    observation = next(
-        (value for value in report.providers if value.provider == provider), None
-    )
-    if observation is None:
-        return None
-    link_lanes = {
-        lane.identity
-        for value, lane in owner_link_lanes(report)
-        if value is observation
-    }
-    anchored_payloads = (
-        work_discovery_lane_payloads(
-            report.target.fields,
-            report.local_claims,
-            anchored=True,
-            anchor=facts.anchor,
-        )
-        if facts.anchor is not None
-        else ()
-    )
-    anchored = {payload.identity for payload in anchored_payloads}
-    anchor_inputs = {
-        reference
-        for payload in anchored_payloads
-        for reference in payload.input_references
-    }
-    holders = [
-        lane
-        for lane in observation.lanes
-        if any(member.edition_identity == candidate for member in lane.candidates)
-    ]
-    if not holders:
-        return None
-    if all(lane.identity in link_lanes for lane in holders):
-        return "owner_link"
-    if all(
-        lane.identity in link_lanes
-        or lane.identity in anchored
-        or (
-            lane.kind is ProviderQueryKind.ASIN
-            and bool(lane.input_references)
-            and set(lane.input_references) <= anchor_inputs
-        )
-        for lane in holders
-    ):
-        return "owner_link_anchor"
-    return None
 
 
 def report_work_identity_context(
@@ -8587,7 +8521,7 @@ def recording_association_references(
     # recording its own embedded ASIN names: that route compares no authors,
     # so a recording matched before the translator became one stays matched
     # (#1878, accepted 2026-12-24).
-    if item and not _provider_candidate_has_work_identity_veto(candidate, lifted=True):
+    if item and not provider_candidate_has_work_identity_veto(candidate, lifted=True):
         return tuple(sorted((*item, asins[0].reference)))
     context = target_work_identity_context(target)
     if context is None:
@@ -8595,7 +8529,7 @@ def recording_association_references(
     # A product read as its source listed it compares its listed translator
     # as one more author, as before (#1878).
     as_listed = listed_exact_reading_admission(candidate, *context).admitted
-    if _provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
+    if provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
         return ()
     admission = provider_candidate_set_exact_work_identity_admission(
         provider.candidates, *context, audiobook=audio is not None
@@ -11208,6 +11142,7 @@ __all__ = [
     "TargetField",
     "TargetFieldState",
     "TargetSeries",
+    "provider_candidate_has_work_identity_veto",
     "provider_candidate_work_identity_contradiction",
     "target_work_identity_context",
     "canonical_json",

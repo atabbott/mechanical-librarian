@@ -4,8 +4,8 @@
 - Date: 2026-12-15
 - Owners: project maintainers
 - Issues: #2229
-- Relates to: ADR-0036 (the qualified automatic envelope), ADR-0104 (advice
-  beside an owner-linked record is only suggested), ADR-0109 and ADR-0110
+- Relates to: ADR-0036 (the qualified automatic envelope), ADR-0104 (owner
+  links), ADR-0109 and ADR-0110
   (engines, families and the "Recommended" label)
 - Supersedes: ADR-0099
 - Superseded by: none
@@ -46,7 +46,8 @@ model.
    - the case, library description, book link, policy, cleanup choices,
      reviewer access revision and model are the ones the advice was made for.
    Advice prepared beside a source that only the owner's book link kept is
-   still never admitted (ADR-0104).
+   admitted like any other since 2026-12-27
+   ([ADR-0104](0104-owner-identity-links.md#amendment-a-linked-record-counts-like-any-other-match-2893)).
    The write also needs the stored decision's manifest to match this version's
    instruction, output schema and cleanup choices. The book link condition is
    new for Automatic: until now only the owner's own choice was refused after

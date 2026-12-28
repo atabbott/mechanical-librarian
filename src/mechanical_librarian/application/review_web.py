@@ -34,7 +34,6 @@ from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
-from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
     AWAITING_OWNER_QUALIFICATION,
     derive_audio_health,
@@ -47,7 +46,6 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioSidecarRefusal,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
-    owner_band_recordings,
     recording_runtime_refused,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
@@ -199,9 +197,10 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v21: a recording a stated runtime admitted says why in
 # `recording_match_basis` (#1300).
 # v22: `cover_choice_written` is gone; a closed cover's reason says why (#2611).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v22"]
+# v23: a cover from a linked record names no match reason of its own (ADR-0104).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v23"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v22"
+    "review-case-detail-v23"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -265,20 +264,6 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
 # cover keeps its own words, so only the credit is named (#2326).
 _NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
 
-# Only the owner's link keeps the recording, so nothing it reaches is decided
-# for them (#2220).
-_OWNER_BAND_TEXT = (
-    "The recording you linked has a different running time from your files, "
-    "so this is left to you."
-)
-# What an optional field says beside a reason that leaves it to the owner for
-# their link, where "No review is needed" would contradict it (#2220).
-_LEFT_BY_LINK_TEXTS = (
-    _OWNER_BAND_TEXT,
-    AUTOMATIC_REFUSAL_TEXT["owner_link_unqualified"],
-)
-_LEFT_BY_LINK_CHOICE_TEXT = "You can keep the current value or choose a proposed one."
-_LEFT_BY_LINK_COVER_TEXT = "You can keep the current cover or choose another one."
 
 CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str]]]
 
@@ -2815,7 +2800,6 @@ class InspectCurrentReviewCase:
                 if outcome_set is None
                 else {value.destination: value for value in outcome_set.outcomes}
             )
-            owner_band = bool(owner_band_recordings(report))
             fields = detail["fields"]
             assert type(fields) is list
             for field in fields:
@@ -2878,21 +2862,10 @@ class InspectCurrentReviewCase:
                     destination,
                     destination in snapshot.automatic_safety_suspended_destinations
                     or destination in snapshot.suspended_destinations,
-                    owner_band and _withheld_by_owner_band(field, outcome, destination),
                     destination == "genres"
                     and _genres_read_as_one(report, case.proposal_set),
                 )
                 field["automatic_withheld_reason"] = withheld
-                if (
-                    field["classification"] == "owner_choosable"
-                    and withheld is not None
-                    and withheld.endswith(_LEFT_BY_LINK_TEXTS)
-                ):
-                    field["classification_reason"] = (
-                        _LEFT_BY_LINK_COVER_TEXT
-                        if destination == "cover"
-                        else _LEFT_BY_LINK_CHOICE_TEXT
-                    )
         except Exception as error:
             raise ReviewWebError("unavailable") from error
         return detail
@@ -4230,13 +4203,19 @@ def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
 
     Automatic still finds their own names in disagreement (ADR-0118, decision
     10). Each list a record names, as Automatic reads it, is compared with the
-    records combined: when every one of them is cited by the list offered, no
-    record's value is missing, whether two providers or two records of one
-    gave them. A record whose names the list reads as nothing is cited by no
-    offered list, so its value is still said to be left out.
+    records combined: when the list offered cites one of its records, by a
+    genre or a tag, no record's value is missing, whether two providers or two
+    records of one gave them. A record whose names the list reads as nothing is
+    cited by no offered list, so its value is still said to be left out.
     """
+    records = {
+        claim.reference: (provider_index, candidate_index)
+        for provider_index, provider in enumerate(report.providers)
+        for candidate_index, candidate in enumerate(provider.candidates)
+        for claim in candidate.claims
+    }
     offered = {
-        reference
+        records.get(reference, reference)
         for result in proposal.results
         if result.destination is TargetDestination.GENRES
         for alternative in result.alternatives
@@ -4251,7 +4230,11 @@ def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
         if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
     )
     return len(named) > 1 and all(
-        offered.intersection(alternative.evidence_references) for alternative in named
+        any(
+            records.get(reference, reference) in offered
+            for reference in alternative.evidence_references
+        )
+        for alternative in named
     )
 
 
@@ -4275,33 +4258,6 @@ _REASON_CONDITIONS: Final[Mapping[str, AutomaticWithheldCondition]] = MappingPro
 )
 
 
-def _withheld_by_owner_band(
-    field: Mapping[str, Any], outcome: ShadowFieldOutcome | None, destination: str
-) -> bool:
-    """Whether Automatic would decide the field but for the owner's band (#2220).
-
-    Its value is settled and the change is one Automatic is offered for; a
-    cover's is the one its comparison would set. A field with nothing to
-    choose leaves nothing to the owner, so it keeps its usual words. Asked only
-    of a report whose recording the owner's link alone keeps.
-    """
-    if not field["decision_actions"]:
-        return False
-    if destination == "cover":
-        return _cover_stage_outcome(destination, field.get("cover_consideration")) in {
-            "fill",
-            "replace",
-        }
-    return (
-        outcome is not None
-        and outcome.disposition == "manual"
-        and outcome.reason_code
-        in {"unique_supported_candidate", "unique_supported_preservation"}
-        and f"{outcome.policy_category}:{outcome.policy_option}"
-        in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    )
-
-
 # Why Automatic leaves a field whose value changed in Audiobookshelf since
 # the product last set it (ADR-0085, Amendment 7).
 LIBRARY_EDIT_HELD_TEXT = (
@@ -4314,7 +4270,6 @@ def _automatic_withheld(
     outcome: ShadowFieldOutcome | None,
     destination: str,
     paused: bool,
-    owner_band: bool = False,
     genres_read_as_one: bool = False,
 ) -> tuple[str | None, AutomaticWithheldCondition | None]:
     """Say why a field was not changed for you, and which condition that states.
@@ -4325,9 +4280,7 @@ def _automatic_withheld(
     """
     condition: AutomaticWithheldCondition | None = None
     message: str | None
-    if owner_band:
-        message = _OWNER_BAND_TEXT
-    elif outcome is None:
+    if outcome is None:
         message = "Automatic has no record for this field."
     elif (
         destination == "language"
@@ -4344,13 +4297,18 @@ def _automatic_withheld(
         # No source offered a value other than the current one, so there is
         # no disagreement to state (#2012).
         message = None
+    elif (
+        outcome.reason_code == "ambiguous_evidence"
+        and genres_read_as_one
+        and len(field["proposed_values"]) == 1
+    ):
+        # Only the sources' own names differ; the one list offered holds them
+        # all, whatever the field has now.
+        message = None
     elif outcome.reason_code == "ambiguous_evidence" and _lone_candidate_for_empty(
         field
     ):
-        if genres_read_as_one:
-            message = None
-        else:
-            message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
+        message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
     elif outcome.reason_code == "evidence_sufficiency_manual" and (
         "competing_evidence" in field.get("notices", ())
     ):
@@ -4562,7 +4520,11 @@ def _owner_control(
         "names": names,
         "series": series,
         "clear": entered and destination in CLEARABLE_DESTINATIONS,
-        "current": current if entered else None,
+        # The page compares written authors with what it may offer back, entry
+        # paused or not (#2884).
+        "current": current
+        if entered or (destination == "authors" and destination in written)
+        else None,
         "withdraw": withdraw,
     }
 

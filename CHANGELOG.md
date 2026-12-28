@@ -21,6 +21,22 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A record your book link brings in counts
+  like any other match, for every field. Automatic decides the fields your
+  Policy lets it, including beside a recording up to ten minutes from your
+  files, where it used to leave them all to you. A book you linked before the
+  upgrade is decided again, with nothing to link again (#2893).
+- Descriptions the adviser writes come in paragraphs instead of one block. The
+  instruction asks for them, so each description is asked for once more, at
+  your provider's price, and you are asked again about one you chose (#2895).
+- A link's status, such as "Linked, preparing", no longer sits against the line
+  below it on a work with nothing to decide (#2894).
+- **Derived regeneration required.** Automatic fills an empty series, with its
+  number, when two independent sources agree on both and no other series has
+  as many, or when one source gives them and the book's title names the series
+  too. Collections, numbers that are not whole and conflicting numbers still
+  ask you. With Book matching set wider than "Confirmed matches only", records
+  with the book's title and author count too (#1746, #1748).
 - **Derived regeneration required.** With Book matching set wider than
   "Confirmed matches only", Automatic fills an empty description or empty
   genres from a record with the book's title and author. A short note such as
@@ -455,8 +471,11 @@ brackets are GitHub issues.
   prepared again, or stop preparation until a restart while a book's covers
   were being compared. Neither happens now, and a book in progress is prepared
   under the new policy (#2942).
+- Preparation could stop, and stay stopped after a restart, when a book left
+  its library just after you saved a Metadata policy (#2942).
 - A database could be refused at the next start after you removed a library,
-  added it back and saved a policy during a pause (#2938).
+  added it back during a pause, and then saved a policy, ticked a source or
+  confirmed Automatic (#2938).
 - Scan now and Resume could fail after a change in Settings while a library's
   finished books were being worked through again, as after a policy save
   (#2939).
@@ -1445,12 +1464,13 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Automatic fills an empty series,
   description or genre list when one source record proves the value is about
   this book and none describes another work. A record that agrees but proves
-  nothing no longer stops the fill. Empty genres now need a proving record.
-  Four cases are left to you: one book's place in a series for a title naming
-  more than one book, a sample or part of a book, a translation or adaptation,
-  and a series named after an author. A record the book's own ISBN or ASIN
-  lookup found is not taken for another book, "Part 2" at position 2 of a
-  series is not a part, and a translation in the book's own language fills
+  nothing no longer stops the fill. Empty genres now need a proving record,
+  except an audiobook's genres that hold only format words. Four cases are
+  left to you: one book's place in a series for a title naming more than one
+  book, a sample or part of a book, a translation or adaptation, and a series
+  named after an author. A record the book's own ISBN or ASIN lookup found is
+  not taken for another book, "Part 2" at position 2 of a series is not a
+  part, and a translation in the book's own language fills
   (#1311). A record the book's own ISBN lookup found also proves an ebook
   whose title adds only a decoration such as a series in brackets,
   "A Novel" or a blurb after a colon, when the authors are the same people

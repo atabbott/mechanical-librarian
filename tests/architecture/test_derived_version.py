@@ -261,11 +261,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # The genres offered to the owner are read through the shipped starter
     # list, whose version joins the digest (#1347; fixed-conservative-v68). One
     # proven record fills an empty series, description or genres field, and the
-    # refusals it adds decide those fields again (#1311).
+    # refusals it adds decide those fields again (#1311). An empty series takes
+    # the one the evidence agrees on (#1746, #1748).
     75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
+    # A record an owner's link keeps decides like any other match, so the
+    # link's own outcomes, reason and note are gone (#2893).
+    76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
     # The genre names each report holds or is sent, and the list revision a
     # set read under an owner's changes was read under (#1347).
-    76: ("b72a021b8bef06f60c3534d1184a929338c40cca256a856a0f9f208a1fdd995d", 1347),
+    77: ("TODO", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

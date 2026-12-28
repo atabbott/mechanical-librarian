@@ -20,11 +20,10 @@ on is the one place a later comparison rule (#2250) changes. It also accepts
 an ebook record the book's own ISBN lookup returned whose title the book's
 title adds one ADR-0067 decoration to, by the same authors
 (`decorated_isbn_proof`, #2900); a list of several series keeps
-the strict proof. A record that
-reached the report only through the owner's link or its anchor
-(`owner_link_reached`, #1477) proves nothing by itself: a value only such
-records prove is `OWNER_LINK_ONLY`, which the rich preview hands to the
-link gate citing only those records, so it is withheld and offered as on main.
+the strict proof. A record kept through the owner's link proves the book as
+any other does (ADR-0104, #2893). While that link stands the book is the one
+it names: titles are compared with the linked work's, and the file's own title,
+ISBN and ASIN, which may name another book, prove and excuse nothing.
 """
 
 from __future__ import annotations
@@ -69,7 +68,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
-    owner_link_reached,
+    owner_link_holds,
     provider_candidate_represents_target_series_work,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -125,9 +124,12 @@ _PART_OF_BOOK: Final = re.compile(
     re.IGNORECASE,
 )
 # "Part" and the number after it, read as `_PART_OF_BOOK` reads one: digits,
-# a number word or a roman numeral, after a space or a hyphen.
+# a number word or a roman numeral, after a space or a hyphen. A number that
+# goes on ("Part 2.5", "Part 2-3", "Part 2 of 3") is not that one part.
 _PART_NUMBER: Final = re.compile(
-    rf"part[\t\n\r\f\v \-\u2010\u2011]*([0-9]{{1,4}}\b|{_NUMBER_WORD})",
+    rf"part[\t\n\r\f\v \-\u2010\u2011]*([0-9]{{1,4}}\b|{_NUMBER_WORD})"
+    r"(?:\.0+\b)?(?![\t\n\r\f\v ]*(?:[.,/&+\-\u2010-\u2014]|(?:and|of|or|to)\b)"
+    rf"[\t\n\r\f\v ]*(?:[0-9]|{_NUMBER_WORD}))",
     re.IGNORECASE,
 )
 _NUMBER_WORDS: Final = {
@@ -173,10 +175,6 @@ _COLLECTION: Final = re.compile(
 # One book's position: one unsigned number, never a range or a list.
 _ONE_POSITION: Final = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,2})?$")
 
-# The value only records the owner's link reached prove: main's link gate
-# reason, which the rich preview leaves to that gate (#1477, S26).
-OWNER_LINK_ONLY: Final = "owner_link_unqualified"
-
 # The reasons this check records, in the order a field reports the first that
 # applies to any of its alternatives (`first_refusal`).
 REFUSAL_PRECEDENCE: Final = (
@@ -192,7 +190,6 @@ REFUSAL_PRECEDENCE: Final = (
     "book_part_or_excerpt",
     "series_position_in_collection",
     "series_author_grouping",
-    OWNER_LINK_ONLY,
     "target_work_applicability_unproved",
 )
 
@@ -212,8 +209,16 @@ def record_proves_book(
     wider Book matching level's projection, that level's admission. Unless
     ``strict``, an ebook record the book's own ISBN lookup returned also
     proves it when only one ADR-0067 decoration parts the titles
-    (`decorated_isbn_proof`, #2900).
+    (`decorated_isbn_proof`, #2900). While an owner's link stands that gave no
+    work to compare with, only the linked record itself is known to be the
+    book, whatever the file's own identifiers name (#2893).
     """
+    if (
+        _link_stands(report)
+        and report_work_identity_context(report) is None
+        and not owner_link_holds(report, provider.provider, candidate)
+    ):
+        return False
     if level is not None and level.admits(provider, candidate):
         return True
     return candidate in provider.candidates and (
@@ -244,8 +249,8 @@ def decorated_isbn_proof(
         or context is None
         or claims is None
         or candidate not in provider.candidates
-        or owner_link_reached(report, provider, candidate) is not None
-        or not any(
+        or not _linked_by_identifier(report, provider, candidate)
+        and not any(
             lane.kind is ProviderQueryKind.ISBN
             and lane.status is ProviderStatus.CANDIDATES
             and any(
@@ -289,6 +294,11 @@ def decorated_isbn_proof(
     if match.family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT:
         return not decoration_names_volume(component)
     return True
+
+
+def names_collection(text: str) -> bool:
+    """Whether a title or subtitle names several books."""
+    return _COLLECTION.search(text) is not None
 
 
 def failed_lookup_kind(
@@ -443,14 +453,15 @@ def own_identifier_lookup(
     target's assertion or a carried admission, ADR-0061), naming the one ASIN
     the lane looked up and the record states for its edition. The lane's
     identity is recomputed from those inputs, so a title search, a feed from
-    one, or the owner's link never counts. A record the owner's link reached
-    keeps that handling (#1477).
+    one, or a work link never counts. An edition or recording link names the
+    book's own identifier, so its record counts (`_linked_by_identifier`), and
+    while a link stands the file's identifier is the book's own only where the
+    link names it too (`_link_shares_identifier`).
     """
-    if (
-        candidate not in provider.candidates
-        or owner_link_reached(report, provider, candidate) is not None
-    ):
+    if candidate not in provider.candidates:
         return False
+    if _linked_by_identifier(report, provider, candidate):
+        return True
     return any(
         lane.status is ProviderStatus.CANDIDATES
         and bool(lane.input_references)
@@ -469,11 +480,68 @@ def own_identifier_lookup(
     )
 
 
+def _link_stands(report: MetadataReport) -> bool:
+    return report.owner_link is not None and report.owner_link.stands
+
+
+def _linked_by_identifier(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the owner's edition or recording link was read as this record.
+
+    As for the file's own lookup, the record must state that identifier for
+    its edition, and no other edition's ISBN.
+    """
+    link = report.owner_link
+    if (
+        link is None
+        or not link.stands
+        or not owner_link_holds(report, provider.provider, candidate)
+    ):
+        return False
+    if link.scope == "edition":
+        return set(_edition_isbn_families(candidate)) == {isbn_family(link.identity)}
+    return link.scope == "recording" and canonical_asin(
+        link.identity
+    ) in provider_claim_edition_asins(candidate.claims)
+
+
+def _edition_isbn_families(candidate: ProviderCandidate) -> tuple[str | None, ...]:
+    """The family of every ISBN a record states for its edition."""
+    return tuple(
+        isbn_family(claim.value)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.scope is ClaimScope.EDITION
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
+
+
+def _link_shares_identifier(report: MetadataReport, identifier: str | None) -> bool:
+    """Whether the owner's link leaves this identifier of the file to the book.
+
+    With no link standing it does. An edition link names the book's own ISBN
+    and a recording link its ASIN, so the file's counts where it is the same;
+    a work link names neither, and the file's may be another book's (#2893).
+    """
+    link = report.owner_link
+    if link is None or not link.stands:
+        return True
+    return identifier is not None and identifier == (
+        isbn_family(link.identity)
+        if link.scope == "edition"
+        else canonical_asin(link.identity)
+        if link.scope == "recording"
+        else None
+    )
+
+
 def _own_isbn_lane(
     report: MetadataReport, lane: ProviderLaneObservation, candidate: ProviderCandidate
 ) -> bool:
     family = lane.matched_family
-    if family is None:
+    if family is None or not _link_shares_identifier(report, family):
         return False
     local = tuple(
         claim
@@ -482,14 +550,7 @@ def _own_isbn_lane(
         and claim.canonical is not None
         and isbn_family(claim.canonical) == family
     )
-    families = tuple(
-        isbn_family(claim.value)
-        for claim in candidate.claims
-        if claim.kind is ClaimKind.ISBN
-        and claim.scope is ClaimScope.EDITION
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-    )
+    families = _edition_isbn_families(candidate)
     return (
         bool(local)
         and lane.input_references == tuple(sorted(claim.reference for claim in local))
@@ -526,6 +587,7 @@ def _own_asin_lane(
     asin = next(iter(asins))
     return (
         asin is not None
+        and _link_shares_identifier(report, asin)
         and asin in provider_claim_edition_asins(candidate.claims)
         and lane.identity
         == discovery_lane_identity(
@@ -596,9 +658,7 @@ def proven_record_refusal(
     ``records`` are the provider records the value's alternative cites.
     ``offered`` is a series value's memberships. ``every`` keeps main's rule
     that every record is proven, strictly, for a list of several series
-    (#987). A record only the owner's link reached proves nothing by itself:
-    beside one that does, it still counts as proven, and where only such
-    records prove the value, the answer is `OWNER_LINK_ONLY`.
+    (#987).
     """
     held = tuple(dict.fromkeys(records))
     if not held:
@@ -628,7 +688,11 @@ def proven_record_refusal(
     if _names_part_of_book(report, held):
         return "book_part_or_excerpt"
     if field == "series":
-        title = _target_text(report, TargetDestination.TITLE)
+        title = (
+            next(iter(book_titles(report)), None)
+            if _link_stands(report)
+            else _target_text(report, TargetDestination.TITLE)
+        )
         if (
             title is not None
             and _COLLECTION.search(title) is not None
@@ -641,14 +705,10 @@ def proven_record_refusal(
             return "series_position_in_collection"
         if len(offered) == 1 and _author_grouping(report, held, offered[0].name):
             return "series_author_grouping"
-    proofs = tuple(_proof(report, record, level, every) for record in held)
-    if every and None in proofs:
+    proven = proof_records(report, held, level=level, every=every)
+    if not proven or (every and proven != held):
         return "target_work_applicability_unproved"
-    if "proven" in proofs:
-        return None
-    if "link" in proofs:
-        return OWNER_LINK_ONLY
-    return "target_work_applicability_unproved"
+    return None
 
 
 def proof_records(
@@ -657,39 +717,18 @@ def proof_records(
     *,
     level: LevelEvidence | None = None,
     every: bool = False,
-    link_only: bool = False,
 ) -> tuple[Record, ...]:
     """The records a fill cites: each proven to be this book (#1311).
-
-    With ``link_only``, for an `OWNER_LINK_ONLY` value, only those the owner's
-    link reached, so the link gate sees the value stand on them alone.
-    """
-    return tuple(
-        record
-        for record in dict.fromkeys(records)
-        if (proof := _proof(report, record, level, every)) is not None
-        and (not link_only or proof == "link")
-    )
-
-
-def _proof(
-    report: MetadataReport,
-    record: Record,
-    level: LevelEvidence | None,
-    every: bool,
-) -> Literal["proven", "link"] | None:
-    """Whether a record proves the book by itself, only through the link, or not.
 
     With ``every`` (a list of several series) the proof is main's strict
     series rule, never a Book matching level's admission.
     """
-    provider, candidate = record
-    if not record_proves_book(
-        report, provider, candidate, None if every else level, strict=every
-    ):
-        return None
-    return (
-        "proven" if owner_link_reached(report, provider, candidate) is None else "link"
+    return tuple(
+        (provider, candidate)
+        for provider, candidate in dict.fromkeys(records)
+        if record_proves_book(
+            report, provider, candidate, None if every else level, strict=every
+        )
     )
 
 
@@ -741,6 +780,22 @@ def first_refusal(reasons: Iterable[str]) -> str | None:
     """The reason a field records when none of its alternatives may fill it."""
     present = set(reasons)
     return next((reason for reason in REFUSAL_PRECEDENCE if reason in present), None)
+
+
+def book_titles(report: MetadataReport) -> tuple[str, ...]:
+    """The book's title and subtitle, or the linked work's title alone.
+
+    While the owner's link stands, the file's own may name another book
+    (ADR-0104, #2893).
+    """
+    if _link_stands(report):
+        context = report_work_identity_context(report)
+        return () if context is None else (context[0],)
+    return tuple(
+        text
+        for destination in (TargetDestination.TITLE, TargetDestination.SUBTITLE)
+        if (text := _target_text(report, destination)) is not None
+    )
 
 
 def _target_text(report: MetadataReport, destination: TargetDestination) -> str | None:
@@ -809,11 +864,7 @@ def _names_part_of_book(report: MetadataReport, records: tuple[Record, ...]) -> 
     A record's own "Part N" is not a part where that record places the book
     at position N of a series it states (#1311): "Sand Part 2" is book 2.
     """
-    texts = [
-        text
-        for destination in (TargetDestination.TITLE, TargetDestination.SUBTITLE)
-        if (text := _target_text(report, destination)) is not None
-    ]
+    texts = [*book_titles(report)]
     for _, candidate in records:
         positions = _series_positions(candidate)
         if any(
@@ -834,15 +885,15 @@ def _names_part(text: str, positions: frozenset[float]) -> bool:
         if match.group().casefold() != "part":
             return True
         number = _PART_NUMBER.match(text, match.start())
-        if number is None or _part_number(number.group(1)) not in positions:
+        if number is None or stated_number(number.group(1)) not in positions:
             return True
     return False
 
 
-def _part_number(text: str) -> float | None:
-    """The number "Part" names: digits, a number word or a roman numeral."""
+def stated_number(text: str) -> float | None:
+    """The number a word states: digits, a number word or a roman numeral."""
     word = text.casefold()
-    if word.isdigit():
+    if word.isdecimal():
         return float(word)
     if word in _NUMBER_WORDS:
         return float(_NUMBER_WORDS[word])
@@ -915,17 +966,19 @@ def _author_grouping(
 __all__ = [
     "EMPTY_TARGET_STATES",
     "FAILED_LOOKUP_STATUSES",
-    "OWNER_LINK_ONLY",
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
+    "book_titles",
     "decorated_isbn_proof",
     "failed_lookup_kind",
     "first_refusal",
     "item_languages",
+    "names_collection",
     "own_identifier_lookup",
     "proof_records",
     "proven_record_refusal",
     "record_contradicts_book",
     "record_proves_book",
     "source_language_differs",
+    "stated_number",
 ]

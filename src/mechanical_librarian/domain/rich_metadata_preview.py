@@ -14,6 +14,10 @@ from dataclasses import dataclass, replace
 from collections.abc import Sequence
 from typing import Final, Literal, TypeGuard, cast
 
+from mechanical_librarian.domain.agreed_series import (
+    agreed_series,
+    title_gives_another_number,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
     qualified_policy_bases,
@@ -97,7 +101,6 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
-    OWNER_LINK_ONLY,
     Record,
     failed_lookup_kind,
     first_refusal,
@@ -131,6 +134,8 @@ RICH_PREVIEW_DESTINATIONS: Final = {
 _EMPTY: Final = frozenset(
     {TargetFieldState.MISSING, TargetFieldState.NULL, TargetFieldState.EMPTY}
 )
+# The options that write one series, the first of the chosen list.
+_FIRST_SERIES_OPTIONS: Final = frozenset({"primary_narrative", "source_order"})
 _ISBN13: Final = re.compile(r"^97[89][0-9]{10}$")
 _SUBTITLE_SEPARATORS: Final = (": ", " — ", " – ", " - ")
 _DESCRIPTION_AUTHORITY_ORDER: Final = (
@@ -393,8 +398,7 @@ def _fill_evidence(
     An alternative takes part when `proven_record_refusal` passes for the
     records it cites, after an audiobook's language gate has withheld its
     other-language sources (#1317). Each cites only its proven records'
-    claims, as a description did on main, so the owner-link gate reads what
-    the value stands on.
+    claims, as a description did on main.
     """
     known = frozenset() if report.audio is None else item_languages(report)
     taxonomy = field == "genres"
@@ -424,17 +428,14 @@ def _fill_evidence(
             continue
         records = _cited_records(kept, retained_claims)
         reason = proven_record_refusal(report, records, field, level=level)
-        # A value only the owner's link proves cites only those records, so
-        # the link gate withholds it and offers it, as on main (#1477, S26).
-        link_only = reason == OWNER_LINK_ONLY and report.owner_link is not None
-        if reason is not None and not link_only:
+        if reason is not None:
             refusals.append(reason)
             continue
         alternatives.append(alternative)
         references[alternative.alternative_id] = _proof_references(
             kept,
             retained_claims,
-            proof_records(report, records, level=level, link_only=link_only),
+            proof_records(report, records, level=level),
         )
     sources = tuple(
         candidate
@@ -898,6 +899,18 @@ def _project_at(
         reason = _automatic_series_abstention(
             report, result, candidate, retained_claims, target, level
         )
+        agreed = _agreed_series_fill(
+            field,
+            option,
+            target,
+            result,
+            proposal,
+            report,
+            level,
+            None if reason is not None else candidate,
+        )
+        if agreed is not None:
+            return agreed
         # A fill writes the first series alone and Automatic could not add the
         # rest later, so an ebook's list of several is the owner's (ADR-0119).
         if (
@@ -955,6 +968,75 @@ def _project_at(
         )
     return _candidate_preview(
         field, option, destination, target, proposal, candidate, references, current, format_only_genres
+    )
+
+
+def _agreed_series_fill(
+    field: str,
+    option: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    report: MetadataReport,
+    level: LevelEvidence | None,
+    chosen: ProposalAlternative | None,
+) -> RichFieldPreview | None:
+    """The empty series the evidence agrees on, unless ``chosen`` starts with it
+    already (ADR-0097, the agreed series amendment).
+
+    It fills with the one agreed series, taken from an offered list that starts
+    with it. For an ebook that list holds nothing else, because Automatic could
+    not add the rest later (ADR-0119); offered only with others, the agreed
+    series leaves the choice to the owner. It cites every record that gives it, whichever list each is in, so
+    the record that proves the book is always among them.
+    """
+    if target.state not in EMPTY_TARGET_STATES or option not in _FIRST_SERIES_OPTIONS:
+        return None
+    agreed = agreed_series(report, level)
+    if agreed is None:
+        return None
+    offers = tuple(
+        alternative
+        for alternative in result.alternatives
+        if alternative.value.kind is ProposalValueKind.SERIES
+        and agreed.leads(cast("tuple[TargetSeries, ...]", alternative.value.value))
+    )
+    if proposal.media_kind != "audiobook":
+        alone = tuple(
+            offer
+            for offer in offers
+            if len(cast("tuple[TargetSeries, ...]", offer.value.value)) == 1
+        )
+        if offers and not alone:
+            return _abstain(
+                field,
+                option,
+                target,
+                _data_value(target.value),
+                "series_several_offered",
+            )
+        offers = alone
+    if not offers or chosen in offers:
+        return None
+    # The offer most sources give; its identifier only settles a tie between
+    # lists that start with the same series.
+    offer = min(
+        offers,
+        key=lambda value: (-len(value.correlations), value.alternative_id),
+    )
+    return RichFieldPreview(
+        field,
+        option,
+        target.state.value,
+        _data_value(target.value),
+        "projected",
+        _data_value((offer.value.value[0],)),
+        None,
+        False,
+        None,
+        offer.alternative_id,
+        agreed.references(),
+        _candidate_combination_ids(proposal, offer),
     )
 
 
@@ -1576,10 +1658,7 @@ def _series_fill(
 ) -> tuple[str | None, tuple[str, ...]]:
     """An empty series value's refusal and the references its fill cites (#1311).
 
-    The fill cites only the records that prove it, beside any local claim, so
-    the owner-link gate reads what the value stands on. A value only the
-    owner's link proves is not refused here: it cites only those records, and
-    the gate withholds it and offers it, as on main (#1477, S26).
+    The fill cites only the records that prove it, beside any local claim.
     """
     offered = tuple(cast("tuple[TargetSeries, ...]", candidate.value.value))
     every = len(offered) != 1
@@ -1587,13 +1666,8 @@ def _series_fill(
     reason = proven_record_refusal(
         report, records, "series", level=level, offered=offered, every=every
     )
-    if reason == OWNER_LINK_ONLY and report.owner_link is not None:
-        cited = proof_records(
-            report, records, level=level, every=every, link_only=True
-        )
-        return None, _proof_references(
-            candidate.evidence_references, retained_claims, cited
-        )
+    if reason is None and not every and title_gives_another_number(report, offered[0]):
+        reason = "series_conflicting_membership"
     if reason is not None:
         return reason, ()
     cited = proof_records(report, records, level=level, every=every)

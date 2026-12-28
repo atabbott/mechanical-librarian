@@ -1418,12 +1418,18 @@ def _owner_link_evidence() -> dict[str, object]:
             "link_lanes": ["Open Library"],
             "anchored_lanes": ["Hardcover"],
             "offered": ["authors", "cover", "description", "genres", "title"],
-            "automatic_fields": [],
-            "automatic_decisions": [["authors", "keep_current"]],
+            "automatic_fields": ["description", "genres"],
+            "automatic_decisions": [
+                ["authors", "keep_current"],
+                ["description", "candidate"],
+                ["genres", "candidate"],
+            ],
             "cover_selections": 0,
-            "unqualified_reason": ["cover"],
             "chosen_destination": "description",
-            "effects": [["description", "human", "verified"]],
+            "effects": [
+                ["description", "human", "verified"],
+                ["genres", "automatic_policy", "verified"],
+            ],
             "readback_matches": True,
             "chosen_digest": "a" * 64,
             "readback_digest": "a" * 64,
@@ -1473,24 +1479,19 @@ def test_owner_link_evidence_passes_only_when_every_row_21_claim_holds() -> None
 @pytest.mark.parametrize(
     ("section", "key", "value", "failed"),
     [
-        # The defect the first installed run found: anchor-admitted genres
-        # decided and written automatically (contract line 53, S26).
         (
             "ebook",
             "automatic_decisions",
-            [["authors", "keep_current"], ["genres", "candidate"]],
-            "no_automatic_decision",
+            [["genres", "candidate"], ["title", "candidate"]],
+            "linked_evidence_decided",
         ),
         (
             "ebook",
             "effects",
-            [
-                ["description", "human", "verified"],
-                ["genres", "automatic_policy", "verified"],
-            ],
-            "no_automatic_effect",
+            [["description", "human", "verified"]],
+            "genres_written",
         ),
-        ("ebook", "automatic_fields", ["genres"], "no_automatic_decision"),
+        ("ebook", "automatic_fields", [], "linked_evidence_decided"),
         ("ebook", "cover_selections", 1, "no_cover_selection"),
         ("ebook", "before", "no_attention_needed", "ebook_was_not_matched"),
         ("ebook", "after", "not_matched", "ebook_left_not_matched"),

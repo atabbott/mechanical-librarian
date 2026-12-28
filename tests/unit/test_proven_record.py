@@ -7,17 +7,11 @@ description advice input). Every report is synthetic.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
 
-from mechanical_librarian.application.metadata_report import (
-    ProviderLaneResult,
-    TargetSnapshot,
-    metadata_discovery_plan,
-    provider_observation,
-)
-from mechanical_librarian.domain import proven_record as proven_record_module
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionPreferences,
@@ -34,40 +28,36 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
-    ProviderObservation,
     ProviderQueryKind,
-    ProviderStatus,
     TargetDestination,
+    TargetField,
     TargetFieldState,
     TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
     evaluate_report,
-    owner_link_reached,
-    owner_link_records,
+    provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
 )
 from mechanical_librarian.domain.proven_record import (
-    OWNER_LINK_ONLY,
     REFUSAL_PRECEDENCE,
     decorated_isbn_proof,
     first_refusal,
     own_identifier_lookup,
-    proof_records,
     proven_record_refusal,
+    record_contradicts_book,
     record_proves_book,
 )
-from mechanical_librarian.domain.reviewer_decision_summary import owner_link_only
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichFieldPreview,
     compile_rich_metadata_preview,
 )
 from mechanical_librarian.domain.shadow_outcome import (
-    OWNER_LINK_WOULD_ADMIT_RULE,
     _rich_field_outcome,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_links import LINKED_AUTHOR
 from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
     _AGREEING_BESIDE_THE_LINK,
@@ -83,8 +73,11 @@ from tests.support.proven_record_reports import (
     _linked,
     _looked_up_ebook,
     _own_asin_audiobook,
+    _records,
+    _under_an_unread_link,
 )
 
+LINKED_NOVEL = "Linked Title: A Novel"
 _FIELDS = ("series", "description_fill", "genres")
 
 
@@ -523,8 +516,22 @@ def test_a_records_part_matching_its_own_series_position_fills(
         ("Slough House Part", ("Slough House", "3")),
         ("Slough House Part 3: Prologue", ("Slough House", "3")),
         ("Slough House Part 3: Sampler", ("Slough House", "3")),
+        ("Slough House Part 3.5", ("Slough House", "3")),
+        ("Slough House Part 3-4", ("Slough House", "3")),
+        ("Slough House Part 3 & 4", ("Slough House", "3")),
+        ("Slough House Part Three of Four", ("Slough House", "3")),
     ),
-    ids=("other_position", "other_number_word", "no_number", "prologue", "sampler"),
+    ids=(
+        "other_position",
+        "other_number_word",
+        "no_number",
+        "prologue",
+        "sampler",
+        "half_number",
+        "range",
+        "two_parts",
+        "one_of_several",
+    ),
 )
 def test_a_records_part_without_its_series_position_still_refuses(
     subtitle: str, series: tuple[str, str]
@@ -1259,148 +1266,6 @@ def test_several_series_never_prove_through_a_book_matching_level() -> None:
     )
 
 
-def _second_series(provider: str, identity: str = "edition-1") -> ProviderCandidate:
-    """A record stating `_SERIES` and a second series, so the list has two."""
-    candidate = _candidate(provider, identity)
-    extra = (
-        _claim(
-            provider,
-            identity,
-            ClaimKind.SERIES,
-            "Second Series",
-            scope=ClaimScope.WORK,
-            order=22,
-        ),
-        _claim(
-            provider,
-            identity,
-            ClaimKind.SERIES_SEQUENCE,
-            "1",
-            scope=ClaimScope.WORK,
-            order=23,
-        ),
-    )
-    return replace(candidate, claims=(*candidate.claims, *extra))
-
-
-def _two_proven(*, several: bool = False) -> MetadataReport:
-    """Two records, each kept by its own lookup by the book's ISBN."""
-    report = _ebook(_second_series("catalogue") if several else _candidate("catalogue"))
-    lane = metadata_discovery_plan(
-        TargetSnapshot("ebook", _TITLE, (), fields=report.target.fields),
-        report.local_claims[:2],
-    ).lanes[0]
-    record = _second_series("hardcover-b") if several else _candidate("hardcover-b")
-    second = provider_observation(
-        "hardcover-b",
-        (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (record,)),),
-        authority="hardcover",
-    )
-    return MetadataReport.create(
-        target=report.target,
-        file=report.file,
-        local_claims=report.local_claims,
-        local_reasons=report.local_reasons,
-        providers=tuple(
-            sorted((*report.providers, second), key=lambda value: value.provider)
-        ),
-    )
-
-
-def _reached_through_link(monkeypatch: pytest.MonkeyPatch, *providers: str) -> None:
-    """Mark these providers' records as reached only through the owner's link.
-
-    The synthetic builders cannot stand a link beside a record proven by the
-    book's own title: while a link stands, records are compared with its
-    anchor, so such a record contradicts it. In a real report the mix comes
-    from the link's own lanes (#1477). Only `proven_record` reads the stub.
-    """
-
-    def reached(
-        report: MetadataReport,
-        provider: ProviderObservation,
-        candidate: ProviderCandidate,
-    ) -> str | None:
-        return "owner_link_anchor" if provider.provider in providers else None
-
-    monkeypatch.setattr(proven_record_module, "owner_link_reached", reached)
-
-
-@pytest.mark.parametrize("several", (False, True), ids=("one_series", "several"))
-def test_a_record_proven_by_itself_settles_beside_one_the_link_reached(
-    monkeypatch: pytest.MonkeyPatch, several: bool
-) -> None:
-    """Delta review of review 1's fix: a mixed proof is a proof, as on main.
-
-    With a list of several series every record must prove the book; one only
-    the link reached still counts beside one that proves it by itself. Before
-    the fix, such a list was left to the link gate citing only the link's
-    record, so it was withheld where main admits it.
-    """
-    report = _two_proven(several=several)
-    records = tuple(
-        (provider, candidate)
-        for provider in report.providers
-        for candidate in provider.candidates
-    )
-    offered = (
-        (TargetSeries(*_SERIES), TargetSeries("Second Series", "1"))
-        if several
-        else (TargetSeries(*_SERIES),)
-    )
-
-    _reached_through_link(monkeypatch, "hardcover-b")
-    assert (
-        proven_record_refusal(report, records, "series", offered=offered, every=several)
-        is None
-    )
-    assert proof_records(report, records, every=several) == records
-    assert proof_records(report, records, every=several, link_only=True) == (
-        records[1],
-    )
-
-    _reached_through_link(monkeypatch, "catalogue", "hardcover-b")
-    assert (
-        proven_record_refusal(report, records, "series", offered=offered, every=several)
-        == OWNER_LINK_ONLY
-    )
-
-
-@pytest.mark.parametrize("several", (False, True), ids=("one_series", "several"))
-def test_a_proven_record_beside_one_the_link_reached_still_fills(
-    monkeypatch: pytest.MonkeyPatch, several: bool
-) -> None:
-    """The fill cites both records, so the link gate does not withhold it.
-
-    Several series are proven the same way, and an ebook then asks (ADR-0119).
-    """
-    report = _two_proven(several=several)
-    _reached_through_link(monkeypatch, "hardcover-b")
-    cited = {
-        provider.provider: {claim.reference for claim in candidate.claims}
-        for provider in report.providers
-        for candidate in provider.candidates
-    }
-
-    fields = _rich_fields(report)
-
-    if several:
-        assert fields["series"].reason == "series_several_offered"
-        return
-    for name, field in fields.items():
-        assert field.outcome == "projected", name
-        references = set(field.source_evidence_references)
-        assert references & cited["catalogue"], name
-        assert references & cited["hardcover-b"], name
-        assert not owner_link_only(
-            report,
-            field.source_evidence_references,
-            _DESTINATIONS[name],
-            field.desired_value,
-            field.current_value,
-        ), name
-
-
 def _populated(case: str) -> MetadataReport:
     """The reports main's outcomes were taken from (below), by case name."""
     medium, _, name = case.partition("-")
@@ -1847,47 +1712,44 @@ def _rich_fields(report: MetadataReport) -> dict[str, RichFieldPreview]:
     }
 
 
-@pytest.mark.parametrize(
+_BESIDE = pytest.mark.parametrize(
     "others", ((), (_AGREEING_BESIDE_THE_LINK,)), ids=("alone", "beside_agreeing")
 )
-def test_a_value_only_the_owners_link_proves_is_left_to_the_link_gate(
-    others: tuple[ProviderCandidate, ...],
-) -> None:
-    """Review 1, B1: an agreeing unprovable record no longer lets it through.
+_FILE_TITLES = pytest.mark.parametrize(
+    "title",
+    ("Wrong Local Title", "Prologue: Wrong Local Title", "Wrong Local Books 1-3"),
+    ids=("another_title", "part", "collection"),
+)
 
-    The fill cites only the records that prove it, all reached through the
-    link, so the gate withholds it with ADR-0092's would-admit note and the
-    owner is offered it. Before the fix, the series and genres cited the
-    agreeing record too, so the gate let them be decided automatically.
+
+@_BESIDE
+@_FILE_TITLES
+def test_a_value_the_owners_link_proves_fills_an_empty_field(
+    title: str, others: tuple[ProviderCandidate, ...]
+) -> None:
+    """A linked book's record fills what any search match would (#2893).
+
+    The records name the linked book and the file's title names another, a part
+    or several books. The fill cites only the records that prove it.
     """
-    report = _linked(*others)
-    reached = {
+    report = _linked(*others, title=title)
+    proven = {
         claim.reference
         for provider in report.providers
         for candidate in provider.candidates
-        if owner_link_reached(report, provider, candidate) is not None
+        if record_proves_book(report, provider, candidate)
         for claim in candidate.claims
     }
-    unreached = {
-        claim.reference
-        for provider in report.providers
-        for candidate in provider.candidates
-        if owner_link_reached(report, provider, candidate) is None
-        for claim in candidate.claims
+    expected = {
+        "series": [{"name": _SERIES[0], "sequence": _SERIES[1]}],
+        "description_fill": _DESCRIPTION,
+        "genres": list(_GENRES),
     }
 
     for name, field in _rich_fields(report).items():
-        assert field.outcome == "projected", name
-        assert set(field.source_evidence_references) <= reached, name
-        assert not set(field.source_evidence_references) & unreached, name
-        gate = owner_link_only(
-            report,
-            field.source_evidence_references,
-            _DESTINATIONS[name],
-            field.desired_value,
-            field.current_value,
-        )
-        assert gate, name
+        assert field.outcome == "projected", (name, field.reason)
+        assert _plain((field.desired_value,)) == _plain((expected[name],)), name
+        assert set(field.source_evidence_references) <= proven, name
         outcome = _rich_field_outcome(
             field,
             category=name,
@@ -1895,51 +1757,194 @@ def test_a_value_only_the_owners_link_proves_is_left_to_the_link_gate(
             policy_destination="automatic",
             proposal_id="review_proposal_" + "c" * 64,
             catalogue_sha256="d" * 64,
-            link_only=gate,
         )
-        assert (outcome.disposition, outcome.reason_code) == (
-            "abstention",
-            "owner_link_unqualified",
-        ), name
-        assert outcome.candidate_id is None
-        assert outcome.to_data()["would_admit"] == {
-            "alternative_reference": field.source_candidate_id,
-            "rule": OWNER_LINK_WOULD_ADMIT_RULE,
-        }
+        assert outcome.disposition == "candidate", name
+        assert outcome.candidate_id == field.source_candidate_id
 
 
-@pytest.mark.parametrize("field", ("series", "description", "genres"))
 @pytest.mark.parametrize(
-    "others", ((), (_AGREEING_BESIDE_THE_LINK,)), ids=("alone", "beside_agreeing")
+    "linked_isbn", (None, "9780441172719"), ids=("work", "edition")
 )
-def test_a_record_only_the_link_reached_proves_nothing_by_itself(
-    field: str, others: tuple[ProviderCandidate, ...]
+@pytest.mark.parametrize("title", (_TITLE, f"{_TITLE} (Slough House)"))
+def test_the_files_own_isbn_fills_nothing_from_a_book_the_owner_did_not_link(
+    title: str, linked_isbn: str | None
 ) -> None:
-    """Review 1, B1, the second layer: the check itself names the link."""
-    report = _linked(*others)
-    records = tuple(
-        (provider, candidate)
-        for provider in report.providers
-        for candidate in provider.candidates
-        if provider.provider != "open_library"
+    """The file names another book by title, authors and ISBN alike (#2893).
+
+    Without the link that record proves the book and fills all three fields.
+    While the link stands it is another work, whatever lookup found it.
+    """
+    found = _candidate("catalogue")
+    unlinked = _ebook(found, title=title)
+    assert proven_record_refusal(unlinked, _records(unlinked), "description") is None
+
+    report = _linked(found=found, title=title, linked_isbn=linked_isbn)
+
+    record = next(
+        value for value in _records(report) if value[0].provider == "catalogue"
     )
-    offered = (TargetSeries(*_SERIES),) if field == "series" else ()
+    assert not own_identifier_lookup(report, *record)
+    assert not record_proves_book(report, *record)
+    for name, field in _rich_fields(report).items():
+        assert field.outcome != "projected", name
+    with pytest.raises(ValueError):
+        DescriptionAdviceInput.from_report(report, DescriptionPreferences())
+
+
+@pytest.mark.parametrize(
+    ("linked_isbn", "own"),
+    (("9780306406157", True), ("9780441172719", False), (None, False)),
+    ids=("the_linked_edition", "another_edition", "a_work_link"),
+)
+def test_the_files_isbn_is_the_books_where_the_link_names_it(
+    linked_isbn: str | None, own: bool
+) -> None:
+    """A record found by the ISBN the edition link names never contradicts
+    the book by its spelling, as without a link; a work link names no ISBN."""
+    found = _candidate("catalogue", title="Linkd Title, Reissue", author=LINKED_AUTHOR)
+    report = _linked(found=found, linked_isbn=linked_isbn)
+    record = next(
+        value for value in _records(report) if value[0].provider == "catalogue"
+    )
+
+    assert own_identifier_lookup(report, *record) is own
+    assert record_contradicts_book(report, *record) is not own
+
+
+@pytest.mark.parametrize("record", ("Linked Title", LINKED_NOVEL), ids=("bare", "same"))
+def test_a_linked_editions_record_proves_a_title_its_other_source_decorates(
+    record: str,
+) -> None:
+    """Two sources hold the linked ISBN and write its title differently. The
+    file states another book's ISBN, and the link's lookup is the book's own."""
+    copy = _candidate("linked-copy", title=record, author=LINKED_AUTHOR)
+    report = _linked(
+        found=_candidate(
+            "catalogue",
+            series=None,
+            description="Another book's description, of some length.",
+            genres=("Romance",),
+        ),
+        copy=copy,
+        linked_title=LINKED_NOVEL,
+        linked_isbn="9780441172719",
+    )
+
+    linked = next(
+        value for value in _records(report) if value[0].provider == "linked-copy"
+    )
+    assert own_identifier_lookup(report, *linked)
+    for name, field in _rich_fields(report).items():
+        assert field.outcome == "projected", (name, field.reason)
+
+
+def test_a_linked_record_of_two_editions_is_not_the_books_own_lookup() -> None:
+    """A record stating another edition's ISBN too keeps the ordinary proof,
+    as the file's own ISBN lookup does (ADR-0070, amendment 1)."""
+    single = _candidate("linked-copy", title="Linked Title", author=LINKED_AUTHOR)
+    double = replace(
+        single,
+        claims=(
+            *single.claims,
+            _claim(
+                "linked-copy",
+                single.identity,
+                ClaimKind.ISBN,
+                "9781861972712",
+                scope=ClaimScope.EDITION,
+                applicability="ebook",
+                order=40,
+            ),
+        ),
+    )
+    own = {}
+    for name, copy in (("single", single), ("double", double)):
+        report = _linked(
+            found=_candidate("catalogue", series=None, genres=()),
+            copy=copy,
+            linked_title=LINKED_NOVEL,
+            linked_isbn="9780441172719",
+        )
+        record = next(
+            value for value in _records(report) if value[0].provider == "linked-copy"
+        )
+        own[name] = (
+            own_identifier_lookup(report, *record),
+            record_proves_book(report, *record),
+        )
+
+    assert own == {"single": (True, True), "double": (False, False)}
+
+
+@pytest.mark.parametrize(
+    "unlinked",
+    (
+        lambda: _ebook(_candidate("catalogue")),
+        lambda: _ebook(_candidate("catalogue"), title=f"{_TITLE} (Slough House)"),
+        lambda: _own_asin_audiobook(),
+    ),
+    ids=("ebook", "decorated_ebook", "audiobook"),
+)
+def test_nothing_the_file_names_proves_a_book_whose_link_could_not_be_read(
+    unlinked: Callable[[], MetadataReport],
+) -> None:
+    """With no work read to compare with, the file may name another book."""
+    alone = unlinked()
+    assert all(record_proves_book(alone, *value) for value in _records(alone))
+
+    report = _under_an_unread_link(alone)
+
+    assert not any(record_proves_book(report, *value) for value in _records(report))
+    for name, field in _rich_fields(report).items():
+        assert field.outcome != "projected", name
+    if report.audio is None:
+        assert not any(
+            provider_candidate_represents_target_series_work(report, *value)
+            for value in _records(report)
+        )
+
+
+def test_a_files_asin_is_not_the_books_own_beside_a_work_link() -> None:
+    """A file may carry another book's ASIN, as it may another's ISBN (#2893)."""
+    alone = _own_asin_audiobook()
+    (record,) = _records(alone)
+
+    assert own_identifier_lookup(alone, *record)
+    assert not own_identifier_lookup(_under_an_unread_link(alone), *record)
+
+
+def test_a_subtitle_is_not_read_as_a_missing_title() -> None:
+    book = _ebook(_candidate("catalogue"), subtitle="Books 1-3")
+    report = MetadataReport.create(
+        target=replace(
+            book.target,
+            fields=tuple(
+                TargetField(TargetDestination.TITLE, TargetFieldState.MISSING)
+                if field.destination is TargetDestination.TITLE
+                else field
+                for field in book.target.fields
+            ),
+        ),
+        file=book.file,
+        local_claims=book.local_claims,
+        local_reasons=book.local_reasons,
+        providers=book.providers,
+    )
 
     assert (
-        proven_record_refusal(report, records, field, offered=offered)  # type: ignore[arg-type]
-        == OWNER_LINK_ONLY
+        proven_record_refusal(
+            report, _records(report), "series", offered=(TargetSeries(*_SERIES),)
+        )
+        == "target_work_applicability_unproved"
     )
 
 
-def test_the_adviser_still_reads_a_description_only_the_link_proves() -> None:
-    """As on main: advice only suggests, and is never applied beside the link."""
+def test_the_adviser_reads_a_description_the_link_proves() -> None:
     report = _linked(_AGREEING_BESIDE_THE_LINK)
 
     projected = DescriptionAdviceInput.from_report(report, DescriptionPreferences())
 
     assert projected.descriptions == (_DESCRIPTION,)
-    # `admit_by_automatic_policy` applies nothing beside such a record.
-    assert owner_link_records(report)
 
 
 # ----------------------------------------------------------- the adviser

@@ -22,7 +22,7 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 from mechanical_librarian.adapters.providers.visible_text import read_description
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
-    recording_identity_decides,
+    admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     audiobook_identity,
@@ -199,7 +199,7 @@ def _validate_automatic_decision_authority(
     """Bind an automatic decision to the exact immutable authorities it names."""
     if (
         report.audio is not None
-        and not recording_identity_decides(report)
+        and not admitted_audiobook_identity(report)
         and not _unaccepted_recording_genres(decision, report, proposal_set)
     ):
         raise FieldEffectError("authority_binding")
@@ -853,9 +853,8 @@ def _cover_automatic_decision_value(
 ) -> object:
     """Bind qualified cover authority to its exact current consideration."""
     # An audiobook with no admitted recording has no automatic authority: its
-    # work-route cover is an owner choice only (ADR-0073, #1642). Nor has one
-    # only the owner's running-time band admitted (#2220).
-    if report.audio is not None and not recording_identity_decides(report):
+    # work-route cover is an owner choice only (ADR-0073, #1642).
+    if report.audio is not None and not admitted_audiobook_identity(report):
         raise FieldEffectError("authority_binding")
     if automatic_excluded_format(report.file.format):
         raise FieldEffectError("authority_binding")

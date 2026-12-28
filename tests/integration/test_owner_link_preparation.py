@@ -12,7 +12,6 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
-from unittest import mock
 
 import httpx
 import pytest
@@ -32,7 +31,6 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
-    owner_link_admission,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLinkScope,
@@ -61,7 +59,11 @@ from tests.support.owner_link_preparation import (
     _recording_report,
     _store,
 )
-from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
+from tests.support.owner_links import (
+    LINKED_AUTHOR,
+    LINKED_TITLE,
+    owner_link_admission,
+)
 
 
 def test_a_linked_work_is_read_by_key_and_anchors_every_other_search(
@@ -393,12 +395,7 @@ def test_a_file_recording_link_prepares_as_a_search_link_to_the_same_asin(
     assert filed.owner_link == replace(searched.owner_link, runtime_confirmed=False)
 
 
-def test_an_identifier_is_never_proposed_from_a_record_only_the_link_kept(
-    tmp_path: Path,
-) -> None:
-    # S25 (#1477): a recording link's record names the book; the ASIN it
-    # carries is not proposed from it. The ungated control shows that record
-    # would otherwise supply exactly that observation.
+def test_a_recording_links_record_proposes_its_asin(tmp_path: Path) -> None:
     report = _recording_report(tmp_path, 970)
     (member,) = (
         candidate
@@ -409,7 +406,5 @@ def test_an_identifier_is_never_proposed_from_a_record_only_the_link_kept(
     assert owner_link_admission(report, "audnexus", member.edition_identity) == (
         "owner_link"
     )
-    assert proposal_set._observations(report, TargetDestination.ASIN) == ()
-    with mock.patch.object(proposal_set, "owner_link_reached", return_value=None):
-        ungated = proposal_set._observations(report, TargetDestination.ASIN)
-    assert [observed.value.value for observed in ungated] == [ASIN]
+    observed = proposal_set._observations(report, TargetDestination.ASIN)
+    assert [value.value.value for value in observed] == [ASIN]

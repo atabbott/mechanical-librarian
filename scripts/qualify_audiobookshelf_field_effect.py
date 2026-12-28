@@ -4233,18 +4233,13 @@ def _owner_link_case(
         ),
         # Every automatic row of the case, by destination and outcome: a
         # field the policy already holds as the owner's keeps its current
-        # value without asking, and no row may name a linked value.
+        # value without asking.
         "automatic_decisions": [list(row) for row in automatic_rows],
         "withheld": {
             name: field.get("automatic_withheld_reason")
             for name, field in sorted(fields.items())
         },
         "cover_selections": cover_selections,
-        "unqualified_reason": sorted(
-            name
-            for name, field in fields.items()
-            if "owner_link_unqualified" in json.dumps(field)
-        ),
     }
 
 
@@ -4258,7 +4253,8 @@ def _owner_link_write(
     case_id: str,
     field: dict[str, object],
 ) -> dict[str, object]:
-    """The owner chooses the description; consent and resume write it once."""
+    """The owner chooses the description Automatic also decided; consent and
+    resume write it once, as the owner's, and the automatic genres."""
     selected = cast("list[object]", field["proposed_values"])[0]
     decided = client.post(
         f"/api/v1/review-cases/{case_id}/decisions",
@@ -4293,12 +4289,13 @@ def _owner_link_write(
                 ).fetchall()
             )
         )
-        if any(
-            operation.plan.work_id == item
-            and operation.plan.destination == "description"
-            and operation.state in {"verified", "stale", "superseded", "abandoned"}
+        settled = {
+            operation.plan.destination
             for operation in operations
-        ):
+            if operation.plan.work_id == item
+            and operation.state in {"verified", "stale", "superseded", "abandoned"}
+        }
+        if {"description", "genres"} <= settled:
             break
         time.sleep(0.25)
     if client.post("/api/v1/field-effects/pause", headers=headers).status_code != 204:
@@ -4339,7 +4336,7 @@ def _owner_link_ebook(
     continuous,
     base: str,
 ) -> dict[str, object]:
-    """Link the junk-titled EPUB as This book; its offer stays the owner's."""
+    """Link the junk-titled EPUB as This book; its evidence decides as any."""
     item = libraries.ebook_item
     before = _owner_link_row(client, item)
     result, cards = _owner_link_search(
@@ -4647,18 +4644,25 @@ def _require_installed_owner_link_evidence(evidence: dict[str, object]) -> None:
         "anchor_steers_other_source": ebook.get("anchored_lanes") == ["Hardcover"],
         "offered_for_review": {"cover", "description", "genres"}
         <= set(ebook.get("offered") or ()),
-        "no_automatic_decision": ebook.get("automatic_fields") == []
-        and not any(
-            outcome != "keep_current"
-            for _, outcome in ebook.get("automatic_decisions") or ()
-        ),
+        # Description and genres pass their own rules on the linked evidence
+        # (ADR-0104); an ebook's title and authors need more than a link.
+        "linked_evidence_decided": ebook.get("automatic_fields")
+        == ["description", "genres"]
+        and [
+            destination
+            for destination, outcome in ebook.get("automatic_decisions") or ()
+            if outcome != "keep_current"
+        ]
+        == ["description", "genres"],
         "no_cover_selection": ebook.get("cover_selections") == 0,
-        "owner_link_unqualified": bool(ebook.get("unqualified_reason")),
         "owner_choice_written": ebook.get("chosen_destination") == "description"
         and ["description", "human", "verified"] in (ebook.get("effects") or ()),
-        "no_automatic_effect": all(
-            origin == "human" for _, origin, _ in ebook.get("effects") or ()
-        ),
+        "genres_written": [
+            [destination, state]
+            for destination, origin, state in ebook.get("effects") or ()
+            if origin != "human"
+        ]
+        == [["genres", "verified"]],
         "exact_readback": ebook.get("readback_matches") is True
         and ebook.get("readback_digest") == ebook.get("chosen_digest"),
         "audiobook_was_not_matched": recording.get("before") == "not_matched",

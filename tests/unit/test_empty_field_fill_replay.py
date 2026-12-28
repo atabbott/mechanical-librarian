@@ -273,7 +273,7 @@ def test_a_set_field_whose_verdict_changed_is_counted_apart(tmp_path: Path) -> N
     assert detail["target_held_changed"]["series"]["total"] == 1
 
 
-def test_a_value_automatic_leaves_to_the_owner_is_not_counted_as_written(
+def test_a_value_the_owners_link_proves_is_counted_as_written(
     tmp_path: Path,
 ) -> None:
     document, detail = _compare(
@@ -284,10 +284,11 @@ def test_a_value_automatic_leaves_to_the_owner_is_not_counted_as_written(
     )
     series = document["fields"]["ebook"]["series"]
     assert series["projected"] == _changes(newly_filled=1)
-    assert series["automatic"] == _changes(still_not_filled=1)
-    left = document["left_to_owner_after"]["ebook"]
-    assert left == {name: {"owner_link_unqualified": 1} for name in replay.FIELDS}
-    assert detail["newly_filled"]["series"]["total"] == 0
+    assert series["automatic"] == _changes(newly_filled=1)
+    assert document["left_to_owner_after"]["ebook"] == {
+        name: {} for name in replay.FIELDS
+    }
+    assert detail["newly_filled"]["series"]["total"] == 1
 
 
 def test_an_unlisted_reason_is_counted_without_its_text(tmp_path: Path) -> None:
@@ -399,6 +400,20 @@ def test_the_emission_records_its_build(tmp_path: Path) -> None:
     assert emitted["derived_version"] == schema.DERIVED_VERSION
     commit, _changed = replay.build_commit()
     assert emitted["commit"] == commit
+
+
+def test_an_after_file_from_another_commit_is_refused(tmp_path: Path) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
+    document = json.loads(after.read_text(encoding="utf-8"))
+    document["commit"] = "a" * 40
+    after.write_text(json.dumps(document), encoding="utf-8")
+
+    code, stdout, stderr = _compare_files(before, after)
+
+    assert (code, stdout) == (2, "")
+    assert "not from this checkout's build" in stderr
 
 
 def test_an_existing_detail_path_is_refused(tmp_path: Path) -> None:

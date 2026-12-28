@@ -45,7 +45,6 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
-    OWNER_LINK_ONLY,
     item_languages,
     proven_record_refusal,
     record_proves_book,
@@ -73,7 +72,11 @@ DESCRIPTION_INSTRUCTION = (
     "Use only those descriptions and apply the selected cleanup preferences: "
     "remove_marketing removes marketing material; remove_sales_boasts removes "
     "sales figures and bestseller boasts; remove_praise removes pull quotes and "
-    "author praise. Return exactly description and disposition. Use ready when "
+    "author praise. Write plain text in paragraphs with one blank line between "
+    "them: start a new paragraph where the subject changes, and keep a short "
+    "description as one. A source on one line marks where its paragraphs and "
+    "list items ended with a bullet between spaces; never copy that mark. "
+    "Return exactly description and disposition. Use ready when "
     "the cleanup task is complete, otherwise needs_review. Return no commentary, "
     "confidence, evidence, source identity or tool instructions."
 )
@@ -165,10 +168,7 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
     """Each source text whose stating records pass `proven_record_refusal`.
 
     Records state the same text when their canonical description text is
-    equal; the text the adviser reads is each proven record's own. A text
-    only records the owner's link reached prove is read too, as on main: the
-    adviser only suggests, and advice beside such a record is never applied
-    automatically (`owner_link_records`, #1477, S26). An audiobook's records
+    equal; the text the adviser reads is each proven record's own. An audiobook's records
     in another language are left out first, as the preview's #1317 gate
     leaves them out, so they neither prove nor refuse a text.
     """
@@ -204,7 +204,7 @@ def _proven_descriptions(report: MetadataReport) -> tuple[str, ...]:
                     ((provider, candidate) for provider, candidate, _ in records),
                     "description",
                 )
-                in {None, OWNER_LINK_ONLY}
+                is None
                 for provider, candidate, value in records
                 if record_proves_book(report, provider, candidate)
             }

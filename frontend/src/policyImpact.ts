@@ -92,13 +92,9 @@ const refusedInServerWords = new Set([
 ])
 
 // Automatic could name a value but leaves it to the owner, in the stored
-// outcome's words: not offered, only the owner's link, or the replacement of
-// an invalid ISBN not yet qualified (#2429).
-const leftToOwner = new Set([
-  'automatic_unqualified',
-  'owner_link_unqualified',
-  'malformed_isbn_unqualified',
-])
+// outcome's words: not offered, or the replacement of an invalid ISBN not yet
+// qualified (#2429).
+const leftToOwner = new Set(['automatic_unqualified', 'malformed_isbn_unqualified'])
 
 // The group and the cell already say nothing changes; the note says why.
 const ignored = 'Set to Ignore.'

@@ -240,8 +240,8 @@ automatically true, and a catalogue value does not always apply to this edition.
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
 subtitle, authors, description, genres, tags, series and cover. Automatic fills
-an empty description or genre list from such a record when confirmed matches
-cannot. Its other values are offered only in fields Automatic does not decide,
+an empty description, genre list or [agreed series](#series) from such a record
+when confirmed matches cannot. Its other values are offered only in fields Automatic does not decide,
 and take no part in an automatic choice until the qualification in #1418
 passes. Edition details need a confirmed match
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
@@ -249,14 +249,9 @@ passes. Edition details need a confirmed match
 A work you linked to a source record is read through that link, and the
 record's title and authors replace the file's own when other sources are
 asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
-Values that only the link, or that anchor, brought in are offered for you to
-choose at every Book matching level. They take no part in an automatic choice,
-cover switch or description fill, and never supply an ISBN or ASIN, until the
-link rules pass their own qualification (#1479). A field set to Automatic
-then reads "Only the book you linked supports this value, so it is left to
-you." The shadow record notes what Automatic would have chosen. While a work is
-linked to a recording whose running time only you accepted, nothing on it is
-decided automatically, and the policy preview shows no write for it
+The records the link brings in count like any other match, at every Book
+matching level and for every field, including a recording whose running time
+only you accepted
 ([Find this book](find-this-book.md#after-a-link-changes)).
 
 Agreement counts only between independent sources. Several metadata sources
@@ -503,6 +498,17 @@ listed. An ebook is left to you, because Automatic cannot add the others later
 ([ADR-0119](../architecture/decisions/0119-one-identity-for-each-series.md)).
 You can accept the whole list.
 
+Before that, `primary_narrative` and `source_order` fill an empty series with
+the one the evidence agrees on. Two independent sources give its name and
+whole number, and more sources than give any other series; or one does, and
+the book's title names the series beside its own title, as in "Title: Saga
+Book 3" but not "Children of Saga". Audible and Audnexus count as one. Another
+number for it in a source, the title or the subtitle, a source title naming a
+collection, a name ending in "verse" or "universe", and the refusals under
+[Empty fields](#empty-fields) stop this rule. An ebook also needs a list
+offering that series alone
+([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
+
 A series source must describe this work. A record already admitted as this work
 or recording qualifies. Any other needs a successful lookup by the book's own
 ISBN and the same complete, ordered authors. The book's title must also equal
@@ -603,10 +609,11 @@ list's order. Two that share none are offered side by side.
 Automatic does not read the list. Genres and tags copy one complete, ordered
 list from a source tied to this work, with nothing added or renamed. Filling
 empty genres needs a record that proves the list is about this book
-([Empty fields](#empty-fields)). Changing genres already set needs only no
-contradiction, and creator names that differ only in a fixed set of display
-forms count as none. They do not prove the same work. When real alternatives
-compete, Automatic abstains. Under `fill_empty`, genres already set are kept.
+([Empty fields](#empty-fields)). Changing genres already set, or filling an
+audiobook's list of only format words, needs only no contradiction, and creator
+names that differ only in a fixed set of display forms count as none. They do
+not prove the same work. When real alternatives compete, Automatic abstains.
+Under `fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed

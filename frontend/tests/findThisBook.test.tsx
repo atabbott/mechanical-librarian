@@ -1202,7 +1202,15 @@ describe('what each scope uses', () => {
     expect(scopeLines(card(), 'google_books', 'ebook')).toEqual([
       'This book uses the record’s title, authors, description, and language.',
     ])
-    expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([])
+  })
+
+  it('names what a link to a book gives an audiobook', () => {
+    expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([
+      'This book uses the record’s title, series, genres, and description.',
+    ])
+    expect(scopeLines(card({ scopes: ['work'] }), 'open_library', 'audiobook')).toEqual([
+      'This book uses the record’s title, publication date, and description.',
+    ])
   })
 
   it('says nothing of a source this medium does not link from', () => {
