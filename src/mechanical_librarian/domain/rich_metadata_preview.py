@@ -14,7 +14,10 @@ from dataclasses import dataclass, replace
 from collections.abc import Sequence
 from typing import Final, Literal, TypeGuard, cast
 
-from mechanical_librarian.domain.agreed_series import agreed_series
+from mechanical_librarian.domain.agreed_series import (
+    agreed_series,
+    title_gives_another_number,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     identity_for_effect,
     qualified_policy_bases,
@@ -1663,6 +1666,8 @@ def _series_fill(
     reason = proven_record_refusal(
         report, records, "series", level=level, offered=offered, every=every
     )
+    if reason is None and not every and title_gives_another_number(report, offered[0]):
+        reason = "series_conflicting_membership"
     if reason is not None:
         return reason, ()
     cited = proof_records(report, records, level=level, every=every)

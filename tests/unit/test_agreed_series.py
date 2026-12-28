@@ -404,6 +404,43 @@ def test_a_number_too_long_to_read_leaves_the_series_to_the_owner() -> None:
     assert _agreed(report) is None
 
 
+@pytest.mark.parametrize(
+    ("title", "outcome", "reason"),
+    (
+        ("Real Tigers: Slough House Book 3", "projected", None),
+        ("Real Tigers", "projected", None),
+        (
+            "Real Tigers: Slough House Book 2",
+            "abstain",
+            "series_conflicting_membership",
+        ),
+    ),
+    ids=("same_number", "no_number", "other_number"),
+)
+def test_a_title_giving_the_series_another_number_stops_one_records_fill(
+    title: str, outcome: str, reason: str | None
+) -> None:
+    """The book's own title is evidence against the number one record states."""
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    field = _series(report)
+
+    assert (field.outcome, field.reason) == (outcome, reason)
+
+
+def test_a_direction_mark_after_a_bracket_is_no_part_of_a_title() -> None:
+    title = "Real Tigers (Slough House)\u200e"
+    report = _ebook(_candidate("catalogue", title=title), title=title)
+
+    assert _agreed(report) == ("title_names_series", "3")
+
+
+def test_a_series_named_only_by_an_apostrophe_does_not_fail_the_preview() -> None:
+    report = _ebook(_candidate("catalogue", series=("\u2019", "3")))
+
+    assert _agreed(report) is None
+
+
 def test_an_ebook_offered_the_agreed_series_only_with_another_asks() -> None:
     """Automatic could not add the other later (ADR-0119), and it does not fall
     back to the series the evidence agrees less on."""
@@ -629,3 +666,19 @@ def test_a_linked_books_series_is_not_refused_by_the_files_title(
     others = (_AGREEING_BESIDE_THE_LINK,) if agreeing else ()
 
     assert _agreed(_linked(*others, title=title, linked_title=linked_title)) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "linked_title", "outcome"),
+    (
+        ("Joe Country: Slough House Book 6", "Real Tigers", "projected"),
+        ("Real Tigers", "Real Tigers: Slough House Book 2", "abstain"),
+    ),
+    ids=("file_names_another_book", "link_gives_another_number"),
+)
+def test_a_linked_books_own_number_is_read_from_the_linked_title(
+    title: str, linked_title: str, outcome: str
+) -> None:
+    field = _series(_linked(title=title, linked_title=linked_title))
+
+    assert field.outcome == outcome

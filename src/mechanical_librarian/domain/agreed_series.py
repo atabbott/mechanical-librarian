@@ -21,6 +21,9 @@ from decimal import Decimal
 from math import isfinite
 from typing import Final, Literal
 
+from mechanical_librarian.domain.field_value_comparison import (
+    without_format_characters,
+)
 from mechanical_librarian.domain.letter_case import roman_numeral
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -137,7 +140,7 @@ def agreed_series(
     for key, rows in given.items():
         number = _one_number(series for _, series, _ in rows)
         names = frozenset(
-            _bare_name(bibliographic_tokens(series.name.translate(_APOSTROPHES)))
+            _bare_name(bibliographic_tokens(_plain(series.name)))
             for _, series, _ in rows
         )
         if (
@@ -165,6 +168,20 @@ def agreed_series(
         ):
             named.append(AgreedSeries(key, number, "title_names_series", records))
     return named[0] if len(named) == 1 else None
+
+
+def title_gives_another_number(report: MetadataReport, series: TargetSeries) -> bool:
+    """Whether the book's own title names this series with another number.
+
+    Its own title is the linked work's while the owner's link stands.
+    """
+    if not (series.sequence or "").strip():
+        return False
+    names = frozenset({_bare_name(bibliographic_tokens(_plain(series.name)))})
+    return any(
+        _read_title(text, names).numbers - {_number(series.sequence)}
+        for text in book_titles(report)
+    )
 
 
 def _listed(
@@ -238,8 +255,13 @@ def _titles(candidate: ProviderCandidate) -> tuple[str, ...]:
     )
 
 
+def _plain(name: str) -> str:
+    """The name without its apostrophes, unless it is nothing but them."""
+    return name.translate(_APOSTROPHES).strip() or name
+
+
 def _key(name: str) -> str:
-    return series_name_equivalence_key(name.translate(_APOSTROPHES))
+    return series_name_equivalence_key(_plain(name))
 
 
 def _number(sequence: str | None) -> Decimal | None:
@@ -276,7 +298,8 @@ def _read_title(title: str, names: frozenset[tuple[str, ...]]) -> _TitleReading:
     parts = tuple(
         part
         for part in _TITLE_PARTS.split(title.translate(_APOSTROPHES))
-        if part.strip()
+        # A direction mark left after a bracket is no part of a title.
+        if without_format_characters(part).strip()
     )
     outside = tuple(_without_name(part, names) for part in parts)
     if all(words is None for words in outside):
@@ -355,4 +378,4 @@ def _word_number(word: str) -> Decimal | None:
     return Decimal(int(stated)) if stated is not None and isfinite(stated) else None
 
 
-__all__ = ["AgreedSeries", "agreed_series"]
+__all__ = ["AgreedSeries", "agreed_series", "title_gives_another_number"]
