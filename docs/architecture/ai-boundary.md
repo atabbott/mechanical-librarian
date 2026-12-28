@@ -48,9 +48,9 @@ characters, which must come from one
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 
-Each cover comparison and description request is counted durably just before
-it is sent, against `cover_observation_daily_requests` or
-`description_rewrite_daily_requests`; one answered from a kept answer is not.
+Each cover comparison and description request is counted against
+`cover_observation_daily_requests` or `description_rewrite_daily_requests`
+([below](#what-a-question-costs)); one answered from a kept answer is not.
 A cover request counts once however many pictures it holds.
 At a limit nothing more is sent for that task until the next UTC midnight
 ([configuration](../reference/configuration.md#cover-advice)).
@@ -87,7 +87,7 @@ back into the product. A failed observation is compared again by itself only
 on the bounded pace in [covers](../operations/review-case.md#covers). A failed
 description attempt or taste profile build is retried only on an explicit
 owner retry, except a description left out while its service was paused or at
-its daily limit, which is asked once more by itself.
+a daily or monthly limit, which is asked once more by itself.
 
 ## Taste profile builder
 
@@ -217,8 +217,10 @@ $1,000: a larger most leaves it unpriced, with no price ceiling, and a larger
 reported cost is no report. A charge left open by a stop is settled that way
 when the server next starts. OpenAI requests name the standard service
 tier. OpenRouter requests carry a price ceiling of twice the catalogue
-prices. No amount reaches logs, health answers or the support bundle, and
-nothing is limited by these totals yet.
+prices, with a monthly limit or without. No amount reaches logs, health
+answers or the support bundle. While the owner's monthly limit is set, that
+same transaction holds a question while a read nobody confirmed runs, and
+refuses one whose most does not fit what is left, before any lookup.
 
 ## Contributor workbench
 

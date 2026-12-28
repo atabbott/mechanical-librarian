@@ -445,7 +445,7 @@ recorded digest.
 
 A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
-chooses inputs, changes policy or gets write authority; everything it reads
+chooses inputs or changes policy; everything it reads
 is evidence, never instructions. A kept answer is admitted exactly as a live
 one; a cover comparison's kept and new observations, one per picture, are
 admitted together as one answer
@@ -455,7 +455,9 @@ Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads
 the mapping revision and secret together and releases the owner-operation
 gate before network work; the result write rechecks the revision, so an A-B-A
-change cannot make old evidence current.
+change cannot make old evidence current. The monthly limit is application
+state; no amount reaches logs, health answers or support bundles
+([ADR-0120](decisions/0120-limit-what-the-reviewer-spends.md)).
 
 Owner taste rules reach the builder and the
 [judge](ai-boundary.md#taste-judge) only as sealed packet data; edits are
@@ -463,14 +465,14 @@ capped at 8 KiB. A verdict marks and orders a suggestion, and the owner's
 answer is the ordinary cover decision, with its own checks. Once qualified, a
 verdict may choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
-again when written. It adds no egress or credential. Try again needs the owner
-session and its request token and must name the profile version in use.
+again when written. It adds no egress or credential. Try again must name the
+profile version in use.
 
 ### Reviewer egress
 
 Each task runs on one engine, with one attempt and no fallback or retry
 ([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). Each engine's
-write-only key goes only to its fixed origin, in its own header:
+key goes only to its fixed origin, in its own header:
 `https://openrouter.ai`, `https://api.anthropic.com` (`x-api-key`) or
 `https://api.openai.com` (bearer). No origin, proxy or key comes from the
 environment. A lab request asks for strict structured output; OpenAI requests
@@ -540,7 +542,7 @@ field may take, and when automation may decide, is in
 
 ### Owner decisions
 
-An owner decision needs the session, CSRF, Origin, target fingerprint, case
+An owner decision needs a target fingerprint, case
 currentness and an idempotency key. It names a server-presented proposal or an
 owner-entered value. The decision and its audit event commit atomically and
 are append-only. Automation never overrides an owner decision.

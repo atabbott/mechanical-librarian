@@ -600,10 +600,16 @@ names that model, and provenance records it. An OpenRouter model is accepted
 only if it supports structured outputs, returns text and takes the task's
 input: images for cover review, the taste profile and its suggestion model,
 text for description advice.
-A description model on OpenRouter also needs prompt and completion prices. Pricing and the
-cost estimate are described in
-[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md) and
-[reviewer cost measurement](../development/reviewer-cost-measurement.md).
+A description model on OpenRouter also needs prompt and completion prices.
+Pricing is described in
+[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md).
+
+The monthly limit is application state too, in whole US dollars from 1 to
+10,000 or none, set only in Settings → Reviewer and never in the bootstrap
+file or `review`. It survives restarts and upgrades. The estimate beside a model
+comes from what its settled questions cost, or from the release's measured
+figure until 20 have settled
+([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
 
 ### Cover advice
 

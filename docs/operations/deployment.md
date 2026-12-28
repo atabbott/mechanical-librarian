@@ -544,8 +544,8 @@ accepted but has no effect.
    description and the **Description adviser**'s text. History records advice,
    selection and application. Stale advice stays visible but cannot be
    selected. Failed work needs an explicit retry and never spends again on its
-   own; only a description left out while its service was paused or at its
-   daily limit is asked again by itself.
+   own; only a description left out while its service was paused or at a
+   daily or monthly limit is asked again by itself.
 
 Field limits and request contents are in
 [description advice](../reference/configuration.md#description-advice).
@@ -554,6 +554,16 @@ Field limits and request contents are in
 own, apart from the policy draft. In file mode, set `review.work_identity`
 instead. The values are in
 [book matching](../reference/configuration.md#book-matching).
+
+### Monthly limit
+
+**Monthly limit.** Settings → Reviewer takes one amount in whole US dollars for a UTC calendar month, across every task and service. It is off until you set it. Each question is counted before it is sent, and then at the cost the service reports or at the app’s own stated prices. If the service confirms nothing, the question counts at the most it can cost. When the next question does not fit what is left, books are prepared without new questions until the month ends or you raise the limit. Tax, fees, a price changed since your release and other use of the key are outside the figure. A limit set on the service’s own account is the stronger one.
+
+New questions found while Mechanical Librarian reads a library wait until the
+read ends, and are then asked if their estimate fits what is left. Otherwise
+Activity gives their estimate, and **Ask until the limit** asks them until the
+limit is reached. The limit is kept in the database in file mode too
+([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
 
 ## Writes to Audiobookshelf
 
