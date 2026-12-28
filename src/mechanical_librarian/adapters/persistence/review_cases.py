@@ -508,7 +508,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             self._connection, proposal_set, report, destinations, self._documents
         ):
             raise ReviewAdmissionStaleError
-        if level_fills_changed(self._connection, report, current_policy, proposal_set):
+        if level_fills_changed(
+            self._connection, report, current_policy, proposal_set, self._documents
+        ):
             raise ReviewAdmissionStaleError
         if self._connection.execute(
             "SELECT report_id FROM current_metadata_report_lineages WHERE connection_name=? AND library_name=? AND item_id=?",

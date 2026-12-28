@@ -110,6 +110,7 @@ from mechanical_librarian.application.review_pipeline import (
     DISCOVERY_FAILURE_CODES,
     PipelineAction,
     ReviewPipelineClaimContention,
+    ReviewPipelineError,
 )
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.audiobook_corroboration import recording_unmatched
@@ -2794,16 +2795,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._require_staged_shadow_projection_current(
                     action.review_case_id, action
                 )
-                if self._restart_under_current_policy(action, completed_at):
-                    # A genre list change while it was projected reads its
-                    # set otherwise, so the work is proposed again (#1347).
-                    refresh_preparation_work(
-                        self._connection, action.action_id, completed_at
-                    )
-                    self._pending_claim = (None,)
-                    self._connection.commit()
-                    self.commit_review_pipeline_claim()
-                    return None
+                if self._changed_reading_report(action) is not None:
+                    # A genre list change before this transaction reads the
+                    # set otherwise. Failing as stale undoes what was
+                    # projected, and the work is proposed again (#1347).
+                    raise ReviewPipelineError("stale")
             values: list[object] = [target[0], completed_at]
             assignment = ""
             if target[1] is not None:
@@ -3475,40 +3471,20 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         }
         return proposal_set_content_address(data) == proposal_set_id
 
-    def _restart_under_current_policy(
-        self, action: PipelineAction, restarted_at: int
-    ) -> bool:
-        """Restart a settling action's work when what reads its set changed.
+    def _changed_reading_report(self, action: PipelineAction) -> str | None:
+        """The report to propose from again, when what read its set changed.
 
         A policy save restarts the works that have a current case. One between
         its proposal and its first projection has none yet, and one being
-        projected cannot be reset under its action. Whatever such an action
-        failed with, its proposal is under a policy no longer active, so the
-        work goes back to proposal from its report (ADR-0034). A genre list
-        change that reads the set otherwise does the same: it kept the work
-        while the action ran (#1347). So does one made while a proposal action
-        ran, whose set, read under the list before it, is refused at publish:
-        the work is proposed again under the list now.
+        projected cannot be reset under its action. Its proposal is under a
+        policy no longer active, so the work goes back to proposal from its
+        report (ADR-0034). A genre list change that reads the set otherwise
+        does the same: it kept the work while the action ran (#1347). A
+        proposal action reads both in the transaction that publishes its set,
+        so nothing changes under it.
         """
-        if action.stage == "proposal":
-            row = self._connection.execute(
-                "SELECT work.report_id FROM review_preparation_work work "
-                "WHERE work.work_id=? AND work.stage='proposal' "
-                "AND work.state='running' AND work.attempt=? "
-                "AND work.report_id IS NOT NULL AND EXISTS("
-                "SELECT 1 FROM genre_list_changes change "
-                "WHERE change.library_name=work.library_name "
-                "AND change.created_at>=work.updated_at)",
-                (action.action_id, action.attempt),
-            ).fetchone()
-            if row is None:
-                return False
-            self._restart_metadata_policy_work(
-                action.action_id, action.stage, row[0], restarted_at
-            )
-            return True
         if action.stage not in {"admission", "projection"}:
-            return False
+            return None
         row = self._connection.execute(
             "SELECT work.report_id,proposal.document "
             "FROM review_preparation_work work JOIN proposal_sets proposal "
@@ -3518,7 +3494,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             (action.action_id, action.stage, action.attempt),
         ).fetchone()
         if row is None:
-            return False
+            return None
         proposal = ProposalSet.from_json(row[1])
         policy = self._current_resolved_metadata_policy(action.library)
         replaced = (
@@ -3531,9 +3507,26 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             None if policy is None else human_review_destinations(policy),
             self._documents,
         ):
+            return None
+        return str(row[0])
+
+    def _restart_under_current_policy(
+        self, action: PipelineAction, restarted_at: int
+    ) -> bool:
+        """Restart a settling action's work when what read its set changed,
+        whatever the action failed with (`_changed_reading_report`).
+
+        When a stored document or the list cannot be read, the action settles
+        with its own failure, and its next stage meets the fault itself.
+        """
+        try:
+            report_id = self._changed_reading_report(action)
+        except (MetadataReportError, ValueError):
+            return False
+        if report_id is None:
             return False
         self._restart_metadata_policy_work(
-            action.action_id, action.stage, row[0], restarted_at
+            action.action_id, action.stage, report_id, restarted_at
         )
         return True
 
@@ -3886,6 +3879,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 report,
                 self._current_resolved_metadata_policy(report.target.library),
                 ProposalSet.from_json(row[0]),
+                self._documents,
             )
         except (MetadataReportError, ValueError):
             return None

@@ -2570,7 +2570,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             if type(library) is not str:
                 raise MetadataReportError("level reconciliation source is invalid")
             policy = self.current_resolved_metadata_policy(library)
-            if level_fills_changed(self._connection, report, policy, proposal):
+            if level_fills_changed(
+                self._connection, report, policy, proposal, self._documents
+            ):
                 transaction.commit()
                 return "refill"
             reconcile_case_level_in_transaction(
