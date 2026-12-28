@@ -79,7 +79,7 @@ _READERS: dict[str, str] = {
     "domain/proposal_set.py::_series_observations": "beside_target",
     "domain/provider_value_language.py::established_work_languages": ("beside_target"),
     "domain/reviewer_decision_summary.py::creator_role_evidence": "display",
-    "domain/rich_metadata_preview.py::_item_languages": "refusal",
+    "domain/rich_metadata_preview.py::_item_language_values": "refusal",
     "domain/shadow_outcome.py::_withdrawn_audiobook_identity": "refusal",
     "application/metadata_report.py::audiobook_discovery_plan": "asin_by_basis",
     "application/metadata_report.py::_asserted_asin_references": "asin_by_basis",

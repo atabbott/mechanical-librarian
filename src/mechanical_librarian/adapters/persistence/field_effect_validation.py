@@ -99,6 +99,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
@@ -172,6 +173,24 @@ _RICH_PRESERVATION_CATEGORIES = frozenset(
 )
 
 
+def _unaccepted_recording_genres(
+    decision: AutomaticDecision, report: MetadataReport, proposal_set: ProposalSet
+) -> bool:
+    """The one automatic value of an audiobook with no accepted recording (#2898)."""
+    if decision.policy_category != "genres" or decision.outcome != "candidate":
+        return False
+    fill = unaccepted_recording_genre_fill(
+        report,
+        next(
+            value
+            for value in proposal_set.results
+            if value.destination is TargetDestination.GENRES
+        ),
+        decision.policy_option.split(":", 1)[0],
+    )
+    return fill is not None and fill.alternative_id == decision.candidate_id
+
+
 def _validate_automatic_decision_authority(
     decision: AutomaticDecision,
     case: ReviewCase,
@@ -180,7 +199,11 @@ def _validate_automatic_decision_authority(
     source_outcome: ShadowOutcomeSet,
 ) -> ShadowFieldOutcome:
     """Bind an automatic decision to the exact immutable authorities it names."""
-    if report.audio is not None and not recording_identity_decides(report):
+    if (
+        report.audio is not None
+        and not recording_identity_decides(report)
+        and not _unaccepted_recording_genres(decision, report, proposal_set)
+    ):
         raise FieldEffectError("authority_binding")
     # An AZW3 or MOBI work has no automatic authority until the owner has run
     # its qualification (#751, #1482).

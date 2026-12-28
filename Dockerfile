@@ -69,7 +69,7 @@ RUN cd frontend \
     && npm run typecheck \
     && npm run build
 
-FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS build
+FROM python:3.15.3-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS build
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml setup.py uv.lock README.md LICENSE ./
@@ -113,7 +113,7 @@ RUN --mount=type=bind,target=/context \
 # Rust toolchain's standard library source. The script stops the build when
 # any component has no licence text, or a file in the virtual environment
 # belongs to no component.
-FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS notices
+FROM python:3.15.3-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS notices
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 COPY --from=probe-build /licenses/ffmpeg /notices/ffmpeg
 COPY --from=frontend-build /build/frontend/build-notices/browser-packages.json /notices/browser-packages.json
@@ -135,7 +135,7 @@ RUN python3 -I /notices/write_third_party_notices.py \
         --cpython-sha256 "${PYTHON_SHA256}" \
         --cpython-version "${PYTHON_VERSION}"
 
-FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
+FROM python:3.15.3-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 # The base image ships its standard library without bytecode. Its own
 # `site-packages` holds only pip, which nothing in the container runs.

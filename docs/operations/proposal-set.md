@@ -173,8 +173,13 @@ AI.
   states the class's display name, such as `English`. `bh` resolves to `bih`,
   and `und` gives no authority. A current value of that class spelled another
   way gets a `language_display_name` proposal, which Automatic decides like a
-  fill, except an audiobook's regional tag, which stays the owner's. Beside another language, an alternative of the current value's class
-  is dropped, so only the other language is offered
+  fill, except an audiobook's regional tag, which stays the owner's. Beside
+  another language, an alternative of the current value's class is dropped, so
+  only the other language is offered. When an ebook's sources all name one
+  unrelated language, two independent ones do so on a record its ISBN reached that
+  names its title and author, and the file names no third or unreadable
+  language, the proposal is `language_sources_contradict_current`, which Automatic
+  decides too; any other conflict is `field_policy_conflict`
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 - **Publisher** and imprint observations bound to the edition are separate
   acceptable alternatives. A provider observation also needs a compatible
@@ -208,9 +213,8 @@ AI.
   ASIN whose stored text is not a valid one is decided as an empty field is,
   so a valid alternative is proposed in its place. Automatic holds that ISBN
   replacement until its qualification record exists, and is never offered the
-  ASIN replacement. Automatic holds both reasons
-  until each has its
-  [qualification record](../product/rich-metadata-qualification.md#separate-records)
+  ASIN replacement. Automatic fills an empty ISBN elected for either reason,
+  as it does any other
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
   On an audiobook, exactly one ISBN family with its own `recording_associated`
   relationship can be proposed, for an empty or a populated ISBN.
@@ -280,11 +284,24 @@ A title may be elected by any of these, each with its own reason:
   combination carries goes back to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
+A record counts as a source only when it names the book's authors. Authors
+are compared person by person, in any order, and a name the record credits
+in another role, such as translator, is set aside. A source that returns one
+book twice under two work records names one work when the second title is
+written alike or is longer by a subtitle, sales line or generic tail, never
+by series text or a volume number. A longer form of the current title
+that only the book states does not keep the title asking when two sources
+state the current title and none states another (#2901).
+
 Authors left unresolved after the contributor-display election are decided by
-the same comparison on both media: the current names are kept
-(`contributor_names_written_alike`), or a `Last, First` name is turned round,
-on two independent sources, into the list one states letter for letter,
-accents included (`contributor_name_turned_round`).
+the same comparison on both media. The current names are kept, including
+when a source names the same people in another order
+(`contributor_names_written_alike`). A `Last, First` name is turned round
+into the list a source states letter for letter, accents included
+(`contributor_name_turned_round`). That needs two independent sources, or
+the book's own ISBN record alone. A narrator list is kept the same way when
+every other value offered is that list joined into one string by commas or
+semicolons.
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.

@@ -21,8 +21,23 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook's language that no source names
+  is replaced automatically when at least two independent sources, matched by
+  the book's ISBN, name one other language and no source disagrees. A record
+  counts only when it names the book's title and author (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
 - The foot of Settings says which release or commit is running and links its
   licence and source (#2910).
+- **Derived regeneration required.** An ebook with no series is left to you
+  when its source lists more than one. Automatic wrote only the first, and could
+  not add the others later. You can accept the whole list. One series is still
+  filled, and a series already written stays (#2932).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may
@@ -1348,6 +1363,14 @@ brackets are GitHub issues.
   asking. A title naming an edition still asks. Authors written differently,
   such as `Last, First`, no longer ask, nor does a cover over such a title.
   A "Copyright" or "Contents" heading is never read as the title (#2250).
+- **Derived regeneration required.** More titles, authors and narrators that
+  differ only in how they are written are now settled without asking. A
+  source that lists one book twice no longer counts as naming two books.
+  Authors are compared person by person, in any order, and a surname-first
+  name can be turned round on the book's own ISBN record alone. When two
+  sources agree on a title, a longer form that only the book states no
+  longer keeps the title asking. A narrator tag that joins the names into
+  one line counts as the same list (#2901).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.

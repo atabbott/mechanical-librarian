@@ -81,7 +81,8 @@ WORD_BUDGET = 6000
 # (#2823) took it 13 over, and 7,300 since the title capitals (#2728), the
 # kept description shown with no adviser (#2172) and the two-source language
 # fill (#2251) took it 110 over, and 7,400 since the written-form rules (#2250)
-# took it 34 over, under the same word.
+# took it 34 over, and 7,600 since the language replacement (#2256) took it
+# 29 over, under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word, and 6,700 since the libraries of an added source
 # (#1495) took it 38 over, under the same word.
@@ -89,7 +90,7 @@ WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6700,
     Path("docs") / "architecture" / "security.md": 6500,
     Path("docs") / "architecture" / "sqlite-topology.md": 6500,
-    Path("docs") / "product" / "automation-policy.md": 7400,
+    Path("docs") / "product" / "automation-policy.md": 7600,
 }
 
 # A decision file is `NNNN-slug.md`. The index and the template describe the
