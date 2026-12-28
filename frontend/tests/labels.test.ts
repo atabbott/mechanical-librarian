@@ -301,9 +301,7 @@ describe('field observation text (#1894)', () => {
     ['A Book', null, 'title', 'A Book'],
     ['The Title: A Book', null, 'title', 'The Title: A Book'],
   ] as const)('reads %j stating %j under %j as %j', (observation, language, destination, shown) => {
-    expect(fieldObservationText({ observation, language }, destination as TargetDestination)).toBe(
-      shown,
-    )
+    expect(fieldObservationText({ observation, language }, destination)).toBe(shown)
   })
 })
 

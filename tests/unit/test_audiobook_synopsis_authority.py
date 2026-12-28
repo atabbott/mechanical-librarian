@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -472,7 +473,7 @@ def test_owner_routing_alternatives_and_finality(tmp_path, mode, choice):
             "An explorer crosses the sea and discovers an ancient city.",
         }
         command = RecordHumanDecision(repository, clock=lambda: 10)
-        args = dict(
+        args: dict[str, Any] = dict(
             proposal_id=field["proposal_id"],
             target_fingerprint=field["target_fingerprint"],
             destination="description",
@@ -491,11 +492,11 @@ def test_owner_routing_alternatives_and_finality(tmp_path, mode, choice):
             case_id,
             **(
                 args
-                | {
-                    "outcome": "keep_current" if choice is None else "accept",
-                    "selected_value": None if choice is None else alternatives[choice],
-                    "idempotency_key": "synopsis-owner-final",
-                }
+                | dict[str, Any](
+                    outcome="keep_current" if choice is None else "accept",
+                    selected_value=None if choice is None else alternatives[choice],
+                    idempotency_key="synopsis-owner-final",
+                )
             ),
         )
         repository.persist_shadow_outcome(case_id, 11)

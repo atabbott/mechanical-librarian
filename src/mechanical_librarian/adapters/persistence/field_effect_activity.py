@@ -4710,7 +4710,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     timeout=_ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
                 )
             ) as verifier:
-                row = verifier.execute("PRAGMA quick_check").fetchone()
+                row = cast(
+                    "tuple[object, ...] | None",
+                    verifier.execute("PRAGMA quick_check").fetchone(),
+                )
         finally:
             if binding is not None:
                 binding.finish_full_check(started, passed=row == ("ok",))
