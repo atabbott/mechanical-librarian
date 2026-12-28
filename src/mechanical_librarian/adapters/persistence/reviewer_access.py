@@ -10,8 +10,10 @@ from threading import RLock
 from typing import Literal, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
+    release_spending_descriptions,
     request_description_preparation,
     retry_description_preparations,
+    spending_description_members,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
@@ -926,14 +928,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         reached_at, too_large, questions, cost = (
             (None, None, 0, 0) if state is None else state
         )
-        left_out = spending_cover_members(self._connection, None)[1] + int(
-            self._paused(
-                "SELECT count(*) FROM current_description_advice p "
-                "JOIN description_advice_attempts a "
-                "ON a.attempt_id=p.attempt_id "
-                "WHERE a.state='failed' AND a.failure='spending_limit'",
-                (),
-            ).fetchone()[0]
+        left_out = (
+            spending_cover_members(self._connection, None)[1]
+            + spending_description_members(self._connection, None)[1]
         )
         if (
             reached_at is None
@@ -1178,22 +1175,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             None if everything else self._released_at(group.month, group.limit.revision)
         )
         release_spending_covers(self._connection, now, released)
-        retry_description_preparations(
-            self._connection,
-            now,
-            [
-                case_id
-                for (case_id,) in self._paused(
-                    "SELECT p.review_case_id FROM current_description_advice p "
-                    "JOIN description_advice_attempts a "
-                    "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
-                    "AND a.failure IN ('spending_held','spending_limit') "
-                    "AND NOT COALESCE(a.failure='spending_limit' "
-                    "AND a.updated_at>=?,0) ORDER BY p.review_case_id",
-                    (released,),
-                )
-            ],
-        )
+        release_spending_descriptions(self._connection, now, released)
         self._window(now)
         if not pressed and group.limit.limit is not None:
             self._paused(
@@ -1261,18 +1243,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         cover_held, cover_limited, cover_excluded = spending_cover_members(
             self._connection, released
         )
-        descriptions = dict.fromkeys(
-            (("spending_held", 0), ("spending_limit", 0), ("spending_limit", 1)), 0
+        description_held, description_limited, description_excluded = (
+            spending_description_members(self._connection, released)
         )
-        for failure, late, count in self._paused(
-            "SELECT a.failure,COALESCE(a.updated_at>=?,0),count(*) "
-            "FROM current_description_advice p JOIN description_advice_attempts a "
-            "ON a.attempt_id=p.attempt_id WHERE a.state='failed' AND a.failure "
-            "IN ('spending_held','spending_limit') GROUP BY 1,2",
-            (released,),
-        ):
-            descriptions[(failure, late if failure == "spending_limit" else 0)] += count
-        description_excluded = descriptions[("spending_limit", 1)]
         return SpendingGroup(
             limit,
             month,
@@ -1285,11 +1258,10 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             bool(asking),
             (
                 cover_held + cover_limited - cover_excluded,
-                descriptions[("spending_held", 0)]
-                + descriptions[("spending_limit", 0)],
+                description_held + description_limited - description_excluded,
             ),
             (cover_excluded, description_excluded),
-            cover_held + descriptions[("spending_held", 0)],
+            cover_held + description_held,
             bool(reached),
             None if answer is None else answer[0],
             answer is not None and bool(answer[1]),

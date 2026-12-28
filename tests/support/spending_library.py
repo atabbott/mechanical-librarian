@@ -23,6 +23,7 @@ _TABLES = (
     "cover_considerations",
     "current_description_advice",
     "description_advice_attempts",
+    "proposal_sets",
 )
 _KEYED = {
     "item_id",

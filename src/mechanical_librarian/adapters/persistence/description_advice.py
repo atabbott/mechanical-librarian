@@ -1543,6 +1543,78 @@ def retry_description_preparations(
     _request_description_scans(connection, now, scans)
 
 
+# A current description the monthly limit held for its read's end or left
+# out, whose case is current, so a release can ask it again: a member of the
+# group asking first weighs (ADR-0120 S9). `:released` is the last release
+# without a press; one left out since then does not go out that way again.
+_SPENDING_DESCRIPTION_SQL = (
+    "FROM current_description_advice p JOIN description_advice_attempts a "
+    "ON a.attempt_id=p.attempt_id JOIN current_review_case_lineages c "
+    "ON c.review_case_id=p.review_case_id WHERE a.state='failed' "
+    "AND a.failure IN ('spending_held','spending_limit') "
+)
+_SPENDING_DESCRIPTION_EXCLUDED_SQL = (
+    "COALESCE(a.failure='spending_limit' AND a.updated_at>=:released,0)"
+)
+
+
+def spending_description_members(
+    connection: sqlite3.Connection, released_at: int | None
+) -> tuple[int, int, int]:
+    """The group's descriptions: how many were held, how many left out at
+    the limit, and how many of those a release without a press leaves out
+    (ADR-0120 S9)."""
+    held, limited, excluded = connection.execute(
+        "SELECT COALESCE(SUM(a.failure='spending_held'),0),"
+        "COALESCE(SUM(a.failure='spending_limit'),0),"
+        "COALESCE(SUM("
+        + _SPENDING_DESCRIPTION_EXCLUDED_SQL
+        + "),0) "
+        + _SPENDING_DESCRIPTION_SQL,
+        {"released": released_at},
+    ).fetchone()
+    return int(held), int(limited), int(excluded)
+
+
+def release_spending_descriptions(
+    connection: sqlite3.Connection, now: int, released_at: int | None
+) -> None:
+    """Ask again each description of the group in the caller's transaction,
+    as `retry_description_preparations` does, in a few statements whatever
+    their number; but, after a release without a press at ``released_at``,
+    none left out since then (ADR-0120 S9)."""
+    members = (
+        "SELECT p.review_case_id "
+        + _SPENDING_DESCRIPTION_SQL
+        + "AND NOT "
+        + _SPENDING_DESCRIPTION_EXCLUDED_SQL
+    )
+    parameters = {"released": released_at, "retry": _RETRY_CODES["product"], "now": now}
+    connection.execute(
+        "INSERT INTO description_preparation_pending "
+        "SELECT review_case_id,:retry,:now FROM current_review_case_lineages "
+        "WHERE review_case_id IN (" + members + ") "
+        "ON CONFLICT(review_case_id) DO UPDATE SET retry=max(retry,excluded.retry),"
+        "requested_at=excluded.requested_at",
+        parameters,
+    )
+    # Each library's latest scan, as `_record_description_preparation` finds
+    # it for one case (#2080).
+    scans = connection.execute(
+        "WITH latest AS (SELECT connection_name,library_name,library_id,"
+        "producer_fingerprint FROM (SELECT *,row_number() OVER (PARTITION BY "
+        "connection_name,library_name ORDER BY requested_at DESC,scan_id DESC) n "
+        "FROM review_preparation_scans) WHERE n=1) "
+        "SELECT DISTINCT c.connection_name,c.library_name,l.library_id,"
+        "l.producer_fingerprint FROM current_review_case_lineages c "
+        "JOIN latest l ON l.connection_name=c.connection_name "
+        "AND l.library_name=c.library_name "
+        "WHERE c.review_case_id IN (" + members + ")",
+        parameters,
+    ).fetchall()
+    _request_description_scans(connection, now, set(scans))
+
+
 # The pending row's `retry`: 0 for none, 1 for the product's and 2 for the
 # owner's, so the owner's wins when both wait (#2833).
 _RETRY_CODES: dict[DescriptionRetry | None, int] = {None: 0, "product": 1, "owner": 2}

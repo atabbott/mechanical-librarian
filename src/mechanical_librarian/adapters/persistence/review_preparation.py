@@ -880,17 +880,21 @@ def _requeue_cover_comparisons(
     trigger: PreparationTrigger | None,
     *,
     ask_failed: bool = False,
+    limit: int = -1,
 ) -> int:
     """Project again each work `_COVER_COMPARISON_WORK_SQL` finds under
     ``condition`` whose ProposalSet has anything actionable (a kept case asks
-    no advice), in the caller's transaction; returns how many. With
-    ``ask_failed`` the projection asks a failed answer again whatever its
-    pace (`cover_answer_due`)."""
+    no advice), at most ``limit`` of them, in the caller's transaction;
+    returns how many. With ``ask_failed`` the projection asks a failed
+    answer again whatever its pace (`cover_answer_due`)."""
     rows = [
         (work_id, scan_id)
         for work_id, scan_id, proposal_set_id in connection.execute(
-            _COVER_COMPARISON_WORK_SQL + "AND " + condition + " ORDER BY w.work_id",
-            parameters,
+            _COVER_COMPARISON_WORK_SQL
+            + "AND "
+            + condition
+            + " ORDER BY w.work_id LIMIT :limit",
+            {**parameters, "limit": limit},
         ).fetchall()
         if _proposal_actionable(connection, proposal_set_id)
     ]
@@ -968,18 +972,26 @@ _SPENDING_EXCLUDED_SQL = (
 )
 
 
+# The most covers one release asks again: each projection reads its whole
+# ProposalSet, so a larger group goes out a batch at a read, and the rest is
+# weighed again at the read's end (ADR-0120 S9).
+SPENDING_COVER_BATCH = 200
+
+
 def release_spending_covers(
     connection: sqlite3.Connection, updated_at: int, released_at: int | None
 ) -> None:
-    """Ask again each cover of the group, whatever its pace, as Scan now
-    does; but, after a release without a press at ``released_at``, none
-    refused at the limit since then (ADR-0120 S9)."""
+    """Ask again the first `SPENDING_COVER_BATCH` covers of the group,
+    whatever their pace, as Scan now does; but, after a release without a
+    press at ``released_at``, none refused at the limit since then (ADR-0120
+    S9)."""
     _ask_failed_again(
         connection,
         _SPENDING_MEMBER_SQL
         + ("" if released_at is None else " AND NOT (" + _SPENDING_EXCLUDED_SQL + ")"),
         {"released": released_at},
         updated_at,
+        limit=SPENDING_COVER_BATCH,
     )
 
 
@@ -1013,12 +1025,20 @@ def _ask_failed_again(
     condition: str,
     parameters: dict[str, object],
     updated_at: int,
+    *,
+    limit: int = -1,
 ) -> None:
-    """Project again each work under ``condition``, asking its failed cover
-    answer whatever its pace, and mark each queued, running or waiting to be
-    read afresh, so the projection it reaches asks."""
+    """Project again each work under ``condition``, at most ``limit``, asking
+    its failed cover answer whatever its pace, and mark each queued, running
+    or waiting to be read afresh, so the projection it reaches asks."""
     _requeue_cover_comparisons(
-        connection, condition, parameters, updated_at, None, ask_failed=True
+        connection,
+        condition,
+        parameters,
+        updated_at,
+        None,
+        ask_failed=True,
+        limit=limit,
     )
     connection.execute(
         "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id IN "

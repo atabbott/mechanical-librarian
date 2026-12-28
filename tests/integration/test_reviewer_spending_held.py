@@ -331,3 +331,48 @@ def test_an_unchanged_idle_wake_takes_no_write_lock_and_costs_the_same_at_any_si
         ]
         costs.append(steps)
     assert costs[0] == costs[1]
+
+
+def test_a_press_on_a_large_group_releases_in_bounded_steps(
+    volume: _Volume, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F-obs1: the press releases every waiting description in a few
+    statements whatever their number, and covers at most a batch at a time,
+    each batch one comparison asked; the rest follow at the read's end, as
+    the press still stands. Its statements are the same at 12 and 102 works."""
+    from mechanical_librarian.adapters.persistence import review_preparation
+    from tests.support.spending_library import grow
+
+    monkeypatch.setattr(review_preparation, "SPENDING_COVER_BATCH", 8)
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    counts = []
+    for copies in (5, 50):
+        database = tmp_path / f"grown-{copies}.sqlite3"
+        with (
+            sqlite3.connect(volume.database) as source,
+            sqlite3.connect(database) as copy,
+        ):
+            source.backup(copy)
+        grow(database, copies)
+        connection = sqlite3.connect(database, isolation_level=None)
+        try:
+            connection.execute(
+                "UPDATE review_preparation_work SET state='complete',"
+                "stage='complete',outcome='case'"
+            )
+            store = ReviewerAccessStore(connection)
+            statements: list[str] = []
+            connection.set_trace_callback(statements.append)
+            store.press_spending(store.spending_limit().revision, volume.now)
+            connection.set_trace_callback(None)
+            assert connection.execute(
+                "SELECT count(*) FROM review_preparation_work WHERE state='queued'"
+            ).fetchone() == (8,)
+            assert connection.execute(
+                "SELECT count(*) FROM description_preparation_pending"
+            ).fetchone() == (2 * (copies + 1),)
+            counts.append(len(statements))
+        finally:
+            connection.close()
+    assert counts[0] == counts[1]
