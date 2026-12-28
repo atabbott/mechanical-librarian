@@ -44,6 +44,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = Path("src") / "mechanical_librarian" / "_version.py"
 CHANGELOG = Path("CHANGELOG.md")
+PRICE_TABLE = (
+    Path("src")
+    / "mechanical_librarian"
+    / "resources"
+    / "reviewer-model-families-v1.json"
+)
+# ADR-0120 decision 7: the lab price table a release ships is at most this
+# old at the tagged commit's date.
+PRICE_TABLE_DAYS = 30
 IMAGE = "ghcr.io/atabbott/mechanical-librarian"
 SOURCE = "https://github.com/atabbott/mechanical-librarian"
 LICENCE = "AGPL-3.0-or-later"
@@ -428,6 +437,28 @@ class Facts:
     changelog_has_section: bool
     git: GitFacts | None
     github: GitHubFacts | None
+    # Each family's `prices_checked` day in the release's price table.
+    prices_checked: tuple[str, ...] = ()
+
+
+def prices_checked(root: Path) -> tuple[str, ...]:
+    """The days the price table's families were checked, oldest first."""
+
+    table = json.loads((root / PRICE_TABLE).read_text(encoding="utf-8"))
+    return tuple(sorted({family["prices_checked"] for family in table["families"]}))
+
+
+def _stale_prices(checked: tuple[str, ...], commit_time: int) -> str | None:
+    if not checked:
+        return None
+    oldest = datetime.strptime(checked[0], "%Y-%m-%d").replace(tzinfo=UTC)
+    tagged = datetime.fromtimestamp(commit_time, UTC)
+    if (tagged - oldest).days <= PRICE_TABLE_DAYS:
+        return None
+    return (
+        f"the reviewer price table was checked on {checked[0]}, more than"
+        f" {PRICE_TABLE_DAYS} days before the tagged commit"
+    )
 
 
 def refusals(facts: Facts) -> tuple[str, ...]:
@@ -445,6 +476,9 @@ def refusals(facts: Facts) -> tuple[str, ...]:
             found.append(f"the tagged commit is not on {release.branch}")
         if release.rc is None:
             found.extend(_promotion_refusals(release, git, facts.github))
+        stale = _stale_prices(facts.prices_checked, git.commit_time)
+        if stale is not None:
+            found.append(stale)
     if facts.source_version != release.python:
         found.append(f"__version__ is {facts.source_version!r}, not {release.python!r}")
     if not facts.changelog_has_section:
@@ -623,6 +657,7 @@ def prepare(arguments: argparse.Namespace) -> int:
         ),
         git=git,
         github=github,
+        prices_checked=prices_checked(root),
     )
     found = refusals(facts)
     commit_time = (
