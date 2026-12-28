@@ -241,6 +241,8 @@ def _typed_name(value: str) -> str:
         raise GenreListRefused("name_unsafe") from None
     if not owner_text_value(value):
         raise GenreListRefused("name_unsafe")
+    if not genre_name_key(value):  # only marks the list does not count
+        raise GenreListRefused("invalid")
     return value
 
 

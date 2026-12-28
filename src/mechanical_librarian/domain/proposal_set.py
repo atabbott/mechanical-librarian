@@ -1098,6 +1098,10 @@ class ProposalSet:
     # The empty fields taken from the owner's wider Book matching level, named
     # only when there are some (ADR-0096, #2899).
     level_fills: LevelFills | None = None
+    # What the library's genre list reads the report's genre names as, named
+    # only where that differs from the shipped list, so a set and the level
+    # offers derived from it are never shared by two readings (#1347).
+    genre_reading: str | None = None
     # The set's canonical text, when `create` has just written it to name it.
     written: InitVar[str | None] = None
 
@@ -1120,6 +1124,13 @@ class ProposalSet:
             or (
                 self.level_fills is not None
                 and type(self.level_fills) is not LevelFills
+            )
+            or (
+                self.genre_reading is not None
+                and (
+                    type(self.genre_reading) is not str
+                    or _DIGEST.fullmatch(self.genre_reading) is None
+                )
             )
             or type(self.bibliographic_combinations) is not tuple
             or len(self.bibliographic_combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS
@@ -1222,6 +1233,7 @@ class ProposalSet:
         derived_epoch: int = 0,
         policy_withheld: tuple[ProposalResult, ...] = (),
         level_fills: LevelFills | None = None,
+        genre_reading: str | None = None,
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1242,6 +1254,7 @@ class ProposalSet:
                 derived_epoch,
                 policy_withheld,
                 level_fills,
+                genre_reading,
             )
         )
         return cls(
@@ -1255,6 +1268,7 @@ class ProposalSet:
             derived_epoch=derived_epoch,
             policy_withheld=policy_withheld,
             level_fills=level_fills,
+            genre_reading=genre_reading,
             written=written,
         )
 
@@ -1271,6 +1285,7 @@ class ProposalSet:
             not self.bibliographic_combinations
             and not self.policy_withheld
             and self.level_fills is None
+            and self.genre_reading is None
         ):
             # It is these results alone, and its id was checked against them.
             return self.proposal_set_id
@@ -1301,6 +1316,7 @@ class ProposalSet:
             self.derived_epoch,
             self.policy_withheld,
             self.level_fills,
+            self.genre_reading,
         )
 
     def to_json(self) -> str:
@@ -2050,6 +2066,36 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
     )
 
 
+def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str | None:
+    """The digest of what `genre_list` reads each genre name the report's
+    sources send as, or None where the shipped list reads them all alike."""
+    starter = starter_genre_list()
+    if genre_list is None or genre_list is starter:
+        return None
+    names = {
+        claim.value
+        for provider in report.providers
+        for candidate in (
+            *provider.candidates,
+            *provider.identity_refused_candidates,
+        )
+        for claim in candidate.claims
+        if (
+            claim.kind is ClaimKind.GENRE
+            or (claim.kind is ClaimKind.TAG and provider.authority == "audnexus")
+        )
+        and type(claim.value) is str
+    } | {
+        claim.canonical
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.GENRE and type(claim.canonical) is str
+    }
+    read = [(name, list(genre_list.read(name) or ())) for name in sorted(names)]
+    if all(genres == list(starter.read(name) or ()) for name, genres in read):
+        return None
+    return hashlib.sha256(canonical_json({"read": read}).encode("utf-8")).hexdigest()
+
+
 def evaluate_report(
     report: MetadataReport,
     resolved_policy_id: str | None = None,
@@ -2298,6 +2344,7 @@ def evaluate_report(
         ),
         derived_epoch=derived_epoch,
         policy_withheld=policy_withheld,
+        genre_reading=_genre_reading(report, genre_list),
     )
 
 
@@ -2441,6 +2488,7 @@ def with_level_fills(
         derived_epoch=live.derived_epoch,
         policy_withheld=live.policy_withheld,
         level_fills=fills,
+        genre_reading=live.genre_reading,
     )
 
 
@@ -10485,8 +10533,10 @@ def _proposal_data(
     derived_epoch: int,
     policy_withheld: tuple[ProposalResult, ...] = (),
     level_fills: LevelFills | None = None,
+    genre_reading: str | None = None,
 ) -> dict[str, object]:
     return {
+        **({} if genre_reading is None else {"genre_reading": genre_reading}),
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
         **({} if level_fills is None else {"level_fills": level_fills.to_data()}),
         "media_kind": media_kind,
@@ -10532,6 +10582,10 @@ def _proposal_from_data(raw: object) -> ProposalSet:
     if type(raw) is dict and "level_fills" in raw:
         keys.add("level_fills")
         fills = LevelFills.from_data(raw["level_fills"])
+    if type(raw) is dict and "genre_reading" in raw:
+        keys.add("genre_reading")
+        if type(raw["genre_reading"]) is not str:
+            raise ProposalValueError("proposal document is invalid")
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -10560,6 +10614,7 @@ def _proposal_from_data(raw: object) -> ProposalSet:
             _result_from_data(value) for value in _list(root.get("policy_withheld", []))
         ),
         level_fills=fills,
+        genre_reading=root.get("genre_reading"),
     )
     if (
         root["schema_version"] != proposal_set.schema_version

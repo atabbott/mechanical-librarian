@@ -18,7 +18,9 @@ and a name the shipped list does not hold to unknown.
 A change writes nothing to any work. The works whose sources send a name it
 touches are prepared again, so their genres are offered through the changed
 list; until then an answer to such a work's genres is refused, and Automatic
-writes none for it. An answer you gave before the change stands. Automatic
+writes none for it. When the change alters the genres a work is offered, a
+genre choice you already made for it is asked again, and one still waiting
+to be written is not written. Genres you typed yourself stay. Automatic
 still writes genres as the source named them. A name is at most 512
 characters, with no web address, file path or hidden characters, and a
 library holds at most 2,000 names and genres of your own.

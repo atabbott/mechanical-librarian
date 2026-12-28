@@ -223,6 +223,13 @@ def test_a_change_is_kept_replayed_and_refused_in_order(
                 {},
             ),
             (_map(1, genres=[]), "genre-change-key-0009", 422, "invalid", {}),
+            (
+                _map(1, name_token=None, name="..."),
+                "genre-change-key-0010",
+                422,
+                "invalid",
+                {},
+            ),
         ]
         for body, key, status, code, extra in refusals:
             body = {

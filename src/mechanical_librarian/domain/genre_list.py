@@ -528,9 +528,14 @@ def report_genre_names(
                 ("held", value) for value in field["value"] if type(value) is str
             )
     for provider in providers if type(providers) is list else ():
-        candidates = provider.get("candidates") if type(provider) is dict else None
         audnexus = type(provider) is dict and provider.get("authority") == "audnexus"
-        for candidate in candidates if type(candidates) is list else ():
+        # A record only a wider Book matching level reads names its genres too.
+        for candidate in (
+            row
+            for part in ("candidates", "identity_refused_candidates")
+            for rows in (provider.get(part) if type(provider) is dict else None,)
+            for row in (rows if type(rows) is list else ())
+        ):
             claims = candidate.get("claims") if type(candidate) is dict else None
             pairs.update(
                 ("offered", value) for value in _text_values(claims, "genre", "value")
