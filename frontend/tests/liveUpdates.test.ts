@@ -1634,7 +1634,7 @@ describe('live invalidation', () => {
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(13)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(14)
   })
 
   it('reads only cases again when many case frames were collapsed into one', () => {
