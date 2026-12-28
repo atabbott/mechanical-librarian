@@ -192,7 +192,7 @@ describe('the limit while questions wait', () => {
 })
 
 describe('Activity’s condition while questions wait', () => {
-  it('names the waiting questions with the revision the press answers, and no pill', async () => {
+  it('names the waiting questions with the revision the press answers, and Action needed', async () => {
     const view = limited({ revision: 7 })
     const http = { ...createHttp(), getReviewerSpending: vi.fn().mockResolvedValue(view) }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -208,7 +208,7 @@ describe('Activity’s condition while questions wait', () => {
         'The last scan prepared every book and left out 380 cover comparisons and 32 description suggestions. Their estimate is $21, and $11.60 of your $30 monthly limit is left.',
       ask: 7,
     })
-    expect(result.current.limitPill).toBeNull()
+    expect(result.current.limitPill).toBe('Action needed')
   })
 })
 

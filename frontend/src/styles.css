@@ -1632,7 +1632,8 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .settings-reviewer .settings-field-control > p[role='alert'] { color:var(--danger); font-weight:650; }
 .settings-reviewer-openrouter { display:grid; gap:.65rem; min-width:0; margin-top:.25rem; padding-top:.75rem; border-top:1px solid var(--line); }
 .settings-reviewer-openrouter > p { margin:0; color:var(--soft); font-size:.75rem; line-height:1.45; overflow-wrap:anywhere; }
-@media (max-width:760px) { .settings-reviewer-heading { padding-inline:.85rem; } }
+.settings-reviewer-note { margin:0; padding:.75rem 1.25rem; color:var(--soft); font-size:.8rem; line-height:1.45; }
+@media (max-width:760px) { .settings-reviewer-heading, .settings-reviewer-note { padding-inline:.85rem; } }
 
 .description-choice-content { padding:20px clamp(12px,3vw,24px) 0; }
 .description-value { max-width:68ch; min-width:0; }
@@ -2687,3 +2688,12 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .names-list li.is-current { background:transparent; box-shadow:none; }
   .names-back { display:inline-flex; }
 }
+/* The monthly limit's question at a model change (ADR-0120, #2278). */
+.spending-dialog { box-sizing:border-box; width:min(32rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem 1.5rem; color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); border-radius:.75rem; box-shadow:var(--shadow); }
+.spending-dialog::backdrop { background:rgb(23 32 30 / .45); }
+:root[data-theme='dark'] .spending-dialog { background:var(--surface-strong); border-color:var(--soft); }
+:root[data-theme='dark'] .spending-dialog::backdrop { background:rgb(0 0 0 / .65); }
+.spending-dialog h2 { margin:0 0 .6rem; font-size:1.15rem; line-height:1.3; }
+.spending-dialog p { margin:0 0 1rem; line-height:1.5; }
+.spending-dialog-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+@media (max-width:480px) { .spending-dialog { padding:1rem; } .spending-dialog-actions { flex-direction:column; } }

@@ -752,7 +752,9 @@ export const ReviewerAccessPanel = ({
           />
         ))}
         {labView.families[0] ? (
-          <p>{pricesCheckedLine(labView.families[0].prices_checked)}</p>
+          <p className="settings-reviewer-note">
+            {pricesCheckedLine(labView.families[0].prices_checked)}
+          </p>
         ) : null}
       </section>
       {spending.data ? (

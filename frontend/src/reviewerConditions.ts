@@ -45,7 +45,8 @@ export const useReviewerConditions = (
       paragraph: waitingParagraph(spending, waiting),
       ask: spending.revision,
     }
-    return { pause, limit, limitPill: null }
+    // A group that does not fit waits for the owner (ADR-0120 decision 19).
+    return { pause, limit, limitPill: 'Action needed' }
   }
   if (reached === null || reached === undefined)
     return { pause, limit: null, limitPill: dailyLimitPill }

@@ -31,9 +31,8 @@ def _wire(name: str) -> dict[str, Any]:
 def spending(**changes: Any) -> dict[str, Any]:
     """A spending view with a $30 limit and $11.60 left, changed as named."""
     view = _wire("get-reviewer-spending.200.json")
-    view.update(
-        limit=30, used=18_400_000_000, left=11_600_000_000, revision=3, **changes
-    )
+    view.update(limit=30, used=18_400_000_000, left=11_600_000_000, revision=3)
+    view.update(changes)
     return view
 
 

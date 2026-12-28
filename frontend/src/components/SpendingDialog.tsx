@@ -27,6 +27,7 @@ export function SpendingDialog({
   return createPortal(
     <dialog
       ref={dialog}
+      className="spending-dialog"
       aria-labelledby="spending-dialog-title"
       aria-describedby="spending-dialog-body"
       onKeyDown={(event) => {
@@ -47,15 +48,17 @@ export function SpendingDialog({
     >
       <h2 id="spending-dialog-title">{dialogTitle}</h2>
       <p id="spending-dialog-body">{body}</p>
-      <button type="button" autoFocus onClick={() => onAnswer('ask')}>
-        {askUntilTheLimit}
-      </button>
-      <button type="button" onClick={() => onAnswer('without')}>
-        {changeWithoutLabel}
-      </button>
-      <button type="button" onClick={() => onAnswer(null)}>
-        {cancelLabel}
-      </button>
+      <div className="spending-dialog-actions">
+        <button type="button" autoFocus onClick={() => onAnswer('ask')}>
+          {askUntilTheLimit}
+        </button>
+        <button type="button" onClick={() => onAnswer('without')}>
+          {changeWithoutLabel}
+        </button>
+        <button type="button" onClick={() => onAnswer(null)}>
+          {cancelLabel}
+        </button>
+      </div>
     </dialog>,
     document.body,
   )
