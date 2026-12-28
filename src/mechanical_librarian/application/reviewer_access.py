@@ -62,7 +62,6 @@ from mechanical_librarian.application.reviewer_spending_estimates import (
     fits,
     lab_prices,
     per_question,
-    questions_per_work,
     stand_in,
 )
 from mechanical_librarian.domain.reviewer_access import (
@@ -295,7 +294,6 @@ class SpendingGroup:
     answer: Literal["ask", "without"] | None
     pressed: bool
     works: int
-    last_read: tuple[int, int] | None
     settled: dict[SpendingKey, tuple[int, int]]
     bounds: dict[SpendingKey, int | None]
 
@@ -870,14 +868,13 @@ class SpendingWaitingView(_Closed):
 
 
 class SpendingEstimateView(_Closed):
-    """A model's rough number at a click (decision 12): the works, the
-    questions they need, one question's estimate and the whole."""
+    """A model's rough number at a click (decision 12): the works, each
+    asked once, one question's estimate and the whole."""
 
     task: Literal["cover_observation", "description_rewrite"]
     engine: ReviewerEngine
     model: Annotated[StrictStr, Field(min_length=1, max_length=256)]
     works: _Amount
-    questions: _Amount
     per_question: _Amount | None
     estimate: _Amount | None
 
@@ -2453,8 +2450,6 @@ class ReviewerAccessOperations:
                 answer="without" if group.answer == "without" else None,
             )
         )
-        ratio = questions_per_work(group.last_read)
-        questions = int(-(-group.works * ratio // 1))
         rows = []
         for task in ("cover_observation", "description_rewrite"):
             chosen: list[tuple[ReviewerEngine, str, ModelPrices | None]] = [
@@ -2475,9 +2470,8 @@ class ReviewerAccessOperations:
                         engine=service,
                         model=model,
                         works=group.works,
-                        questions=questions,
                         per_question=each,
-                        estimate=None if each is None else each * questions,
+                        estimate=None if each is None else each * group.works,
                     )
                 )
         build, judge = (

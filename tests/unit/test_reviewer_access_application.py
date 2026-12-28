@@ -3009,3 +3009,29 @@ def test_an_idle_wake_with_nothing_changed_writes_nothing(tmp_path: Any) -> None
     operations.resume_after_spending()
     operations.resume_after_spending()
     assert store._connection.total_changes == ended + 1
+
+
+def test_a_model_change_is_estimated_at_one_question_a_work_after_any_read(
+    tmp_path: Any,
+) -> None:
+    """2278-u2-settled: a model change asks each work once a task, so its
+    estimate is a question a work whatever the last read asked; a read
+    that needed no new question does not make it free (ADR-0120
+    decision 12)."""
+    operations, _now = _held_operations(tmp_path)
+    store = cast("Any", operations._repository)
+    store._connection.execute(
+        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
+        "library_id,producer_fingerprint,state,requested_at,updated_at,total) "
+        "VALUES(?,'primary','ebooks','lib',?,'processing',1,1,40)",
+        ("review_scan_" + "0" * 64, "0" * 64),
+    )
+    operations.resume_after_spending()
+    store._connection.execute("UPDATE review_preparation_scans SET state='completed'")
+    operations.resume_after_spending()
+    rows = operations.spending().estimates
+    assert rows
+    for row in rows:
+        assert row.works == 40
+        assert row.per_question is not None
+        assert row.estimate == row.per_question * 40

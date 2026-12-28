@@ -3019,7 +3019,7 @@ def _whole_or_null(column: str, minimum: int) -> str:
 # under;
 # the first refusal for not fitting, and the largest worst case refused as
 # more than the whole limit, each in its month and revision; and the read
-# window, its last release and the last read's counts, for asking first.
+# window and its last release, for asking first.
 _REVIEWER_SPENDING_STATE_SQL = (
     "CREATE TABLE reviewer_spending_state ("
     "singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), "
@@ -3041,8 +3041,6 @@ _REVIEWER_SPENDING_STATE_SQL = (
     f"{_whole_or_null('released_at', 0)}, "
     f"{_month_or_null('released_month')}, "
     f"{_whole_or_null('released_revision', 1)}, "
-    f"{_whole_or_null('last_read_questions', 0)}, "
-    f"{_whole_or_null('last_read_works', 0)}, "
     "CHECK((evaluated_month IS NULL)=(evaluated_revision IS NULL)), "
     "CHECK(evaluated_month IS NOT NULL OR evaluated_limit IS NULL), "
     "CHECK((reached_at IS NULL)=(reached_month IS NULL) AND "

@@ -997,21 +997,10 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 if busy and not was_busy:
                     self._mark_busy(True)
                 elif ended:
-                    held = (
-                        self._paused(
-                            "SELECT count(*) FROM current_description_advice p "
-                            "JOIN description_advice_attempts a "
-                            "ON a.attempt_id=p.attempt_id WHERE a.state='failed' "
-                            "AND a.failure='spending_held'",
-                            (),
-                        ).fetchone()[0]
-                        + spending_cover_members(self._connection, None)[0]
-                    )
                     self._paused(
                         "UPDATE reviewer_spending_state SET busy=0,asking=0,"
-                        "asking_since=NULL,last_read_questions=read_questions+?,"
-                        "last_read_works=?",
-                        (held, self._works()),
+                        "asking_since=NULL",
+                        (),
                     )
                 elif not busy and asking:
                     self._paused(
@@ -1221,7 +1210,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         state = self._paused(
             "SELECT evaluated_month,evaluated_revision,evaluated_limit,"
             "reached_month IS :month AND reached_revision IS :revision,busy,"
-            "asking,last_read_questions,last_read_works FROM reviewer_spending_state",
+            "asking FROM reviewer_spending_state",
             {"month": month, "revision": limit.revision},
         ).fetchone()
         (
@@ -1231,9 +1220,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             reached,
             busy,
             asking,
-            read_questions,
-            read_works,
-        ) = (None, 0, None, 0, 0, 0, 0, None) if state is None else state
+        ) = (None, 0, None, 0, 0, 0) if state is None else state
         answer = self._paused(
             "SELECT answer,pressed FROM reviewer_spending_limit WHERE "
             "singleton=1 AND answer_month=? AND answer_revision=revision",
@@ -1276,7 +1263,6 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             None if answer is None else answer[0],
             answer is not None and bool(answer[1]),
             self._works(),
-            None if read_works is None else (int(read_questions), int(read_works)),
             {
                 (task, engine, model): (int(amount), int(questions))
                 for task, engine, model, amount, questions in self._paused(

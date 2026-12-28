@@ -139,14 +139,6 @@ def stand_in(
     )
 
 
-def questions_per_work(last_read: tuple[int, int] | None) -> Decimal:
-    """The questions one work needs at a click: the last read's, at most one
-    a task, else the release's measured one."""
-    if last_read is None or last_read[1] == 0:
-        return Decimal(1)
-    return min(Decimal(1), Decimal(last_read[0]) / last_read[1])
-
-
 @dataclass(frozen=True, slots=True)
 class Waiting:
     """One task's waiting questions, the estimate of each, and the most the
@@ -193,7 +185,6 @@ __all__ = [
     "fits",
     "lab_prices",
     "per_question",
-    "questions_per_work",
     "release_figure",
     "stand_in",
 ]

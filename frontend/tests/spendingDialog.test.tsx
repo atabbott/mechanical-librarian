@@ -107,7 +107,6 @@ describe('the words for questions that wait', () => {
       engine: 'anthropic' as const,
       model: 'claude-sonnet',
       works: 1722,
-      questions: 1722,
       per_question: 1_990_000,
       estimate: 3 * dollar,
     }

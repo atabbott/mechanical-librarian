@@ -2457,7 +2457,7 @@
       },
       "SpendingEstimateView": {
         "additionalProperties": false,
-        "description": "A model's rough number at a click (decision 12): the works, the\nquestions they need, one question's estimate and the whole.",
+        "description": "A model's rough number at a click (decision 12): the works, each\nasked once, one question's estimate and the whole.",
         "properties": {
           "engine": {
             "enum": [
@@ -2500,12 +2500,6 @@
             ],
             "title": "Per Question"
           },
-          "questions": {
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Questions",
-            "type": "integer"
-          },
           "task": {
             "enum": [
               "cover_observation",
@@ -2526,7 +2520,6 @@
           "engine",
           "model",
           "works",
-          "questions",
           "per_question",
           "estimate"
         ],

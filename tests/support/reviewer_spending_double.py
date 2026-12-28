@@ -45,7 +45,6 @@ def estimate(
         "engine": "openrouter",
         "model": model,
         "works": works,
-        "questions": works,
         "per_question": round(dollars * _DOLLAR / works),
         "estimate": round(dollars * _DOLLAR),
     }

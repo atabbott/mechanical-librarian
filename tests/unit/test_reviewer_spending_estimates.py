@@ -20,7 +20,6 @@ from mechanical_librarian.application.reviewer_spending_estimates import (
     fits,
     lab_prices,
     per_question,
-    questions_per_work,
     release_figure,
     stand_in,
 )
@@ -83,13 +82,6 @@ def test_the_stand_in_is_three_pictures_and_a_32_kib_prompt_at_worst() -> None:
         stand_in("cover_observation", "openrouter", "example/vision", _LUNA)
         == 21_155_200
     )
-
-
-def test_the_rough_number_at_a_click_takes_the_last_reads_questions_a_work() -> None:
-    assert questions_per_work(None) == 1
-    assert questions_per_work((0, 0)) == 1
-    assert questions_per_work((5, 10)) == Decimal("0.5")
-    assert questions_per_work((30, 10)) == 1
 
 
 def test_an_estimate_fits_when_it_and_its_dearest_question_are_within_what_is_left() -> (
