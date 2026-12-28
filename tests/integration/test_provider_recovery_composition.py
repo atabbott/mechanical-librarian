@@ -37,7 +37,11 @@ from mechanical_librarian.adapters.providers.inventaire_metadata import (
 )
 from mechanical_librarian.adapters.providers.retry_safety import ProviderRequestPacer
 from mechanical_librarian.application import provider_retry_successor
-from mechanical_librarian.application.catalogue import CatalogueEntry, CatalogueReader
+from mechanical_librarian.application.catalogue import (
+    CatalogueEntry,
+    CatalogueReader,
+    LibraryRead,
+)
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
@@ -2335,25 +2339,27 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
-            return tuple(
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "library-1",
-                    item,
-                    1,
-                    f"Title {index}",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    f"{index + 10:064x}",
-                    f"/{item}.epub",
-                    "epub",
-                    "books",
+        def read_library(self, *_args, **_keywords) -> LibraryRead:
+            return LibraryRead(
+                tuple(
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "library-1",
+                        item,
+                        1,
+                        f"Title {index}",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        f"{index + 10:064x}",
+                        f"/{item}.epub",
+                        "epub",
+                        "books",
+                    )
+                    for index, item in enumerate(items)
                 )
-                for index, item in enumerate(items)
             )
 
     class Reader:
@@ -2544,24 +2550,26 @@ def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
         def probe_connection(self, *_args) -> None:
             return None
 
-        def read_library(self, *_args, **_keywords) -> tuple[CatalogueEntry, ...]:
-            return (
-                CatalogueEntry(
-                    "primary",
-                    "ebooks",
-                    "library-1",
-                    "item-1",
-                    1,
-                    "Title 0",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    f"{10:064x}",
-                    "/item-1.epub",
-                    "epub",
-                    "books",
-                ),
+        def read_library(self, *_args, **_keywords) -> LibraryRead:
+            return LibraryRead(
+                (
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "library-1",
+                        "item-1",
+                        1,
+                        "Title 0",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        f"{10:064x}",
+                        "/item-1.epub",
+                        "epub",
+                        "books",
+                    ),
+                )
             )
 
     class Reader:
@@ -2731,26 +2739,28 @@ def _ebook_source(
 
         def read_library(
             self, _connection: str, library: LibraryConfiguration, *_args, **_keywords
-        ) -> tuple[CatalogueEntry, ...]:
-            return tuple(
-                CatalogueEntry(
-                    "primary",
-                    library.name,
-                    library.library_id,
-                    item,
-                    1,
-                    f"Title {books[item][1]}",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    identities[item],
-                    f"/{item}.epub",
-                    "epub",
-                    "books",
+        ) -> LibraryRead:
+            return LibraryRead(
+                tuple(
+                    CatalogueEntry(
+                        "primary",
+                        library.name,
+                        library.library_id,
+                        item,
+                        1,
+                        f"Title {books[item][1]}",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        identities[item],
+                        f"/{item}.epub",
+                        "epub",
+                        "books",
+                    )
+                    for item in listed
+                    if books[item][0] == library.name
                 )
-                for item in listed
-                if books[item][0] == library.name
             )
 
     class Reader:

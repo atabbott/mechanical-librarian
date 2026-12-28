@@ -167,7 +167,8 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `catalogue-v7` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
+| `catalogue-v8` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
+| `mount-census-v1` | The files on each media mount at `/data/private/mount-census.sqlite` ([Files on disk](../operations/catalogue.md#files-on-disk)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `kindle-inspection-v1` | The isolated AZW3 and MOBI header inspection protocol |
@@ -196,7 +197,8 @@ The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
 `review-library-v14`, `review-preparation-v3`, `review-case-detail-v23`,
 `review-case-evidence-v6`, `review-report-detail-v10`, `review-case-history-v11`,
-`review-attention-v2` and `continuous-field-activity-v9`. The generated
+`review-attention-v2`, `review-file-census-v1` and
+`continuous-field-activity-v9`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
 

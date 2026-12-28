@@ -2,7 +2,7 @@
 
 Shared by the set-aside, catalogue and container-start tests: each builder
 makes a catalogue, provider-recovery, session, provider-response,
-reviewer-answer or cover-download database of this build's schema, an
+reviewer-answer, cover-download or mount-census database of this build's schema, an
 earlier one or a later one, by the real opener or by the old producers the
 opener tests use. A cache's earlier schema lacks one member of a vocabulary
 its CHECK admits; its later one has one more index.
@@ -20,6 +20,7 @@ from pathlib import Path
 from mechanical_librarian.adapters.persistence import catalogue as catalogue_module
 from mechanical_librarian.adapters.persistence import (
     cover_downloads,
+    mount_census,
     provider_responses,
     reviewer_answers,
 )
@@ -39,6 +40,7 @@ PATHS = {
     "provider_responses": "private/provider-responses.sqlite",
     "reviewer_answers": "private/reviewer-answers.sqlite",
     "cover_downloads": "private/cover-downloads.sqlite",
+    "mount_census": "private/mount-census.sqlite",
 }
 # The stores checked on a private copy when a journal sits beside them; a
 # cache with one is left for its opener.
@@ -79,7 +81,7 @@ _catalogue_earlier = _catalogue_with(
     "",
 )
 _catalogue_later = _catalogue_with(
-    "catalogue-v8", "", "CREATE TABLE catalogue_future(value TEXT);"
+    "catalogue-v9", "", "CREATE TABLE catalogue_future(value TEXT);"
 )
 
 
@@ -145,22 +147,28 @@ def _sessions_later(path: Path) -> None:
     connection.close()
 
 
-# Each cache's statements, as its opener creates them.
+def _census(path: Path) -> mount_census.SQLiteMountCensusStore:
+    store = mount_census.open_mount_census(path, create=True)
+    assert store is not None
+    return store
+
+
+# Each cache's opener, and the statements it creates it with.
 _CACHES = {
     "provider_responses": (
-        provider_responses.SQLiteProviderResponseStore,
+        provider_responses.SQLiteProviderResponseStore.open,
         (provider_responses._TABLE_SQL, provider_responses._INDEX_SQL),
         "'audiosilo',",
         "CREATE INDEX later_build ON provider_responses(adapter)",
     ),
     "reviewer_answers": (
-        reviewer_answers.SQLiteReviewerAnswerStore,
+        reviewer_answers.SQLiteReviewerAnswerStore.open,
         (reviewer_answers._TABLE_SQL, reviewer_answers._INDEX_SQL),
         ",'cover_taste_judge'",
         "CREATE INDEX later_build ON reviewer_answers(task)",
     ),
     "cover_downloads": (
-        cover_downloads.SQLiteCoverDownloadStore,
+        cover_downloads.SQLiteCoverDownloadStore.open,
         (
             cover_downloads._CONTENTS_SQL,
             cover_downloads._CONTENTS_INDEX_SQL,
@@ -171,14 +179,20 @@ _CACHES = {
         ",'image/webp'",
         "CREATE INDEX later_build ON cover_downloads(media_type)",
     ),
+    "mount_census": (
+        _census,
+        mount_census._STATEMENTS,
+        "'audiobooks_only',",
+        "CREATE INDEX later_build ON census_gaps(reason)",
+    ),
 }
 
 
 def _cache_builders(store: str) -> dict[str, Callable[[Path], None]]:
-    opener, statements, member, index = _CACHES[store]
+    open_store, statements, member, index = _CACHES[store]
 
     def exact(path: Path) -> None:
-        opener.open(path).close()
+        open_store(path).close()
 
     def earlier(path: Path) -> None:
         assert sum(member in statement for statement in statements) == 1

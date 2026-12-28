@@ -89,6 +89,7 @@ CURRENT_VERSIONS: tuple[tuple[str, str], ...] = (
     ("mechanical_librarian.domain.field_effect", "FIELD_EFFECT_OPERATION_SCHEMA"),
     ("mechanical_librarian.domain.field_effect", "FIELD_EFFECT_EVENT_SCHEMA"),
     ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
+    ("mechanical_librarian.adapters.persistence.mount_census", "MOUNT_CENSUS_SCHEMA"),
     ("mechanical_librarian.domain.audio_inspection", "AUDIO_INSPECTION_SCHEMA"),
     ("mechanical_librarian.domain.epub_inspection", "EPUB_INSPECTION_SCHEMA"),
     ("mechanical_librarian.domain.kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
@@ -111,6 +112,7 @@ CURRENT_VERSIONS: tuple[tuple[str, str], ...] = (
     ("mechanical_librarian.application.review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
     ("mechanical_librarian.application.review_web", "REVIEW_CASE_HISTORY_SCHEMA"),
     ("mechanical_librarian.application.review_web", "REVIEW_ATTENTION_SCHEMA"),
+    ("mechanical_librarian.application.file_census", "REVIEW_FILE_CENSUS_SCHEMA"),
     (
         "mechanical_librarian.application.continuous_field_effects",
         "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
