@@ -131,7 +131,9 @@ work's group, after the works:
 - "Not added to Audiobookshelf": a file in the library folder that Audiobookshelf
   has not added (see File health). For an audiobook, a folder of such files
   is listed only when it holds a copy of every one of the audiobook's files and
-  nothing else, whatever their names and order.
+  no other book file that the count sees, whatever their names and order. A
+  cover, a text file, or a hidden file or folder in it does not keep it off the
+  list.
 - "Extra file in a work": a second file inside a work, such as `Title (1).epub`
   beside `Title.epub`.
 
@@ -154,6 +156,12 @@ says "Link to the same file as Copy 4."; the link says "Link to the same file as
 Copy 1. Removing it frees no space." When a link's line already names the copy
 it is the same file as, the line above says only where it is, such as "Not
 added to Audiobookshelf."
+
+Two library folders can show one folder on disk, for example when two
+Audiobookshelf servers share it. A file seen both ways is one file, not a copy
+and not a link, and is not listed as either. Its two works share a group only
+when their titles and authors match, and moving one work's folder then takes
+the other's too.
 
 Works whose files are one can have other titles and authors. The comparison
 then shows a "Title" row and an "Author" row, each only when the works differ

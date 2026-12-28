@@ -34,6 +34,7 @@ from mechanical_librarian.domain.same_file import (
     HashFailure,
     HashPart,
     HashStop,
+    Name,
     Storage,
     StoredFile,
     TiedFile,
@@ -329,6 +330,8 @@ class ItemContent:
 
     key: str
     storage: frozenset[Storage]
+    # The names on disk it is reached by.
+    names: frozenset[Name] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +352,7 @@ class FileCopy:
     size: int
     tracks: int
     storage: frozenset[Storage]
+    names: frozenset[Name] = frozenset()
 
 
 # Whether every tied file has been compared as the last daily look found it;
@@ -463,23 +467,36 @@ def same_files(
         for mount, service_path in sorted(mounts.items())
         for copy in _not_added(store, mount, service_path, folders.get(mount, ()), held)
     ]
+    # One name on disk that two mounts or two libraries show is one file, not
+    # two: a work of the same files as an earlier one proves nothing, so the
+    # two are never called copies, or links that can be removed.
+    named = {name for content in items.values() for name in content.names}
     by_key: dict[str, ItemIdentity] = {}
+    proven: dict[str, set[Name]] = defaultdict(set)
     for identity in sorted(items):
-        by_key.setdefault(items[identity].key, identity)
+        content = items[identity]
+        if content.names & proven[content.key]:
+            del items[identity]
+            continue
+        proven[content.key] |= content.names
+        by_key.setdefault(content.key, identity)
     # A file inside a work that holds the same bytes belongs to that work.
     # Each file is one copy, however many libraries list it.
     copies: dict[tuple[str, bytes], FileCopy] = {}
     for key, copy in [*inside, *loose]:
         place = (copy.mount, copy.path)
-        if key not in by_key or place in works:
+        if key not in by_key or place in works or copy.names & named:
             continue
         if (holder := items.get(copy.of)) is not None and holder.key == key:
             copies[place] = copy
         else:
             copies.setdefault(place, _attached(copy, by_key[key]))
-    return SameFiles(
-        items, tuple(copies[place] for place in sorted(copies)), state, unread
-    )
+    kept: list[FileCopy] = []
+    for place in sorted(copies):
+        if not copies[place].names & named:
+            named |= copies[place].names
+            kept.append(copies[place])
+    return SameFiles(items, tuple(kept), state, unread)
 
 
 class Held:
@@ -583,7 +600,9 @@ def _item_content(
     if entry.has_audio and sum(content.size for content in known) != entry.size:
         return None, own
     key = set_key(c.key for c in known) if entry.has_audio else known[0].key
-    return ItemContent(key, frozenset(c.storage for c in known)), own
+    return ItemContent(
+        key, frozenset(c.storage for c in known), frozenset(c.name for c in known)
+    ), own
 
 
 def main_file(entry: CatalogueEntry, files: Iterable[ItemFile]) -> str | None:
@@ -616,6 +635,7 @@ def _copy(
         sum(size for _, size, _ in files),
         len(files),
         frozenset(content.storage for _, _, content in files),
+        frozenset(content.name for _, _, content in files),
     )
 
 
@@ -652,7 +672,7 @@ def _not_added(
 ) -> list[tuple[str, FileCopy]]:
     """The files of a mount that Audiobookshelf has not added and whose bytes
     are known: an ebook file alone, and a folder of audio files only as a
-    whole, when nothing else is in it."""
+    whole, when no other book file is counted in it."""
     found: list[tuple[str, FileCopy]] = []
     folders: dict[bytes, list[tuple[bytes, int, Content]]] = defaultdict(list)
     for gap in store.all_gaps(mount):
@@ -680,7 +700,7 @@ def _not_added(
             )
         )
     for folder, files in folders.items():
-        # The folder is moved as a whole, so it must hold nothing else.
+        # The folder is moved as a whole, so it must hold no other book file.
         if not folder or store.files_under(mount, folder) != len(files):
             continue
         found.append(

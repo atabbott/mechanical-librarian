@@ -13,7 +13,7 @@ import stat
 import time
 from collections.abc import Callable, Iterator
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from mechanical_librarian.application.file_census import (
     MountUnavailableError,
@@ -131,7 +131,9 @@ class _Walk:
         if self.files == MAX_FILES or self.path_bytes > MAX_KEPT_PATH_BYTES:
             raise _Ended("files")
         self.files += 1
-        self.batch.append(_census_file(path, value))
+        self.batch.append(
+            replace(_census_file(path, value), folder=os.fstat(descriptor).st_ino)
+        )
         if len(self.batch) == _BATCH:
             self.flush()
 

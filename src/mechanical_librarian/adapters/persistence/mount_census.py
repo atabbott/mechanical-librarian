@@ -74,6 +74,8 @@ _FILES_SQL = (
     "seen_at INTEGER NOT NULL, "
     "device TEXT NOT NULL, "
     "inode TEXT NOT NULL, "
+    # The inode of the folder that names it.
+    "folder TEXT, "
     "PRIMARY KEY(walk_id,path)) STRICT, WITHOUT ROWID"
 )
 # The files of one size are found in order of size, for the hashing step.
@@ -180,10 +182,10 @@ _READ = "state IN ('complete','partial')"
 # later one than now, so a clock that was ahead cannot hold a file back.
 _ADD_FILE = (
     "INSERT INTO census_files"
-    "(walk_id,path,size,mtime_ns,device,inode,seen_at) "
+    "(walk_id,path,size,mtime_ns,device,inode,seen_at,folder) "
     "VALUES(?1,?2,?3,?4,?5,?6,min(?7,coalesce((SELECT held.seen_at "
     "FROM census_files held WHERE held.walk_id=?8 AND held.path=?2 "
-    "AND held.size=?3 AND held.mtime_ns=?4 AND held.device=?5 AND held.inode=?6),?7))) "
+    "AND held.size=?3 AND held.mtime_ns=?4 AND held.device=?5 AND held.inode=?6),?7)),?9) "
     # A folder that changes while it is read can name a file twice.
     "ON CONFLICT(walk_id,path) DO NOTHING"
 )
@@ -268,6 +270,7 @@ class SQLiteMountCensusStore:
                         str(file.inode),
                         seen_at,
                         row[0],
+                        None if file.folder is None else str(file.folder),
                     )
                     for file in files
                 ],
@@ -624,16 +627,23 @@ class SQLiteMountCensusStore:
         digest when one is held for it as it is."""
         with _refusing():
             rows = self._connection.execute(
-                "SELECT w.mount,f.path,f.size,f.device,f.inode,h.digest,f.mtime_ns "  # noqa: S608 - fixed joins
+                "SELECT w.mount,f.path,f.size,f.device,f.inode,h.digest,f.mtime_ns,f.folder "  # noqa: S608 - fixed joins
                 f"{_READ_FILES}"
                 "WHERE f.size>0 AND f.size IN (SELECT t.size FROM census_files t "
                 "JOIN census_walks tw ON tw.walk_id=t.walk_id "
                 "AND tw.state IN ('complete','partial') "
                 "GROUP BY t.size HAVING count(*)>1) ORDER BY w.mount,f.path"
             ).fetchall()
-        for mount, path, size, device, inode, digest, mtime_ns in rows:
+        for mount, path, size, device, inode, digest, mtime_ns, folder in rows:
             yield StoredFile(
-                mount, path, size, int(device), int(inode), digest, mtime_ns
+                mount,
+                path,
+                size,
+                int(device),
+                int(inode),
+                digest,
+                mtime_ns,
+                None if folder is None else int(folder),
             )
 
     def walked_paths(self) -> Iterator[tuple[str, bytes]]:
