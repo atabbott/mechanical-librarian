@@ -131,6 +131,9 @@ def test_a_file_no_list_holds_is_a_gap() -> None:
         # The item's own read is the one that could have listed the file.
         (_LONG_AGO, [("A", True, _READ)], "gap"),
         (_LONG_AGO, [("A", True, _READ - 1)], "recent"),
+        # Two libraries can share the folder, and one of them was read before.
+        (_LONG_AGO + 1, [("A", True, _READ + 5)], "recent"),
+        (_LONG_AGO, [("A", True, _READ - 1), ("A", True, _READ)], "recent"),
         (_LONG_AGO, [("A", False, _READ)], "unknown"),
         (_LONG_AGO, [("", False, _READ)], "unknown"),
         (_LONG_AGO, [("Other", False, _READ)], "gap"),
@@ -143,6 +146,8 @@ def test_a_file_no_list_holds_is_a_gap() -> None:
         "after_the_read",
         "item_just_read",
         "item_reused",
+        "other_library_read_before",
+        "two_items_one_reused",
         "list_unknown",
         "root_unknown",
         "other_folder_unknown",
@@ -207,11 +212,17 @@ def test_a_name_in_another_unicode_form_is_the_same_file() -> None:
         [_listed(composed)],
     )
     assert (both.added, [gap.path for gap in both.gaps]) == (1, [decomposed.encode()])
-    # The folder of an item in the other form still covers the file.
-    assert (
-        _compare([_seen(decomposed)], items=[_item("Caf\u00e9", known=False)]).unknown
-        == 1
+    # Nor when neither has the form it holds.
+    neither = _compare(
+        [_seen("e\u0301\u00e9.epub"), _seen("\u00e9e\u0301.epub")],
+        [_listed("\u00e9\u00e9.epub")],
     )
+    assert (neither.added, len(neither.gaps)) == (1, 1)
+    # The folder of an item in either form still covers the file.
+    for folder in ("Cafe\u0301", "Caf\u00e9"):
+        for file in (decomposed, composed):
+            held = _compare([_seen(file)], items=[_item(folder, known=False)])
+            assert held.unknown == 1
 
 
 @pytest.mark.parametrize(

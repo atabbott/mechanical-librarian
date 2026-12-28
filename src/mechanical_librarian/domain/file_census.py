@@ -159,11 +159,12 @@ def compare(
 
     `files` and each of `listed` come in path order, so neither is held in
     memory. A file no list holds is unknown while an item around it has no
-    known list, and recent until the read that could have listed it began an
-    hour after the file was first seen: `read_at`, or an item's own read for a
-    file in its folder. Any other is a gap, once `still_there` finds it
-    unchanged. That is asked only when `files` and `listed` are read to their
-    end, so no store is held while a mount is slow to answer.
+    known list, and recent until every read that could have listed it began an
+    hour after the file was first seen: `read_at`, the oldest read of a library,
+    and an item's own read for a file in its folder. Any other is a gap, once
+    `still_there` finds it unchanged. That is asked only when `files` and
+    `listed` are read to their end, so no store is held while a mount is slow
+    to answer.
     """
     root = service_path.rstrip("/").encode() + b"/"
     covers: dict[bytes, tuple[bool, int]] = {}
@@ -187,10 +188,7 @@ def compare(
         around = [covers[key] for key in _ancestors(_composed(path)) if key in covers]
         if not all(known for known, _ in around):
             unknown += 1
-        elif (
-            min((at for _, at in around), default=read_at)
-            < seen.seen_at + GRACE_SECONDS
-        ):
+        elif min([read_at, *(at for _, at in around)]) < seen.seen_at + GRACE_SECONDS:
             recent += 1
         else:
             absent.append(seen.file)

@@ -85,8 +85,9 @@ The three figures are the book files counted, how many of them Audiobookshelf
 holds, and the number of works. A work can hold many files, so the figures are
 not expected to be equal. Files are counted once a day, after the library has
 been scanned, and the first list appears after the first scan an hour or more
-later. The list changes when the library is scanned again. 100 files are shown
-to a page.
+later. The list changes when the library is scanned again, but a file that is
+deleted or moved can stay on it until the next daily count. 100 files are
+shown to a page.
 
 Some cases are not found. Two different books in different formats in one
 folder, such as an EPUB and a MOBI, look like one book in two formats. A Kobo
