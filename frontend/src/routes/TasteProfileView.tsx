@@ -30,7 +30,6 @@ import {
 } from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
 import {
-  shownWaiting,
   suggestionsAtLimit,
   suggestionsWaiting,
   tasteAtLimit,
