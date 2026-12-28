@@ -153,6 +153,11 @@ export const tasteAtLimit = (resumes: number, now: Date) =>
 export const unpriced = (view: ReviewerSpendingView | undefined, task: ReviewerTask) =>
   view?.limit != null && view.unpriced_tasks.includes(task)
 
+/** Whether an owner's retry of ``task`` would be refused now: the limit is
+ * reached this month, or its model lists no price. */
+export const retryRefused = (view: ReviewerSpendingView | undefined, task: ReviewerTask) =>
+  view?.limit != null && ((view.reached?.at ?? null) !== null || unpriced(view, task))
+
 // --- Asking first (ADR-0120 decisions 11 to 16) -------------------------------
 
 export type SpendingWaiting = NonNullable<ReviewerSpendingView['waiting']>

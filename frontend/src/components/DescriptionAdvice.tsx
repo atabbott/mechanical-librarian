@@ -4,7 +4,7 @@ import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { DescriptionAdviceView } from '../api/http'
 import { useReviewContext } from '../router'
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
-import { unpriced, useReviewerSpending } from '../reviewerSpending'
+import { retryRefused, unpriced, useReviewerSpending } from '../reviewerSpending'
 import { SettingsPathText } from './SettingsPathText'
 
 export const DescriptionAdvicePreparation = ({
@@ -38,9 +38,14 @@ export const DescriptionAdvicePreparation = ({
   // and one refused while its service is paused once the pause ends, as its
   // status says, so neither offers a retry of its own (#2798, ADR-0120).
   const limited = advice.failure === 'daily_limit' || advice.failure === 'unconfirmed_charges'
-  // Left out at the monthly limit: the spending view says whether its model
-  // lists no price (ADR-0120). Scan now and Retry still ask it.
-  const spending = useReviewerSpending(http, advice.failure === 'spending_limit')
+  // The spending view says whether its model lists no price, and whether the
+  // monthly limit would refuse a retry now, which is then not offered; an
+  // owner's retry of a held suggestion goes out (ADR-0120).
+  const spending = useReviewerSpending(
+    http,
+    advice.failure === 'spending_limit' || (!busy && !limited),
+  )
+  const refused = retryRefused(spending.data, 'description_rewrite')
   return (
     <div className="description-advice-preparation">
       {!advice.candidate ? (
@@ -55,7 +60,7 @@ export const DescriptionAdvicePreparation = ({
           />
         </p>
       ) : null}
-      {!busy && !limited ? (
+      {!busy && !limited && !refused ? (
         <button
           disabled={disabled}
           aria-disabled={pending || retry.isSuccess || undefined}

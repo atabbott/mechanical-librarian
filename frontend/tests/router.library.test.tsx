@@ -56,6 +56,7 @@ import {
   renderRoute,
   wholeText,
   loadRouteModules,
+  noLimitSpending,
 } from './fixtures'
 import { formatWhen } from '../src/dates'
 import {
@@ -6002,6 +6003,78 @@ describe('Library route', () => {
     else expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
   })
 
+  // Retry is offered only where the owner's retry would go out now: not while
+  // the monthly limit is reached or the cover model lists no price; and a
+  // spending or pause line stands without "Cover review is unavailable."
+  // above it (ADR-0120, #2278).
+  it.each([
+    [
+      'the limit reached',
+      { code: 'spending_limit', reached_at: 1_798_400_000, unpriced: false },
+      false,
+    ],
+    ['a model with no price', { code: 'spending_limit', reached_at: null, unpriced: true }, false],
+    ['questions held', { code: 'spending_held', reached_at: null, unpriced: false }, true],
+  ] as const)('offers Retry cover review with %s: %s', async (_state, view, offered) => {
+    const { consideration, coverField } = coverChecks()
+    const http = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        target: { ...detail.target, mediaKind: 'epub' },
+        fields: [
+          {
+            ...coverField,
+            coverConsideration: {
+              ...consideration,
+              providerFetching: false,
+              ready: true,
+              reviewerStatus: 'unavailable',
+              reviewerEngine: 'anthropic',
+              reviewerUnavailableReason: null,
+              reviewerFailureCode: view.code,
+            },
+          },
+        ],
+      })),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 30,
+        left: 70_000_000,
+        unpriced_tasks: view.unpriced ? (['cover_observation'] as const) : [],
+        reached:
+          view.reached_at === null
+            ? null
+            : { at: view.reached_at, too_large: null, resumes_at: 1_798_761_600, left_out: 3 },
+      })),
+      getReviewerLabAccess: vi.fn<ReviewHttp['getReviewerLabAccess']>(async () => ({
+        ...(labsWire.body as ReviewerLabAccessView),
+        revision: 9,
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+          description_rewrite: null,
+          cover_taste_build: null,
+          cover_taste_judge: null,
+        },
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+    const comparison = await screen.findByLabelText('Choose a cover')
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    expect(within(comparison).queryByText('Cover review is unavailable.')).toBeNull()
+    if (offered)
+      expect(await screen.findByRole('button', { name: 'Retry cover review' })).toBeVisible()
+    else {
+      await waitFor(() =>
+        expect(within(comparison).getByText(/monthly limit|lists no price/u)).toBeVisible(),
+      )
+      expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
+    }
+  })
+
   // A cover the owner took over from Automatic shows the existing Resume
   // panel once Automatic would switch it again, after the covers, so the
   // cards do not move (#1372 PR 5, K9).
@@ -7429,8 +7502,14 @@ describe('Library route', () => {
             /^Mechanical Librarian paused OpenRouter, which did not confirm what its answers cost\. This comparison waits until the service is asked again\.$/u,
         } as const
         if (reviewerFailureCode) {
-          // The remedy sits directly under the unavailable line it explains.
-          const detail = screen.getByText('Cover review is unavailable.').nextElementSibling
+          // The remedy sits directly under the unavailable line it explains;
+          // a pause line stands alone (ADR-0120).
+          const detail =
+            reviewerFailureCode === 'unconfirmed_charges'
+              ? screen.getByText(failureCopy[reviewerFailureCode]).closest('p')
+              : screen.getByText('Cover review is unavailable.').nextElementSibling
+          if (reviewerFailureCode === 'unconfirmed_charges')
+            expect(screen.queryByText('Cover review is unavailable.')).toBeNull()
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
           // Its Settings → Reviewer path links to that section (#1765);
@@ -8551,7 +8630,14 @@ describe('Library route', () => {
         getReviewerAccess: vi.fn(async () => retryAccess),
       }
       renderRoute('/library?lens=all&preview=case-1&field=cover', http)
-      expect(await screen.findByText('Cover review is unavailable.')).toBeVisible()
+      // A pause line says why on its own (ADR-0120).
+      expect(
+        await screen.findByText(
+          reviewerFailureCode === 'unconfirmed_charges'
+            ? /did not confirm what its answers cost/u
+            : 'Cover review is unavailable.',
+        ),
+      ).toBeVisible()
       await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalled())
       const covers = screen.getByRole('link', { name: 'Covers' })
       covers.focus()
@@ -15339,6 +15425,32 @@ it.each([
   expect(settled).not.toHaveAttribute('aria-disabled')
   expect(settled).toHaveFocus()
   expect(http.retryDescriptionAdvice).toHaveBeenCalledOnce()
+})
+
+// While the monthly limit would refuse it, Retry is not offered (ADR-0120).
+it.each([
+  ['reached', { at: 1_798_400_000, too_large: null, resumes_at: 1_798_761_600, left_out: 3 }, []],
+  ['not reached, with a model that lists no price', null, ['description_rewrite']],
+] as const)('offers no description retry while the limit is %s', async (_state, reached, tasks) => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async () => ({ ...authored, id: 'case-1' }))
+  http.getReviewerSpending = vi.fn(async () => ({
+    ...noLimitSpending,
+    revision: 1,
+    limit: 30,
+    left: 70_000_000,
+    reached,
+    unpriced_tasks: [...tasks],
+  }))
+  renderRoute('/library?lens=all&preview=case-1&field=description', http)
+  await waitFor(() =>
+    expect(document.querySelector('.description-advice-preparation')).not.toBeNull(),
+  )
+  await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Retry description advice' })).toBeNull(),
+  )
 })
 
 it('keeps a requested description advice retry focused and ignores another press', async () => {

@@ -24,7 +24,7 @@ import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { pauseRefusal, unconfirmedBookCopy } from '../reviewerPauses'
-import { noPriceModel, unpriced, useReviewerSpending } from '../reviewerSpending'
+import { noPriceModel, retryRefused, unpriced, useReviewerSpending } from '../reviewerSpending'
 
 import {
   coverNames,
@@ -879,14 +879,20 @@ function CoverReviewStatus({
     consideration.reviewerStatus === 'unavailable' &&
     consideration.reviewerEngine === null &&
     consideration.reviewerUnavailableReason === null
+  // A spending or pause line says why on its own (ADR-0120).
+  const spendingLine = ['spending_limit', 'spending_held', 'unconfirmed_charges'].includes(
+    consideration.reviewerFailureCode ?? '',
+  )
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
       ? 'Cover review complete'
-      : (consideration.reviewerStatus === 'failed' ||
-            consideration.reviewerStatus === 'unavailable') &&
-          !noReviewerAsked
-        ? 'Cover review is unavailable.'
-        : 'Manual cover comparison'
+      : spendingLine
+        ? null
+        : (consideration.reviewerStatus === 'failed' ||
+              consideration.reviewerStatus === 'unavailable') &&
+            !noReviewerAsked
+          ? 'Cover review is unavailable.'
+          : 'Manual cover comparison'
   // Left out at the monthly limit: the spending view says whether its model
   // lists no price (ADR-0120).
   const { http } = useReviewContext()
@@ -906,13 +912,15 @@ function CoverReviewStatus({
   return (
     <>
       {/* A manual comparison is the plain state, not a notice (#2320). */}
-      <p
-        className={
-          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
-        }
-      >
-        {reviewerLabel}
-      </p>
+      {reviewerLabel ? (
+        <p
+          className={
+            reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+          }
+        >
+          {reviewerLabel}
+        </p>
+      ) : null}
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -1074,11 +1082,15 @@ function LibraryCoverChoicesContent({
   // paused is asked again once the service answers, and one refused at the
   // daily limit once the limit resets, as their reasons say, so neither
   // offers a retry of its own (#2279, #2773, ADR-0120).
-  const reviewerRetryable =
+  const retryable =
     (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
     !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
     !pauseRefusal(consideration.reviewerFailureCode) &&
     consideration.reviewerFailureCode !== 'daily_limit'
+  // Nor while the monthly limit would refuse it: reached, or a model with no
+  // price. An owner's retry of a held question goes out (ADR-0120 S11).
+  const spending = useReviewerSpending(http, retryable)
+  const reviewerRetryable = retryable && !retryRefused(spending.data, 'cover_observation')
   return (
     <section
       ref={trackSection}
