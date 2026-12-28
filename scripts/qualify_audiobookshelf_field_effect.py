@@ -2378,27 +2378,27 @@ def _installed_continuous_qualification(
                 if type(fields) is not list:
                     return 0
                 recorded = 0
-                for field in fields:
+                for case_field in fields:
                     if (
-                        type(field) is dict
-                        and field.get("destination") in available_human
-                        and type(field.get("proposed_values")) is list
+                        type(case_field) is dict
+                        and case_field.get("destination") in available_human
+                        and type(case_field.get("proposed_values")) is list
                     ):
-                        available_human[str(field["destination"])] += len(
-                            field["proposed_values"]
+                        available_human[str(case_field["destination"])] += len(
+                            case_field["proposed_values"]
                         )
                     if (
-                        type(field) is not dict
-                        or field.get("destination") not in missing_human
-                        or (only is not None and field.get("destination") != only)
-                        or type(field.get("proposed_values")) is not list
-                        or not field["proposed_values"]
+                        type(case_field) is not dict
+                        or case_field.get("destination") not in missing_human
+                        or (only is not None and case_field.get("destination") != only)
+                        or type(case_field.get("proposed_values")) is not list
+                        or not case_field["proposed_values"]
                     ):
                         continue
-                    selected_value = field["proposed_values"][0]
+                    selected_value = case_field["proposed_values"][0]
                     consideration_id = None
                     selected_cover = None
-                    if field["destination"] == "cover":
+                    if case_field["destination"] == "cover":
                         prepared = client.post(
                             f"/api/v1/review-cases/{case_id}/cover-considerations/retry",
                             headers=mutation_headers,
@@ -2451,7 +2451,7 @@ def _installed_continuous_qualification(
                                 "installed_cover_preparation_invalid"
                             )
                     payload = _installed_accept_payload(
-                        field,
+                        case_field,
                         selected_value,
                         None
                         if consideration_id is None
@@ -2480,9 +2480,9 @@ def _installed_continuous_qualification(
                         )
                         raise QualificationError(
                             "installed_decision_failed:"
-                            f"{field['destination']}:{decided.status_code}:{code}"
+                            f"{case_field['destination']}:{decided.status_code}:{code}"
                         )
-                    missing_human.remove(str(field["destination"]))
+                    missing_human.remove(str(case_field["destination"]))
                     accepted_libraries.add(library_name)
                     accepted += 1
                     recorded += 1
@@ -2883,13 +2883,14 @@ def _installed_continuous_qualification(
                         and target.get("item") not in operator_item_ids
                     ):
                         continue
-                    for field in detail_value.get("fields", []):
+                    for case_field in detail_value.get("fields", []):
                         if (
-                            type(field) is not dict
-                            or field.get("destination") not in automatic_destinations
+                            type(case_field) is not dict
+                            or case_field.get("destination")
+                            not in automatic_destinations
                         ):
                             continue
-                        automatic = field.get("automatic_decision")
+                        automatic = case_field.get("automatic_decision")
                         field_diagnostics.append(
                             {
                                 "automatic": (
@@ -2897,11 +2898,13 @@ def _installed_continuous_qualification(
                                     if type(automatic) is dict
                                     else None
                                 ),
-                                "destination": field.get("destination"),
-                                "disposition": field.get("deterministic_disposition"),
-                                "current": field.get("current"),
-                                "proposed": len(field.get("proposed_values", [])),
-                                "values": field.get("proposed_values"),
+                                "destination": case_field.get("destination"),
+                                "disposition": case_field.get(
+                                    "deterministic_disposition"
+                                ),
+                                "current": case_field.get("current"),
+                                "proposed": len(case_field.get("proposed_values", [])),
+                                "values": case_field.get("proposed_values"),
                             }
                         )
                 _require_installed_full_chain_coverage(
