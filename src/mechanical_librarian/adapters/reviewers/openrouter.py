@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 import httpx
 
@@ -36,10 +36,21 @@ from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
     OpenRouterFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
     openrouter_cover_profile,
     openrouter_profile,
     openrouter_taste_judge_profile,
     openrouter_taste_profile,
+)
+from mechanical_librarian.application.reviewer_spending import (
+    CataloguePrices,
+    catalogue_price,
+    catalogue_prices,
+    max_price,
+    nanodollars,
+    openrouter_image_tokens,
+    openrouter_worst_case,
+    prompt_bytes,
 )
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
@@ -77,6 +88,8 @@ _LIMIT_SOURCES: dict[str, OpenRouterFailure] = {
 # One taste build sends up to 100 images and asks for up to 4,096 tokens, so
 # its completion phase gets a longer bound than the 30-second default.
 _TASTE_SECONDS = 300.0
+# The most a reply may report one question cost, in dollars (ADR-0120).
+_MAX_REPORTED_COST = 10_000
 _STRUCTURE = re.compile(rb'[\[\]{},:"]')
 _STRING_END = re.compile(rb'["\\]')
 
@@ -117,16 +130,18 @@ class OpenRouterReviewer:
         return self._http.deadline()
 
     def probe(self) -> OpenRouterAccountStatus:
-        status, _reasoning_supported = self._probe_capabilities(self._deadline())
-        return status
+        return self._probe_capabilities(self._deadline())[0]
 
     def probe_description(self) -> OpenRouterAccountStatus:
         return self._probe_capabilities(self._deadline(), description=True)[0]
 
     def _probe_capabilities(
         self, deadline: float, *, description: bool = False
-    ) -> tuple[OpenRouterAccountStatus, bool]:
-        key = self._http.json_request("GET", _KEY_PATH, _MAX_KEY_RESPONSE, deadline)
+    ) -> tuple[OpenRouterAccountStatus, bool, CataloguePrices | None]:
+        """The account and model as the catalogue entry reads now, whether it
+        takes reasoning, and the doubled prices a question's worst case is
+        worked out at (ADR-0120)."""
+        key = self._http.json_request(_KEY_PATH, _MAX_KEY_RESPONSE, deadline)
         data = key.get("data")
         if type(data) is not dict or type(data.get("is_free_tier")) is not bool:
             raise OpenRouterReviewerError("malformed_response")
@@ -158,13 +173,7 @@ class OpenRouterReviewer:
         pricing = model.get("pricing")
         for name in ("prompt", "completion", "request", "image"):
             value = pricing.get(name) if type(pricing) is dict else None
-            try:
-                if type(value) is not str or not 1 <= len(value) <= 40:
-                    raise ValueError
-                number = Decimal(value)
-                if not number.is_finite() or not 0 <= number <= 1_000_000:
-                    raise ValueError
-            except (ValueError, InvalidOperation):
+            if catalogue_price(value) is None:
                 if (
                     description
                     and name != "image"
@@ -174,7 +183,7 @@ class OpenRouterReviewer:
                         and name not in pricing
                     )
                 ):
-                    raise OpenRouterReviewerError("model_unavailable") from None
+                    raise OpenRouterReviewerError("model_unavailable")
                 value = None
             prices.append(value)
         return (
@@ -191,6 +200,7 @@ class OpenRouterReviewer:
                 image_price=prices[3],
             ),
             "reasoning" in parameters,
+            catalogue_prices(pricing),
         )
 
     def run(
@@ -201,6 +211,7 @@ class OpenRouterReviewer:
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
@@ -216,13 +227,9 @@ class OpenRouterReviewer:
         request = admit_cover_review_request(
             instruction_text, packet_text, schema_text, images
         )
-        _status, reasoning_supported = self._probe_capabilities(deadline)
-        content: list[dict[str, object]] = [
-            {
-                "type": "text",
-                "text": instruction_text + "\nSealed packet:\n" + packet_text,
-            }
-        ]
+        _status, reasoning_supported, prices = self._probe_capabilities(deadline)
+        text = instruction_text + "\nSealed packet:\n" + packet_text
+        content: list[dict[str, object]] = [{"type": "text", "text": text}]
         content.extend(
             {
                 "type": "image_url",
@@ -233,11 +240,18 @@ class OpenRouterReviewer:
             }
             for _reference, _digest, payload in images
         )
+        worst_case = self._worst_case(
+            prices, text, schema_value, tuple(payload for _, _, payload in images), 8192
+        )
         chat_body: dict[str, object] = {
             "max_tokens": 8192,
             "messages": [{"role": "user", "content": content}],
             "model": self._model,
-            "provider": {"require_parameters": True, "data_collection": "deny"},
+            "provider": _provider(
+                {"require_parameters": True, "data_collection": "deny"},
+                prices,
+                worst_case,
+            ),
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -249,13 +263,15 @@ class OpenRouterReviewer:
         }
         if reasoning_supported:
             chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
-        response = self._http.json_request(
-            "POST",
+        response = self._http.completion(
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
             deadline,
-            json_body=chat_body,
-            on_sent=sent,
+            chat_body,
+            worst_case=worst_case,
+            charge=charge,
+            usage=_reported_cost,
+            sent=sent,
         )
         try:
             choices = response["choices"]
@@ -298,6 +314,7 @@ class OpenRouterReviewer:
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
@@ -317,34 +334,38 @@ class OpenRouterReviewer:
             DescriptionAdviceInput.model_validate_json(request.input_document)
         except (ValueError, UnicodeError):
             raise OpenRouterReviewerError("malformed_request") from None
-        self._probe_capabilities(deadline, description=True)
-        response = self._http.json_request(
-            "POST",
+        _status, _reasoning, prices = self._probe_capabilities(
+            deadline, description=True
+        )
+        text = request.instruction + "\nSealed descriptions:\n" + request.input_document
+        schema_value = json.loads(request.output_schema)
+        worst_case = self._worst_case(prices, text, schema_value, (), 8192)
+        response = self._http.completion(
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
             deadline,
-            json_body={
+            {
                 "model": self._model,
                 "max_tokens": 8192,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": request.instruction
-                        + "\nSealed descriptions:\n"
-                        + request.input_document,
-                    }
-                ],
-                "provider": {"require_parameters": True, "allow_fallbacks": False},
+                "messages": [{"role": "user", "content": text}],
+                "provider": _provider(
+                    {"require_parameters": True, "allow_fallbacks": False},
+                    prices,
+                    worst_case,
+                ),
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {
                         "name": "description_rewrite",
                         "strict": True,
-                        "schema": json.loads(request.output_schema),
+                        "schema": schema_value,
                     },
                 },
             },
-            on_sent=sent,
+            worst_case=worst_case,
+            charge=charge,
+            usage=_reported_cost,
+            sent=sent,
         )
         try:
             choices = response["choices"]
@@ -367,7 +388,11 @@ class OpenRouterReviewer:
         )
 
     def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
         """Send one admitted taste build and parse its closed JSON object.
 
@@ -382,9 +407,11 @@ class OpenRouterReviewer:
             request.instruction,
             request.packet_document,
             request.data_urls(),
+            tuple(jpeg for _, jpeg in request.images),
             TASTE_OUTPUT_TOKENS,
             "cover_taste_profile",
             request.output_schema,
+            charge=charge,
         )
         try:
             result = (
@@ -401,6 +428,7 @@ class OpenRouterReviewer:
         profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         """Send one admitted taste judgement and return its reply text.
@@ -417,9 +445,11 @@ class OpenRouterReviewer:
                 request.instruction,
                 request.packet_document,
                 request.data_urls(),
+                tuple(png for _, png in request.images),
                 TASTE_JUDGE_OUTPUT_TOKENS,
                 "cover_taste_verdict",
                 request.output_schema,
+                charge=charge,
                 sent=sent,
             )
         )
@@ -429,10 +459,12 @@ class OpenRouterReviewer:
         instruction: str,
         packet_document: str,
         data_urls: tuple[str, ...],
+        payloads: tuple[bytes, ...],
         max_tokens: int,
         schema_name: str,
         output_schema: str,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """One strict structured completion over sealed images: its content
@@ -444,39 +476,45 @@ class OpenRouterReviewer:
         instead of a provider failure.
         """
         deadline = time.monotonic() + max(self._timeout_seconds, _TASTE_SECONDS)
-        _status, reasoning_supported = self._probe_capabilities(deadline)
-        content: list[dict[str, object]] = [
-            {
-                "type": "text",
-                "text": instruction + "\nSealed packet:\n" + packet_document,
-            }
-        ]
+        _status, reasoning_supported, prices = self._probe_capabilities(deadline)
+        text = instruction + "\nSealed packet:\n" + packet_document
+        schema_value = json.loads(output_schema)
+        content: list[dict[str, object]] = [{"type": "text", "text": text}]
         content.extend(
             {"type": "image_url", "image_url": {"url": url}} for url in data_urls
         )
+        worst_case = self._worst_case(prices, text, schema_value, payloads, max_tokens)
         chat_body: dict[str, object] = {
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": content}],
             "model": self._model,
-            "provider": {"require_parameters": True, "data_collection": "deny"},
+            "provider": _provider(
+                {"require_parameters": True, "data_collection": "deny"},
+                prices,
+                worst_case,
+            ),
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
                     "name": schema_name,
                     "strict": True,
-                    "schema": json.loads(output_schema),
+                    "schema": schema_value,
                 },
             },
         }
         if reasoning_supported:
             chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
-        response = self._http.charged_request(
+        response = self._http.completion(
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
             deadline,
             chat_body,
-            _TASTE_SECONDS,
-            on_sent=sent,
+            worst_case=worst_case,
+            charge=charge,
+            usage=_reported_cost,
+            phase_seconds=_TASTE_SECONDS,
+            sent=sent,
+            taste=True,
         )
         usage_reported = type(response.get("usage")) is dict
         # The provider answered: content that is not from the selected model
@@ -496,6 +534,26 @@ class OpenRouterReviewer:
             return None, usage_reported
         return text, usage_reported
 
+    def _worst_case(
+        self,
+        prices: CataloguePrices | None,
+        text: str,
+        schema: object,
+        images: tuple[bytes, ...],
+        output: int,
+    ) -> int | None:
+        """The most a question may cost at the doubled catalogue prices, or
+        None when the entry lists no usable price for it (ADR-0120)."""
+        if prices is None:
+            return None
+        return openrouter_worst_case(
+            prices,
+            prompt_bytes(text, schema),
+            sum(openrouter_image_tokens(self._model, image) for image in images),
+            len(images),
+            output,
+        )
+
     def _current_model(self, deadline: float) -> dict[str, object]:
         catalogue = _Catalogue(self._model)
         self._http.exchange("GET", _MODELS_PATH, None, deadline, catalogue.feed)
@@ -503,6 +561,50 @@ class OpenRouterReviewer:
         if match is None:
             raise OpenRouterReviewerError("model_unavailable")
         return match
+
+
+def _provider(
+    posture: dict[str, object],
+    prices: CataloguePrices | None,
+    worst_case: int | None,
+) -> dict[str, object]:
+    """The request's provider object: its posture, and the price ceiling at
+    the worst case's own prices when the question has one. Neither enters a
+    profile."""
+    if prices is None or worst_case is None:
+        return posture
+    return {**posture, "max_price": max_price(prices)}
+
+
+def _dollars(value: object) -> Decimal | None:
+    if type(value) is int:
+        number = Decimal(value)
+    elif type(value) is float:
+        number = Decimal(repr(value))
+    else:
+        return None
+    return number if number.is_finite() and 0 <= number <= _MAX_REPORTED_COST else None
+
+
+def _reported_cost(response: dict[str, object]) -> int | None:
+    """The cost a reply reports, plus the upstream cost when the owner's own
+    provider key was used; None when either is missing or malformed."""
+    usage = response.get("usage")
+    if type(usage) is not dict:
+        return None
+    cost = _dollars(usage.get("cost"))
+    byok = usage.get("is_byok")
+    if byok is not None and type(byok) is not bool:
+        return None
+    if byok:
+        details = usage.get("cost_details")
+        upstream = (
+            _dollars(details.get("upstream_inference_cost"))
+            if type(details) is dict
+            else None
+        )
+        cost = None if cost is None or upstream is None else cost + upstream
+    return None if cost is None else nanodollars(cost)
 
 
 def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:

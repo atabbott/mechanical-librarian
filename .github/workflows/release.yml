@@ -93,7 +93,7 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       # A release restores no Actions cache: every byte comes from the tagged
       # source and the pinned inputs, never from an earlier run.
@@ -259,7 +259,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.5
+          cosign-release: v3.1.7
 
       # The publishing steps, run against a registry that lives and dies on
       # this runner, with a key made for this run and no transparency log:
@@ -386,7 +386,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.5
+          cosign-release: v3.1.7
 
       - name: Sign the image
         run: cosign sign --yes "$IMAGE@$DIGEST"
@@ -470,7 +470,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.5
+          cosign-release: v3.1.7
 
       - name: Sign in to the container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -631,7 +631,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.5
+          cosign-release: v3.1.7
 
       - name: Sign in to the container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

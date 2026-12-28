@@ -2393,6 +2393,8 @@ def compose_store_runtime_generation(
             settings_view, stored_credentials, encoded_verifier = (
                 settings_store.activate_runtime()
             )
+            # Charges the last stop cut off settle at their worst (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
         else:
             settings_view, stored_credentials, encoded_verifier = authority_snapshot
         credentials = {
@@ -3085,6 +3087,8 @@ def run_review_server(
                 {item.name for item in configuration.providers},
             )
             projection = file_settings_projection(configuration, credentials)
+            # As at a managed start (ADR-0120).
+            repository.reviewer_access_store().settle_open_charges()
             runtime = _compose_review_generation(
                 configuration,
                 review,

@@ -35,7 +35,10 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterReviewerError,
+    QuestionCharge,
+)
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_SETTLE_SECONDS,
 )
@@ -44,6 +47,7 @@ from tests.support.cover_taste import JUDGE_MODEL, _answer, _first_version, _Lib
 from tests.support.cover_taste_builds import _Built, _client
 from tests.support.cover_taste_judgements import _choose
 from tests.support.cover_taste_library import WORKS, _library
+from tests.support.question_charges import charged
 
 MODEL = JUDGE_MODEL
 NOW = 30 * 86_400
@@ -75,15 +79,19 @@ class _JudgeOpenRouter:
         _profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
-        if sent is not None:
-            sent()
-        self.requests.append(request)
-        answer = self.answer(request)
-        if isinstance(answer, BaseException):
-            raise answer
-        return TasteJudgeReply(cast(str, answer), True)
+        def ask() -> TasteJudgeReply:
+            if sent is not None:
+                sent()
+            self.requests.append(request)
+            answer = self.answer(request)
+            if isinstance(answer, BaseException):
+                raise answer
+            return TasteJudgeReply(cast(str, answer), True)
+
+        return charged(charge, ask)
 
     def close(self) -> None:
         return None
@@ -456,12 +464,11 @@ class _JudgeLab(_JudgeOpenRouter):
         profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
-        if sent is not None:
-            sent()
         self.profiles.append(profile)
-        return super().run_taste_judge(profile, request)
+        return super().run_taste_judge(profile, request, charge=charge, sent=sent)
 
 
 def test_a_lab_judge_records_its_engine_and_pinned_model(tmp_path: Path) -> None:

@@ -47,12 +47,12 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -133,13 +133,13 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -172,13 +172,13 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -211,13 +211,13 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -250,12 +250,12 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -303,12 +303,12 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -435,12 +435,12 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -495,12 +495,12 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install the exact frontend toolchain
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -615,7 +615,7 @@ jobs:
       - name: Install Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

@@ -46,7 +46,9 @@ _EBOOKS = ("primary", "ebooks")
 
 
 def _configuration(
-    *libraries: tuple[str, str | None], service_path: str = "/books"
+    *libraries: tuple[str, str | None],
+    service_path: str = "/books",
+    others: tuple[MediaMountConfiguration, ...] = (),
 ) -> ApplicationConfiguration:
     return ApplicationConfiguration(
         (
@@ -58,7 +60,7 @@ def _configuration(
             LibraryConfiguration(name, "primary", f"id-{name}", "book", mount, ())
             for name, mount in libraries
         ),
-        (MediaMountConfiguration("books", "/media", service_path, True),),
+        (*others, MediaMountConfiguration("books", "/media", service_path, True)),
         (),
     )
 
@@ -646,7 +648,6 @@ def test_a_mount_that_fails_holds_back_no_other(tmp_path: Path) -> None:
     the other's next read shows within a minute."""
     lane = _Lane(tmp_path)
     lane.disk = {b"A/A.epub": 1, b"B/B.epub": 2}
-    configuration = _configuration(("away", "away"), ("ebooks", "books"))
     away = MediaMountConfiguration("away", "/away", "/away", True)
 
     def walk(container_path: str, **options: Any) -> WalkOutcome | None:
@@ -656,7 +657,7 @@ def test_a_mount_that_fails_holds_back_no_other(tmp_path: Path) -> None:
         return lane.walk(container_path, **options)
 
     census = FileCensus(
-        replace(configuration, mounts=(away, *configuration.mounts)),
+        _configuration(("away", "away"), ("ebooks", "books"), others=(away,)),
         open_store=lambda create: open_mount_census(lane.path, create=create),
         open_catalogue=lane.catalogue,
         walk=walk,
@@ -679,6 +680,7 @@ def test_a_mount_that_fails_holds_back_no_other(tmp_path: Path) -> None:
     assert lane.walks.count("/away") == 1
     lane.now = started + _HOUR
     lane.catalogue.read("ebooks", lane.now)
+    lane.catalogue.read("away", lane.now, folders=("/away",))
     assert census.check() == 60
     assert lane.names() == [("B", "B.epub", "not_added")]
     assert lane.walks.count("/away") == 2

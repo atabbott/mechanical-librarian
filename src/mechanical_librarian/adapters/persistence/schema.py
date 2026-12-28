@@ -2802,8 +2802,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 12
-DERIVED_VERSION = 71
+LEDGER_FORMAT_VERSION = 13
+DERIVED_VERSION = 73
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2932,6 +2932,42 @@ REVIEWER_REQUESTS_SQL = (
     "task TEXT PRIMARY KEY NOT NULL CHECK(task IN ('description_rewrite',"
     "'cover_observation','cover_taste_judge')), "
     f"{_whole('requests', 0)})"
+)
+
+
+# What each reviewer question costs (ADR-0120): a charge open from just
+# before the question is sent until it is settled, and one total for each UTC
+# month, task, service and model, in whole nanodollars. Both are ledger, so a
+# regeneration keeps them; neither holds a title, question, reply or key.
+_REVIEWER_TASK_SET = (
+    "'cover_observation','description_rewrite','cover_taste_build','cover_taste_judge'"
+)
+_REVIEWER_CHARGE_KEY = (
+    "month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND "
+    "month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), "
+    f"task TEXT NOT NULL CHECK(task IN ({_REVIEWER_TASK_SET})), "
+    "engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), "
+    "model TEXT NOT NULL CHECK(typeof(model)='text' AND "
+    "length(model) BETWEEN 1 AND 256)"
+)
+_REVIEWER_OPEN_CHARGES_SQL = (
+    "CREATE TABLE reviewer_open_charges ("
+    "charge_id INTEGER PRIMARY KEY, "
+    f"{_REVIEWER_CHARGE_KEY}, "
+    "worst_case INTEGER CHECK(worst_case IS NULL OR "
+    "(typeof(worst_case)='integer' AND worst_case>=0)), "
+    f"{_whole('opened_at', 0)})"
+)
+_REVIEWER_SPENDING_SQL = (
+    "CREATE TABLE reviewer_spending ("
+    f"{_REVIEWER_CHARGE_KEY}, "
+    f"{_whole('questions', 1)}, "
+    f"{_whole('reported', 0)}, "
+    f"{_whole('unconfirmed_questions', 0)}, "
+    f"{_whole('unconfirmed', 0)}, "
+    f"{_whole('unpriced_questions', 0)}, "
+    "PRIMARY KEY(month,task,engine,model), "
+    "CHECK(unconfirmed_questions+unpriced_questions<=questions))"
 )
 
 
@@ -3096,6 +3132,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
     connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
+    connection.execute(_REVIEWER_OPEN_CHARGES_SQL)
+    connection.execute(_REVIEWER_SPENDING_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3570,6 +3608,8 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
         ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
+        ("table", "reviewer_open_charges", _REVIEWER_OPEN_CHARGES_SQL),
+        ("table", "reviewer_spending", _REVIEWER_SPENDING_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3585,6 +3625,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
+        ("index", "sqlite_autoindex_reviewer_spending_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",
@@ -3835,6 +3876,8 @@ LEDGER_TABLES = frozenset(
         "review_preparation_owner_control",
         "reviewer_access",
         "reviewer_access_secrets",
+        "reviewer_open_charges",
+        "reviewer_spending",
         "reviewer_task_requests",
         # The ledger's own record (#2040).
         "derived_regenerations",

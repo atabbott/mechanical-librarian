@@ -11,6 +11,7 @@ import hashlib
 import json
 import random
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import httpx
@@ -80,6 +81,7 @@ from tests.support.openrouter_answers import (
     _models,
     _taste_request,
 )
+from tests.support.question_charges import RecordingCharge
 
 _SEEDS = range(12)
 _CASES_PER_SEED = 10
@@ -134,12 +136,14 @@ def _ask(lab: LabCase | None, task: str, handler: Handler) -> Any:
                 DESCRIPTION_INSTRUCTION.encode(),
                 description_packet().encode(),
                 DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=RecordingCharge(),
             )
         return reviewer.run_taste_build(
             openrouter_taste_profile("example/vision")
             if lab is None
             else lab_profile(reviewer.engine, lab.model, "cover_taste_build"),
             _taste_request(),
+            charge=RecordingCharge(),
         )
     finally:
         reviewer.close()
@@ -205,7 +209,10 @@ def test_half_of_an_emoji_in_a_cover_reply_is_an_unusable_reply(name: str) -> No
     try:
         with pytest.raises(OpenRouterReviewerError, match="^malformed_response$"):
             observe_cover_packet(
-                profile, packet.document.encode(), images, reviewer.run
+                profile,
+                packet.document.encode(),
+                images,
+                partial(reviewer.run, charge=RecordingCharge()),
             )
     finally:
         reviewer.close()

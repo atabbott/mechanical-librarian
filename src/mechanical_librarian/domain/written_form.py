@@ -120,6 +120,27 @@ def lists_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
     )
 
 
+def people_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """Whether two creator lists name the same people, in any order: every
+    name on each side is matched, one to one, by a name written alike on the
+    other (#2901)."""
+    if len(left) != len(right):
+        return False
+    matched: dict[int, int] = {}
+
+    def assign(index: int, seen: set[int]) -> bool:
+        for other in range(len(right)):
+            if other in seen or not names_written_alike(left[index], right[other]):
+                continue
+            seen.add(other)
+            if other not in matched or assign(matched[other], seen):
+                matched[other] = index
+                return True
+        return False
+
+    return all(assign(index, set()) for index in range(len(left)))
+
+
 def written_span(text: str, other: str) -> str | None:
     """The run of words in `text` written alike with `other`, in `text`'s own
     letters: "Example Title" from "Saga 05 - Example Title" for "EXAMPLE
