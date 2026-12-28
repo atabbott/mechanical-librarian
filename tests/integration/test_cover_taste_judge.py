@@ -731,3 +731,19 @@ def test_suggestions_are_not_said_to_wait_once_their_model_is_off(
         assert not access.spending().taste.suggestions_held
     finally:
         library.repository.close()
+
+
+def test_the_judge_clears_held_suggestions_when_nothing_is_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the owner decided every held field, the judge finds nothing due
+    and the view no longer says suggestions wait."""
+    library, clock, access, service, store = _held_suggestions(tmp_path)
+    try:
+        monkeypatch.setattr(store, "due", lambda *_args: ())
+        monkeypatch.setattr(store, "due_one", lambda *_args: None)
+        clock[0] += 1_000
+        assert not service.wake(clock[0])
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()

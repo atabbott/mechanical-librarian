@@ -304,16 +304,19 @@ class CoverTasteJudgeService:
             return False
         active = repository.active()
         model = self._access.current_taste_judge_model()
+        if active is None or model is None:
+            # Nothing can be asked, so nothing waits for the monthly limit.
+            self._access.no_suggestions_due()
+            return False
         if (
-            active is None
-            or model is None
-            or now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
+            now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
             or repository.building()
             or repository.refusal(now, self._daily_limit)
         ):
             return False
         due = self._next_due(repository, active.version)
         if due is None:
+            self._access.no_suggestions_due()
             self._idle_until = now + _IDLE_SECONDS
             if self._noticed_at is not None:
                 self._noticed_at = None

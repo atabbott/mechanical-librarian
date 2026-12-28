@@ -2573,6 +2573,10 @@ class ReviewerAccessOperations:
         self._notify_changed()
         return self._spending_view(now, lambda: pressed)
 
+    def no_suggestions_due(self) -> None:
+        """The judge found no suggestion to ask: none waits for the limit."""
+        self._suggestions_held = False
+
     @property
     def presses(self) -> int:
         """The owner's presses in this process, counted once each commits."""
