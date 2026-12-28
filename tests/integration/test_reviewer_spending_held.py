@@ -499,3 +499,27 @@ def test_a_settle_that_fails_is_weighed_again_at_the_next_wake(
         assert connection.execute(
             "SELECT count(*) FROM review_preparation_work WHERE state='queued'"
         ).fetchone() != (0,)
+
+
+def test_a_new_reviewer_document_moves_the_marker_so_new_prices_are_weighed(
+    volume: _Volume,
+) -> None:
+    """P: the estimate rests on the reviewer document's prices, so a new
+    document, as a price refresh writes, has the next idle wake weigh the
+    group again, even with no read's end seen; until then the wake reads
+    only the marker."""
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        store = ReviewerAccessStore(connection)
+        marker = store.spending_group(volume.now).marker
+        assert store.spending_wake(volume.now, marker) is None
+        document, _engines = store.read()
+        store.replace(
+            document.model_copy(update={"revision": document.revision + 1}),
+            document.revision,
+        )
+        # Whatever read the new document starts has ended unseen.
+        _idle(connection)
+        assert store.spending_wake(volume.now, marker) is not None

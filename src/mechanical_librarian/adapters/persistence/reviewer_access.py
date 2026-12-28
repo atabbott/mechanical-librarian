@@ -1027,14 +1027,16 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     def _marker(self, now: int) -> tuple[object, ...]:
         """What the group and its weighing rest on, read from a bounded
-        number of rows: the month, the limit and the answer, the state, the
-        month's figures and estimates, and the newest comparison, decision
-        and description attempt. Anything that changes the group while
+        number of rows: the month, the reviewer document (its models and
+        prices), the limit and the answer, the state, the month's figures
+        and estimates, and the newest comparison, decision and description
+        attempt. Anything that changes the group while
         preparation is idle moves it; a read moves it at its end."""
         return (
             _month(now),
             *self._paused(
-                "SELECT (SELECT revision||':'||COALESCE(answer,'')||':'||"
+                "SELECT (SELECT revision FROM reviewer_access),"
+                "(SELECT revision||':'||COALESCE(answer,'')||':'||"
                 "COALESCE(answered_at,'') FROM reviewer_spending_limit),"
                 "(SELECT evaluated_month||':'||evaluated_revision||':'||"
                 "COALESCE(released_at,'') FROM reviewer_spending_state),"
