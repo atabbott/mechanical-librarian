@@ -664,3 +664,70 @@ def test_the_press_sends_held_suggestions_at_the_next_wake_when_nothing_else_wai
         assert not access.spending().taste.suggestions_held
     finally:
         library.repository.close()
+
+
+def _held_suggestions(tmp_path: Path) -> tuple[Any, list[int], Any, Any, Any]:
+    """Three suggestions held by the owner's 'without', with a $1,000 limit:
+    the library, the clock, the access, the judge and its store."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast(
+            "Any",
+            lambda engine, key, model: _PricedJudgeLab(key, model, engine=engine),
+        ),
+        clock=lambda: clock[0],
+    )
+    access.configure_lab(
+        "openai",
+        access.read().revision,
+        "synthetic-lab-key",
+        "gpt_luna",
+        "cover_taste_judge",
+    )
+    _first_version(library, "Calm colour.")
+    store = library.repository.cover_taste_judge_store()
+    service = CoverTasteJudgeService(
+        lambda: store,
+        access,
+        library.artifacts.read_preview_digest,
+        daily_limit=50,
+        clock=lambda: clock[0],
+    )
+    access.set_monthly_limit(1000, 0)
+    access.answer_spending("without")
+    while service.wake(clock[0]):
+        pass
+    assert access.spending().taste.suggestions_held
+    return library, clock, access, service, store
+
+
+def test_the_press_says_at_once_that_suggestions_no_longer_wait(tmp_path: Path) -> None:
+    """S-only: the press's own answer, and every read after it, no longer say
+    cover suggestions wait, before the judge's next wake."""
+    library, _clock, access, _service, _store = _held_suggestions(tmp_path)
+    try:
+        pressed = access.ask_until_the_limit(access.spending().revision)
+        assert not pressed.taste.suggestions_held
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()
+
+
+def test_suggestions_are_not_said_to_wait_once_their_model_is_off(
+    tmp_path: Path,
+) -> None:
+    """With no suggestions model nothing can wait for the limit: the view
+    says none wait at once."""
+    library, _clock, access, _service, _store = _held_suggestions(tmp_path)
+    try:
+        access.select_none(
+            expected_revision=access.read().revision, task="cover_taste_judge"
+        )
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()

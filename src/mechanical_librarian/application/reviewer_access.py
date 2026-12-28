@@ -2520,7 +2520,12 @@ class ReviewerAccessOperations:
             waiting,
             rows,
             SpendingTasteView(
-                build=_bounded(build), suggestions_held=self._suggestions_held
+                build=_bounded(build),
+                # Said only while it can be true: a suggestions model is set
+                # and the owner's press does not already let them out.
+                suggestions_held=self._suggestions_held
+                and document.cover_taste_judge is not None
+                and not (group.answer == "ask" and group.pressed),
             ),
         )
 
