@@ -77,6 +77,7 @@ from mechanical_librarian.adapters.persistence.preparation_presentation import (
     refresh_preparation_work,
     release_moved_preparation_work,
     reopen_preparation_projection,
+    waiting_preparation_additions,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _LANDED_LAST_SQL,
@@ -300,7 +301,9 @@ def requeue_projection_work(
     an open run already shows still has its row follow it back to the queue,
     keeping the stage and outcome it reached as a recovery high water, as a
     triggered requeue keeps them: the store refuses a row of an open run
-    that says complete over queued work with neither.
+    that says complete over queued work with neither. A work of a library
+    added back during a pause is requeued with no trigger too: Resume is what
+    enrolls that library in a run (#2938).
     """
     for work_id, _scan_id in rows:
         connection.execute(
@@ -312,13 +315,28 @@ def requeue_projection_work(
     _join_latest_scan(connection, tuple(row[0] for row in rows))
     for work_id, _scan_id in rows:
         _reopen_latest_scan(connection, work_id, updated_at)
-    if rows and trigger is not None:
-        reopen_preparation_projection(
-            connection, tuple(row[0] for row in rows), updated_at, trigger
+    shown = () if trigger is None else tuple(row[0] for row in rows)
+    waiting = waiting_preparation_additions(connection) if shown else ()
+    if waiting:
+        shown = tuple(
+            work_id
+            for work_id in shown
+            if connection.execute(
+                "SELECT connection_name,library_name FROM review_preparation_work "
+                "WHERE work_id=?",
+                (work_id,),
+            ).fetchone()
+            not in waiting
         )
+    if trigger is not None and shown:
+        reopen_preparation_projection(connection, shown, updated_at, trigger)
         refresh_preparation_presentation(connection, updated_at)
-    elif rows:
-        follow_requeued_works(connection, (row[0] for row in rows), updated_at)
+    if len(shown) < len(rows):
+        follow_requeued_works(
+            connection,
+            {row[0] for row in rows}.difference(shown),
+            updated_at,
+        )
 
 
 def requeue_case_projection(
@@ -2090,7 +2108,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 completed_at,
                 ((action.connection, action.library),),
             )
-            added_back = self._added_back_since_policy_save(action.library)
+            missed = self._last_policy_save_missed(action.library)
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
@@ -2107,7 +2125,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                         cover_ready_reviewer,
                         check,
                     ),
-                    added_back,
+                    missed,
                 )
             # This scan takes over every work of its library (#2023): each
             # one is now on it or goes.
@@ -2272,20 +2290,40 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         for transition_id in transitions:
             self._refresh_metadata_policy_transition(transition_id, released_at)
 
-    def _added_back_since_policy_save(self, library: str) -> bool:
-        """Whether a policy was saved while this library was not configured.
+    def _last_policy_save_missed(self, library: str) -> int:
+        """The last policy generation saved while a library was not configured.
 
-        A save resolves its policy for every library configured then, and a
-        library added since has no resolution until its first book is proposed.
-        Whatever such a library had prepared is from before the save (#2942).
+        A save stores its resolution for every library configured then, so a
+        library removed at the time has none for that generation. Neither has
+        one added since, until its first book is proposed. Zero is none.
         """
-        return (
-            self._connection.execute(
-                "SELECT generation FROM metadata_policy_state WHERE singleton=1"
-            ).fetchone()[0]
-            > 1
-            and self._current_resolved_metadata_policy(library) is None
-        )
+        (missed,) = self._connection.execute(
+            "SELECT COALESCE(MAX(header.generation),0) "
+            "FROM metadata_policy_transitions header WHERE header.generation>1 "
+            "AND NOT EXISTS (SELECT 1 FROM metadata_policy_resolutions resolution "
+            "WHERE resolution.generation=header.generation "
+            "AND resolution.library_name=?)",
+            (library,),
+        ).fetchone()
+        return cast(int, missed)
+
+    def _proposed_before(
+        self, library: str, proposal_set_id: str, generation: int
+    ) -> bool:
+        """Whether a proposal is under a policy last active before ``generation``.
+
+        The library followed no save that it was removed for, so nothing has
+        prepared such a proposal's book under a policy since (#2942).
+        """
+        (last,) = self._connection.execute(
+            "SELECT COALESCE(MAX(resolution.generation),0) "
+            "FROM proposal_sets proposal JOIN metadata_policy_resolutions resolution "
+            "ON resolution.library_name=? AND resolution.resolved_policy_id="
+            "json_extract(proposal.document,'$.resolved_policy_id') "
+            "WHERE proposal.proposal_set_id=?",
+            (library, proposal_set_id),
+        ).fetchone()
+        return cast(int, last) < generation
 
     def _reconcile_discovered_work(
         self,
@@ -2298,7 +2336,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         cover_authority: tuple[
             str | None, str | None, tuple[int, str] | None, str | None
         ],
-        added_back: bool,
+        missed_policy: int,
     ) -> None:
         """Carry one eligible item's work forward, or queue it afresh.
 
@@ -2310,8 +2348,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         which compares it again. ``cover_authority`` is that policy
         reference, replay reference and ready reviewer's revision and
         service, and the paused cover service's check
-        (`paused_service_check`). A library ``added_back`` across a policy
-        save has every proposed work proposed again from its report.
+        (`paused_service_check`). A work proposed before ``missed_policy``,
+        the last policy saved while its library was not configured, is proposed
+        again from its report.
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """
@@ -2361,12 +2400,18 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                         entry.file_identity,
                     ),
                 ).fetchone() == (report_id,)
+            superseded = (
+                missed_policy > 0
+                and proposal_set_id is not None
+                and self._proposed_before(
+                    action.library, proposal_set_id, missed_policy
+                )
+            )
             if (
                 not report_current
                 or previous_state == "stale"
                 or (
-                    added_back
-                    and proposal_set_id is not None
+                    superseded
                     and self._predates_verified_write(
                         action.connection, action.library, entry.item_id, report_id
                     )
@@ -2375,7 +2420,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 stage = "extraction"
                 report_id = proposal_set_id = review_case_id = None
                 research_not_before = None
-            elif added_back and proposal_set_id is not None:
+            elif superseded:
                 stage = "proposal"
                 proposal_set_id = review_case_id = None
             elif previous_state == "failed" and (
@@ -2662,7 +2707,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             if published is not None:
                 if (
                     self._connection.execute(
-                        "DELETE FROM current_review_packages WHERE connection_name=? AND library_name=? AND item_id=? AND proposal_set_id=? AND report_id=? AND review_case_id=? AND checkpoint=?",
+                        "DELETE FROM current_review_packages WHERE connection_name=? AND library_name=? AND item_id=? AND proposal_set_id=? AND report_id=? AND review_case_id IS ? AND checkpoint=?",
                         (connection, library, item_id, *published),
                     ).rowcount
                     != 1
