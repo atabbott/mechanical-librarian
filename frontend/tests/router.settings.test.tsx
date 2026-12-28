@@ -3137,6 +3137,89 @@ it('says the estimate for every work beside a model and never lends it to typed 
   expect(cover.queryByText(/0.000001 per input token/u)).toBeNull()
 })
 
+it('says only the no-price sentence beside a saved model that lists no price', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => ({
+    ...limitedSpending(null),
+    unpriced_tasks: ['cover_observation' as const],
+    estimates: [
+      {
+        task: 'cover_observation' as const,
+        engine: 'openrouter' as const,
+        model: 'openai/gpt-6-luna',
+        works: 1722,
+        per_question: null,
+        estimate: null,
+      },
+    ],
+  }))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(
+    await cover.findByText(
+      'This model lists no price, so it is not asked while you have a monthly limit.',
+    ),
+  ).toBeVisible()
+  expect(cover.queryByText('No estimate for this model.')).toBeNull()
+})
+
+it.each([
+  ['off', null, null, false],
+  [
+    'a Claude family',
+    { engine: 'anthropic' as const, family: 'claude_sonnet' as const },
+    null,
+    true,
+  ],
+  [
+    'an OpenRouter model',
+    null,
+    { engine: 'openrouter' as const, model: 'anthropic/claude-sonnet-5.5' },
+    true,
+  ],
+] as const)(
+  'says the taste profile estimate only while its task has a model: %s',
+  async (_name, mapping, openRouter, shown) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...limitedSpending(null),
+      taste: { build: 400_000_000, suggestions_held: false },
+    }))
+    http.getReviewerAccess = vi.fn(async () => ({
+      ...reviewerView,
+      openrouter_key_configured: openRouter !== null,
+      taste_mapping: openRouter,
+    }))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(reviewerView.revision, {
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: null,
+          description_rewrite: null,
+          cover_taste_build: mapping,
+          cover_taste_judge: null,
+        },
+      }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+    const taste = within(await findReviewerRow('Taste profile'))
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    if (shown)
+      expect(await taste.findByText('Estimate for one taste profile: about $0.40')).toBeVisible()
+    else {
+      await waitFor(() => expect(taskSelect('Taste profile')).toHaveValue('off'))
+      expect(taste.queryByText(/Estimate for one taste profile/u)).toBeNull()
+    }
+    expect(screen.queryByText(/suggestions due/u)).toBeNull()
+  },
+)
+
 it('says an estimate under a dollar in cents, rounded up', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())

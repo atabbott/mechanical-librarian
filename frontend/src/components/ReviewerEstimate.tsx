@@ -7,6 +7,7 @@ import {
   estimateFor,
   modelEstimateLine,
   tasteEstimateLine,
+  unpriced,
   useReviewerSpending,
 } from '../reviewerSpending'
 import { useReviewContext } from '../router'
@@ -25,14 +26,14 @@ export const ReviewerEstimate = ({
   const { http } = useReviewContext()
   const view = useReviewerSpending(http).data
   if (view?.limit == null) return null
-  return (
-    <p className="settings-reviewer-note">
-      {modelEstimateLine(estimateFor(view, task, engine, model) ?? tested ?? undefined)}
-    </p>
-  )
+  const row = estimateFor(view, task, engine, model) ?? tested ?? undefined
+  // The saved model lists no price: its row says only that (`noPriceModel`).
+  if (row !== undefined && row.estimate === null && unpriced(view, task)) return null
+  return <p className="settings-reviewer-note">{modelEstimateLine(row)}</p>
 }
 
-// Beside the taste profile model, once one is chosen: one profile.
+// Beside the taste profile model, once one is chosen, lab or OpenRouter: one
+// profile.
 export const TasteEstimate = () => {
   const { http } = useReviewContext()
   const view = useReviewerSpending(http).data

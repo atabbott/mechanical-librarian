@@ -488,7 +488,7 @@ function TaskRow({
         <h4>{name}</h4>
         {spendingAsk.dialog}
         <TaskWords task={task} view={view} limit={limit} />
-        {task === 'cover_taste_build' && savedFamily ? <TasteEstimate /> : null}
+        {task === 'cover_taste_build' && saved !== 'off' ? <TasteEstimate /> : null}
         {savedFamily && (task === 'cover_observation' || task === 'description_rewrite') ? (
           <ReviewerEstimate task={task} engine={savedFamily.engine} model={savedFamily.model} />
         ) : null}
