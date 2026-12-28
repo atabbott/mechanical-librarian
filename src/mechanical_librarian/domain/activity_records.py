@@ -824,6 +824,8 @@ def readable_activity_event(
                     if failure == "spending_limit"
                     else "It waits until the new questions fit what is left of your monthly limit."
                     if failure == "spending_held"
+                    else "Request it again from Description in Library. It waits until the service is asked again."
+                    if failure == "unconfirmed_charges"
                     else "Request it again from Description in Library. It is not retried on its own.",
                 }
             )
