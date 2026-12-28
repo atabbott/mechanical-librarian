@@ -684,8 +684,6 @@ def test_unicode_guards_withhold_a_length_changing_case_map() -> None:
         ({"outcome": "unknown", "reasons": ["work_identity_level_refused"]}, False),
         ({"outcome": "plausible_match", "reasons": []}, False),
         ({"outcome": "verified_work_match", "reasons": []}, False),
-        # The owner's choice is the one way such a cover is used (#1477).
-        ({"outcome": "owner_link_anchor_match", "reasons": []}, False),
     ],
     ids=[
         "conflict",
@@ -693,7 +691,6 @@ def test_unicode_guards_withhold_a_length_changing_case_map() -> None:
         "level_refused",
         "plausible",
         "verified",
-        "owner_link_anchor",
     ],
 )
 def test_identity_contradiction_is_shared_with_owner_cover_eligibility(

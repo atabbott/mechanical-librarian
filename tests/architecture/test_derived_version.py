@@ -264,6 +264,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # refusals it adds decide those fields again (#1311). An empty series takes
     # the one the evidence agrees on (#1746, #1748).
     75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
+    # A record an owner's link keeps decides like any other match, so the
+    # link's own outcomes, reason and note are gone (#2893).
+    76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

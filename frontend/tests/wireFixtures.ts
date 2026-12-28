@@ -149,7 +149,7 @@ export const caseDetail = (overrides: Overrides = {}) => ({
   recording_identity_basis: null,
   recording_match_basis: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-detail-v22',
+  schema_version: 'review-case-detail-v23',
   sidecars_set_aside: [],
   target: targetIdentity(),
   writes_consented: false,

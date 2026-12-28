@@ -273,7 +273,7 @@ def test_a_set_field_whose_verdict_changed_is_counted_apart(tmp_path: Path) -> N
     assert detail["target_held_changed"]["series"]["total"] == 1
 
 
-def test_a_value_automatic_leaves_to_the_owner_is_not_counted_as_written(
+def test_a_value_the_owners_link_proves_is_counted_as_written(
     tmp_path: Path,
 ) -> None:
     document, detail = _compare(
@@ -284,10 +284,11 @@ def test_a_value_automatic_leaves_to_the_owner_is_not_counted_as_written(
     )
     series = document["fields"]["ebook"]["series"]
     assert series["projected"] == _changes(newly_filled=1)
-    assert series["automatic"] == _changes(still_not_filled=1)
-    left = document["left_to_owner_after"]["ebook"]
-    assert left == {name: {"owner_link_unqualified": 1} for name in replay.FIELDS}
-    assert detail["newly_filled"]["series"]["total"] == 0
+    assert series["automatic"] == _changes(newly_filled=1)
+    assert document["left_to_owner_after"]["ebook"] == {
+        name: {} for name in replay.FIELDS
+    }
+    assert detail["newly_filled"]["series"]["total"] == 1
 
 
 def test_an_unlisted_reason_is_counted_without_its_text(tmp_path: Path) -> None:

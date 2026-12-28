@@ -27,8 +27,7 @@ measuring policy, which is the built-in policy with Series set to
 with those fields on, whatever the library's own policy says. Then
 ``rich_fields_left_to_owner``, the routing a stored outcome reads, says which
 projected values Automatic leaves to the owner instead of writing: an
-audiobook whose recording identity does not decide, an AZW3 or MOBI file, a
-value only the owner's link reached. The adviser's texts are
+audiobook whose recording identity does not decide, or an AZW3 or MOBI file. The adviser's texts are
 ``DescriptionAdviceInput.from_report`` with the default cleanup. For each
 work and each of ``series``, ``description_fill`` and ``genres`` the file
 holds the preview's outcome and reason, the reason the field is left to the

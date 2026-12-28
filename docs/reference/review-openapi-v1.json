@@ -4485,7 +4485,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v22",
+            "const": "review-case-detail-v23",
             "title": "Schema Version",
             "type": "string"
           },
@@ -4950,9 +4950,7 @@
               {
                 "enum": [
                   "matched_book",
-                  "title_and_author",
-                  "linked_book",
-                  "linked_title_and_author"
+                  "title_and_author"
                 ],
                 "type": "string"
               },
@@ -5360,8 +5358,6 @@
               "verified_manifestation_match",
               "verified_work_match",
               "title_creator_work_match",
-              "owner_link_match",
-              "owner_link_anchor_match",
               "plausible_match",
               "unknown",
               "conflict"

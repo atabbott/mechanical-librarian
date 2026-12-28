@@ -50,13 +50,16 @@ from mechanical_librarian.domain.shadow_outcome import (
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.owner_links import LINKED_TITLE
 from tests.support.proposal_evidence import _claim
 from tests.support.proven_record_reports import (
+    _AGREEING_BESIDE_THE_LINK,
     _SERIES,
     _audio_record,
     _audiobook,
     _candidate,
     _ebook,
+    _linked,
 )
 
 _NAMED_TITLE = "Real Tigers: Slough House Book 3"
@@ -589,3 +592,33 @@ def test_a_level_series_may_not_undo_a_live_title_combination() -> None:
     )
     assert keeps_combinations(live, series(first))
     assert not keeps_combinations(live, series(other))
+
+
+@pytest.mark.parametrize(
+    ("title", "linked_title", "agreeing", "expected"),
+    (
+        ("Slough House 5: Wrong", LINKED_TITLE, True, ("sources_agree", "3")),
+        ("Slough House 5: Wrong", LINKED_TITLE, False, None),
+        ("Slough House 3: Wrong", LINKED_TITLE, False, ("title_names_series", "3")),
+        (
+            "Wrong",
+            f"{LINKED_TITLE}: Slough House Book 3",
+            False,
+            ("title_names_series", "3"),
+        ),
+    ),
+    ids=(
+        "sources_outweigh_the_file",
+        "file_says_another",
+        "file_says_it",
+        "link_says_it",
+    ),
+)
+def test_a_linked_books_series_is_not_refused_by_the_files_title(
+    title: str, linked_title: str, agreeing: bool, expected: tuple[str, str] | None
+) -> None:
+    """The owner's link names the book, so the number in the file's title may
+    be another's: it counts for the series, never against it (#2893)."""
+    others = (_AGREEING_BESIDE_THE_LINK,) if agreeing else ()
+
+    assert _agreed(_linked(*others, title=title, linked_title=linked_title)) == expected

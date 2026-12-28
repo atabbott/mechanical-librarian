@@ -3,14 +3,17 @@
 - Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
-- Issues: #1477, #1937, #1478, #2220
+- Issues: #1477, #1937, #1478, #2220, #2893
 - Amends: ADR-0088 (a standing link supersedes the carried ASIN), ADR-0013
   (one more clean rebuild)
 - Relates to: ADR-0092, ADR-0096, ADR-0101, ADR-0102
 - Supersedes: none
 - Superseded by: none
 - Amended by: [a change decided under an old link
-  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246, accepted)
+  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246,
+  accepted); [a linked record counts like any other
+  match](#amendment-a-linked-record-counts-like-any-other-match-2893) (#2893,
+  accepted; replaces decision 7)
 
 ## Context
 
@@ -144,7 +147,10 @@ about the work, and it should steer what preparation reads.
    ADR gives it. A recording only the loose band keeps is not carried after the
    link is withdrawn. An ASIN the item's own
    surfaces assert is still asked.
-7. **Shadow-first, until #1479.** Link and anchor evidence reaches proposals in
+7. **Shadow-first, until #1479.** *Replaced on 2026-12-27 by [a linked record
+   counts like any other
+   match](#amendment-a-linked-record-counts-like-any-other-match-2893). The
+   text below is the earlier rule.* Link and anchor evidence reaches proposals in
    the live set, so it works at `identifier` too. It decides nothing
    automatically:
    - In the shadow decision, a candidate whose every cited record was kept
@@ -250,11 +256,8 @@ about the work, and it should steer what preparation reads.
 
 - A linked work is read from the owner's record first, and every other source
   is asked about that book rather than about the file's local values.
-- Nothing a link admits writes anything on its own until #1479 qualifies the
-  link rules. Until then the owner decides, and the shadow record shows what
-  would have been decided.
-- A link-only cover is shown with its own match outcome and stays outside
-  automatic selection.
+- What a link admits can decide a field, and so be written, under the owner's
+  Policy (since the #2893 amendment; before it, the owner decided each one).
 - The owner sees each link in Library, History and Activity, and the review
   wire names the `link` lane and marks the anchored WORK lane.
 - Until preparation reads a changed link, the case it changed cannot be
@@ -315,3 +318,74 @@ thirteen digits outside the 978 and 979 prefixes, whether it is an edition
 link or a Google Books work link. The link still loads, read by its check
 digit, and asks no source. The owner reads "Link needs replacing. The number
 {n} is not an ISBN. Change the link." A new link to such a number is refused.
+
+## Amendment: a linked record counts like any other match (#2893)
+
+Status: accepted (accepted by the owner on 2026-12-27)
+
+A record kept through the owner's link supports a field exactly as a record
+that an ordinary search matched. This holds for every field: title, subtitle,
+authors, narrators, series, genres, tags, description, publisher, language,
+dates, ISBN, ASIN and cover.
+
+Each field keeps its own evidence rules. The owner's Policy, answers, pins and
+holds stand. A link grants no write authority.
+
+This replaces decision 7 and, in decision 1, "It never fills an identifier
+field". The rest of decision 1 stands: a link never withdraws an owner
+decision. What follows from it:
+
+- **Records the anchor found count too.** Another source's record found by the
+  linked record's title and creators is one an ordinary search with those
+  values would have matched. The link's own lookup and that search therefore
+  show that a record describes the work, as a lookup by the file's own title
+  and authors does. A linked ebook edition whose lookup states no authors
+  shows it too, as decision 5's exception: its title must be the anchor's or,
+  with no anchor read, the only title the linked ISBN's records state.
+- **Counting sources never outvotes the link.** Where the linked record states
+  another title, another volume of the series included, or other authors than
+  the ones ADR-0067's written-form rules would keep or write, the field asks
+  and the linked value stays a choice. The older title and author rules, and an
+  audiobook's exact recording, are not limited this way yet (#2936).
+- **An edition link names the book's own ISBN; the file's ISBN does not.** So
+  a rule that relies on a record the book's own ISBN reached reads the linked
+  record there: a name turned round (ADR-0067) and a language the sources
+  contradict (ADR-0065).
+- **The file alone never confirms its own ISBN while a link stands.** An empty
+  ISBN takes the one the file states (ADR-0080) only when a record of the
+  linked book states it too. The edition linked by that ISBN is such a record,
+  with or without authors.
+- **An empty series, description or genre list is filled from a linked record**
+  under ADR-0070's amendment 1, which reads the linked work's title and authors
+  while the link stands. A record that only the file's own title and ISBN tie to
+  the book neither proves nor excuses anything there. The series the evidence
+  agrees on (ADR-0097) is read the same way: a number in the file's title counts
+  for it and never against it.
+- **What the file says never contradicts the linked record itself.** Its cover
+  is compared with the anchor, and an ISBN in the file that names another book
+  does not refuse it. Every other record is held to both as before.
+- **A recording up to 600 seconds from the file counts** where decision 4 keeps
+  it. The confirmation showed the owner both running times, and that word is
+  read from the report (`owner_link.runtime_confirmed`), so a report without it
+  admits no such recording. The product's own matches keep the tight band.
+- **The checks that contradict a link are unchanged** (format, variant, running
+  time and narrators), and so is every check at the write: consent, backup
+  readiness, plan validation, optimistic concurrency, read-back and the audit
+  record.
+- **An ebook's title and authors can still be left to the owner**, because a
+  link does not supply the further evidence an ebook needs to change them.
+- **A cover is classified as any other source's.** `owner_link_match` and
+  `owner_link_anchor_match` are gone, and so are the reason
+  `owner_link_unqualified` and the would-admit note under the rule
+  `owner_link`. ADR-0092's note stays for its other rules.
+- **Advice on a linked work's description** can be admitted under ADR-0115.
+- **The separate qualification in #1479 is not a condition of this.** The owner
+  chose to rely on the record they linked.
+
+Works linked before the upgrade are decided again from their links, because the
+start regenerates every document that held the old outcome. The ledger does not
+change. The versions are `fixed-conservative-v69`,
+`deterministic-shadow-decision-policy-v42`, `shadow-review-packet-v11`,
+`shadow-outcome-set-v13`, `cover-identity-report-v5`,
+`cover-policy-report-v7`, `cover-consideration-v13` and
+`review-case-detail-v23`.

@@ -705,6 +705,9 @@ prepared without a suggestion, and each description left out is asked for
 again after the next UTC midnight. Settings → Reviewer shows the limit
 read-only; in store mode it is 5,000.
 
+The adviser is asked for plain text, in paragraphs with a blank line between
+them when the text is long, and those breaks are shown and written.
+
 With `description_automatic_application` off, ordinary description fill
 still applies. With it on, and Description set to Automatic in the policy
 for the book's library, a current `ready` result that passes the

@@ -41,6 +41,7 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.proven_record import (
     Record,
+    book_titles,
     names_collection,
     proven_record_refusal,
     record_contradicts_book,
@@ -123,10 +124,13 @@ def agreed_series(
                 )
             else:
                 contradicted.append((series, record))
-    title, subtitle = (
-        _target_text(report, destination)
-        for destination in (TargetDestination.TITLE, TargetDestination.SUBTITLE)
-    )
+    # The book's own titles say its number. While the owner's link stands that
+    # is the linked work's, and the file's title, which may name another book,
+    # counts only where it says the same (ADR-0104, #2893).
+    own = book_titles(report)
+    title = _target_text(report, TargetDestination.TITLE)
+    link = report.owner_link
+    naming = (title, *own) if link is not None and link.stands else (title,)
     witnesses = {key: {row[0] for row in rows} for key, rows in given.items()}
     named: list[AgreedSeries] = []
     for key, rows in given.items():
@@ -135,10 +139,9 @@ def agreed_series(
             _bare_name(bibliographic_tokens(series.name.translate(_APOSTROPHES)))
             for _, series, _ in rows
         )
-        read = _read_title(title, names)
         if (
             number is None
-            or (read.numbers | _read_title(subtitle, names).numbers) - {number}
+            or any(_read_title(text, names).numbers - {number} for text in own)
             or any(
                 _key(series.name) == key and _number(series.sequence) == number
                 for series, _ in contradicted
@@ -155,7 +158,10 @@ def agreed_series(
             if other != key
         ):
             return AgreedSeries(key, number, "sources_agree", records)
-        if read.beside:
+        if any(
+            read.beside and not read.numbers - {number}
+            for read in (_read_title(text, names) for text in naming)
+        ):
             named.append(AgreedSeries(key, number, "title_names_series", records))
     return named[0] if len(named) == 1 else None
 

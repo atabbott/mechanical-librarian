@@ -21,6 +21,16 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A record your book link brings in counts
+  like any other match, for every field. Automatic decides the fields your
+  Policy lets it, including beside a recording up to ten minutes from your
+  files, where it used to leave them all to you. A book you linked before the
+  upgrade is decided again, with nothing to link again (#2893).
+- Descriptions the adviser writes come in paragraphs instead of one block. The
+  instruction asks for them, so each description is asked for once more, at
+  your provider's price, and you are asked again about one you chose (#2895).
+- A link's status, such as "Linked, preparing", no longer sits against the line
+  below it on a work with nothing to decide (#2894).
 - **Derived regeneration required.** Automatic fills an empty series, with its
   number, when two independent sources agree on both and no other series has
   as many, or when one source gives them and the book's title names the series

@@ -98,19 +98,22 @@ a value cites may fill it automatically.
    lookup must be the book's own: an ISBN lane asked with the book's ISBNs of
    one family, whose record states only ISBNs of that family, or an ASIN lane
    asked with an ASIN read off the recording. A title search, a lookup fed by
-   one, the target's asserted ASIN and the owner's link do not count.
+   one, the target's asserted ASIN and a work link do not count.
 2. A record proves the book by the strict target-work match or, when it came
    from a lookup by the book's own ISBN, by this ADR's series identity rule.
    Descriptions, genres and the description adviser's input use this proof
    too. Rule 2 of #1311 (#2250) widens the title and creator comparison inside
    this one predicate (`record_proves_book`) and changes nothing else here.
-   A record that reached the report only through the owner's link or its
-   anchor (`owner_link_reached`, #1477) proves nothing by itself, but beside a
-   record that proves the book it counts as proven, and the fill cites both.
-   A value only such records prove cites only them, so the owner-link gate
-   withholds it with its would-admit note and offers it, as before. The adviser still
-   reads its text, because advice beside such a record is never applied
-   automatically.
+   A record kept through the owner's link proves the book as any other record
+   does. [ADR-0104](0104-owner-identity-links.md)'s amendment of 2026-12-27
+   (#2893) replaced the gate this item first kept for such records. While the
+   link stands, the book is the one it names: a record is compared with the
+   linked work's title and authors, in the series identity rule too, and the
+   file's own title and subtitle refuse nothing. An edition link's ISBN and a
+   recording link's ASIN are the book's own for items 1 and 2, so the linked
+   record counts as that lookup's, and the file's ISBN or ASIN only where it is
+   the same. A link that gave no work to compare with leaves the linked record
+   alone as proof.
 3. A failed lookup the value depends on abstains, as it did for series.
 4. Whatever the records prove, these refuse, in this order:
    - an adaptation, or a translation unless the book's language is known and
@@ -129,8 +132,7 @@ a value cites may fill it automatically.
      record's authors.
 5. A list of several series keeps this ADR's every-record rule, with the
    strict proof and never a Book matching level's admission, until #987
-   decides how several series are written. Item 2's link rule applies to it
-   as to one series. A field that holds a value keeps the rules above
+   decides how several series are written. A field that holds a value keeps the rules above
    unchanged, and so do tags.
 
 The refusals in item 4 are read from closed word lists and roles. A translator
