@@ -98,7 +98,7 @@ a value cites may fill it automatically.
    lookup must be the book's own: an ISBN lane asked with the book's ISBNs of
    one family, whose record states only ISBNs of that family, or an ASIN lane
    asked with an ASIN read off the recording. A title search, a lookup fed by
-   one, the target's asserted ASIN and the owner's link do not count.
+   one, the target's asserted ASIN and a work link do not count.
 2. A record proves the book by the strict target-work match or, when it came
    from a lookup by the book's own ISBN, by this ADR's series identity rule.
    Descriptions, genres and the description adviser's input use this proof
@@ -109,8 +109,11 @@ a value cites may fill it automatically.
    (#2893) replaced the gate this item first kept for such records. While the
    link stands, the book is the one it names: a record is compared with the
    linked work's title and authors, in the series identity rule too, and the
-   file's own title and subtitle refuse nothing. The file's ISBN or ASIN is the
-   book's own, for items 1 and 2, only where the link names it.
+   file's own title and subtitle refuse nothing. An edition link's ISBN and a
+   recording link's ASIN are the book's own for items 1 and 2, so the linked
+   record counts as that lookup's, and the file's ISBN or ASIN only where it is
+   the same. A link that gave no work to compare with leaves the linked record
+   alone as proof.
 3. A failed lookup the value depends on abstains, as it did for series.
 4. Whatever the records prove, these refuse, in this order:
    - an adaptation, or a translation unless the book's language is known and

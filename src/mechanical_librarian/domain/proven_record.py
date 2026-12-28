@@ -68,6 +68,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
+    owner_link_holds,
     provider_candidate_represents_target_series_work,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -205,8 +206,16 @@ def record_proves_book(
     wider Book matching level's projection, that level's admission. Unless
     ``strict``, an ebook record the book's own ISBN lookup returned also
     proves it when only one ADR-0067 decoration parts the titles
-    (`decorated_isbn_proof`, #2900).
+    (`decorated_isbn_proof`, #2900). While an owner's link stands that gave no
+    work to compare with, only the linked record itself is known to be the
+    book, whatever the file's own identifiers name (#2893).
     """
+    if (
+        _link_stands(report)
+        and report_work_identity_context(report) is None
+        and not owner_link_holds(report, provider.provider, candidate)
+    ):
+        return False
     if level is not None and level.admits(provider, candidate):
         return True
     return candidate in provider.candidates and (
@@ -237,7 +246,8 @@ def decorated_isbn_proof(
         or context is None
         or claims is None
         or candidate not in provider.candidates
-        or not any(
+        or not _linked_by_identifier(report, provider, candidate)
+        and not any(
             lane.kind is ProviderQueryKind.ISBN
             and lane.status is ProviderStatus.CANDIDATES
             and any(
@@ -440,12 +450,15 @@ def own_identifier_lookup(
     target's assertion or a carried admission, ADR-0061), naming the one ASIN
     the lane looked up and the record states for its edition. The lane's
     identity is recomputed from those inputs, so a title search, a feed from
-    one, or the owner's link never counts. While that link stands, an
-    identifier is the book's own only where the link names it too
-    (`_link_shares_identifier`).
+    one, or a work link never counts. An edition or recording link names the
+    book's own identifier, so its record counts (`_linked_by_identifier`), and
+    while a link stands the file's identifier is the book's own only where the
+    link names it too (`_link_shares_identifier`).
     """
     if candidate not in provider.candidates:
         return False
+    if _linked_by_identifier(report, provider, candidate):
+        return True
     return any(
         lane.status is ProviderStatus.CANDIDATES
         and bool(lane.input_references)
@@ -466,6 +479,19 @@ def own_identifier_lookup(
 
 def _link_stands(report: MetadataReport) -> bool:
     return report.owner_link is not None and report.owner_link.stands
+
+
+def _linked_by_identifier(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the owner's edition or recording link was read as this record."""
+    link = report.owner_link
+    return (
+        link is not None
+        and link.stands
+        and link.scope != "work"
+        and owner_link_holds(report, provider.provider, candidate)
+    )
 
 
 def _link_shares_identifier(report: MetadataReport, identifier: str | None) -> bool:
@@ -645,7 +671,11 @@ def proven_record_refusal(
     if _names_part_of_book(report, held):
         return "book_part_or_excerpt"
     if field == "series":
-        title = next(iter(book_titles(report)), None)
+        title = (
+            next(iter(book_titles(report)), None)
+            if _link_stands(report)
+            else _target_text(report, TargetDestination.TITLE)
+        )
         if (
             title is not None
             and _COLLECTION.search(title) is not None

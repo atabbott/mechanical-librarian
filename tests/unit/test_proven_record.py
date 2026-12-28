@@ -7,6 +7,7 @@ description advice input). Every report is synthetic.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -29,12 +30,14 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderEvidenceKind,
     ProviderQueryKind,
     TargetDestination,
+    TargetField,
     TargetFieldState,
     TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
     evaluate_report,
+    provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
 )
 from mechanical_librarian.domain.proven_record import (
@@ -71,8 +74,10 @@ from tests.support.proven_record_reports import (
     _looked_up_ebook,
     _own_asin_audiobook,
     _records,
+    _under_an_unread_link,
 )
 
+LINKED_NOVEL = "Linked Title: A Novel"
 _FIELDS = ("series", "description_fill", "genres")
 
 
@@ -1790,6 +1795,87 @@ def test_the_files_isbn_is_the_books_where_the_link_names_it(
 
     assert own_identifier_lookup(report, *record) is own
     assert record_contradicts_book(report, *record) is not own
+
+
+@pytest.mark.parametrize("record", ("Linked Title", LINKED_NOVEL), ids=("bare", "same"))
+def test_a_linked_editions_record_proves_a_title_its_other_source_decorates(
+    record: str,
+) -> None:
+    """Two sources hold the linked ISBN and write its title differently. The
+    file states another book's ISBN, and the link's lookup is the book's own."""
+    copy = _candidate("linked-copy", title=record, author=LINKED_AUTHOR)
+    report = _linked(
+        found=_candidate(
+            "catalogue",
+            series=None,
+            description="Another book's description, of some length.",
+            genres=("Romance",),
+        ),
+        copy=copy,
+        linked_title=LINKED_NOVEL,
+        linked_isbn="9780441172719",
+    )
+
+    linked = next(
+        value for value in _records(report) if value[0].provider == "linked-copy"
+    )
+    assert own_identifier_lookup(report, *linked)
+    for name, field in _rich_fields(report).items():
+        assert field.outcome == "projected", (name, field.reason)
+
+
+@pytest.mark.parametrize(
+    "unlinked",
+    (
+        lambda: _ebook(_candidate("catalogue")),
+        lambda: _ebook(_candidate("catalogue"), title=f"{_TITLE} (Slough House)"),
+        lambda: _own_asin_audiobook(),
+    ),
+    ids=("ebook", "decorated_ebook", "audiobook"),
+)
+def test_nothing_the_file_names_proves_a_book_whose_link_could_not_be_read(
+    unlinked: Callable[[], MetadataReport],
+) -> None:
+    """With no work read to compare with, the file may name another book."""
+    alone = unlinked()
+    assert all(record_proves_book(alone, *value) for value in _records(alone))
+
+    report = _under_an_unread_link(alone)
+
+    assert not any(record_proves_book(report, *value) for value in _records(report))
+    for name, field in _rich_fields(report).items():
+        assert field.outcome != "projected", name
+    if report.audio is None:
+        assert not any(
+            provider_candidate_represents_target_series_work(report, *value)
+            for value in _records(report)
+        )
+
+
+def test_a_subtitle_is_not_read_as_a_missing_title() -> None:
+    book = _ebook(_candidate("catalogue"), subtitle="Books 1-3")
+    report = MetadataReport.create(
+        target=replace(
+            book.target,
+            fields=tuple(
+                TargetField(TargetDestination.TITLE, TargetFieldState.MISSING)
+                if field.destination is TargetDestination.TITLE
+                else field
+                for field in book.target.fields
+            ),
+        ),
+        file=book.file,
+        local_claims=book.local_claims,
+        local_reasons=book.local_reasons,
+        providers=book.providers,
+    )
+
+    assert (
+        proven_record_refusal(
+            report, _records(report), "series", offered=(TargetSeries(*_SERIES),)
+        )
+        == "target_work_applicability_unproved"
+    )
 
 
 def test_the_adviser_reads_a_description_the_link_proves() -> None:

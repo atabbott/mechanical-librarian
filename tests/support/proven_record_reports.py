@@ -27,6 +27,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidence,
+    ProviderLaneCandidate,
     ProviderLaneDispatch,
     ProviderLaneObservation,
     ProviderObservation,
@@ -55,7 +56,6 @@ from tests.support.owner_links import (
     LINKED_TITLE,
     WORK_LINK,
     link_lane,
-    linked_candidate,
 )
 from tests.support.proposal_evidence import _claim, _fields, _local_isbn, _report
 
@@ -536,53 +536,43 @@ def _audio_record(provider: str = "inventaire", **claims: object) -> ProviderCan
     return _candidate(provider, **values)  # type: ignore[arg-type]
 
 
-def _linked(
-    *others: ProviderCandidate,
-    found: ProviderCandidate | None = None,
-    title: str = "Wrong Local Title",
-    authors: tuple[str, ...] = (_AUTHOR,),
-    linked_isbn: str | None = None,
-) -> MetadataReport:
-    """A file that names another book, linked by the owner to the book `LINKED_TITLE`.
-
-    ``found`` is the record the file's own ISBN returned; by default it names
-    the linked book, so it matches the anchor and not the file's own title.
-    The link lane's own record states a title and an author. The link names the
-    work, or with ``linked_isbn`` that edition.
-    """
-    base = _ebook(
-        _candidate("catalogue", title=LINKED_TITLE, author=LINKED_AUTHOR)
-        if found is None
-        else found,
-        *others,
-        title=title,
-        authors=authors,
-    )
-    identity = linked_isbn or WORK_LINK.identity
-    kept = linked_candidate(
-        "open_library", "open-library-edition-1", "open-library-work-OL1W"
-    )
-    lane = link_lane("open_library", identity, kept, status=ProviderStatus.CANDIDATES)
-    if linked_isbn is not None:
+def _link_observation(
+    provider: str, kept: ProviderCandidate, linked_isbn: str | None, *, authority: str
+) -> ProviderObservation:
+    """What one source returned to the owner's link, a work's or an edition's."""
+    if linked_isbn is None:
+        lane = link_lane(
+            provider, WORK_LINK.identity, kept, status=ProviderStatus.CANDIDATES
+        )
+    else:
         # An edition link is asked as an ISBN lookup of its own.
         claim = owner_link_claim(OwnerLinkScope.EDITION, None, linked_isbn)
         assert claim is not None
         kept = replace(
             kept,
-            claims=(
-                *kept.claims,
-                _claim(
-                    "open_library",
-                    kept.identity,
-                    ClaimKind.ISBN,
-                    linked_isbn,
-                    scope=ClaimScope.EDITION,
-                    applicability="ebook",
-                    order=3,
-                ),
+            claims=tuple(
+                sorted(
+                    (
+                        *(
+                            value
+                            for value in kept.claims
+                            if value.kind is not ClaimKind.ISBN
+                        ),
+                        _claim(
+                            provider,
+                            kept.identity,
+                            ClaimKind.ISBN,
+                            linked_isbn,
+                            scope=ClaimScope.EDITION,
+                            applicability="ebook",
+                            order=3,
+                        ),
+                    ),
+                    key=lambda value: value.raw_order,
+                )
             ),
         )
-        lane_identity = discovery_lane_identity(
+        identity = discovery_lane_identity(
             {
                 "canonical_isbns": [linked_isbn],
                 "input_references": [claim.reference],
@@ -590,46 +580,143 @@ def _linked(
                 "matched_family": linked_isbn,
             }
         )
-        lane = replace(
-            lane,
-            identity=lane_identity,
-            kind=ProviderQueryKind.ISBN,
-            input_references=(claim.reference,),
-            matched_family=linked_isbn,
+        lane = ProviderLaneObservation(
+            identity,
+            ProviderQueryKind.ISBN,
+            ProviderStatus.CANDIDATES,
+            (claim.reference,),
+            linked_isbn,
             candidates=(
-                replace(
-                    lane.candidates[0],
-                    reference=provider_lane_candidate_reference(
-                        "open_library", lane_identity, kept.identity, kept.work_identity
+                ProviderLaneCandidate(
+                    provider_lane_candidate_reference(
+                        provider, identity, kept.identity, kept.work_identity
                     ),
+                    kept.identity,
+                    kept.work_identity,
                 ),
             ),
         )
-    observation = ProviderObservation(
-        "open_library",
+    return ProviderObservation(
+        provider,
         ProviderStatus.CANDIDATES,
         lane.input_references,
         (kept,),
         lane.kind,
-        authority="open_library",
+        authority=authority,
         lanes=(lane,),
     )
+
+
+def _with_link(
+    report: MetadataReport,
+    link: OwnerLinkFacts,
+    *observations: ProviderObservation,
+) -> MetadataReport:
     return MetadataReport.create(
-        target=base.target,
-        file=base.file,
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
         providers=tuple(
-            sorted((*base.providers, observation), key=lambda value: value.provider)
+            sorted((*report.providers, *observations), key=lambda value: value.provider)
         ),
-        owner_link=OwnerLinkFacts(
+        audio=report.audio,
+        owner_link=link,
+    )
+
+
+def _linked(
+    *others: ProviderCandidate,
+    found: ProviderCandidate | None = None,
+    copy: ProviderCandidate | None = None,
+    title: str = "Wrong Local Title",
+    linked_title: str = LINKED_TITLE,
+    linked_isbn: str | None = None,
+) -> MetadataReport:
+    """A file that names another book, linked by the owner to ``linked_title``.
+
+    ``found`` is the record the file's own ISBN returned; by default it names
+    the linked book, so it matches the anchor and not the file's own title.
+    The link lane's own record states a title and an author, and ``copy`` is a
+    second source's record of the linked edition. The link names the work, or
+    with ``linked_isbn`` that edition.
+    """
+    identity = "open-library-edition-1"
+    kept = ProviderCandidate(
+        identity,
+        "open-library-work-OL1W",
+        (
+            _claim(
+                "open_library",
+                identity,
+                ClaimKind.TITLE,
+                linked_title,
+                scope=ClaimScope.WORK,
+            ),
+            _claim(
+                "open_library",
+                identity,
+                ClaimKind.CREATOR,
+                LINKED_AUTHOR,
+                scope=ClaimScope.WORK,
+                role="author",
+                order=1,
+            ),
+        ),
+    )
+    return _with_link(
+        _ebook(
+            _candidate("catalogue", title=linked_title, author=LINKED_AUTHOR)
+            if found is None
+            else found,
+            *others,
+            title=title,
+        ),
+        OwnerLinkFacts(
             "ebook",
             "work" if linked_isbn is None else "edition",
             "open_library" if linked_isbn is None else None,
-            identity,
+            linked_isbn or WORK_LINK.identity,
             "admitted",
-            anchor=(LINKED_TITLE, (LINKED_AUTHOR,)),
+            anchor=(linked_title, (LINKED_AUTHOR,)),
         ),
+        _link_observation("open_library", kept, linked_isbn, authority="open_library"),
+        *(
+            ()
+            if copy is None
+            else (
+                _link_observation(
+                    "linked-copy", copy, linked_isbn, authority="google_books"
+                ),
+            )
+        ),
+    )
+
+
+def _under_an_unread_link(report: MetadataReport) -> MetadataReport:
+    """The report under a work link whose source failed, so it gave no anchor."""
+    lane = link_lane(
+        "open_library", WORK_LINK.identity, None, status=ProviderStatus.UNAVAILABLE
+    )
+    observation = ProviderObservation(
+        "open_library",
+        ProviderStatus.UNAVAILABLE,
+        (),
+        (),
+        ProviderQueryKind.LINK,
+        authority="open_library",
+        lanes=(lane,),
+    )
+    return _with_link(
+        report,
+        OwnerLinkFacts(
+            "ebook" if report.audio is None else "audiobook",
+            "work",
+            "open_library",
+            WORK_LINK.identity,
+            "unavailable",
+        ),
+        observation if report.audio is None else recorded_dispatch(observation),
     )
 
 
