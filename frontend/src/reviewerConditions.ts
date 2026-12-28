@@ -21,8 +21,9 @@ import {
  * Activity's reviewer conditions: a paused service (#2279), then its limit
  * condition and pill, a task at its daily limit first (#2773), else the
  * monthly limit once it refused a question, then the new questions that wait
- * for the owner's press (decision 16), whose `ask` is the revision it answers;
- * no limit while writes are off, which is the owner's to change.
+ * for the owner's press (decision 16), whose `ask` is the revision it answers.
+ * A daily limit is not said while writes are off, which is the owner's to
+ * change; the monthly limit is, as it holds questions either way.
  */
 export const useReviewerConditions = (
   http: ReviewHttp,
@@ -35,8 +36,7 @@ export const useReviewerConditions = (
   const pause = activityPauseCopy(preparation?.reviewer_pauses ?? [], now)
   const daily = activityLimitCopy(holding, now)
   const reached = spending?.reached
-  if (!writesHeld) return { pause, limit: null, limitPill: dailyLimitPill }
-  if (daily !== null) return { pause, limit: daily, limitPill: dailyLimitPill }
+  if (writesHeld && daily !== null) return { pause, limit: daily, limitPill: dailyLimitPill }
   if (spending === undefined) return { pause, limit: null, limitPill: dailyLimitPill }
   const waiting = shownWaiting(spending)
   if (waiting !== null && (reached?.at ?? null) === null) {
@@ -55,7 +55,8 @@ export const useReviewerConditions = (
     return {
       pause,
       limit: tooLarge === null ? null : { heading: tooLargeHeading, paragraph: tooLarge },
-      limitPill: null,
+      // Only the owner's higher limit asks it.
+      limitPill: 'Action needed',
     }
   }
   const paragraph = [

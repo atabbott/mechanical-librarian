@@ -298,7 +298,7 @@ describe('the Activity condition at the monthly limit', () => {
     return result.current
   }
 
-  it('says one question needs a higher limit, with no pill, when only it was refused', async () => {
+  it('says one question needs a higher limit, with Action needed, when only it was refused', async () => {
     const { limit, limitPill } = await condition({
       at: null,
       resumes_at: Date.UTC(2027, 0, 1) / 1000,
@@ -310,7 +310,7 @@ describe('the Activity condition at the monthly limit', () => {
       paragraph:
         'One question can cost up to $31.00, more than your $30 monthly limit. Raise the limit to ask it.',
     })
-    expect(limitPill).toBeNull()
+    expect(limitPill).toBe('Action needed')
   })
 
   it('says the limit is reached, with its pill, once a question did not fit', async () => {

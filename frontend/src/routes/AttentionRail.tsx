@@ -7,6 +7,7 @@ import type { AttentionItemView, AttentionView, LibrarySearch, ReviewHttp } from
 import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { UpgradeNotice } from '../components/UpgradeNotice'
+import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
 import { attentionWaiting, shownWaiting, useReviewerSpending } from '../reviewerSpending'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
@@ -282,7 +283,7 @@ export const AttentionRail = ({
         <button onClick={closeAttention}>Close</button>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={attentionHeading} brief />
-      <SpendingWaitingLine http={http} />
+      <SpendingWaitingLine http={http} heading={attentionHeading} />
       {attention.data === undefined && attention.error instanceof BuildMismatchError ? (
         <StaleBuildRead lead="Attention was not loaded." ref={attentionRetry} />
       ) : attention.data === undefined ? (
@@ -399,11 +400,24 @@ export const AttentionRail = ({
 }
 
 // New reviewer questions that wait for the owner's press, beside the upgrade
-// notice: Activity holds the press (decision 16).
-function SpendingWaitingLine({ http }: { http: ReviewHttp }) {
+// notice, with the press as Activity has it (decision 16). Once it goes, focus
+// moves to the rail's heading.
+function SpendingWaitingLine({
+  http,
+  heading,
+}: {
+  http: ReviewHttp
+  heading: RefObject<HTMLHeadingElement | null>
+}) {
   const spending = useReviewerSpending(http).data
   const waiting = shownWaiting(spending)
   return spending === undefined || waiting === null ? null : (
-    <p>{attentionWaiting(spending, waiting)}</p>
+    <div className="attention-spending">
+      <p>{attentionWaiting(spending, waiting)}</p>
+      <AskUntilTheLimit
+        revision={spending.revision}
+        focusAfter={() => heading.current?.focus({ preventScroll: true })}
+      />
+    </div>
   )
 }

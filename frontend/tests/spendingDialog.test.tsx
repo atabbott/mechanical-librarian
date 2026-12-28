@@ -3,7 +3,7 @@
 // condition with the owner's press. The model change dialog is driven through
 // Settings in router.settings.test.tsx.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import { render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -220,6 +220,67 @@ describe('Activity’s condition while questions wait', () => {
       ask: 7,
     })
     expect(result.current.limitPill).toBe('Action needed')
+  })
+
+  it('is said whatever the write permission', async () => {
+    const http = {
+      ...createHttp(),
+      getReviewerSpending: vi.fn().mockResolvedValue(limited({ revision: 7 })),
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useReviewerConditions(http, undefined, false), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    await waitFor(() => expect(result.current.limit).not.toBeNull())
+    expect(result.current.limit).toMatchObject({ ask: 7 })
+  })
+})
+
+describe('the press in Attention', () => {
+  const attention = '/library?lens=all&attention=open'
+
+  it('asks what waits, and focus goes to the Attention heading', async () => {
+    const http = createHttp()
+    const asked = limited({ revision: 8, waiting: null })
+    http.getReviewerSpending = vi
+      .fn()
+      .mockResolvedValueOnce(limited({ revision: 7 }))
+      .mockResolvedValue(asked)
+    http.askUntilTheLimit = vi.fn(async () => asked)
+    renderRoute(attention, http)
+    const rail = await screen.findByRole('complementary', { name: /Attention/u })
+    expect(
+      await within(rail).findByText(
+        '412 new reviewer questions are estimated at $21. $11.60 of your $30 monthly limit is left.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(rail).getByRole('link', { name: 'Change the limit in Settings' }),
+    ).toHaveAttribute('href', '/settings?group=reviewer')
+    await userEvent.setup().click(within(rail).getByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.askUntilTheLimit).toHaveBeenCalledWith(7))
+    await waitFor(() =>
+      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+    )
+  })
+
+  it('says a failed press, and the press stays', async () => {
+    const http = createHttp()
+    http.getReviewerSpending = vi.fn().mockResolvedValue(limited({ revision: 7 }))
+    http.askUntilTheLimit = vi.fn(async () => {
+      throw new Error('unavailable')
+    })
+    renderRoute(attention, http)
+    const rail = await screen.findByRole('complementary', { name: /Attention/u })
+    await userEvent
+      .setup()
+      .click(await within(rail).findByRole('button', { name: 'Ask until the limit' }))
+    expect(await within(rail).findByRole('alert')).toHaveTextContent(
+      'The questions were not asked. Try again.',
+    )
+    expect(within(rail).getByRole('button', { name: 'Ask until the limit' })).toBeVisible()
   })
 })
 

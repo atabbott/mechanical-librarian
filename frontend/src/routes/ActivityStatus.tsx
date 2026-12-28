@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import type {
   ProviderRecoveryActivityView,
   ProviderRecoveryDispatchReason,
@@ -11,8 +11,8 @@ import type { activityPauseCopy } from '../reviewerPauses'
 import type { activityLimitCopy } from '../reviewerLimits'
 import { usePreparationAction } from '../preparationAction'
 import { useReviewContext } from '../router'
+import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
 import { useRetryButton } from '../standingFailure'
-import { askUntilTheLimit, changeTheLimit, pressFailed, spendingKey } from '../reviewerSpending'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -68,50 +68,6 @@ function ResumePreparation() {
         Resume preparation
       </button>
       {action.failure ? <p role="alert">{action.failure}</p> : null}
-    </>
-  )
-}
-
-// The owner's press for the new questions that wait (decision 16): what fits
-// what is left goes out, once. Focus moves to the heading the status gets.
-function AskUntilTheLimit({ revision }: { revision: number }) {
-  const { http, queryClient } = useReviewContext()
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState(false)
-  const press = () => {
-    if (pending) return
-    setPending(true)
-    setFailure(false)
-    http.askUntilTheLimit(revision).then(
-      (saved) => {
-        queryClient.setQueryData(spendingKey, saved)
-        void queryClient.invalidateQueries({ queryKey: spendingKey })
-        setPending(false)
-        queueMicrotask(() =>
-          document.getElementById('activity-status-title')?.focus({ preventScroll: true }),
-        )
-      },
-      () => {
-        void queryClient.invalidateQueries({ queryKey: spendingKey })
-        setPending(false)
-        setFailure(true)
-      },
-    )
-  }
-  return (
-    <>
-      <button
-        type="button"
-        aria-disabled={pending}
-        aria-busy={pending || undefined}
-        onClick={press}
-      >
-        {askUntilTheLimit}
-      </button>
-      <Link to="/settings" search={{ group: 'reviewer' }}>
-        {changeTheLimit}
-      </Link>
-      {failure ? <p role="alert">{pressFailed}</p> : null}
     </>
   )
 }
@@ -248,7 +204,12 @@ export function ActivityStatusCopy({
       ) : quiet && preparationPaused && resumable ? (
         <ResumePreparation />
       ) : limitHeading?.ask !== undefined ? (
-        <AskUntilTheLimit revision={limitHeading.ask} />
+        <AskUntilTheLimit
+          revision={limitHeading.ask}
+          focusAfter={() =>
+            document.getElementById('activity-status-title')?.focus({ preventScroll: true })
+          }
+        />
       ) : null}
     </>
   )
