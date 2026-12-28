@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 )
 from mechanical_librarian.domain.genre_list import (
     GENRE_LIST_CHANGES,
+    MOST_NAME_LENGTH,
     EffectiveGenreList,
     GenreMeaning,
     genre_name_digest,
@@ -57,7 +59,7 @@ GENRE_LIST_CHANGE_SCHEMA: Final[GenreListChangeSchemaVersion] = "genre-list-chan
 GENRE_UNKNOWN_PER_PAGE: Final = 100
 GENRE_SEARCH_NAMES: Final = 40
 GENRE_WORKS_SHOWN: Final = 4
-GENRE_NAME_LENGTH: Final = 512
+GENRE_NAME_LENGTH: Final = MOST_NAME_LENGTH
 GENRE_QUERY_LENGTH: Final = 512
 # ADR-0118 decision 12 and Q-3: the changes one library's list keeps.
 MOST_GENRE_LIST_CHANGES: Final = 20_000
@@ -389,7 +391,7 @@ class GenreLists:
         offset = 0
         if cursor is not None:
             revision, dot, rest = cursor.partition(".")
-            if not dot or not revision.isdigit():
+            if not dot or re.fullmatch(r"[0-9]{1,5}", revision) is None:
                 raise GenreListRefused("invalid")
             if int(revision) != reading.revision:
                 raise GenreListRefused("genre_list_changed")

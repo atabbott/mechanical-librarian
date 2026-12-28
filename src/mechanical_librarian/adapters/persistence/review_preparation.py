@@ -3161,7 +3161,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             provider_failure_code == "evidence_only",
             recording_unmatched,
         )
-        if kept:
+        if kept is not None:
             updated = 1
         elif provider_failure_code == "transient":
             updated = self._connection.execute(
@@ -3280,7 +3280,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
-        self._extraction_ending = kept or provider_failure_code in {
+        self._extraction_ending = kept == "complete" or provider_failure_code in {
             "evidence_only",
             "authentication",
             "configuration",
@@ -3291,7 +3291,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             else None
         )
         self._pending_claim = (self._review_pipeline_claim,)
-        return kept
+        return kept is not None
 
     def _settle_extracted_transition_item(
         self, action: PipelineAction, report_id: str, completed_at: int
@@ -3315,6 +3315,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if row is None:
             return
         transition_id, item_report_id, work_state, work_report_id = row
+        if work_report_id == item_report_id and work_state == "queued":
+            # The report just published was not kept, and the work proposes
+            # the item's own again under the policy now active.
+            return
         # A reading that kept the previous report leaves the work on it, not
         # on the report just published: the item is not rebound.
         rebound = (
@@ -3368,7 +3372,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         completed_at: int,
         evidence_only: bool,
         recording_unmatched: bool,
-    ) -> bool:
+    ) -> str | None:
         """Keep what a scheduled search did not change (#1451, ADR-0102), and
         what any reading of the same file read while a source was down.
 
@@ -3386,7 +3390,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         report did keeps nothing: the owner changed the link while the search
         was queued, and a case that never read the current link would keep its
         changes waiting and its answers refused for good (#2246). Anything else
-        proceeds as a fresh preparation.
+        proceeds as a fresh preparation, and returns None; otherwise returns
+        the state the work is left in: `complete`, or `queued` where the
+        policy or genre list changed while it was read.
         """
         marked = self._connection.execute(
             "SELECT research_not_before FROM review_preparation_work "
@@ -3394,7 +3400,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             (action.action_id, action.attempt),
         ).fetchone()
         if marked is None:
-            return False
+            return None
         # Only a mark that has fired makes this a scheduled search. Any other
         # reading of the same file keeps only when a source could not answer.
         scheduled = marked[0] is not None and marked[0] <= completed_at
@@ -3415,7 +3421,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if package is None:
-            return False
+            return None
         proposal_set_id, kept_report_id, review_case_id, outcome = package[:4]
         # An evidence-only package names no proposal set or case, so a lineage
         # row left beside it from an earlier preparation has nothing to agree
@@ -3424,7 +3430,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             outcome not in {"admitted", "superseded", "no_case", "retired"}
             or package[4:] != package[:4]
         ):
-            return False
+            return None
         new_report = self._stored_report(report_id)
         kept_report = self._stored_report(kept_report_id)
         # The link each report read, compared as `owner_link_bound` does: the
@@ -3434,11 +3440,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             for report in (new_report, kept_report)
         )
         if read != kept:
-            return False
+            return None
         failed = _newly_failed(new_report, kept_report)
         if not scheduled:
             if not failed:
-                return False
+                return None
             slot_search = False
         else:
             slot_search = _slot_passed(action.action_id, marked[0], completed_at)
@@ -3460,7 +3466,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 and self._proposes_the_same(new_report, kept_report_id, proposal_set_id)
             )
         ):
-            return False
+            return None
         # Nothing needs the new report once this one stays, so its publication
         # is undone: the report, its facts and cover references, and the
         # pointers it moved (#2684). They are then on the package's report,
@@ -3511,7 +3517,33 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ).rowcount
         if updated != 1:
             raise MetadataReportError("review preparation state changed")
-        return True
+        # A policy save or a genre list change left this work alone while its
+        # search ran, and what stays was read before it: the kept report is
+        # proposed from again (ADR-0034 amendment 4, #1347). One that predates
+        # a verified write is never proposed from, only read again, and while
+        # the source stays down that reading would be dropped as this one was,
+        # without end: it waits for its next search instead. A search kept for
+        # proposing the same was just read under both as they are now.
+        proposal = self._connection.execute(
+            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+            (proposal_set_id,),
+        ).fetchone()
+        if (
+            (failed or case_kept)
+            and proposal is not None
+            and self._reading_changed(action.library, kept_report_id, proposal[0])
+            and not self._predates_verified_write(
+                action.connection,
+                action.library,
+                cast(str, action.item_id),
+                kept_report_id,
+            )
+        ):
+            self._restart_metadata_policy_work(
+                action.action_id, "complete", kept_report_id, completed_at
+            )
+            return "queued"
+        return "complete"
 
     def _stored_report(self, report_id: str) -> MetadataReport:
         # Publication validated both rows' envelopes in this transaction: the
@@ -3587,20 +3619,23 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ).fetchone()
         if row is None:
             return None
-        proposal = ProposalSet.from_json(row[1])
-        policy = self._current_resolved_metadata_policy(action.library)
-        replaced = (
+        changed = self._reading_changed(action.library, row[0], row[1])
+        return str(row[0]) if changed else None
+
+    def _reading_changed(self, library: str, report_id: str, document: str) -> bool:
+        """Whether the library's policy or genre list now reads a report's
+        stored proposal set otherwise."""
+        proposal = ProposalSet.from_json(document)
+        policy = self._current_resolved_metadata_policy(library)
+        return (
             policy is not None and policy.resolved_id != proposal.resolved_policy_id
-        )
-        if not replaced and genre_list_current(
+        ) or not genre_list_current(
             self._connection,
             proposal,
-            self._stored_report(row[0]),
+            self._stored_report(report_id),
             None if policy is None else human_review_destinations(policy),
             self._documents,
-        ):
-            return None
-        return str(row[0])
+        )
 
     def _restart_under_current_policy(
         self, action: PipelineAction, restarted_at: int

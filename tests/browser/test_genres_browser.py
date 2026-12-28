@@ -837,6 +837,30 @@ def test_a_genres_answer_in_the_gap_waits_on_its_field_until_prepared_again(
         }
 
 
+def test_a_phone_gives_names_and_works_a_target_of_44_pixels(
+    browser: Browser, tmp_path: Path
+) -> None:
+    """The target a tap reaches, clear of the text under it (DESIGN.md)."""
+    small = """nodes => nodes.map((node) => node.getBoundingClientRect())
+      .filter((box) => box.width < 44 || box.height < 44).length"""
+    with _served(browser, tmp_path, width=390) as served:
+        page = served.page
+        _row(page, "Genres", "Horror").click()
+        names = page.locator(".genres-name-open")
+        expect(names.first).to_be_visible()
+        assert names.evaluate_all(small) == 0
+        overlaps = """nodes => nodes.filter((node) =>
+          node.getBoundingClientRect().bottom
+            > node.nextElementSibling.getBoundingClientRect().top + 0.5).length"""
+        assert names.evaluate_all(overlaps) == 0
+        page.get_by_role("button", name="All genres").click()
+        _row(page, "Unknown names", "Weird West").click()
+        works = page.locator(".genres-works .names-work-list a")
+        expect(works.first).to_be_visible()
+        assert works.evaluate_all(small) == 0
+        assert served.errors == []
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_a_phone_at_320_pixels_with_200_percent_text_never_scrolls_sideways(
     browser: Browser, tmp_path: Path, scheme: str

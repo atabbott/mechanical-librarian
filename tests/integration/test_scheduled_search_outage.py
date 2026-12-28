@@ -22,10 +22,16 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     RESEARCH_INTERVAL_SECONDS,
+    SQLiteReviewPreparationRepository,
     _newly_failed,
 )
+from mechanical_librarian.application.genre_lists import GenreListChangeRequest
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     MetadataReport,
@@ -34,6 +40,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import admitted_source_records
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.genre_reports import sourced_genre_report
 from tests.support.rereading_library import Reader, reader
 
 LIBRARY_TITLE = "Example Series 03 - Example Title"
@@ -186,6 +193,54 @@ def test_a_read_with_a_source_down_keeps_the_owners_waiting_choice(
     work.read(_unavailable(report, "open_library"), scheduled=scheduled)
     assert work.carry_outcomes() == [], work.carry_outcomes()
     assert waiting() == [chosen.selected_value]
+
+
+@pytest.mark.parametrize("written", [False, True], ids=["unwritten", "written"])
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_genre_list_change_during_a_kept_read_prepares_the_genres_again(
+    tmp_path: Path, scheduled: bool, written: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner answers for a genre name while the book is read, and a
+    source is down at that read. The report stays, and its genres are read
+    again under the list as it is now, not a week later (#1347). A report
+    from before a write the product verified is never proposed from, so its
+    book waits for the next search, and is not read again and again while the
+    source stays down (`Reader.read` allows one reading)."""
+    report = sourced_genre_report(
+        ("hardcover", "hardcover", ("Werewolves", "Fantasy"), ()),
+        ("open_library", "open_library", (), ()),
+    )
+    work = reader(tmp_path, report, genres="ask", publisher_preference="automatic")
+    case_before, report_before = work.case_id(), work.load().report_id
+    assert work.offered("genres") == [["Fantasy"]]
+
+    def answer(repository: SQLiteMetadataReportRepository) -> None:
+        kept = repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Werewolves",
+                genres=(genre_id_for_starter("Horror"),),
+            ),
+            "a" * 64,
+            work.now,
+        )
+        # The reading runs, so the change leaves its work alone.
+        assert kept.restarted == 0
+
+    work.during = answer
+    if written:
+        monkeypatch.setattr(
+            SQLiteReviewPreparationRepository,
+            "_predates_verified_write",
+            lambda *_: True,
+        )
+    work.read(_unavailable(report, "open_library"), scheduled=scheduled)
+    assert (work.case_id() == case_before) is written
+    assert work.load().report_id == report_before
+    assert work.offered("genres") == [["Fantasy"] if written else ["Fantasy", "Horror"]]
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
 
 
 # The comparison itself, lane by lane: two ISBNs, so each source asks two

@@ -950,6 +950,120 @@ describe('Library → Genres route (#1347)', () => {
     expect(await within(await detail('Dark Academia')).findByText('Left out')).toBeVisible()
   })
 
+  it('opens the added genre when Try again adds it, as the first press would', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    http.changeGenreList.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    renderRoute(open(`name:${token('Dark Academia')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Add as a genre' }))
+    await user.click(await screen.findByRole('button', { name: 'Try again' }))
+    const genre = await screen.findByRole('heading', { level: 2, name: /^Dark Academia/u })
+    await waitFor(() => expect(genre).toHaveTextContent(/^Dark Academia\s*Added by you$/u))
+    await waitFor(() => expect(genre).toHaveFocus())
+  })
+
+  it('offers no Try again for a name that can never be used, and keeps the text', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    http.changeGenreList.mockRejectedValueOnce(new ApiError(422, 'invalid'))
+    renderRoute(open('new'), http)
+    const field = await screen.findByRole('textbox', { name: 'Genre name' })
+    await user.type(field, '...{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('... was not changed.')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(field).toHaveValue('...')
+  })
+
+  it('says a search failed, and Try again searches for the same text', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    renderRoute(entry, http)
+    const field = await screen.findByRole('searchbox', { name: 'Search genres and names' })
+    http.searchGenres.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await user.type(field, 'hor')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Genres could not be loaded.Try again')
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await list('Names')).toBeVisible()
+    expect(http.searchGenres).toHaveBeenLastCalledWith(
+      { library: 'books', q: 'hor' },
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(field).toHaveValue('hor')
+    await waitFor(() => expect(field).toHaveFocus())
+  })
+
+  it('keeps a name opened from a search open once the search no longer lists it', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    const far = unknownRow('Zeppelin Tales', 1, 0)
+    const empty = await http.searchGenres(
+      { library: 'books', q: 'zep' },
+      new AbortController().signal,
+    )
+    http.searchGenres.mockImplementation(async (at) =>
+      at.q === 'zep'
+        ? {
+            ...empty,
+            names: [
+              {
+                token: far.token,
+                name: far.name,
+                meaning: { kind: 'unknown' as const },
+                mine: false,
+                works: 1,
+              },
+            ],
+            names_total: 1,
+          }
+        : empty,
+    )
+    renderRoute(entry, http)
+    const field = await screen.findByRole('searchbox', { name: 'Search genres and names' })
+    await user.type(field, 'zep')
+    await user.click(await screen.findByRole('button', { name: /^Zeppelin Tales/u }))
+    expect(await detail('Zeppelin Tales')).toBeVisible()
+    await user.clear(field)
+    expect(await list('Unknown names')).toBeVisible()
+    expect(await detail('Zeppelin Tales')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Leave out' })).toBeVisible()
+  })
+
+  it('opens nothing from the last library while another one’s list is read', async () => {
+    const user = userEvent.setup()
+    const libraries = [
+      { library: 'books', label: 'Books' },
+      { library: 'audiobooks', label: 'Audiobooks' },
+    ]
+    const http = genresHttp({ ...startingList(), libraries })
+    const { router } = renderRoute(`${entry}&library=books`, http)
+    const row = await screen.findByRole('button', { name: /^Dark Academia/u })
+    let answer: (view: GenreListView) => void = () => undefined
+    http.getGenreList.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        }),
+    )
+    await pick(user, 'Library', 'Audiobooks')
+    const chosen = { lens: 'all', view: 'genres', library: 'audiobooks' }
+    await waitFor(() => expect(router.state.location.search).toEqual(chosen))
+    await user.click(row)
+    expect(router.state.location.search).toEqual(chosen)
+    expect(screen.queryByRole('region', { name: 'Dark Academia' })).toBeNull()
+    act(() => answer({ ...startingList(), library: 'audiobooks', libraries }))
+    const settled = await screen.findByRole('region', { name: 'Genres' })
+    await waitFor(() => expect(settled).not.toHaveAttribute('aria-busy'))
+    await user.click(screen.getByRole('button', { name: /^Dark Academia/u }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        ...chosen,
+        open: `name:${token('Dark Academia')}`,
+      }),
+    )
+  })
+
   it('shows the server’s refusal of a typed name beside the field and keeps the text', async () => {
     const user = userEvent.setup()
     const http = genresHttp()
