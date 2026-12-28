@@ -6331,6 +6331,7 @@ def provider_candidate_represents_target_work(
         and provider in report.providers
         and provider.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
         and candidate in provider.candidates
+        and not _names_another_book_than_the_link(report, provider, candidate)
         and any(
             claim.kind is ClaimKind.ASIN
             and claim.state is FieldState.VALID
@@ -7167,6 +7168,25 @@ def _level_candidates(
     return level.candidates(provider)
 
 
+def _names_another_book_than_the_link(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether a record's title or authors contradict the book the owner linked.
+
+    A file that carries another book's ASIN is often why the owner linked it
+    (ADR-0104), so that ASIN's own recording decides nothing beside the link.
+    """
+    link = report.owner_link
+    return (
+        link is not None
+        and link.stands
+        and link.anchor is not None
+        and not owner_link_holds(report, provider.provider, candidate)
+        and provider_candidate_work_identity_contradiction(candidate, *link.anchor)
+        is WorkIdentityContradiction.EXPLICIT
+    )
+
+
 def provider_candidate_represents_target_recording(
     report: MetadataReport,
     provider: ProviderObservation,
@@ -7181,6 +7201,7 @@ def provider_candidate_represents_target_recording(
     return (
         report.audio is not None
         and provider_supplies_field_evidence(report, provider)
+        and not _names_another_book_than_the_link(report, provider, candidate)
         and recording_variant_conflict(
             candidate,
             report.local_claims,
@@ -9619,6 +9640,7 @@ def _verified_manifestation_isbn_election(
             continue
         if any(
             isbn_family(claim.value) == family
+            and not _names_another_book_than_the_link(report, provider, candidate)
             and _accepted_provider_manifestation_isbn_anchor(
                 report, provider, candidate, claim
             )

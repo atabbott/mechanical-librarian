@@ -1904,6 +1904,15 @@ def test_nothing_the_file_names_proves_a_book_whose_link_could_not_be_read(
         )
 
 
+def test_a_files_asin_is_not_the_books_own_beside_a_work_link() -> None:
+    """A file may carry another book's ASIN, as it may another's ISBN (#2893)."""
+    alone = _own_asin_audiobook()
+    (record,) = _records(alone)
+
+    assert own_identifier_lookup(alone, *record)
+    assert not own_identifier_lookup(_under_an_unread_link(alone), *record)
+
+
 def test_a_subtitle_is_not_read_as_a_missing_title() -> None:
     book = _ebook(_candidate("catalogue"), subtitle="Books 1-3")
     report = MetadataReport.create(

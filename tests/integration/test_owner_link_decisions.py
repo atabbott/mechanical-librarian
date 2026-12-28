@@ -400,9 +400,6 @@ def test_an_audiobook_work_link_decides_on_the_records_it_reached(
     }
 
 
-_OWN_ASIN = "B0SYNE7P1K"
-
-
 def test_hardcover_link_audio_editions_feed_the_asin_sources(tmp_path: Path) -> None:
     # S18: the linked book's audio editions are leads like a search's. With
     # no Audible match, the lead reaches Audnexus on the anchor's inputs.
