@@ -2624,12 +2624,12 @@ class ReviewerAccessOperations:
             self._serialized(self._repository.read),
         )
         release = _weigh(group, document)
-        # Weighed again only once something it rests on moves.
-        self._weighed = group.marker
         if release is None:
+            # Weighed again only once something it rests on moves.
+            self._weighed = group.marker
             return False
-        # Settled, what the group then rests on; moved, the next wake
-        # weighs it again.
+        # Settled, what the group then rests on; moved, or a settle that
+        # failed, the next wake weighs it again.
         self._weighed = self._serialized(
             lambda: self._repository.settle_spending_group(now, group.token, release)
         )

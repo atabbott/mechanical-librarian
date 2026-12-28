@@ -467,3 +467,35 @@ def test_a_release_that_queues_nothing_is_not_repeated_at_each_wake(
         assert [operations.resume_after_spending() for _ in range(3)] == [False] * 3
         assert closed <= 2
         assert _writes(statements) == []
+
+
+def test_a_settle_that_fails_is_weighed_again_at_the_next_wake(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: a settle that raises leaves the group unweighed, so the next idle
+    wake weighs it again and releases what now fits."""
+    _limit(volume, 1)
+    _spend(volume, 900_000_000)
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        store = ReviewerAccessStore(connection)
+        operations = _operations(connection, volume.now)
+        assert operations.resume_after_spending() is False
+        failures = [ReviewerAccessStoreError("reviewer access is unavailable")]
+        settle = ReviewerAccessStore.settle_spending_group
+
+        def outage(self: ReviewerAccessStore, *args: Any) -> object:
+            if failures:
+                raise failures.pop()
+            return settle(self, *args)
+
+        monkeypatch.setattr(ReviewerAccessStore, "settle_spending_group", outage)
+        limit = store.spending_limit()
+        store.set_spending_limit(30, limit.revision, volume.now)
+        with pytest.raises(ReviewerAccessStoreError):
+            operations.resume_after_spending()
+        assert operations.resume_after_spending() is True
+        assert connection.execute(
+            "SELECT count(*) FROM review_preparation_work WHERE state='queued'"
+        ).fetchone() != (0,)
