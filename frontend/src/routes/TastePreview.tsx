@@ -72,7 +72,7 @@ function PreviewItem({ item, onAnswered }: { item: Item; onAnswered: () => Promi
   const state = useRef<HTMLParagraphElement>(null)
   const looksRight = useRef<HTMLButtonElement>(null)
   const staleReload = useRef<HTMLButtonElement>(null)
-  const shown = given !== null && given.of === item ? given.outcome : item.answer
+  const shown = given?.of === item ? given.outcome : item.answer
   const recorded = useRef(false)
   useEffect(() => {
     if (answer !== null && !recorded.current) {

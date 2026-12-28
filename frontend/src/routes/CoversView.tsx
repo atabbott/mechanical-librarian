@@ -839,10 +839,7 @@ function useCoverQueue(
   const [held, setHeld] = useState<(Retained & { listed: boolean }) | null>(null)
   const selectedId = search.cover
   const keep =
-    held !== null &&
-    held.tab === tab &&
-    held.page === pageId &&
-    held.work.review_case_id === selectedId
+    held?.tab === tab && held.page === pageId && held.work.review_case_id === selectedId
       ? held
       : null
   const works = withRetained(pages.data?.items ?? [], [

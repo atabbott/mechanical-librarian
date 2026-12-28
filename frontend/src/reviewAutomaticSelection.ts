@@ -24,6 +24,4 @@ export const humanChoiceSelected = (
   outcome: 'accept' | 'keep_current' | 'reject',
   selectedValue: unknown = null,
 ) =>
-  decision !== null &&
-  decision.outcome === outcome &&
-  sameValue(decision.selected_value ?? null, selectedValue ?? null)
+  decision?.outcome === outcome && sameValue(decision.selected_value ?? null, selectedValue ?? null)

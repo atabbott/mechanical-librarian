@@ -620,7 +620,9 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
     # The browser's body has no storage version, so the document's own
     # cross-field checks run on the request body itself and refuse it before
     # anything is stored (#1847).
-    base = document.model_dump(exclude={"schema_version"}) | {"revision": 2}
+    base: dict[str, Any] = document.model_dump(exclude={"schema_version"}) | {
+        "revision": 2
+    }
     for broken in (
         base | {"connections": [*base["connections"], *base["connections"]]},
         base | {"libraries": [base["libraries"][0] | {"connection": "absent"}]},
