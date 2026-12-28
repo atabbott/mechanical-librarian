@@ -699,6 +699,25 @@ def test_open_waits_through_a_brief_exclusive_hold() -> None:
         repository.close()
 
 
+def test_a_library_read_waits_through_a_brief_exclusive_hold(tmp_path: Path) -> None:
+    """The file count's close made a Library read answer 503 (#1344)."""
+    directory = tmp_path / "data"
+    directory.mkdir(mode=0o700)
+    path = directory / "catalogue.sqlite"
+    open_catalogue(path, create=True).close()
+    connection = sqlite3.connect(":memory:", uri=True, isolation_level=None)
+    admission = catalogue_module.CatalogueReadAdmission(path, "a" * 64)
+    release = threading.Timer(0.3, _exclusive_holder(path).close)
+    release.start()
+    try:
+        with admission.attach(connection):
+            assert admission.active
+    finally:
+        release.join()
+        admission.close()
+        connection.close()
+
+
 def test_busy_open_and_read_are_busy_and_other_sqlite_failures_are_not() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "catalogue.sqlite"
