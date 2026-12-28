@@ -3,8 +3,12 @@ import type { DuplicateGroup, DuplicateMember, DuplicatesView } from '../src/api
 // Synthetic duplicate groups for Library → Duplicates (#1342), shaped as the
 // owner's prototype: two same-file, two same-edition and two same-work groups.
 
+// A work's own title and authors are its group's unless a test names them
+// (`group` fills them in); a member that is no work has neither.
 export const member = (key: string, extra: Partial<DuplicateMember> = {}): DuplicateMember => ({
   key,
+  title: null,
+  authors: [],
   library: 'books',
   library_display_name: 'Ebooks',
   format: 'epub',
@@ -19,6 +23,9 @@ export const member = (key: string, extra: Partial<DuplicateMember> = {}): Dupli
   narrators: [],
   path: `/books/${key}`,
   read: true,
+  placement: 'item',
+  link_to: null,
+  same_as: null,
   ...extra,
 })
 const audio = (key: string, extra: Partial<DuplicateMember> = {}) =>
@@ -34,17 +41,24 @@ export const group = (
   key: string,
   title: string,
   extra: Partial<DuplicateGroup> & Pick<DuplicateGroup, 'members'>,
-): DuplicateGroup => ({
-  key,
-  kind: 'ebook',
-  title,
-  authors: ['An Author'],
-  tier: 'same_work',
-  recommended: extra.members[0]?.key ?? null,
-  reason: 'fullest_edition',
-  format_reason: null,
-  ...extra,
-})
+): DuplicateGroup => {
+  const authors = extra.authors ?? ['An Author']
+  return {
+    key,
+    kind: 'ebook',
+    title,
+    authors,
+    tier: 'same_work',
+    recommended: extra.members[0]?.key ?? null,
+    reason: 'fullest_edition',
+    format_reason: null,
+    files_not_shown: 0,
+    ...extra,
+    members: extra.members.map((m) =>
+      m.placement === 'item' && m.title === null ? { ...m, title, authors: [...authors] } : m,
+    ),
+  }
+}
 
 export const harbour = group('g1', 'Harbour of Glass', {
   kind: 'audiobook',
@@ -144,8 +158,42 @@ export const cartographer = group('g6', "The Cartographer's Daughter", {
 })
 export const groups = [harbour, saltRoad, lanterns, orchard, ferry, cartographer]
 
+// #1344: one work, and three files that hold its bytes and are no work: one
+// Audiobookshelf has not added, one inside the same work, and a link to the
+// work's own file.
+export const strays = group('g7', 'The Glass Orchard', {
+  authors: ['Noor Haddad'],
+  tier: 'same_file',
+  reason: 'only_item',
+  members: [
+    member('g7a', { path: '/books/Noor Haddad/The Glass Orchard', link_to: 'g7d' }),
+    member('g7b', {
+      placement: 'not_added',
+      read: false,
+      language: null,
+      same_as: 'g7a',
+      path: '/books/Downloads/The Glass Orchard.epub',
+    }),
+    member('g7c', {
+      placement: 'inside_item',
+      read: false,
+      language: null,
+      same_as: 'g7a',
+      path: '/books/Noor Haddad/The Glass Orchard/The Glass Orchard (1).epub',
+    }),
+    member('g7d', {
+      placement: 'not_added',
+      read: false,
+      language: null,
+      link_to: 'g7a',
+      same_as: 'g7a',
+      path: '/books/Backup/The Glass Orchard.epub',
+    }),
+  ],
+})
+
 export const duplicatesRead = (extra: Partial<DuplicatesView> = {}): DuplicatesView => ({
-  schema_version: 'review-duplicates-v1',
+  schema_version: 'review-duplicates-v2',
   match: 'title_and_creator',
   groups,
   pairs: [
@@ -154,5 +202,8 @@ export const duplicatesRead = (extra: Partial<DuplicatesView> = {}): DuplicatesV
   ],
   resolved: [{ title: 'Paper Moons', authors: ['Iris Vale'] }],
   left_out: 0,
+  no_main_file: 0,
+  comparison: 'finished',
+  unread_files: 0,
   ...extra,
 })

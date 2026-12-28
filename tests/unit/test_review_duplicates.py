@@ -1,8 +1,10 @@
-"""The Duplicates read model: member facts, pairs, left out and Resolved (#1342)."""
+"""The Duplicates read model: member facts, pairs, left out and Resolved
+(#1342), and the copies the census proved (#1344)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 import pytest
@@ -12,6 +14,13 @@ from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidates,
     DuplicateWorks,
     member_key,
+)
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.same_file import (
+    FileCopy,
+    ItemContent,
+    Progress,
+    SameFiles,
 )
 from mechanical_librarian.domain.duplicate_works import DUPLICATE_LEVELS
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
@@ -44,7 +53,10 @@ class _Store:
     left_out: list[tuple[str, str, str]] = field(default_factory=list)
     left_out_titles: list[str] = field(default_factory=list)
 
-    def read_duplicate_candidates(self) -> DuplicateCandidates:
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
+        assert not also
         return DuplicateCandidates(
             tuple(self.members),
             (),
@@ -82,6 +94,8 @@ def test_each_member_states_the_facts_the_comparison_shows() -> None:
     first, second = group["members"]
     assert first == {
         "key": member_key(("primary", "audio", "item-1")),
+        "title": "Synthetic work",
+        "authors": ["Ada Example"],
         "library": "audio",
         "library_display_name": "audio",
         "format": "MP3",
@@ -96,6 +110,9 @@ def test_each_member_states_the_facts_the_comparison_shows() -> None:
         "narrators": ["Nia Reader"],
         "path": "/library/Shelf/item-1",
         "read": True,
+        "placement": "item",
+        "link_to": None,
+        "same_as": None,
     }
     assert second["path"] == "/library/Shelf/item-2"
     assert (group["kind"], group["reason"], group["recommended"]) == (
@@ -245,3 +262,242 @@ def test_a_copy_not_read_says_so_and_nothing_is_recommended() -> None:
     (group,) = _read(DuplicateWorks(store, {}))["groups"]
     assert [member["read"] for member in group["members"]] == [True, False]
     assert (group["reason"], group["recommended"]) == ("unread", None)
+
+
+# Same-file evidence from the census (#1344).
+
+
+class _Evidence:
+    """A store that also reads the works named for their proven bytes."""
+
+    def __init__(
+        self, members: list[DuplicateCandidate], alone: list[DuplicateCandidate]
+    ) -> None:
+        self.members, self.alone = members, alone
+        self.asked: list[frozenset[tuple[str, str, str]]] = []
+
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
+        self.asked.append(also)
+        return DuplicateCandidates(
+            tuple(self.members) + tuple(c for c in self.alone if c.identity in also),
+            tuple(c.identity for c in self.alone if c.identity not in also),
+            (),
+        )
+
+
+def _content(key: str, *inodes: int) -> ItemContent:
+    return ItemContent(key, frozenset((1, inode) for inode in inodes))
+
+
+def _stray(
+    of: str, path: bytes, placement: str = "not_added", *inodes: int
+) -> FileCopy:
+    return FileCopy(
+        ("primary", "ebooks", of),
+        "mount-key",
+        path,
+        placement,  # type: ignore[arg-type]  # reason: each test names one of the two.
+        ("primary", "ebooks"),
+        "/library",
+        "epub",
+        7,
+        1,
+        frozenset((1, inode) for inode in inodes),
+    )
+
+
+def test_works_whose_whole_bytes_hashed_alike_are_the_same_file_read_or_not() -> None:
+    store = _Evidence([_candidate("a", read=False), _candidate("b", read=False)], [])
+    evidence = SameFiles(
+        {
+            ("primary", "ebooks", "a"): _content("sha256:x", 1),
+            ("primary", "ebooks", "b"): _content("sha256:x", 2),
+        },
+        (),
+    )
+    body = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))
+    (group,) = body["groups"]
+    assert (group["tier"], group["reason"]) == ("same_file", "identical_none")
+    assert [m["link_to"] for m in group["members"]] == [None, None]
+    # Without the evidence they are only the same work, and not read.
+    body = _read(DuplicateWorks(store, {"books": "/library"}))
+    assert body["groups"][0]["tier"] == "same_work"
+
+
+def test_a_work_with_copies_that_are_no_work_is_a_group_of_its_own() -> None:
+    store = _Evidence(
+        [], [_candidate("a", title="Lonely work"), _candidate("z", title="Other")]
+    )
+    evidence = SameFiles(
+        {("primary", "ebooks", "a"): _content("sha256:x", 1)},
+        (
+            _stray("a", b"Loose/a.epub", "not_added", 2),
+            _stray("a", b"Shelf/a/a (1).epub", "inside_item", 3),
+            _stray("a", b"Spare/a.epub", "not_added", 1),
+        ),
+    )
+    body = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))
+    assert store.asked == [frozenset({("primary", "ebooks", "a")})]
+    (group,) = body["groups"]
+    item = member_key(("primary", "ebooks", "a"))
+    assert (group["tier"], group["reason"], group["recommended"]) == (
+        "same_file",
+        "only_item",
+        item,
+    )
+    spare = member_key(("", "mount-key", b"Spare/a.epub".hex()))
+    assert [
+        (m["placement"], m["path"], m["link_to"], m["same_as"], m["title"])
+        for m in group["members"]
+    ] == [
+        ("item", "/library/Shelf/a", spare, None, "Lonely work"),
+        ("not_added", "/library/Loose/a.epub", None, item, None),
+        ("inside_item", "/library/Shelf/a/a (1).epub", None, item, None),
+        ("not_added", "/library/Spare/a.epub", item, item, None),
+    ]
+    assert len({m["key"] for m in group["members"]}) == 4
+    # A copy that is no work states nothing to compare.
+    stray = group["members"][1]
+    assert (stray["read"], stray["isbn"], stray["narrators"]) == (False, None, [])
+
+
+def test_copies_join_the_group_their_work_is_in_and_move_its_key() -> None:
+    store = _Evidence([_candidate("a"), _candidate("b")], [])
+    plain = _read(DuplicateWorks(store, {"books": "/library"}))["groups"][0]
+    evidence = SameFiles({}, (_stray("b", b"Loose/b.epub", "not_added", 5),))
+    body = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))
+    (group,) = body["groups"]
+    assert [m["placement"] for m in group["members"]] == ["item", "item", "not_added"]
+    # The same works with another copy are another group, so a Keep choice
+    # made among the old copies starts over.
+    assert group["key"] != plain["key"]
+
+
+def test_a_folder_of_several_books_is_offered_as_its_main_file() -> None:
+    store = _Store(
+        [
+            _candidate("a"),
+            _candidate(
+                "b", excluded="several_ebook_files", file_path="Shelf/b/Main.epub"
+            ),
+        ]
+    )
+    body = _read(DuplicateWorks(store, {"books": "/library"}))
+    assert [m["path"] for m in body["groups"][0]["members"]] == [
+        "/library/Shelf/a",
+        "/library/Shelf/b/Main.epub",
+    ]
+
+
+def test_evidence_that_cannot_be_read_leaves_the_works_compared() -> None:
+    def refused() -> SameFiles:
+        raise MetadataReportError("unavailable")
+
+    store = _Store([_candidate("a"), _candidate("b")])
+    body = _read(DuplicateWorks(store, {"books": "/library"}, refused))
+    assert [m["placement"] for m in body["groups"][0]["members"]] == ["item", "item"]
+
+
+def test_works_of_other_titles_holding_one_file_are_asked_for_and_grouped() -> None:
+    """With no copy outside a work, two works the census proved alike are
+    one group though their titles differ (#1344)."""
+    store = _Evidence(
+        [], [_candidate("a", title="Alpha"), _candidate("b", title="Omega")]
+    )
+    evidence = SameFiles(
+        {
+            ("primary", "ebooks", "a"): _content("sha256:x", 1),
+            ("primary", "ebooks", "b"): _content("sha256:x", 2),
+        },
+        (),
+    )
+    body = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))
+    assert store.asked == [
+        frozenset({("primary", "ebooks", "a"), ("primary", "ebooks", "b")})
+    ]
+    (group,) = body["groups"]
+    assert (group["tier"], len(group["members"])) == ("same_file", 2)
+    # Each work gives its own title and authors.
+    assert [(m["title"], m["authors"]) for m in group["members"]] == [
+        ("Alpha", ["Ada Example"]),
+        ("Omega", ["Ada Example"]),
+    ]
+
+
+def test_a_group_lists_at_most_fifty_files_and_counts_the_rest() -> None:
+    store = _Evidence([], [_candidate("a")])
+    evidence = SameFiles(
+        {("primary", "ebooks", "a"): _content("sha256:x", 1)},
+        tuple(
+            _stray("a", f"Loose/{index:03d}.epub".encode(), "not_added", 10 + index)
+            for index in range(60)
+        ),
+    )
+    (group,) = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))[
+        "groups"
+    ]
+    assert len(group["members"]) == 51
+    assert group["files_not_shown"] == 10
+
+
+def test_nothing_is_resolved_while_the_evidence_cannot_be_read() -> None:
+    store = _Evidence([], [_candidate("a", title="Lonely work")])
+    evidence = SameFiles(
+        {("primary", "ebooks", "a"): _content("sha256:x", 1)},
+        (_stray("a", b"Loose/a.epub", "not_added", 2),),
+    )
+    failing = [False]
+
+    def read() -> SameFiles:
+        if failing[0]:
+            raise MetadataReportError("census store unavailable")
+        return evidence
+
+    works = DuplicateWorks(store, {"books": "/library"}, read)
+    assert len(_read(works)["groups"]) == 1
+    failing[0] = True
+    body = _read(works)
+    assert (body["groups"], body["resolved"]) == ([], [])
+    # Once it can be read again, nothing changed, so nothing is resolved.
+    failing[0] = False
+    assert _read(works)["resolved"] == []
+
+
+def _same(evidence: SameFiles) -> SameFiles:
+    return evidence
+
+
+def test_the_answer_says_how_far_the_comparison_is_and_what_was_not_read() -> None:
+    store = _Store([_candidate("a"), _candidate("b")])
+    states: tuple[tuple[Progress, int], ...] = (
+        ("finished", 0),
+        ("in_progress", 3),
+        ("not_started", 0),
+    )
+    for progress, unread in states:
+        evidence = SameFiles({}, (), progress, unread)
+        body = _read(
+            DuplicateWorks(store, {"books": "/library"}, partial(_same, evidence))
+        )
+        assert (body["comparison"], body["unread_files"]) == (progress, unread)
+    body = _read(DuplicateWorks(store, {"books": "/library"}))
+    assert (body["comparison"], body["unread_files"]) == ("none", 0)
+
+
+def test_items_of_several_books_with_no_main_file_are_counted_apart() -> None:
+    class Store(_Store):
+        def read_duplicate_candidates(
+            self, also: frozenset[tuple[str, str, str]] = frozenset()
+        ) -> DuplicateCandidates:
+            return DuplicateCandidates(
+                tuple(self.members),
+                (),
+                (("primary", "ebooks", "x"),),
+                ("Gone",),
+                (("primary", "ebooks", "y"), ("primary", "ebooks", "z")),
+            )
+
+    body = _read(DuplicateWorks(Store([_candidate("a"), _candidate("b")]), {}))
+    assert (body["left_out"], body["no_main_file"]) == (1, 2)

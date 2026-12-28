@@ -1,0 +1,627 @@
+"""Same-file evidence: which book files on the media mounts hold the same
+bytes (#1344, ADR-0121 as amended).
+
+Once a day, after the mounts are walked, the census worker reads the files
+whose size another file shares, within a budget of bytes and time, and keeps
+the SHA-256 of what it read. It opens nothing else. A read is checked against
+the walk before and after, and a file that changed is not used. Duplicates
+reads the result to show the copies of a work that hold the same file, inside
+another work or not added by Audiobookshelf. The digests decide, merge and
+write nothing, and never leave Mechanical Librarian.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import time
+import unicodedata
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
+from typing import Final, Literal, Protocol
+
+from mechanical_librarian.application.catalogue import CatalogueEntry, ItemFile
+from mechanical_librarian.domain.file_census import (
+    CensusFile,
+    Gap,
+    file_kind,
+    main_among,
+)
+from mechanical_librarian.domain.same_file import (
+    Content,
+    HashFailure,
+    HashPart,
+    HashStop,
+    Storage,
+    StoredFile,
+    TiedFile,
+    bytes_to_read,
+    contents,
+    next_reads,
+    set_key,
+)
+
+# What one run may read, and for how long, and how often runs start.
+MAX_RUN_BYTES: Final = 20 * 1024**3
+MAX_RUN_SECONDS: Final = 1_800
+# How often a read in progress counts its time to its run.
+NOTE_SECONDS: Final = 60
+RUN_SECONDS: Final = 86_400
+
+# (connection, library, item): one catalogue entry, as Duplicates names it.
+ItemIdentity = tuple[str, str, str]
+Placement = Literal["inside_item", "not_added"]
+
+
+class HashStoppedError(Exception):
+    """The read was stopped between two chunks."""
+
+
+class _NotReadError(Exception):
+    def __init__(self, *, opened: bool = True) -> None:
+        super().__init__()
+        # False when nothing of the file was read, so no bytes count.
+        self.opened = opened
+
+
+class FileChangedError(_NotReadError):
+    """The file is not as the walk saw it, or changed while it was read."""
+
+
+class FileUnreadableError(_NotReadError):
+    """The file could not be opened or read."""
+
+
+class NameRefusedError(Exception):
+    """The file's path is one Mechanical Librarian does not open."""
+
+
+class HashFile(Protocol):
+    def __call__(
+        self,
+        container_path: str,
+        file: CensusFile,
+        *,
+        part: HashPart,
+        stopped: Callable[[], bool],
+    ) -> str:
+        """The SHA-256 of the file's samples or whole bytes, read only if the
+        file is still as the walk saw it, and as it was when the read began."""
+
+
+@dataclass(frozen=True, slots=True)
+class HashRun:
+    started_at: int
+    finished_at: int | None
+    bytes_read: int
+    stopped_by: HashStop | None
+    day_started_at: int
+    # The mounts it read.
+    mounts: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class HashDay:
+    """A run just begun, and what its day has used before it."""
+
+    run_id: int
+    day: int
+    bytes_used: int
+    seconds_used: int
+
+
+class HashStore(Protocol):
+    def last_hash_run(self) -> HashRun | None: ...
+    def begin_hash_run(
+        self, started_at: int, mounts: Iterable[str] = ()
+    ) -> HashDay: ...
+    def next_tied_size(self, after: int) -> int | None: ...
+    def tied_files(self, size: int, day: int) -> tuple[TiedFile, ...]: ...
+    def keep_hash(
+        self,
+        run_id: int,
+        mount: str,
+        file: CensusFile,
+        part: HashPart,
+        value: str | None,
+        failure: HashFailure | None,
+        bytes_read: int,
+        day: int,
+        seconds: int,
+    ) -> None: ...
+    def note_seconds(self, run_id: int, seconds: int) -> None: ...
+    def cut_sizes(self, day: int) -> tuple[int, ...]: ...
+    def finish_hash_run(
+        self, run_id: int, finished_at: int, stopped_by: HashStop, seconds: int
+    ) -> None: ...
+    def unread_files(self) -> int: ...
+    def hashable(self, mount: str) -> bool: ...
+    def stored_files(self) -> Iterable[StoredFile]: ...
+    def all_gaps(self, mount: str) -> tuple[Gap, ...]: ...
+    def files_under(self, mount: str, folder: bytes) -> int: ...
+
+
+def run_due(last: HashRun | None, now: int) -> bool:
+    """One day's run a day; one that was interrupted, or never finished, goes
+    on at once."""
+    return (
+        last is None
+        or last.stopped_by in {None, "interrupted"}
+        or not 0 <= now - last.day_started_at < RUN_SECONDS
+    )
+
+
+def hash_tied_files(
+    store: HashStore,
+    container_paths: Mapping[str, str],
+    hash_file: HashFile,
+    *,
+    stopped: Callable[[], bool],
+    clock: Callable[[], float] = time.time,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> HashStop:
+    """One run over the tied files of the mounts in `container_paths`, in
+    order of size, within what is left of the day's bytes and time.
+
+    Each read's result is kept as soon as it is known, so a run that ends
+    anywhere reads no finished file again, and a read's time is counted to
+    the run about once a minute as it goes. No store is held while a file is
+    read. A file that needs more than is left of the day's bytes waits for a
+    later day while smaller ones are read; one that needs more than a whole
+    day's bytes is kept as not read until it changes. Time ends a read between
+    two chunks: a read that began with the whole day's time is kept as too
+    slow until the file changes, and any other is cut and read first on the
+    next day. A stop ends a read the same way, and it is read again next time.
+    """
+    today = store.begin_hash_run(int(clock()), container_paths)
+    began = monotonic()
+    read = 0
+    noted = [began]
+    skipped: set[tuple[str, bytes, HashPart]] = set()
+
+    def seconds() -> int:
+        """The run's own time."""
+        return int(monotonic() - began)
+
+    def late() -> bool:
+        return today.seconds_used + monotonic() - began > MAX_RUN_SECONDS
+
+    def reading() -> bool:
+        """Between two chunks: count the time so far once a minute, then say
+        whether the read must end."""
+        if monotonic() - noted[0] >= NOTE_SECONDS:
+            noted[0] = monotonic()
+            store.note_seconds(today.run_id, seconds())
+        return stopped() or late()
+
+    def keep(
+        tied: TiedFile,
+        part: HashPart,
+        value: str | None,
+        failure: HashFailure | None,
+        spent: int,
+    ) -> None:
+        store.keep_hash(
+            today.run_id,
+            tied.mount,
+            tied.file,
+            part,
+            value,
+            failure,
+            spent,
+            today.day,
+            seconds(),
+        )
+
+    def one_size(size: int) -> HashStop | None:
+        """Read what is due of one size; how the run ends, if it must."""
+        nonlocal read
+        while reads := [
+            (tied, part)
+            for tied, part in next_reads(
+                [
+                    tied
+                    for tied in store.tied_files(size, today.day)
+                    if tied.mount in container_paths
+                ]
+            )
+            if (tied.mount, tied.file.path, part) not in skipped
+        ]:
+            for tied, part in reads:
+                if stopped():
+                    return "interrupted"
+                if late():
+                    return "time"
+                need = bytes_to_read(part, tied.file.size)
+                if need > MAX_RUN_BYTES:
+                    keep(tied, part, None, "too_large", 0)
+                    continue
+                if today.bytes_used + read + need > MAX_RUN_BYTES:
+                    skipped.add((tied.mount, tied.file.path, part))
+                    continue
+                start = monotonic()
+                # The whole day's time was before it when it began.
+                whole_day = today.seconds_used + start - began < 1
+                try:
+                    value, failure, spent = _read(
+                        hash_file,
+                        container_paths[tied.mount],
+                        tied.file,
+                        part,
+                        reading,
+                    )
+                except HashStoppedError:
+                    if stopped():
+                        return "interrupted"
+                    keep(tied, part, None, "too_slow" if whole_day else "cut", 0)
+                    return "time"
+                keep(tied, part, value, failure, spent)
+                read += spent
+        return None
+
+    # Until the run reaches its end, a fault ends it as interrupted.
+    ended: HashStop = "interrupted"
+    try:
+        # A file an earlier day's time cut goes first, so it has the day.
+        for size in store.cut_sizes(today.day):
+            if (stop := one_size(size)) is not None:
+                ended = stop
+                return ended
+        size = 0
+        while (found := store.next_tied_size(size)) is not None:
+            size = found
+            if (stop := one_size(size)) is not None:
+                ended = stop
+                return ended
+        ended = "bytes" if skipped else "done"
+        return ended
+    finally:
+        store.finish_hash_run(today.run_id, int(clock()), ended, seconds())
+
+
+def _read(
+    hash_file: HashFile,
+    container_path: str,
+    file: CensusFile,
+    part: HashPart,
+    stopped: Callable[[], bool],
+) -> tuple[str | None, HashFailure | None, int]:
+    """What one read found, and the bytes it is counted at: none when the file
+    was not opened or its name is refused."""
+    spent = bytes_to_read(part, file.size)
+    try:
+        return (
+            hash_file(container_path, file, part=part, stopped=stopped),
+            None,
+            spent,
+        )
+    except FileChangedError as error:
+        return None, "changed", spent if error.opened else 0
+    except FileUnreadableError as error:
+        return None, "unreadable", spent if error.opened else 0
+    except NameRefusedError:
+        return None, "name_refused", 0
+
+
+@dataclass(frozen=True, slots=True)
+class ItemContent:
+    """What a work's files hold together: an ebook's main file, or every audio
+    file of an audiobook in any order."""
+
+    key: str
+    storage: frozenset[Storage]
+
+
+@dataclass(frozen=True, slots=True)
+class FileCopy:
+    """A file, or a folder of audio files, holding the same bytes as a work
+    while it is not that work in Audiobookshelf."""
+
+    of: ItemIdentity
+    mount: str
+    # Relative to the mount.
+    path: bytes
+    placement: Placement
+    # The library whose folder holds it, and the mount's path in the service.
+    library: tuple[str, str]
+    service_path: str
+    format: str
+    size: int
+    tracks: int
+    storage: frozenset[Storage]
+
+
+# Whether every tied file has been compared as the last daily look found it;
+# `none` when no mount is walked, so nothing is compared.
+Progress = Literal["finished", "in_progress", "not_started", "none"]
+
+
+@dataclass(frozen=True, slots=True)
+class SameFiles:
+    items: Mapping[ItemIdentity, ItemContent]
+    copies: tuple[FileCopy, ...]
+    progress: Progress = "not_started"
+    # Files whose size another shares that could not be read.
+    unread: int = 0
+
+
+NO_SAME_FILES: Final = SameFiles({}, ())
+NO_CENSUS: Final = SameFiles({}, (), "none")
+
+
+def progress(last: HashRun | None, mounts: Collection[str] = ()) -> Progress:
+    """How far the comparison is: finished only when the last run read every
+    mount set up and reached its end."""
+    if last is None:
+        return "not_started"
+    if last.stopped_by == "done" and last.mounts.issuperset(mounts):
+        return "finished"
+    return "in_progress"
+
+
+@dataclass(frozen=True, slots=True)
+class MountedLibrary:
+    """One library on a mount the census walks, with its items and their
+    listed files."""
+
+    mount: str
+    service_path: str
+    connection: str
+    library: str
+    entries: tuple[CatalogueEntry, ...]
+    files: tuple[tuple[str, ItemFile], ...]
+
+
+def held_contents(store: HashStore) -> Held:
+    """What the census proved each walked path holds."""
+    return Held(contents(store.stored_files()))
+
+
+def same_files(
+    store: HashStore,
+    libraries: Iterable[MountedLibrary],
+    held: Held | None = None,
+    set_up: Collection[str] = (),
+) -> SameFiles:
+    """Map what the census proved to the works that hold it. `libraries` need
+    hold only the entries whose listed files `held` holds; `set_up` are the
+    mounts set up, which the comparison has finished only once it read."""
+    state = progress(store.last_hash_run(), set_up)
+    unread = store.unread_files()
+    if held is None:
+        held = held_contents(store)
+    if not held:
+        return SameFiles({}, (), state, unread)
+    items: dict[ItemIdentity, ItemContent] = {}
+    # Each work's other files with a content, as copies it might hold.
+    inside: list[tuple[str, FileCopy]] = []
+    # Each mount's first library, which a file not added is shown under.
+    mounts: dict[str, MountedLibrary] = {}
+    for library in libraries:
+        mounts.setdefault(library.mount, library)
+        listed: dict[str, list[ItemFile]] = defaultdict(list)
+        for item_id, file in library.files:
+            listed[item_id].append(file)
+        for entry in library.entries:
+            identity = (entry.connection, entry.library, entry.item_id)
+            files = listed.get(entry.item_id, [])
+            content, own = _item_content(library.mount, entry, files, held)
+            if content is not None:
+                items[identity] = content
+            for file in files:
+                found = held.get((library.mount, file.path.encode()))
+                if file in own or found is None or not _sized(file, found):
+                    continue
+                inside.append(
+                    (
+                        found.key,
+                        _copy(
+                            identity,
+                            library,
+                            file.path.encode(),
+                            "inside_item",
+                            [(file.path.encode(), _size(file), found)],
+                        ),
+                    )
+                )
+    loose = [
+        copy
+        for mount in sorted(mounts)
+        for copy in _not_added(store, mounts[mount], held)
+    ]
+    by_key: dict[str, ItemIdentity] = {}
+    for identity in sorted(items):
+        by_key.setdefault(items[identity].key, identity)
+    # A file inside a work that holds the same bytes belongs to that work.
+    copies = [
+        copy
+        if (holder := items.get(copy.of)) is not None and holder.key == key
+        else _attached(copy, by_key[key])
+        for key, copy in [*inside, *loose]
+        if key in by_key
+    ]
+    return SameFiles(
+        items, tuple(sorted(copies, key=lambda c: (c.mount, c.path))), state, unread
+    )
+
+
+class Held:
+    """What each walked path holds, found by a catalogue path as the census
+    comparison pairs them: exactly, or else in composed Unicode form when
+    one walked path alone has it."""
+
+    def __init__(self, held: Mapping[tuple[str, bytes], Content]) -> None:
+        self._held = held
+        forms: dict[tuple[str, bytes], list[tuple[str, bytes]]] = defaultdict(list)
+        for mount, path in held:
+            if not path.isascii():
+                forms[mount, _composed(path)].append((mount, path))
+        self._forms = {
+            form: paths[0] for form, paths in forms.items() if len(paths) == 1
+        }
+
+    def __bool__(self) -> bool:
+        return bool(self._held)
+
+    def get(self, key: tuple[str, bytes]) -> Content | None:
+        found = self._held.get(key)
+        if found is not None or key[1].isascii():
+            return found
+        other = self._forms.get((key[0], _composed(key[1])))
+        return None if other is None else self._held[other]
+
+
+def _composed(path: bytes) -> bytes:
+    try:
+        return unicodedata.normalize("NFC", path.decode()).encode()
+    except UnicodeDecodeError:
+        return path
+
+
+def _sized(file: ItemFile, content: Content) -> bool:
+    """A digest counts for a listed file only while the catalogue's size for
+    it, when known, is the size hashed."""
+    return file.size is None or file.size == content.size
+
+
+def _size(file: ItemFile) -> int:
+    return file.size or 0
+
+
+def _item_content(
+    mount: str,
+    entry: CatalogueEntry,
+    files: list[ItemFile],
+    held: Held,
+) -> tuple[ItemContent | None, list[ItemFile]]:
+    """A work's content, and the files it is made of."""
+    if entry.has_audio:
+        own = [
+            file
+            for file in files
+            if file_kind(posixpath.basename(file.path)) == "audio"
+        ]
+    else:
+        main = entry.service_path or main_file(entry, files)
+        own = [file for file in files if file.path == main]
+    found = [held.get((mount, file.path.encode())) for file in own]
+    if not own or any(
+        content is None
+        or (file.size is not None and file.size <= 0)
+        or not _sized(file, content)
+        for file, content in zip(own, found, strict=True)
+    ):
+        return None, own
+    known = [content for content in found if content is not None]
+    key = set_key(c.key for c in known) if entry.has_audio else known[0].key
+    return ItemContent(key, frozenset(c.storage for c in known)), own
+
+
+def main_file(entry: CatalogueEntry, files: Iterable[ItemFile]) -> str | None:
+    """An ebook work's main file when the entry names none, as for one of
+    several books: the one listed file that is no extra and of its extras'
+    format (`main_among`), which the duplicates read names too."""
+    if entry.has_audio:
+        return None
+    return main_among((file.path, file.extra) for file in files)
+
+
+def _copy(
+    of: ItemIdentity,
+    library: MountedLibrary,
+    path: bytes,
+    placement: Placement,
+    files: list[tuple[bytes, int, Content]],
+) -> FileCopy:
+    names = [name for name, _, _ in files]
+    return FileCopy(
+        of,
+        library.mount,
+        path,
+        placement,
+        (library.connection, library.library),
+        library.service_path,
+        posixpath.splitext(names[0].decode(errors="replace"))[1][1:].lower(),
+        sum(size for _, size, _ in files),
+        len(files),
+        frozenset(content.storage for _, _, content in files),
+    )
+
+
+def _attached(copy: FileCopy, of: ItemIdentity) -> FileCopy:
+    return replace(copy, of=of)
+
+
+def _not_added(
+    store: HashStore, library: MountedLibrary, held: Held
+) -> list[tuple[str, FileCopy]]:
+    """The files of a mount that Audiobookshelf has not added and whose bytes
+    are known: an ebook file alone, and a folder of audio files only as a
+    whole, when nothing else is in it."""
+    mount = library.mount
+    found: list[tuple[str, FileCopy]] = []
+    folders: dict[bytes, list[tuple[bytes, int, Content]]] = defaultdict(list)
+    for gap in store.all_gaps(mount):
+        if gap.reason == "several_in_item":
+            continue
+        content = held.get((mount, gap.path))
+        if content is None:
+            continue
+        size = gap.size or 0
+        if file_kind(posixpath.basename(gap.path.decode(errors="replace"))) == "audio":
+            folders[posixpath.dirname(gap.path)].append((gap.path, size, content))
+            continue
+        found.append(
+            (
+                content.key,
+                _copy(
+                    ("", "", ""),
+                    library,
+                    gap.path,
+                    "not_added",
+                    [(gap.path, size, content)],
+                ),
+            )
+        )
+    for folder, files in folders.items():
+        # The folder is moved as a whole, so it must hold nothing else.
+        if not folder or store.files_under(mount, folder) != len(files):
+            continue
+        found.append(
+            (
+                set_key(content.key for _, _, content in files),
+                _copy(("", "", ""), library, folder, "not_added", files),
+            )
+        )
+    return found
+
+
+__all__ = [
+    "MAX_RUN_BYTES",
+    "MAX_RUN_SECONDS",
+    "NO_CENSUS",
+    "NO_SAME_FILES",
+    "RUN_SECONDS",
+    "FileChangedError",
+    "FileCopy",
+    "FileUnreadableError",
+    "HashDay",
+    "HashFile",
+    "HashRun",
+    "HashStore",
+    "HashStoppedError",
+    "Held",
+    "ItemContent",
+    "ItemIdentity",
+    "MountedLibrary",
+    "NameRefusedError",
+    "Placement",
+    "Progress",
+    "SameFiles",
+    "hash_tied_files",
+    "held_contents",
+    "main_file",
+    "progress",
+    "run_due",
+    "same_files",
+]

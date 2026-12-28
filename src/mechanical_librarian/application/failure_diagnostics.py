@@ -730,11 +730,11 @@ def emit_store_set_aside(event: str, store: str) -> None:
 
 
 # The count of the book files on a mount (#1344) has its own allow-list: how
-# the walk ended, and the closed code of what stopped it. Never a count, a
-# mount, a library, a path or a file name.
+# the walk or the day's hashing run ended, and the closed code of what stopped
+# it. Never a count, a mount, a library, a path, a file name or a digest.
 _MOUNT_CENSUS_EVENT_FIELDS: dict[str, FieldCheck] = {
     "event": one_of("mount_census"),
-    "outcome": one_of("complete", "partial", "failed"),
+    "outcome": one_of("complete", "partial", "failed", "hashed"),
     "code": one_of(
         "entries",
         "folders",
@@ -748,12 +748,15 @@ _MOUNT_CENSUS_EVENT_FIELDS: dict[str, FieldCheck] = {
         "catalogue",
         "store",
         "unexpected",
+        "bytes",
+        "interrupted",
     ),
 }
 
 
 def emit_mount_census(outcome: str, code: str | None) -> None:
-    """One line for one finished walk, or one check that failed."""
+    """One line for one finished walk or hashing run, or one check that
+    failed."""
     event = {"event": "mount_census", "outcome": outcome, "code": code}
     _emit_events(_MOUNT_CENSUS_EVENT_FIELDS, lambda: (event,), {})
 

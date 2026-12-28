@@ -2836,7 +2836,7 @@ def test_duplicates_are_read_only_signed_in_and_default_to_any_author(
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["schema_version"], body["match"], body["left_out"]) == (
-        "review-duplicates-v1",
+        "review-duplicates-v2",
         "title_and_creator",
         1,
     )
@@ -2868,6 +2868,27 @@ def test_duplicates_answer_unavailable_when_the_store_fails(
     )
     response = web.client.get("/api/v1/library/duplicates")
     assert response.status_code == 503
+
+
+def test_a_duplicates_answer_the_wire_refuses_is_unavailable_and_quotes_nothing(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1344: a value past a bound is the 503 the store's failure is, and the
+    refused value, which can be a path, is not in the answer."""
+    marker = "Marker Title " * 60
+    web.repository.duplicate_candidates = DuplicateCandidates(
+        (
+            replace(_duplicate("item-1"), title=marker),
+            replace(_duplicate("item-2"), title=marker),
+        ),
+        (),
+        (),
+    )
+    web.login()
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 503
+    assert response.json()["error"] == {"code": "unavailable"}
+    assert "Marker" not in response.text
 
 
 def test_file_health_is_read_only_signed_in_and_closed(

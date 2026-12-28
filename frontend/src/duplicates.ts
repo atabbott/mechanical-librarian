@@ -67,3 +67,39 @@ export function foldersToMove(moved: readonly string[], kept: readonly string[])
   const paths = all.filter(([folder]) => !holding.has(folder)).map(([, path]) => path)
   return { paths, left: all.length - paths.length }
 }
+
+/** Each member that is one stored file with another, by key, with every
+ * member of its stored file in list order (#1344). */
+export function storedFiles(group: DuplicateGroup): Map<string, readonly string[]> {
+  const parent = new Map<string, string>()
+  const find = (key: string) => {
+    let at = key
+    for (let up = parent.get(at); up !== undefined; up = parent.get(at)) at = up
+    return at
+  }
+  for (const m of group.members) {
+    if (m.link_to === null) continue
+    const [from, to] = [find(m.key), find(m.link_to)]
+    if (from !== to) parent.set(from, to)
+  }
+  const classes = new Map<string, string[]>()
+  for (const m of group.members) {
+    const at = find(m.key)
+    classes.set(at, [...(classes.get(at) ?? []), m.key])
+  }
+  const found = new Map<string, readonly string[]>()
+  for (const keys of classes.values())
+    if (keys.length > 1) for (const key of keys) found.set(key, keys)
+  return found
+}
+/** How many of a group's members are links: a stored file's paths past its
+ * first, which free no space when removed and never count as copies. */
+export function linksIn(group: DuplicateGroup) {
+  const files = storedFiles(group)
+  return (
+    group.members.length - new Set(group.members.map((m) => files.get(m.key)?.[0] ?? m.key)).size
+  )
+}
+/** A group's copies: the files not shown included, its links not. */
+export const copiesIn = (group: DuplicateGroup) =>
+  group.members.length + group.files_not_shown - linksIn(group)

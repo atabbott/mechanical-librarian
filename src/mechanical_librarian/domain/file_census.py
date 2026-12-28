@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import posixpath
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import groupby
@@ -79,6 +80,18 @@ def extra_files(paths: Collection[str], main: str) -> frozenset[str]:
     return frozenset(
         path for path in paths if path != main and _book_format(path) == form
     )
+
+
+def main_among(files: Iterable[tuple[str, bool]]) -> str | None:
+    """The main ebook of an item whose extras are marked, as `extra_files`
+    marks them: the one file that is no extra and of the extras' own format,
+    a Kobo epub's included. None when not exactly one is."""
+    listed = list(files)
+    forms = {_book_format(path) for path, extra in listed if extra}
+    found = {
+        path for path, extra in listed if not extra and _book_format(path) in forms
+    }
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _book_format(path: str) -> str:
@@ -177,8 +190,8 @@ def compare(
     unlisted: list[SeenFile] = []
     # A mount can return a name in another Unicode form than Audiobookshelf
     # holds, so what is left on both sides once every exact match is made is
-    # matched again composed.
-    other_forms: set[bytes] = set()
+    # matched again composed, one for one.
+    other_forms: Counter[bytes] = Counter()
     recent = unknown = 0
     absent: list[CensusFile] = []
 
@@ -212,7 +225,7 @@ def compare(
             )
         if seen is None:
             if not path.isascii():
-                other_forms.add(_composed(path))
+                other_forms[_composed(path)] += 1
         elif held is not None:
             added += 1
         elif path.isascii():
@@ -221,8 +234,8 @@ def compare(
             unlisted.append(seen)
     for seen in unlisted:
         form = _composed(root + seen.file.path)
-        if form in other_forms:
-            other_forms.discard(form)
+        if other_forms[form]:
+            other_forms[form] -= 1
             added += 1
         else:
             settle(seen)
@@ -264,6 +277,7 @@ def _ancestors(path: bytes) -> Iterator[bytes]:
 
 __all__ = [
     "GRACE_SECONDS",
+    "main_among",
     "CensusFile",
     "Comparison",
     "FileKind",

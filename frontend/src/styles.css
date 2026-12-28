@@ -2562,6 +2562,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-others p { margin:.2rem 0; color:var(--soft); }
 .dup-others ul { margin:.5rem 0; padding-left:1.1rem; }
 .dup-resolved { margin-top:.75rem !important; }
+/* The comparison still running stands apart from the notes under it (#1344). */
+.dup-not-finished { margin:0 0 1rem !important; }
 /* The list column's selection: this page, every work in the result, and what is selected. */
 .dup-select { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; margin:.5rem 0; padding:.35rem 0 .35rem .3rem; border-block:1px solid var(--line); font-size:.78rem; }
 .dup-select-page { display:inline-flex; flex:0 1 auto; align-items:center; gap:.4rem; min-width:0; min-height:44px; }
@@ -2598,6 +2600,9 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-keep-choice { display:flex; align-items:center; gap:.35rem; margin-top:.35rem; font-weight:500; font-size:.8rem; cursor:pointer; }
 .dup-keep-choice input { accent-color:var(--accent-strong); }
 .dup-recommended { display:inline-flex; margin-top:.25rem; padding:.05rem .4rem; border-radius:999px; color:var(--accent-strong); background:var(--accent-soft); font-size:.75rem; font-weight:650; }
+/* A copy that is no work (#1344): where it is in place of Keep, and a link's note. */
+.dup-placement { display:block; margin-top:.35rem; font-weight:500; font-size:.8rem; }
+.dup-link { display:block; margin-top:.25rem; color:var(--soft); font-weight:500; font-size:.75rem; }
 .dup-differs-key { margin:.6rem 0 0; color:var(--soft); font-size:.78rem; }
 /* Between phone and desktop the list stays beside the comparison, which has
    no way back of its own there; Works' compact single column starts at 760. */

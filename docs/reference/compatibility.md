@@ -168,7 +168,7 @@ refused.
 | Identifier | What it is |
 | --- | --- |
 | `catalogue-v8` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
-| `mount-census-v1` | The files on each media mount at `/data/private/mount-census.sqlite` ([Files on disk](../operations/catalogue.md#files-on-disk)) |
+| `mount-census-v2` | The files on each media mount, and the SHA-256 of those whose size another shares, at `/data/private/mount-census.sqlite` ([Files on disk](../operations/catalogue.md#files-on-disk)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `kindle-inspection-v1` | The isolated AZW3 and MOBI header inspection protocol |

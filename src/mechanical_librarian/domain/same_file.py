@@ -1,0 +1,176 @@
+"""Which files on a mount hold the same bytes, from their SHA-256 (#1344).
+
+Only a file whose size another file on a mount shares is read. One stored file
+reached by several paths (one device and inode) is read once: the other paths
+are links to it, never copies of it. A file over 2 MiB is first sampled, its
+first and last MiB hashed together, and read whole only while another file's
+samples still match its own. A sample only rules a copy out: two files are
+claimed to be one content only on two equal digests of their whole bytes.
+
+Nothing here opens a file. Digests stay inside Mechanical Librarian: they are
+compared, never shown.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from mechanical_librarian.domain.file_census import CensusFile
+
+# The bytes hashed at each end of a file that is sampled.
+END_SAMPLE: Final = 1_048_576
+# A file of this size or less is read whole at once: sampling it saves little.
+SAMPLED_ABOVE: Final = 2 * END_SAMPLE
+
+HashPart = Literal["ends", "full"]
+# Why a file is not read: it could not be read, changed, or was cut by the
+# day's time after a late start, which a later day tries again (a cut file
+# first); or its name is refused, or it needs more than a day's bytes or took a
+# whole day's time alone, which wait until the file changes.
+HashFailure = Literal[
+    "unreadable", "changed", "cut", "name_refused", "too_large", "too_slow"
+]
+RETRIED: Final = frozenset({"unreadable", "changed", "cut"})
+HashStop = Literal["done", "bytes", "time", "interrupted"]
+# A stored file: its device and inode.
+Storage = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class TiedFile:
+    """A file of a mount whose size another shares, and what is held of its
+    bytes as the walk saw it."""
+
+    mount: str
+    file: CensusFile
+    ends: str | None = None
+    digest: str | None = None
+    failure: HashFailure | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFile:
+    """A walked file whose size another shares, with the digest of its whole
+    bytes when one is held."""
+
+    mount: str
+    path: bytes
+    size: int
+    device: int
+    inode: int
+    digest: str | None = None
+
+    @property
+    def storage(self) -> Storage:
+        return (self.device, self.inode)
+
+
+@dataclass(frozen=True, slots=True)
+class Content:
+    """What one path holds: a key that two paths share only when their bytes
+    are proven equal, and the stored file it is."""
+
+    key: str
+    storage: Storage
+    # The size that was hashed.
+    size: int = 0
+
+
+def bytes_to_read(part: HashPart, size: int) -> int:
+    return 2 * END_SAMPLE if part == "ends" else size
+
+
+def next_reads(files: Sequence[TiedFile]) -> tuple[tuple[TiedFile, HashPart], ...]:
+    """The reads that come next for the files of one size.
+
+    Each stored file is read through one of its paths, one not refused
+    before. Samples are taken of every stored file before any is read whole,
+    and only stored files that still share their samples with another are.
+    Nothing is read while fewer than two stored files can be.
+    """
+    held: dict[Storage, list[TiedFile]] = defaultdict(list)
+    for tied in files:
+        if tied.file.size > 0:
+            held[(tied.file.device, tied.file.inode)].append(tied)
+    readable: list[TiedFile] = []
+    for paths in held.values():
+        usable = [tied for tied in paths if tied.failure is None]
+        if not usable:
+            continue
+        # The path read before, when there is one.
+        readable.append(
+            next(
+                (tied for tied in usable if tied.digest is not None),
+                next((tied for tied in usable if tied.ends is not None), usable[0]),
+            )
+        )
+    if len(readable) < 2:
+        return ()
+    if readable[0].file.size > SAMPLED_ABOVE:
+        sampled = [
+            tied for tied in readable if tied.ends is None and tied.digest is None
+        ]
+        if sampled:
+            return tuple((tied, "ends") for tied in sampled)
+        by_ends: dict[str | None, list[TiedFile]] = defaultdict(list)
+        for tied in readable:
+            by_ends[tied.ends].append(tied)
+        readable = [
+            tied
+            for ends, alike in by_ends.items()
+            if ends is not None and len(alike) > 1
+            for tied in alike
+        ]
+    return tuple((tied, "full") for tied in readable if tied.digest is None)
+
+
+def contents(files: Iterable[StoredFile]) -> dict[tuple[str, bytes], Content]:
+    """What each path holds, by mount and path.
+
+    A stored file's paths share its digest. One without a digest is known to
+    hold the same bytes only as its other paths, so it gets a key of its own
+    when it has two paths and none when it has one.
+    """
+    stored: dict[Storage, list[StoredFile]] = defaultdict(list)
+    for file in files:
+        stored[file.storage].append(file)
+    found: dict[tuple[str, bytes], Content] = {}
+    for storage, paths in stored.items():
+        digest = next((file.digest for file in paths if file.digest), None)
+        if digest is not None:
+            key = f"sha256:{digest}"
+        elif len(paths) > 1:
+            key = f"stored:{storage[0]}:{storage[1]}"
+        else:
+            continue
+        for file in paths:
+            found[(file.mount, file.path)] = Content(key, storage, file.size)
+    return found
+
+
+def set_key(keys: Iterable[str]) -> str:
+    """One key for several files taken together in any order, as an
+    audiobook's tracks are: equal only for equal counts of each content."""
+    return "set:" + hashlib.sha256("\n".join(sorted(keys)).encode("utf-8")).hexdigest()
+
+
+__all__ = [
+    "END_SAMPLE",
+    "SAMPLED_ABOVE",
+    "Content",
+    "HashFailure",
+    "HashPart",
+    "HashStop",
+    "RETRIED",
+    "Storage",
+    "StoredFile",
+    "TiedFile",
+    "bytes_to_read",
+    "contents",
+    "next_reads",
+    "set_key",
+]

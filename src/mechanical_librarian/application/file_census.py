@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from threading import Event, Lock, Thread
 from typing import Final, Literal, Protocol
 
@@ -30,6 +32,17 @@ from mechanical_librarian.application.catalogue import (
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.failure_diagnostics import emit_mount_census
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.same_file import (
+    NO_SAME_FILES,
+    HashFile,
+    HashStore,
+    MountedLibrary,
+    SameFiles,
+    hash_tied_files,
+    held_contents,
+    run_due,
+    same_files,
+)
 from mechanical_librarian.domain.evidence_bounds import has_forbidden_codepoints
 from mechanical_librarian.domain.file_census import (
     CensusFile,
@@ -53,6 +66,8 @@ MAX_LISTED_GAPS: Final = 50_000
 _WAKE_SECONDS: Final = 60
 _WALK_SECONDS: Final = 86_400
 _RETRY_SECONDS: Final = 3_600
+# The reading of size-tied files, beside the mounts' own keys.
+_HASHING: Final = "hashing"
 
 WalkState = Literal["complete", "partial", "failed"]
 WalkStop = Literal[
@@ -115,7 +130,7 @@ class CensusResult:
     unreadable_folders: int = 0
 
 
-class MountCensusStore(Protocol):
+class MountCensusStore(HashStore, Protocol):
     def begin_walk(self, mount: str, started_at: int) -> int: ...
     def add_files(
         self, walk_id: int, files: Iterable[CensusFile], seen_at: int
@@ -149,7 +164,11 @@ class ItemLists(Protocol):
     def item_files(
         self, connection: str, library: str
     ) -> Iterator[tuple[str, ItemFile]]: ...
-    def inspect(self, fingerprint: str) -> tuple[CatalogueEntry, ...]: ...
+    def inspect(
+        self,
+        fingerprint: str,
+        items: Collection[tuple[str, str, str]] | None = None,
+    ) -> tuple[CatalogueEntry, ...]: ...
     def close(self) -> None: ...
 
 
@@ -209,7 +228,9 @@ class FileCensus:
         walk: WalkMount,
         still_there: Callable[[str, CensusFile], bool],
         works: Callable[[], Mapping[Library, int]],
+        hash_file: HashFile | None = None,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._mounts = census_mounts(configuration)
         self._libraries = tuple(
@@ -230,12 +251,15 @@ class FileCensus:
         self._walk = walk
         self._still_there = still_there
         self._works = works
+        self._hash_file = hash_file
         self._clock = clock
+        self._monotonic = monotonic
         self._announce: Callable[[str], object] = lambda _: None
         self._stopped = Event()
         self._lock = Lock()
         self._thread: Thread | None = None
-        # When each mount whose last check failed is tried again.
+        # When each mount whose last check failed is tried again, and the
+        # reading of size-tied files.
         self._retry_at: dict[str, int] = {}
 
     def attach_updates(self, announce: Callable[[str], object]) -> None:
@@ -270,25 +294,115 @@ class FileCensus:
             pass
 
     def check(self) -> int:
-        """Bring every mount up to date; returns the seconds until the next
-        check."""
+        """Bring every mount up to date, then read the files whose size
+        another shares when a day's run is due; returns the seconds until the
+        next check."""
         # Each mount keeps its own time, so one that fails neither hides the
-        # others nor holds back their next check.
-        return min([self._due(mount) for mount in self._mounts])
+        # others nor holds back their next check. So does the reading.
+        waits = [
+            self._due(mount.key, partial(self._check, mount)) for mount in self._mounts
+        ]
+        if self._hash_file is not None and not self._stopped.is_set():
+            waits.append(self._due(_HASHING, partial(self._read_tied, self._hash_file)))
+        return min(waits)
 
-    def _due(self, mount: CensusMount) -> int:
-        """Check one mount, unless it failed within the hour; returns the
-        seconds until its next check."""
-        left = self._retry_at.get(mount.key, 0) - self._now()
+    def _due(self, key: str, attempt: Callable[[], int]) -> int:
+        """Make one attempt, unless its last failed within the hour; returns
+        the seconds until the next."""
+        left = self._retry_at.get(key, 0) - self._now()
         # More than the hour is left only when the clock was set back.
         if 0 < left <= _RETRY_SECONDS:
             return left
-        wait = self._check(mount)
+        wait = attempt()
         if wait == _RETRY_SECONDS:
-            self._retry_at[mount.key] = self._now() + wait
+            self._retry_at[key] = self._now() + wait
         else:
-            self._retry_at.pop(mount.key, None)
+            self._retry_at.pop(key, None)
         return wait
+
+    def _read_tied(self, hash_file: HashFile) -> int:
+        try:
+            self._hash(hash_file)
+        except MetadataReportError:
+            code = "store"
+        except Exception:
+            # An injected read or store fault must not end the thread.
+            code = "unexpected"
+        else:
+            return _WAKE_SECONDS
+        emit_mount_census("failed", code)
+        return _RETRY_SECONDS
+
+    def _hash(self, hash_file: HashFile) -> None:
+        """One run, after every mount's walk, at most once a day."""
+        store = self._open_store(create=False)
+        if store is None:
+            return
+        with closing(store):
+            if not run_due(store.last_hash_run(), self._now()):
+                return
+            # A mount away, not the library's folder, or whose last walk never
+            # ended is left out; with none left, no run starts.
+            paths = {
+                mount.key: mount.container_path
+                for mount in self._mounts
+                if store.hashable(mount.key) and not store.walking(mount.key)
+            }
+            if not paths:
+                return
+            ended = hash_tied_files(
+                store,
+                paths,
+                hash_file,
+                stopped=self._stopped.is_set,
+                clock=self._clock,
+                monotonic=self._monotonic,
+            )
+        emit_mount_census("hashed", None if ended == "done" else ended)
+        self._announce("library")
+
+    def same_files(self) -> SameFiles:
+        """What the last runs proved, by the works that hold it. Nothing when
+        the store does not exist yet."""
+        store = self._open_store(create=False)
+        if store is None:
+            return NO_SAME_FILES
+        mounts = frozenset(mount.key for mount in self._mounts)
+        with closing(store):
+            held = held_contents(store)
+            if not held:
+                return same_files(store, (), held, mounts)
+            with closing(self._open_catalogue()) as catalogue:
+                listed = {
+                    (mount, library): tuple(catalogue.item_files(*library))
+                    for mount in self._mounts
+                    for library in mount.libraries
+                }
+                # Only the entries that hold a file whose bytes are known.
+                wanted = {
+                    (*library, item_id)
+                    for (mount, library), files in listed.items()
+                    for item_id, file in files
+                    if held.get((mount.key, file.path.encode())) is not None
+                }
+                entries: dict[Library, list[CatalogueEntry]] = defaultdict(list)
+                for entry in catalogue.inspect(self._fingerprint, wanted):
+                    entries[entry.connection, entry.library].append(entry)
+            return same_files(
+                store,
+                [
+                    MountedLibrary(
+                        mount.key,
+                        mount.service_path,
+                        *library,
+                        tuple(entries.get(library, ())),
+                        files,
+                    )
+                    for (mount, library), files in listed.items()
+                ],
+                held,
+                mounts,
+            )
 
     def _check(self, mount: CensusMount) -> int:
         try:
@@ -434,6 +548,13 @@ class FileCensus:
                 raise _Stopped
             return self._still_there(mount.container_path, file)
 
+        # A read dated ahead of this clock was made before the clock was set
+        # back, so it shows nothing about a file seen since.
+        now = self._now()
+        read_at = min(
+            read.read_at if read.read_at is not None and read.read_at <= now else 0
+            for read in reads.values()
+        )
         roots = {
             library: known.service_path
             for known in self._mounts
@@ -472,7 +593,7 @@ class FileCensus:
                 if (connection, library_id) not in self._library_ids
             ],
             service_path=mount.service_path,
-            read_at=min(read.read_at or 0 for read in reads.values()),
+            read_at=read_at,
             audiobooks_only=all(
                 reads[library].audiobooks_only for library in mount.libraries
             ),

@@ -70,7 +70,8 @@ directly holds a book file, and adds the book files of every folder inside it
 to that work. Two books in one folder are one work, and so is a book beside the
 folders of other books. To separate them, give each book a folder of its own
 and leave no book file beside those folders, then rescan the library in
-Audiobookshelf. Book files loose in the library folder itself are one work
+Audiobookshelf. The work stays with its old folder, with its book link and
+pins, so check them if a different book is left there. Book files loose in the library folder itself are one work
 each. If the extra file is a second copy of the same book, move it out of the
 library folder.
 

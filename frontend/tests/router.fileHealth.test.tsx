@@ -163,7 +163,7 @@ describe('Library → File health route (#1343)', () => {
       'This ebook is in PDF format, which Mechanical Librarian does not read.',
       'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
       'Audiobookshelf holds more than one EPUB file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one EPUB file.',
-      'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again.',
+      'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again. The work stays with its old folder, so check its book link and pins if a different book is left there.',
     ])
       expect(within(all).getAllByText(text)[0]).toBeInTheDocument()
     expect(within(all).queryByText('The track numbers run without a gap.')).toBeNull()

@@ -539,9 +539,10 @@ def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
             assert (group.recommended is None) == (
                 group.reason in {"unread", "languages", "identical_none", "tie"}
             )
-            # Nothing is recommended exactly when a copy was not read.
+            # Nothing is recommended exactly when a work was not read; a
+            # copy that is not a work is never read (#1344).
             assert (group.reason == "unread") == (
-                not all(member.read for member in group.members)
+                not all(m.read for m in group.members if m.placement == "item")
             )
             assert (group.format_reason is None) == (group.reason != "format")
             assert {

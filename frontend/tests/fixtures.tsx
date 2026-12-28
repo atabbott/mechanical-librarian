@@ -465,12 +465,15 @@ export const createHttp = (): ReviewHttp => ({
     view,
   })),
   getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({
-    schema_version: 'review-duplicates-v1' as const,
+    schema_version: 'review-duplicates-v2' as const,
     match,
     groups: [],
     pairs: [],
     resolved: [],
     left_out: 0,
+    no_main_file: 0,
+    comparison: 'none' as const,
+    unread_files: 0,
   })),
   getNameVariants: vi.fn(async () => ({
     schema_version: 'review-name-variants-v1' as const,

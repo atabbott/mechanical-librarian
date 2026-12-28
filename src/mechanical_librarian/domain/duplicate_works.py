@@ -25,8 +25,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import combinations, permutations, product
 
@@ -91,6 +91,8 @@ class KeepReason(StrEnum):
     LONGER = "longer"
     LARGER = "larger"
     TIE = "tie"
+    # The other copies hold its file but are no work in Audiobookshelf.
+    ONLY_ITEM = "only_item"
 
 
 # EPUB, then other ebook formats; M4B, then M4A, then MP3, then other audio.
@@ -121,6 +123,9 @@ class WorkCopy:
     # False when no current report for the copy's current file stated its
     # facts: what it does not state is unknown, never absent.
     read: bool = True
+    # What the census proved the copy's files hold (#1344): equal only for
+    # copies whose whole bytes hashed alike, or that are one stored file.
+    file_key: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -137,6 +142,7 @@ class WorkCopy:
                 for value in (
                     self.format,
                     self.content_digest,
+                    self.file_key,
                     self.isbn,
                     self.asin,
                     self.publisher,
@@ -162,6 +168,10 @@ class DuplicateGroup:
     reason: KeepReason
     # The winning format, upper case, only when `reason` is `format`.
     format_reason: str | None
+    # Files that hold a member's bytes and are no work of their own: inside
+    # another work, or not added by Audiobookshelf (#1344). They are never
+    # kept and never compared.
+    files: tuple[CopyIdentity, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +287,7 @@ def find_duplicates(
                 if _joined(ordered[pair[0]], ordered[pair[1]], level):
                     edges.add(pair)
     same = {pair for pair in edges if ordered[pair[0]].kind is ordered[pair[1]].kind}
-    groups = _groups(ordered, same, classes)
+    groups = _with_same_bytes(ordered, _groups(ordered, same, classes))
     decided = [_decided(ordered, members) for members in groups]
     return DuplicateFinding(
         tuple(
@@ -358,6 +368,38 @@ def _groups(
             if clique(values)
         )
     return groups
+
+
+def _with_same_bytes(
+    ordered: list[WorkCopy], groups: list[tuple[int, ...]]
+) -> list[tuple[int, ...]]:
+    """Copies of one kind whose files are proven one content are one work
+    whatever their titles (#1344): each such set joins the groups holding
+    any of them."""
+    held: dict[tuple[CopyKind, str], list[int]] = defaultdict(list)
+    for index, copy in enumerate(ordered):
+        if copy.file_key is not None:
+            held[copy.kind, copy.file_key].append(index)
+    alike = [indexes for indexes in held.values() if len(indexes) > 1]
+    if not alike:
+        return groups
+    parent = list(range(len(ordered)))
+
+    def root(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for members in (*groups, *alike):
+        for index in members[1:]:
+            parent[max(root(members[0]), root(index))] = min(
+                root(members[0]), root(index)
+            )
+    joined: dict[int, list[int]] = defaultdict(list)
+    for index in sorted({i for members in (*groups, *alike) for i in members}):
+        joined[root(index)].append(index)
+    return [tuple(members) for members in joined.values()]
 
 
 def _pairs(
@@ -488,9 +530,12 @@ def _stated_languages(members: tuple[WorkCopy, ...]) -> set[object]:
 
 
 def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
-    digests = {member.content_digest for member in members}
-    if None not in digests and len(digests) == 1:
-        return DuplicateTier.SAME_FILE
+    for digests in (
+        {member.content_digest for member in members},
+        {member.file_key for member in members},
+    ):
+        if None not in digests and len(digests) == 1:
+            return DuplicateTier.SAME_FILE
     if len(_stated_languages(members)) <= 1:
         for values in (
             {_isbn(member.isbn) for member in members},
@@ -591,6 +636,64 @@ def _decided(ordered: list[WorkCopy], indexes: tuple[int, ...]) -> DuplicateGrou
     )
 
 
+def with_file_copies(
+    finding: DuplicateFinding,
+    copies: Mapping[CopyIdentity, tuple[CopyIdentity, ...]],
+    alone: Iterable[WorkCopy],
+) -> DuplicateFinding:
+    """Add to each group the files that hold its members' bytes (#1344).
+
+    A work no group holds, but whose bytes such a file holds, makes a Same
+    file group of its own, kept as the only work.
+    """
+    groups: list[DuplicateGroup] = []
+    grouped: set[CopyIdentity] = set()
+    for group in finding.groups:
+        grouped.update(member.identity for member in group.members)
+        files = tuple(
+            file for member in group.members for file in copies.get(member.identity, ())
+        )
+        groups.append(
+            replace(
+                group,
+                key=group_key([*(m.identity for m in group.members), *files]),
+                files=files,
+            )
+            if files
+            else group
+        )
+    for copy in sorted(alone, key=lambda value: value.identity):
+        files = copies.get(copy.identity, ())
+        if not files or copy.identity in grouped:
+            continue
+        grouped.add(copy.identity)
+        groups.append(
+            DuplicateGroup(
+                group_key([copy.identity, *files]),
+                copy.kind,
+                DuplicateTier.SAME_FILE,
+                (copy,),
+                copy,
+                KeepReason.ONLY_ITEM,
+                None,
+                files,
+            )
+        )
+    return DuplicateFinding(
+        tuple(
+            sorted(
+                groups,
+                key=lambda group: (
+                    _TIER_ORDER[group.tier],
+                    search_fold(group.members[0].title),
+                    group.key,
+                ),
+            )
+        ),
+        finding.pairs,
+    )
+
+
 __all__ = [
     "DEFAULT_DUPLICATE_LEVEL",
     "DUPLICATE_LEVELS",
@@ -608,4 +711,5 @@ __all__ = [
     "group_key",
     "keep",
     "tier_of",
+    "with_file_copies",
 ]

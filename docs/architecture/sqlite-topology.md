@@ -14,7 +14,7 @@ hold state that must not queue behind it or that can be rebuilt.
 | Reviewer answers | `/data/private/reviewer-answers.sqlite` | Reviewer answers kept for reuse | A fresh empty store is created on start; the reviewer is asked again |
 | Cover downloads | `/data/private/cover-downloads.sqlite` | Cover images sources offered, kept for reuse | A fresh empty store is created on start; covers are downloaded again |
 | Activity facts | `/data/private/activity-facts.sqlite` | Activity's rendered events and the witnesses they were rendered from | Rebuilt in the background; Activity answers from the canonical path until it is |
-| Mount census | `/data/private/mount-census.sqlite` | The book files on each media mount, and those Audiobookshelf has not added | Each mount is walked again |
+| Mount census | `/data/private/mount-census.sqlite` | Book files on each mount, those Audiobookshelf has not added, and size-tied hashes | Each mount is walked again |
 | Catalogue | `/data/catalogue.sqlite3` | The current bounded Audiobookshelf catalogue generation | A refresh rebuilds it |
 
 Cover originals and previews live in the artifact store at `/data/artifacts`,

@@ -1287,8 +1287,11 @@ class FakeReviewRepository:
         del review_case_id, consideration_id, decision_id
         return None
 
-    def read_duplicate_candidates(self) -> DuplicateCandidates:
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
+        del also
         return self.duplicate_candidates
 
     def read_file_health(

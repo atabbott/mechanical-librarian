@@ -215,8 +215,9 @@ CEILING = {
     # start: one call per start.
     # Then +20 since #1344 constructs each generation's file census from the
     # mount walk, its store and the catalogue: three imports and one
-    # constructor call (straight-line wiring).
-    "composition.py": 3304,
+    # constructor call (straight-line wiring). Then +4 since #1344 hands it
+    # the size-tied file hash: one import and one keyword.
+    "composition.py": 3308,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -339,8 +340,9 @@ RESIDUAL: dict[str, int | None] = {
     # activation holds one, and that generation owns it: one keyword. 237
     # since #2418 passes whether it composes the starting Settings on to the
     # guarded application: one parameter and one keyword. 251 since #1344
-    # constructs the generation's file census: one constructor call.
-    _C + "_compose_review_generation": 251,
+    # constructs the generation's file census: one constructor call. 252
+    # since #1344 hands it the size-tied file hash: one keyword.
+    _C + "_compose_review_generation": 252,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

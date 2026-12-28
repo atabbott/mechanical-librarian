@@ -2572,18 +2572,24 @@ def _duplicate_key(name: str) -> str:
 def _duplicate_copy(name: str, path: str, **facts: object) -> dict[str, object]:
     return {
         "asin": None,
+        # A work's own are its group's unless named (`_duplicate_group`).
+        "authors": [],
         "format": "EPUB",
         "isbn": None,
         "key": _duplicate_key(name),
         "language": "English",
         "library": "ebooks",
         "library_display_name": "Household ebooks",
+        "link_to": None,
         "narrators": [],
         "path": path,
+        "placement": "item",
         "publisher": None,
         "read": True,
         "running_seconds": None,
+        "same_as": None,
         "size_bytes": 1_800_000,
+        "title": None,
         "tracks": 1,
         "year": None,
     } | facts
@@ -2599,8 +2605,13 @@ def _duplicate_group(
     recommended: int | None = 0,
     kind: str = "ebook",
 ) -> dict[str, object]:
+    for member in members:
+        if member["placement"] == "item" and member["title"] is None:
+            member["title"] = title
+            member["authors"] = [DUPLICATE_AUTHORS[name]]
     return {
         "authors": [DUPLICATE_AUTHORS[name]],
+        "files_not_shown": 0,
         "format_reason": None,
         "key": _duplicate_key(name),
         "kind": kind,
@@ -2613,7 +2624,9 @@ def _duplicate_group(
 
 
 DUPLICATE_AUTHORS = {
+    "lamp": "Ruth Calloway",
     "salt": "Mara Venn",
+    "tidewater": "Ines Calder",
     "lanterns": "Petra Lund",
     "ferry": "Hal Okafor",
     "cartographer": "Lena Moreau",
@@ -2631,12 +2644,38 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
     """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
     the view words differently, across every tier. Two groups recommend a
     copy; the tie, the translation pair and Lanterns, whose AZW3 was never
-    read, recommend none, so each waits for a Keep. 1,287 items are not
-    compared."""
+    read, recommend none, so each waits for a Keep. The Lamplighter is two
+    works of other titles and authors that hold one file. The Tidewater Letters
+    (#1344) is one item in Audiobookshelf whose file is also held in a folder
+    not added, as an extra file inside the item and through a link. The
+    comparison of files is still running; 1,287 items are not compared, two
+    hold several books and none is their main file, and one file could not
+    be read."""
     assert set(query) <= {"match"}, query
     match = query.get("match", ["title_and_creator"])[0]
     assert match in {"title_and_creator", "title_and_creator_exact"}, match
     groups = [
+        # Two works of other titles and authors whose files are one (#1344).
+        _duplicate_group(
+            "lamp",
+            "The Lamplighter",
+            "same_file",
+            "added_first",
+            [
+                _duplicate_copy(
+                    "lamp-1",
+                    "/books/Ruth Calloway/The Lamplighter",
+                    size_bytes=2_200_000,
+                ),
+                _duplicate_copy(
+                    "lamp-2",
+                    "/books/R. Calloway/Lamplighter - Stories",
+                    title="Lamplighter: Stories",
+                    authors=["R. Calloway"],
+                    size_bytes=2_200_000,
+                ),
+            ],
+        ),
         _duplicate_group(
             "salt",
             "The Salt Road",
@@ -2656,6 +2695,49 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
                     isbn="9781914000123",
                     publisher="Hollin Press",
                     year="2021",
+                ),
+            ],
+        ),
+        _duplicate_group(
+            "tidewater",
+            "The Tidewater Letters",
+            "same_file",
+            "only_item",
+            [
+                _duplicate_copy(
+                    "tidewater-1",
+                    "/books/Ines Calder/The Tidewater Letters",
+                    link_to=_duplicate_key("tidewater-4"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-2",
+                    "/books/Downloads/The Tidewater Letters.epub",
+                    placement="not_added",
+                    read=False,
+                    language=None,
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-3",
+                    "/books/Ines Calder/The Tidewater Letters/"
+                    "The Tidewater Letters (1).epub",
+                    placement="inside_item",
+                    read=False,
+                    language=None,
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
+                ),
+                _duplicate_copy(
+                    "tidewater-4",
+                    "/books/Shelf/The Tidewater Letters.epub",
+                    placement="not_added",
+                    read=False,
+                    language=None,
+                    link_to=_duplicate_key("tidewater-1"),
+                    same_as=_duplicate_key("tidewater-1"),
+                    size_bytes=2_400_000,
                 ),
             ],
         ),
@@ -2767,9 +2849,11 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
         ),
     ]
     return {
+        "comparison": "in_progress",
         "groups": groups,
         "left_out": 1_287,
         "match": match,
+        "no_main_file": 2,
         "pairs": [
             {
                 "authors": ["June Asare"],
@@ -2779,6 +2863,7 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
         ],
         "resolved": [{"authors": ["Iris Vale"], "title": "Paper Moons"}],
         "schema_version": REVIEW_DUPLICATES_SCHEMA,
+        "unread_files": 1,
     }
 
 
