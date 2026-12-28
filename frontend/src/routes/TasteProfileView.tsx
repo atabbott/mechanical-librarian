@@ -29,7 +29,14 @@ import {
   tasteQuery,
 } from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
-import { tasteAtLimit, tasteLimitResumes, useReviewerSpending } from '../reviewerSpending'
+import {
+  shownWaiting,
+  suggestionsAtLimit,
+  suggestionsWaiting,
+  tasteAtLimit,
+  tasteLimitResumes,
+  useReviewerSpending,
+} from '../reviewerSpending'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { tasteSectionHeadings } from '../tasteSections'
@@ -260,6 +267,26 @@ const clockOrMidnight = (seconds: number) => {
   return /^0?0[:.]00$/u.test(clock) ? 'midnight' : clock
 }
 const works = (count: number) => (count === 1 ? '1 work' : `${count.toLocaleString('en-GB')} works`)
+
+// Suggestions the monthly limit holds (ADR-0120): at the limit, when they
+// resume; while new questions wait for the owner, until they fit.
+function SuggestionsHeld({ view }: { view: TasteProfile }) {
+  const { http } = useReviewContext()
+  const spending = useReviewerSpending(http, view.profile !== null && view.judge.configured).data
+  if (spending?.limit == null) return null
+  const resumes = tasteLimitResumes(spending)
+  const line =
+    resumes !== null && spending.reached?.at != null
+      ? suggestionsAtLimit(resumes, new Date())
+      : (shownWaiting(spending)?.cover_taste_judge ?? 0) > 0
+        ? suggestionsWaiting
+        : null
+  return line === null ? null : (
+    <div className="taste-build">
+      <p>{line}</p>
+    </div>
+  )
+}
 
 // The suggestion model's state, said under the build's (#1372 PR 4b): not set
 // up, stopped for the day, and the works whose check failed with Try again.
@@ -892,6 +919,7 @@ export default function TasteProfileView({
       {failure}
       <BuildState view={view} onStart={onStart} focusBuild={focusBuild} />
       <JudgeState view={view} />
+      <SuggestionsHeld view={view} />
       <Profile view={view} />
     </div>
   )

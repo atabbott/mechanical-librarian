@@ -1,10 +1,12 @@
-import { ReviewerCost } from './ReviewerCost'
+import { ReviewerEstimate, TasteEstimate } from './ReviewerEstimate'
 import { DescriptionOpenRouterSettings } from './DescriptionReviewerSettings'
 import { TasteOpenRouterSettings } from './TasteReviewerSettings'
 import { StaleBuildRead } from './StaleBuildRead'
 import { ModelPicker } from './ModelPicker'
 import { modelFamilyLabels, reviewerStateLabels, reviewerTaskNames } from '../labels'
 import { ApiError, BuildMismatchError } from '../api/http'
+import type { SpendingAnswer } from '../api/http'
+import { useSpendingAsk } from '../spendingAsk'
 import type {
   LabEngine,
   ReviewHttp,
@@ -333,8 +335,13 @@ function CoverOpenRouter({
   const cache = useQueryClient()
   const [model, setModel] = useState('')
   const use = useMutation({
-    mutationFn: (chosen: string) =>
-      http.configureOpenRouter({ expected_revision: view.revision, api_key: '', model: chosen }),
+    mutationFn: ({ chosen, spending }: { chosen: string; spending?: SpendingAnswer | undefined }) =>
+      http.configureOpenRouter({
+        expected_revision: view.revision,
+        api_key: '',
+        model: chosen,
+        ...(spending ? { spending } : {}),
+      }),
     retry: false,
     onSuccess: (saved) => {
       setModel('')
@@ -344,6 +351,7 @@ function CoverOpenRouter({
     // The change may have been saved, or refused as stale: read both again.
     onError: () => cache.invalidateQueries({ queryKey: ['reviewer-access'] }),
   })
+  const spendingAsk = useSpendingAsk()
   const effectiveModel = model || (view.mapping?.model ?? '')
   // The disclosure follows the field the owner is editing, then the saved
   // selection, so it never describes a model the page is no longer offering.
@@ -352,6 +360,7 @@ function CoverOpenRouter({
   return (
     <div className="settings-reviewer-openrouter">
       <p>{view.data_use_caveat}</p>
+      {spendingAsk.dialog}
       <ModelPicker
         id="reviewer-openrouter-model"
         label="Cover model"
@@ -373,7 +382,14 @@ function CoverOpenRouter({
         disabled={!effectiveModel}
         aria-disabled={busy || undefined}
         onClick={() => {
-          if (!busy) use.mutate(effectiveModel)
+          if (!busy)
+            spendingAsk.ask(
+              'cover_observation',
+              'openrouter',
+              effectiveModel,
+              effectiveModel,
+              (spending) => use.mutate({ chosen: effectiveModel, spending }),
+            )
         }}
       >
         Use for cover reviews
@@ -423,8 +439,8 @@ function CoverOpenRouter({
               : 'Test this model to see its prices.'}
           </dd>
         </div>
-        <ReviewerCost view={view} model={effectiveModel} task="cover" />
       </dl>
+      <ReviewerEstimate task="cover_observation" engine="openrouter" model={effectiveModel} />
     </div>
   )
 }
@@ -450,6 +466,8 @@ function TaskRow({
 }) {
   const { mutation, mutationFailure, inSync } = access
   const saved = savedChoice(view, labView, task)
+  const savedFamily = labView.families.find((row) => row.family === saved)
+  const spendingAsk = useSpendingAsk()
   // Choosing OpenRouter model opens the task's own OpenRouter controls
   // without a write; every other choice writes at once.
   const [picked, setPicked] = useState<TaskChoice | null>(null)
@@ -468,7 +486,12 @@ function TaskRow({
     <div className="settings-field-row settings-reviewer-task">
       <div>
         <h4>{name}</h4>
+        {spendingAsk.dialog}
         <TaskWords task={task} view={view} limit={limit} />
+        {task === 'cover_taste_build' ? <TasteEstimate /> : null}
+        {savedFamily && (task === 'cover_observation' || task === 'description_rewrite') ? (
+          <ReviewerEstimate task={task} engine={savedFamily.engine} model={savedFamily.model} />
+        ) : null}
       </div>
       <div className="settings-field-control">
         <label htmlFor={id}>Model</label>
@@ -491,11 +514,20 @@ function TaskRow({
             }
             setPicked(next)
             const family = labView.families.find((row) => row.family === next)
-            mutation.mutate(
-              family
-                ? { kind: 'family', task, engine: family.engine, family: family.family }
-                : { kind: 'off', task },
-              { onSettled: () => setPicked(null) },
+            if (!family) {
+              mutation.mutate({ kind: 'off', task }, { onSettled: () => setPicked(null) })
+              return
+            }
+            spendingAsk.ask(
+              task,
+              family.engine,
+              family.model,
+              modelFamilyLabels[family.family],
+              (spending) =>
+                mutation.mutate(
+                  { kind: 'family', task, engine: family.engine, family: family.family, spending },
+                  { onSettled: () => setPicked(null) },
+                ),
             )
           }}
         >

@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 
 import { ApiError, CsrfRenewedError, sessionRefreshedCopy, uncertainWriteOutcome } from './api/http'
+import type { SpendingAnswer } from './api/http'
 import type {
   LabEngine,
   ModelFamily,
@@ -34,7 +35,13 @@ export type TaskChoice = 'off' | 'openrouter' | ModelFamily
 export type Action =
   | { kind: 'key'; service: ReviewerService; key: string }
   | { kind: 'remove'; service: ReviewerService }
-  | { kind: 'family'; task: ReviewerTask; engine: LabEngine; family: ModelFamily }
+  | {
+      kind: 'family'
+      task: ReviewerTask
+      engine: LabEngine
+      family: ModelFamily
+      spending?: SpendingAnswer | undefined
+    }
   | { kind: 'off'; task: ReviewerTask }
 
 export const labsKey = ['reviewer-access', 'labs'] as const
@@ -218,6 +225,7 @@ export const useReviewerAccess = (http: ReviewHttp, onKeyReplaced?: () => void) 
             api_key: '',
             family: action.family,
             task: action.task,
+            ...(action.spending ? { spending: action.spending } : {}),
           }),
         }
       if (action.service === 'openrouter')

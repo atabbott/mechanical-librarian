@@ -24,6 +24,7 @@ import type {
   ReviewHttp,
   ReviewerAccessView,
   ReviewerLabAccessView,
+  ReviewerSpendingView,
   SettingsView,
   SettingsWrite,
 } from '../src/api/http'
@@ -32,6 +33,7 @@ import { formatDate, formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
+  noLimitSpending,
   renderRoute,
   loadRouteModules,
 } from './fixtures'
@@ -2140,12 +2142,12 @@ describe('owner settings route', () => {
       'Model',
       'Capabilities',
       'Prices in USD',
-      'Example cost per 1,000 works',
     ])
     expect(cover.getByText('openai/gpt-4o-mini', { selector: 'dd' })).toBeVisible()
     expect(cover.getByText(/Image input, text output and structured output/u)).toBeVisible()
     expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
-    expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
+    // With no monthly limit no estimate is said (ADR-0120, C9).
+    expect(cover.queryByText(/Estimate for your|No estimate for this model/u)).toBeNull()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(cover.getByText('A new model or service compares your covers again.')).toBeVisible()
     expect(cover.queryByText(/Metadata observed|Maximum-size|sample|methodology/u)).toBeNull()
@@ -2170,7 +2172,6 @@ describe('owner settings route', () => {
     await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
     const cover = within(reviewerRow('Cover reviewer'))
     expect(cover.getByText('None yet. Choose a model above.', { selector: 'dd' })).toBeVisible()
-    expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
     await pickModel(user, 'Cover model', 'Custom model ID')
     const model = cover.getByRole('textbox', { name: 'Cover model ID' })
     await user.type(model, 'openai/gpt-4o')
@@ -2701,12 +2702,7 @@ it('discloses description prices before activation and preserves the cover task 
   await user.click(screen.getByRole('option', { name: 'Custom model ID' }))
   await user.type(screen.getByRole('textbox', { name: 'Description model ID' }), metadata.model)
   await user.click(screen.getByRole('button', { name: 'Test description model and prices' }))
-  expect(
-    await screen.findAllByText(
-      /^(Cover review|Description advice): not measured for this model\.$/u,
-    ),
-  ).toHaveLength(4)
-  expect(screen.getByText(metadata.model, { selector: 'dd' })).toBeVisible()
+  expect(await screen.findByText(metadata.model, { selector: 'dd' })).toBeVisible()
   expect(screen.queryByText('Metadata observed', { selector: 'dt' })).toBeNull()
   expect(screen.getByText(/0.000001 per input token/)).toBeVisible()
   expect(http.configureOpenRouter).not.toHaveBeenCalled()
@@ -3085,9 +3081,32 @@ it('shows a failed description refresh under Refresh (#1663)', async () => {
   expect(alert.previousElementSibling).toBe(refresh)
 })
 
-it('separates measured cover cost from observed rates and never lends prices to typed models', async () => {
+// With a monthly limit each cover and description model says its estimate for
+// every work in place of the packaged example cost (ADR-0120 decision 15, C9).
+const limitedSpending = (estimate: number | null): ReviewerSpendingView => ({
+  ...noLimitSpending,
+  limit: 30,
+  left: 11_600_000_000,
+  estimates:
+    estimate === null
+      ? []
+      : [
+          {
+            task: 'cover_observation',
+            engine: 'openrouter',
+            model: 'openai/gpt-6-luna',
+            works: 1722,
+            questions: 1722,
+            per_question: 15_680_000,
+            estimate,
+          },
+        ],
+})
+
+it('says the estimate for every work beside a model and never lends it to typed models', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(27_000_000_000))
   http.getReviewerAccess = vi.fn(async () => ({
     ...openRouterKeyed,
     mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
@@ -3099,34 +3118,11 @@ it('separates measured cover cost from observed rates and never lends prices to 
       image_price: '0',
       request_price: null,
     },
-    cost_evidence: {
-      models: [
-        {
-          model: 'openai/gpt-6-luna',
-          task: 'cover' as const,
-          requests_selected: 100,
-          requests_attempted: 100,
-          requests_completed: 100,
-          requests_failed: 0,
-          works: 100,
-          distinct_images: 270,
-          total_cost_usd: '0.063641500',
-          per_1000_usd: '0.636415000',
-          measured_run: {
-            source_head: 'a'.repeat(40),
-            cohort_sha256: 'b'.repeat(64),
-            observed_at: 1700000000,
-          },
-        },
-      ],
-    },
   }))
   renderRoute('/settings?group=reviewer', http)
   const cover = within(await findReviewerRow('Cover reviewer'))
-  expect(
-    cover.getByText('Cover review: about $0.64, including about 2.7 cover images per work.'),
-  ).toBeVisible()
-  expect(cover.getByText('Description advice: not measured for this model.')).toBeVisible()
+  expect(await cover.findByText('Estimate for your 1,722 works: about $27')).toBeVisible()
+  expect(screen.queryByText(/Example cost per 1,000 works|measured run/u)).toBeNull()
   // Covers are counted per work, as the cost is (#1863).
   expect(screen.getByText('Looks at each work’s covers and tells you what it sees.')).toBeVisible()
   expect(screen.queryByText(/each book’s covers/u)).toBeNull()
@@ -3138,44 +3134,21 @@ it('separates measured cover cost from observed rates and never lends prices to 
   await pickModel(user, 'Cover model', 'Custom model ID')
   await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/unsaved')
   expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
-  expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
+  expect(cover.getByText('No estimate for this model.')).toBeVisible()
   expect(cover.queryByText(/0.000001 per input token/u)).toBeNull()
 })
 
-it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () => {
+it('says an estimate under a dollar in cents, rounded up', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(395_000_001))
   http.getReviewerAccess = vi.fn(async () => ({
     ...openRouterKeyed,
     mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
-    cost_evidence: {
-      models: [
-        {
-          model: 'openai/gpt-6-luna',
-          task: 'cover' as const,
-          requests_selected: 100,
-          requests_attempted: 100,
-          requests_completed: 100,
-          requests_failed: 0,
-          works: 100,
-          distinct_images: 270,
-          total_cost_usd: '0.000400000',
-          per_1000_usd: '0.004000000',
-          measured_run: {
-            source_head: 'a'.repeat(40),
-            cohort_sha256: 'b'.repeat(64),
-            observed_at: 1700000000,
-          },
-        },
-      ],
-    },
   }))
   renderRoute('/settings?group=reviewer', http)
   const cover = within(await findReviewerRow('Cover reviewer'))
-  expect(
-    cover.getByText('Cover review: under $0.01, including about 2.7 cover images per work.'),
-  ).toBeVisible()
-  expect(cover.queryByText(/about \$0\.00/u)).toBeNull()
+  expect(await cover.findByText('Estimate for your 1,722 works: about $0.40')).toBeVisible()
 })
 
 // #1584: a pending reviewer command keeps its button focused. The button is

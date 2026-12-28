@@ -1,4 +1,4 @@
-import { ReviewerCost } from './ReviewerCost'
+import { ReviewerEstimate } from './ReviewerEstimate'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
@@ -8,7 +8,13 @@ import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import { invalidateForegroundQueries } from '../queryWork'
 import { reviewerStateLabels } from '../labels'
 import { labsKey } from '../reviewerAccess'
-import type { DescriptionModelMetadata, ReviewHttp, ReviewerAccessView } from '../api/http'
+import type {
+  DescriptionModelMetadata,
+  ReviewHttp,
+  ReviewerAccessView,
+  SpendingAnswer,
+} from '../api/http'
+import { useSpendingAsk } from '../spendingAsk'
 
 // The description adviser's draft, its three commands and the latest failure,
 // placed under the command that met it. Split out of the section under the function-size rule, as
@@ -36,12 +42,13 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   })
   // The saved OpenRouter key is reused, so no key is sent.
   const selection = useMutation({
-    mutationFn: () =>
+    mutationFn: (spending?: SpendingAnswer) =>
       http.configureOpenRouter({
         expected_revision: view.revision,
         api_key: '',
         model,
         task: 'description_rewrite',
+        ...(spending ? { spending } : {}),
       }),
     retry: false,
     onMutate: () => setLatest('selection'),
@@ -52,6 +59,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
     },
     onError: reloadAfterFailedWrite,
   })
+  const spendingAsk = useSpendingAsk()
   const refresh = useMutation({
     mutationFn: () => http.refreshOpenRouter(undefined, 'description_rewrite'),
     retry: false,
@@ -84,6 +92,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
     test,
     selection,
     refresh,
+    spendingAsk,
   }
 }
 
@@ -115,7 +124,7 @@ function DescriptionOpenRouterRow({
   view: ReviewerAccessView
 }) {
   const { model, setModel, metadata, setMetadata } = adviser
-  const { failureUnder, busy, test, selection, refresh } = adviser
+  const { failureUnder, busy, test, selection, refresh, spendingAsk } = adviser
   const selected = view.description_mapping
   const disclosure =
     metadata?.model === model
@@ -182,14 +191,16 @@ function DescriptionOpenRouterRow({
         ) : (
           <p>Test this model to see its prices before you use it.</p>
         )}
-        <dl className="settings-reviewer-facts" aria-live="polite">
-          <ReviewerCost view={view} model={model} task="description" />
-        </dl>
+        <ReviewerEstimate task="description_rewrite" engine="openrouter" model={model} />
+        {spendingAsk.dialog}
         <button
           disabled={metadata?.model !== model}
           aria-disabled={busy || undefined}
           onClick={() => {
-            if (!busy) selection.mutate()
+            if (!busy)
+              spendingAsk.ask('description_rewrite', 'openrouter', model, model, (spending) =>
+                selection.mutate(spending),
+              )
           }}
         >
           Use this OpenRouter model for descriptions

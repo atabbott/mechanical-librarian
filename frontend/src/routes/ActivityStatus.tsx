@@ -98,7 +98,12 @@ function AskUntilTheLimit({ revision }: { revision: number }) {
   }
   return (
     <>
-      <button type="button" aria-disabled={pending} aria-busy={pending || undefined} onClick={press}>
+      <button
+        type="button"
+        aria-disabled={pending}
+        aria-busy={pending || undefined}
+        onClick={press}
+      >
         {askUntilTheLimit}
       </button>
       <Link to="/settings" search={{ group: 'reviewer' }}>
