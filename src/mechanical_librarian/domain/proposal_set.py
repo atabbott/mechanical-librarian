@@ -4549,10 +4549,7 @@ def _provider_consensus_contributor_display_election(
         return result
     if (
         destination is TargetDestination.AUTHORS
-        and audiobookshelf_author_order(
-            target.value, cast("tuple[str, ...]", provider_value)
-        )
-        != provider_value
+        and audiobookshelf_author_order(target.value, provider_value) != provider_value
     ):
         # Audiobookshelf would store another order or other capitals.
         return result
@@ -4711,8 +4708,7 @@ def _written_form_contributor_election(
         turned = spoken.pop()
     if (
         destination is TargetDestination.AUTHORS
-        and audiobookshelf_author_order(target.value, cast("tuple[str, ...]", turned))
-        != turned
+        and audiobookshelf_author_order(target.value, turned) != turned
     ):
         # Audiobookshelf would store another order or other capitals.
         return result

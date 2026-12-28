@@ -1,5 +1,7 @@
 """Authors that differ only in how they are written (#2250, rule 5)."""
 
+from typing import cast
+
 import pytest
 
 from mechanical_librarian.domain.field_value_comparison import (
@@ -122,7 +124,7 @@ def test_automatic_writes_no_authors_audiobookshelf_would_store_otherwise(
     assert result.outcome is outcome
     assert result.selected_alternative_id is None
     for alternative in result.alternatives:
-        value = alternative.value.value
+        value = cast("tuple[str, ...]", alternative.value.value)
         assert audiobookshelf_author_order(current, value) == value
 
 
