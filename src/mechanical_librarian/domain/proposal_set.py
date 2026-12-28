@@ -59,6 +59,7 @@ from mechanical_librarian.domain.field_outcomes import (
     language_identity,
     language_is_unknown,
     language_outcomes_compatible,
+    languages_exclude,
     publisher_statement_valid,
 )
 from mechanical_librarian.domain.field_value_comparison import (
@@ -195,7 +196,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v65"
+POLICY_VERSION = "fixed-conservative-v66"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -415,8 +416,7 @@ RECORDING_ASSOCIATED_ISBN_REASON = "recording_associated_isbn"
 MANIFESTATION_ISBN_VERIFICATION_REQUIRED_REASON = "manifestation_verification_required"
 # An empty ebook ISBN the file itself states, with a second witness: a record
 # of the same book stating it, or else the package and the copyright page
-# together. Each is a separate reason with its own qualification record
-# (ADR-0080 amendment, #2253).
+# together. Each is a separate reason (ADR-0080 amendment, #2253).
 FILE_STATED_ISBN_REASON = "file_stated_isbn"
 FILE_PAGE_ISBN_REASON = "file_page_isbn"
 WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
@@ -426,6 +426,13 @@ WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
 POPULATED_VALUE_MEETS_FLOOR_REASON = "populated_value_meets_floor"
 # A current language one class's display name only spells differently (#1314).
 LANGUAGE_DISPLAY_NAME_REASON = "language_display_name"
+# Two independent sources name one other language than an ebook's current one,
+# and no source names the current one or a third (#2256).
+LANGUAGE_SOURCES_CONTRADICT_REASON = "language_sources_contradict_current"
+_LANGUAGE_REPLACEMENT_REASONS = (
+    (LANGUAGE_DISPLAY_NAME_REASON,),
+    (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+)
 
 _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
     ProposalOutcome.PROPOSE_CHANGE: frozenset(
@@ -433,7 +440,7 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
             ("unique_safe_cover",),
             (EVIDENCE_LED_TITLE_REASON,),
             ("unique_typed_candidate",),
-            (LANGUAGE_DISPLAY_NAME_REASON,),
+            *_LANGUAGE_REPLACEMENT_REASONS,
             ("explicit_author_corroborates_untyped_creator",),
             ("local_attested_subtitle",),
             (VERIFIED_MANIFESTATION_ISBN_REASON,),
@@ -961,10 +968,10 @@ class ProposalResult:
                         selected_alternative.assessment
                         is ProposalAssessment.REPLACES_TARGET
                     )
-                    != (self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,))
+                    != (self.reasons in _LANGUAGE_REPLACEMENT_REASONS)
                 )
                 or (
-                    self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,)
+                    self.reasons in _LANGUAGE_REPLACEMENT_REASONS
                     and (
                         self.destination is not TargetDestination.LANGUAGE
                         or len(self.alternatives) != 1
@@ -7556,6 +7563,18 @@ def _evaluate(
             (LANGUAGE_DISPLAY_NAME_REASON,),
             dependencies,
         )
+    contradicting = _language_sources_contradict(
+        destination, target, observations, alternatives, report
+    )
+    if contradicting is not None:
+        return ProposalResult(
+            destination,
+            ProposalOutcome.PROPOSE_CHANGE,
+            (contradicting,),
+            contradicting.alternative_id,
+            (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+            dependencies,
+        )
     if target.state in {
         TargetFieldState.UNLOADED,
         TargetFieldState.MALFORMED,
@@ -7774,6 +7793,93 @@ def _language_respelling(
         and alternatives[0].assessment is ProposalAssessment.REPLACES_TARGET
         and type(alternatives[0].value.value) is str
         and language_outcomes_compatible(target.value, alternatives[0].value.value)
+    )
+
+
+def _language_sources_contradict(
+    destination: TargetDestination,
+    target: TargetField,
+    observations: tuple[_Observed, ...],
+    alternatives: tuple[ProposalAlternative, ...],
+    report: MetadataReport,
+) -> ProposalAlternative | None:
+    """The language an ebook's sources state in place of its current one (#2256).
+
+    Every source that states a language names this one, and at least two
+    independent sources do so on a record the book's own ISBN reached that
+    names this book's title and author. A record that leaves either open is no
+    witness: it may be the original edition of a translation carrying its ISBN.
+    The observations are read rather than the
+    alternatives, because one that only respells the current value is no longer
+    an alternative here. The file's own package stating the current language does
+    not count for it, because Audiobookshelf read the current value there.
+    """
+    if (
+        destination is not TargetDestination.LANGUAGE
+        or report.audio is not None
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not str
+        or (current := language_equivalence_class(target.value)) is None
+    ):
+        return None
+    local = _local_correlation(report)
+    stated: dict[bool, set[tuple[str, str | None] | None]] = {True: set(), False: set()}
+    for observed in observations:
+        stated[observed.correlation == local].add(
+            language_equivalence_class(cast("str", observed.value.value))
+        )
+    if len(stated[False]) != 1:
+        return None
+    (named,) = stated[False]
+    if (
+        named is None
+        or not languages_exclude(named[0], current[0])
+        or stated[True] - {named, current}
+    ):
+        return None
+    context = report_work_identity_context(report)
+    claims: list[LocalClaim | ProviderClaim] = [*report.local_claims]
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            claims.extend(candidate.claims)
+    # A value nobody can read, the file's own included, may name a third.
+    unreadable = any(
+        claim.kind is ClaimKind.LANGUAGE
+        and claim.scope is ClaimScope.EDITION
+        and claim.state not in {FieldState.VALID, FieldState.ABSENT}
+        for claim in claims
+    )
+    if context is None or unreadable:
+        return None
+    witnesses = {
+        _provider_correlation(provider)
+        for provider in field_evidence_providers(report)
+        for candidate in provider.candidates
+        if any(
+            claim.kind is ClaimKind.LANGUAGE
+            and claim.scope is ClaimScope.EDITION
+            and claim.state is FieldState.VALID
+            # A record stating "undetermined" names no language.
+            and type(claim.value) is str
+            and language_equivalence_class(claim.value) == named
+            for claim in candidate.claims
+        )
+        and _accepted_provider_manifestation_anchor(
+            report, provider.provider, candidate
+        )
+        and provider_candidate_work_identity_contradiction(candidate, *context)
+        is WorkIdentityContradiction.NOT_CONTRADICTED
+    }
+    if len(witnesses) < 2:
+        return None
+    return next(
+        (
+            value
+            for value in alternatives
+            if type(value.value.value) is str
+            and language_equivalence_class(value.value.value) == named
+        ),
+        None,
     )
 
 
@@ -8909,8 +9015,8 @@ def _verified_manifestation_isbn_election(
         )
     if not qualified and report.audio is None and len(result.alternatives) == 1:
         alternative = result.alternatives[0]
-        witness = file_stated_isbn_witness(report, alternative)
-        if witness is not None:
+        reason = _file_stated_isbn_reason(report, alternative)
+        if reason is not None:
             if alternative.assessment is ProposalAssessment.PRESERVES_TARGET:
                 return result
             return ProposalResult(
@@ -8918,7 +9024,7 @@ def _verified_manifestation_isbn_election(
                 ProposalOutcome.PROPOSE_CHANGE,
                 result.alternatives,
                 alternative.alternative_id,
-                (witness[0],),
+                (reason,),
                 result.dependencies,
             )
     return ProposalResult(
@@ -8931,17 +9037,13 @@ def _verified_manifestation_isbn_election(
     )
 
 
-def file_stated_isbn_witness(
+def _file_stated_isbn_reason(
     report: MetadataReport,
     alternative: ProposalAlternative,
-) -> tuple[str, tuple[str, ...]] | None:
-    """The reason an ebook ISBN the file states is elected, and its witnesses.
+) -> str | None:
+    """The reason an ebook ISBN the file states is elected (ADR-0080, #2253).
 
-    The election and the owner's private sample list both read it, so the
-    list shows exactly the records the rule counted (ADR-0080 amendment,
-    #2253). It returns the reason and the providers whose same-book records
-    witness the ISBN (none for the page case), or ``None`` when any condition
-    fails: not a placeholder, no other ISBN stated at the back of the book, the
+    ``None`` when any condition fails: not a placeholder, no other ISBN stated at the back of the book, the
     file's own accepted claim of the family, no print or ambiguous label of
     it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
@@ -8978,7 +9080,7 @@ def file_stated_isbn_witness(
     ) or any(claim.applicability in {"print", "ambiguous"} for claim in local):
         return None
     context = target_work_identity_context(report.target)
-    witnesses: set[str] = set()
+    witnessed = False
     for provider in field_evidence_providers(report):
         for candidate in provider.candidates:
             claims = tuple(
@@ -9014,14 +9116,14 @@ def file_stated_isbn_witness(
                     for claim in claims
                 )
             ):
-                witnesses.add(provider.provider)
-    if witnesses:
-        return FILE_STATED_ISBN_REASON, tuple(sorted(witnesses))
+                witnessed = True
+    if witnessed:
+        return FILE_STATED_ISBN_REASON
     if any(claim.basis == "package_metadata" for claim in local) and any(
         claim.basis == "opening_matter" and claim.rear_provenance is None
         for claim in local
     ):
-        return FILE_PAGE_ISBN_REASON, ()
+        return FILE_PAGE_ISBN_REASON
     return None
 
 
@@ -9970,6 +10072,7 @@ __all__ = [
     "DECORATION_TIDY_TITLE_REASONS",
     "FILE_PAGE_ISBN_REASON",
     "FILE_STATED_ISBN_REASON",
+    "LANGUAGE_SOURCES_CONTRADICT_REASON",
     "BibliographicCombination",
     "BibliographicSelection",
     "BibliographicSelectionKind",
@@ -9996,7 +10099,6 @@ __all__ = [
     "ProposalValueKind",
     "case_series_names",
     "evaluate_report",
-    "file_stated_isbn_witness",
     "ignored_policy_targets",
     "mark_stripped_letters",
     "mark_stripped_member",

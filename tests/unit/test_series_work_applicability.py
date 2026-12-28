@@ -25,6 +25,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
     provider_lane_candidate_reference,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -54,6 +55,7 @@ def _isbn_series_report(
     edition_title=None,
     edition_id=1,
     work_id=10,
+    series=(("Reading Order", "2"),),
 ):
     fields = _fields(
         target_title,
@@ -104,15 +106,11 @@ def _isbn_series_report(
                 ],
                 "book_series": [
                     {
-                        "id": 1,
-                        "position": "8",
-                        "series": {"id": 1, "name": "Unrelated umbrella"},
-                    },
-                    {
-                        "id": 2,
-                        "position": "2",
-                        "series": {"id": 2, "name": "Reading Order"},
-                    },
+                        "id": index,
+                        "position": position,
+                        "series": {"id": index, "name": name},
+                    }
+                    for index, (name, position) in enumerate(series, 1)
                 ],
             }
         ],
@@ -167,10 +165,10 @@ def test_only_target_applicable_series_survives_without_changing_ask(option, ide
     assert proposal.outcome is ProposalOutcome.PROPOSE_CHANGE
     assert len(proposal.alternatives) == 1
     assert ask.outcome == "projected"
-    assert ask.desired_value == ({"name": "Unrelated umbrella", "sequence": "8"},)
+    assert ask.desired_value == ({"name": "Reading Order", "sequence": "2"},)
     assert set(ask.source_evidence_references) == {
         claim.reference
-        for claim in source.candidates[0].claims
+        for claim in (*report.local_claims, *source.candidates[0].claims)
         if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
     }
     if applicable:
@@ -206,8 +204,11 @@ def test_a_producer_credited_target_is_represented_by_its_bare_name():
     "option", ("primary_narrative", "source_order", "all_qualified")
 )
 def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
-    selected = _isbn_series_report()
-    unrelated = _isbn_series_report("different_author", "unrelated").providers[0]
+    both = (("Unrelated umbrella", "8"), ("Reading Order", "2"))
+    selected = _isbn_series_report(series=both)
+    unrelated = _isbn_series_report(
+        "different_author", "unrelated", series=both
+    ).providers[0]
     candidate = unrelated.candidates[0]
     # Remove the outer membership, preserving the candidate's actual identity
     # and successful lane. Its remaining subset cannot supply the elected bundle.
@@ -232,9 +233,10 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
     assert not provider_candidate_represents_target_work(
         report, unrelated, unrelated.candidates[0]
     )
-    assert _automatic_series_preview(report, option) == _automatic_series_preview(
-        selected, option
-    )
+    field = _automatic_series_preview(report, option)
+    assert field == _automatic_series_preview(selected, option)
+    # Reached only once every selected source has qualified (#2932).
+    assert field.reason == "series_several_offered"
 
 
 @pytest.mark.parametrize(
@@ -634,10 +636,13 @@ def test_series_identity_recovery_proves_whole_selected_lane(option, sibling_sha
 
 
 def test_title_decoration_cannot_borrow_another_candidates_attestation():
-    report = _isbn_series_report(target_title="Synthetic work (Reading Order)")
+    both = (("Unrelated umbrella", "8"), ("Reading Order", "2"))
+    report = _isbn_series_report(
+        target_title="Synthetic work (Reading Order)", series=both
+    )
     provider = report.providers[0]
     source = provider.candidates[0]
-    sibling = _isbn_series_report(edition_id=2).providers[0].candidates[0]
+    sibling = _isbn_series_report(edition_id=2, series=both).providers[0].candidates[0]
     # The real adapter's sibling retains Reading Order, but this source does not.
     source = replace(
         source,
@@ -733,3 +738,53 @@ def test_a_target_is_represented_whatever_form_its_text_is_stored_in(title, auth
     inputs = level_identity_inputs(report, candidate)
     assert inputs.target_title == "Café Tide (Reading Order)"
     assert inputs.target_authors == ("Núñez, José",)
+
+
+_FILLS = pytest.mark.parametrize(
+    "option", ("primary_narrative", "source_order", "all_qualified")
+)
+_TWO = (("Reading Order", "2"), ("Wider World", "8"))
+
+
+@_FILLS
+def test_several_series_on_an_empty_ebook_are_left_to_the_owner(option: str) -> None:
+    report = _isbn_series_report(series=_TWO)
+    field = _automatic_series_preview(report, option)
+    assert (field.outcome, field.reason, field.desired_value) == (
+        "abstain",
+        "series_several_offered",
+        None,
+    )
+    # One series is filled as before, and Ask me still shows its preview.
+    assert _automatic_series_preview(_isbn_series_report(), option).desired_value == (
+        {"name": "Reading Order", "sequence": "2"},
+    )
+    assert _preview_field(report, "series", option).outcome == "projected"
+
+
+@_FILLS
+def test_a_series_the_ebook_already_has_is_kept(option: str) -> None:
+    base = _isbn_series_report(series=_TWO)
+    report = _report(
+        fields=tuple(
+            TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.VALUE,
+                (TargetSeries("Reading Order", "2"),),
+            )
+            if value.destination is TargetDestination.SERIES
+            else value
+            for value in base.target.fields
+        ),
+        local_claims=base.local_claims,
+        providers=base.providers,
+    )
+    field = _automatic_series_preview(report, option)
+    assert (field.outcome, field.reason) == ("no_op", "target_preserved")
+
+
+def test_a_more_specific_refusal_is_still_the_reason() -> None:
+    field = _automatic_series_preview(
+        _isbn_series_report("different_author", series=_TWO)
+    )
+    assert field.reason == "target_work_applicability_unproved"

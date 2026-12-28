@@ -84,8 +84,10 @@ and metadata sources to the reviewer, background work, access and appearance.
   descriptions, genres, series, title cleanups and first publication dates also
   permit owner review, as do narrators for an empty field and a cover when the
   current one is empty or under 300 pixels on its shorter edge. That work-only
-  route grants no automatic or other-field authority. Application metadata and
-  cover effects use supported service APIs only.
+  route grants no other-field authority, and no automatic authority except one
+  genre list over a list of format words, accepted by the owner without a sample
+  ([ADR-0073](docs/architecture/decisions/0073-audiobook-decision-qualification.md)).
+  Application metadata and cover effects use supported service APIs only.
 - Metadata work is field-local, target-shaped, persisted before execution, and
   idempotent. Automatic outcomes must be qualified, deterministic, and visible
   in history.

@@ -261,10 +261,22 @@ disagrees. That is `language_two_correlations_without_local`, narrowed: the
 candidate must fill an empty field and be the proposal's only candidate. It
 is placed in the decision's eligibility code, so it acts at once under the
 qualified `language_rendering` option, as point 4 foresaw. No would-admit
-note is built. The other four relaxations stay off, and replacing a language
-that names another one stays with #2256
-([ADR-0065](0065-language-equivalence-classes.md)). The decision policy moves
+note is built. The other four relaxations stay off. The decision policy moves
 to `deterministic-shadow-decision-policy-v38`.
+
+## Amendment: an ebook's language no source names is replaced (#2256)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2256)
+
+The owner decided on #2256, again without waiting for labels, that an ebook's
+current language is replaced when at least two independent sources name one
+other language and none names the current one or a third.
+[ADR-0065](0065-language-equivalence-classes.md) has the exact conditions and
+the evidence. The proposal set proves them, because only it sees a source that
+repeats the current language, and gives the proposal its own reason. The
+decision then needs no agreement from the file. Every other language conflict
+still abstains. The decision policy moves to
+`deterministic-shadow-decision-policy-v40`.
 
 ## Alternatives considered
 

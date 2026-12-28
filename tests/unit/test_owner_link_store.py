@@ -846,6 +846,8 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE reviewer_task_requests;"
             "DROP TABLE reviewer_access;"
             # A reviewer service's pause for credit came later (#2279).
+            "DROP TABLE reviewer_spending;"
+            "DROP TABLE reviewer_open_charges;"
             "DROP TABLE reviewer_service_holds;"
             # Nor did it derive name forms (#1522) or media health (#1343).
             "DROP TRIGGER metadata_reports_project_browse_facts;"

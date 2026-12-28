@@ -211,7 +211,9 @@ CEILING = {
     # the comparisons: one import and one construction (wiring).
     # 3282 since #2852 moved the listener's Uvicorn configuration to
     # infrastructure, shared by both modes' servers and the start's page.
-    "composition.py": 3282,
+    # 3284 since #2278 settles the charges the last stop left open at each
+    # start: one call per start.
+    "composition.py": 3284,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -324,7 +326,9 @@ RESIDUAL: dict[str, int | None] = {
     # mode: what stays opens the store and reads its settings. 93 since
     # #2588 asks the store itself whether this is the first preparation. 94
     # since #2418 says whether it composes the starting Settings: one keyword.
-    _C + "compose_store_runtime_generation": 94,
+    # 96 since #2278 settles cut-off charges when it activates the starting
+    # Settings: one call and its comment.
+    _C + "compose_store_runtime_generation": 96,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
@@ -353,8 +357,9 @@ RESIDUAL: dict[str, int | None] = {
     # hands status the provider recovery rows: one keyword. 189 since #1700
     # shares the store's generation builder. 191 since #2108 closes store
     # mode's activation, and its Activity facts file, once served. 167 since
-    # #2852 serves file mode with _serve_runtime_dispatcher too.
-    _C + "run_review_server": 167,
+    # #2852 serves file mode with _serve_runtime_dispatcher too. 169 since #2278
+    # settles file mode's cut-off charges at start: one call.
+    _C + "run_review_server": 169,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

@@ -21,8 +21,23 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An ebook's language that no source names
+  is replaced automatically when at least two independent sources, matched by
+  the book's ISBN, name one other language and no source disagrees. A record
+  counts only when it names the book's title and author (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
 - The foot of Settings says which release or commit is running and links its
   licence and source (#2910).
+- **Derived regeneration required.** An ebook with no series is left to you
+  when its source lists more than one. Automatic wrote only the first, and could
+  not add the others later. You can accept the whole list. One series is still
+  filled, and a series already written stays (#2932).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may
@@ -389,6 +404,12 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- **Ledger migration.** The app records what each reviewer question costs, as
+  one total for each month, task, service and model: the tokens a lab reports
+  at its listed prices, or the cost OpenRouter reports. A question whose reply
+  says no cost, or that a stop cut off, counts at the most it could cost.
+  OpenAI requests name the standard tier, and OpenRouter requests carry a
+  price ceiling. Nothing is limited yet (#2278).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up

@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -30,6 +31,7 @@ from tests.support.openrouter_answers import (
     _models,
     _taste_request,
 )
+from tests.support.question_charges import RecordingCharge
 
 
 def test_probe_uses_only_fixed_origin_and_current_catalogue_contract() -> None:
@@ -166,6 +168,7 @@ def test_chunked_oversize_is_rejected_without_content_length(
                     b"{}",
                     b"{}",
                     (),
+                    charge=RecordingCharge(),
                 )
             else:
                 reviewer.probe()
@@ -422,7 +425,12 @@ def test_lookups_spend_the_same_deadline_as_the_completion(
             reviewer.probe()
         else:
             reviewer.run(
-                openrouter_cover_profile("example/vision"), b"i", b"{}", b"{}", ()
+                openrouter_cover_profile("example/vision"),
+                b"i",
+                b"{}",
+                b"{}",
+                (),
+                charge=RecordingCharge(),
             )
         assert timeouts["/api/v1/key"]["read"] == 10.0
         assert timeouts["/api/v1/models"]["read"] == 6.0
@@ -524,7 +532,12 @@ def test_stream_ending_past_the_deadline_times_out(
                 reviewer.probe()
             else:
                 reviewer.run(
-                    openrouter_cover_profile("example/vision"), b"i", b"{}", b"{}", ()
+                    openrouter_cover_profile("example/vision"),
+                    b"i",
+                    b"{}",
+                    b"{}",
+                    (),
+                    charge=RecordingCharge(),
                 )
     finally:
         reviewer.close()
@@ -742,7 +755,12 @@ def test_documented_refusal_bodies_are_recognised_without_echo(
     try:
         with pytest.raises(OpenRouterReviewerError) as caught:
             reviewer.run(
-                openrouter_cover_profile("example/vision"), b"i", b"{}", b"{}", ()
+                openrouter_cover_profile("example/vision"),
+                b"i",
+                b"{}",
+                b"{}",
+                (),
+                charge=RecordingCharge(),
             )
     finally:
         reviewer.close()
@@ -805,6 +823,7 @@ def test_one_run_shapes_reasoning_from_one_immediate_probe_then_one_chat_call(
             b"{}",
             b"{}",
             (),
+            charge=RecordingCharge(),
         )
     finally:
         reviewer.close()
@@ -920,6 +939,7 @@ def test_description_text_model_needs_pricing_without_changing_cover_capability(
                     DESCRIPTION_INSTRUCTION.encode(),
                     packet.encode(),
                     DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                    charge=RecordingCharge(),
                 )
             assert len(posted) == 1
             return
@@ -929,6 +949,7 @@ def test_description_text_model_needs_pricing_without_changing_cover_capability(
                 DESCRIPTION_INSTRUCTION.encode(),
                 packet.encode(),
                 DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=RecordingCharge(),
             )
         )
         assert result["request_sha256"] == request_contract.digest
@@ -940,12 +961,80 @@ def test_description_text_model_needs_pricing_without_changing_cover_capability(
         assert posted[0]["provider"] == {
             "require_parameters": True,
             "allow_fallbacks": False,
+            "max_price": {
+                "prompt": 2.0,
+                "completion": 4.0,
+                **({"request": 0.0} if pricing_available == "full" else {}),
+            },
         }
         assert posted[0]["model"] == "example/text"
         assert "image_url" not in json.dumps(posted)
         assert "synthetic-secret" not in json.dumps(posted)
     finally:
         reviewer.close()
+
+
+@pytest.mark.parametrize(("price", "priced"), (("0.001", True), ("1000000", False)))
+def test_a_worst_case_above_any_real_question_is_no_usable_price(
+    price: str, priced: bool
+) -> None:
+    """A catalogue price that is merely high still bounds the question; one
+    whose worst case passes the most any question costs is no usable price:
+    the charge opens unpriced and the request carries no ceiling (ADR-0120)."""
+    from mechanical_librarian.application.reviewer_spending import (
+        MAX_QUESTION_COST,
+    )
+    from mechanical_librarian.domain.description_advice import (
+        DESCRIPTION_INSTRUCTION,
+        DESCRIPTION_OUTPUT_SCHEMA,
+        DescriptionAdviceInput,
+        DescriptionPreferences,
+        description_document,
+    )
+
+    packet = description_document(
+        DescriptionAdviceInput(
+            descriptions=("One synthetic provider description.",),
+            preferences=DescriptionPreferences(),
+        ).model_dump()
+    )
+    posted: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/key":
+            return httpx.Response(200, json=_key())
+        if request.url.path == "/api/v1/models":
+            entry = _models("example/text")
+            [model] = cast("list[dict[str, object]]", entry["data"])
+            model["pricing"] = {"prompt": price, "completion": price}
+            return httpx.Response(200, json=entry)
+        posted.append(json.loads(request.content))
+        return httpx.Response(500, json={})
+
+    charge = RecordingCharge()
+    reviewer = OpenRouterReviewer(
+        "synthetic-secret", "example/text", transport=httpx.MockTransport(handler)
+    )
+    try:
+        with pytest.raises(OpenRouterReviewerError):
+            reviewer.run_description(
+                openrouter_profile("example/text"),
+                DESCRIPTION_INSTRUCTION.encode(),
+                packet.encode(),
+                DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                charge=charge,
+            )
+    finally:
+        reviewer.close()
+    [body] = posted
+    [(_open, worst_case), _settled] = charge.calls
+    provider = cast("dict[str, object]", body["provider"])
+    if priced:
+        assert worst_case is not None and 0 < worst_case <= MAX_QUESTION_COST
+        assert provider["max_price"] == {"prompt": 2000.0, "completion": 2000.0}
+    else:
+        assert worst_case is None
+        assert "max_price" not in provider
 
 
 @pytest.mark.parametrize(
@@ -1025,7 +1114,7 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
                 openrouter_cover_profile(model),
                 packet.document.encode(),
                 images,
-                reviewer.run,
+                partial(reviewer.run, charge=RecordingCharge()),
             )
             assert len(json.loads(report.document)["observations"]) == 2
         else:
@@ -1034,7 +1123,7 @@ def test_real_cover_producer_admission_http_and_strict_observer(model, result_ki
                     openrouter_cover_profile(model),
                     packet.document.encode(),
                     images,
-                    reviewer.run,
+                    partial(reviewer.run, charge=RecordingCharge()),
                 )
             if result_kind == "duplicate_keys":
                 # Refused by the adapter's parse, not later by admission.
@@ -1252,11 +1341,11 @@ def test_taste_build_sends_the_admitted_request_only_to_the_exact_model(
         if answer in {"timeout", "oversized", "not_json"}:
             # A 200 whose body cannot be read reports no usage either.
             with pytest.raises(TasteChargeUnknownError):
-                reviewer.run_taste_build(profile, request)
+                reviewer.run_taste_build(profile, request, charge=RecordingCharge())
             return
         if answer == "unsent":
             with pytest.raises(OpenRouterReviewerError, match="unreachable"):
-                reviewer.run_taste_build(profile, request)
+                reviewer.run_taste_build(profile, request, charge=RecordingCharge())
             return
         if answer in {
             "wrong_model",
@@ -1267,11 +1356,13 @@ def test_taste_build_sends_the_admitted_request_only_to_the_exact_model(
         }:
             # OpenRouter answered: the reply is an unusable profile, never a
             # provider failure, and says whether usage was reported.
-            unusable = reviewer.run_taste_build(profile, request)
+            unusable = reviewer.run_taste_build(
+                profile, request, charge=RecordingCharge()
+            )
             assert unusable.result is None
             assert unusable.usage_reported is (answer != "truncated_no_usage")
             return
-        reply = reviewer.run_taste_build(profile, request)
+        reply = reviewer.run_taste_build(profile, request, charge=RecordingCharge())
         assert reply.result == _TASTE_OUTPUT
         assert reply.usage_reported is (answer == "valid")
         [body] = posted
@@ -1315,12 +1406,15 @@ def test_taste_build_refuses_another_profile_or_an_unadmitted_request() -> None:
     try:
         with pytest.raises(OpenRouterReviewerError, match="profile_mismatch"):
             reviewer.run_taste_build(
-                openrouter_profile("example/vision"), _taste_request()
+                openrouter_profile("example/vision"),
+                _taste_request(),
+                charge=RecordingCharge(),
             )
         with pytest.raises(OpenRouterReviewerError, match="malformed_request"):
             reviewer.run_taste_build(
                 openrouter_taste_profile("example/vision"),
                 SimpleNamespace(),  # type: ignore[arg-type]
+                charge=RecordingCharge(),
             )
     finally:
         reviewer.close()
@@ -1374,9 +1468,9 @@ def test_taste_judge_sends_the_admitted_request_only_to_the_exact_model(
     try:
         if answer == "timeout":
             with pytest.raises(TasteChargeUnknownError):
-                reviewer.run_taste_judge(profile, request)
+                reviewer.run_taste_judge(profile, request, charge=RecordingCharge())
             return
-        reply = reviewer.run_taste_judge(profile, request)
+        reply = reviewer.run_taste_judge(profile, request, charge=RecordingCharge())
         assert reply.usage_reported is (answer != "no_usage")
         if answer in {"wrong_model", "no_content"}:
             assert reply.text is None
@@ -1426,12 +1520,15 @@ def test_taste_judge_refuses_another_profile_or_an_unadmitted_request() -> None:
     try:
         with pytest.raises(OpenRouterReviewerError, match="profile_mismatch"):
             reviewer.run_taste_judge(
-                openrouter_taste_profile("example/vision"), judge_request()
+                openrouter_taste_profile("example/vision"),
+                judge_request(),
+                charge=RecordingCharge(),
             )
         with pytest.raises(OpenRouterReviewerError, match="malformed_request"):
             reviewer.run_taste_judge(
                 openrouter_taste_judge_profile("example/vision"),
                 SimpleNamespace(),  # type: ignore[arg-type]
+                charge=RecordingCharge(),
             )
     finally:
         reviewer.close()
@@ -1454,43 +1551,75 @@ def _bounded(
     )
 
 
-def _ask(transport: BoundedTransport, sent: list[int]) -> dict[str, object]:
-    return transport.json_request(
-        "POST",
+_WORST_CASE = 1_000
+
+
+def _usage(_response: dict[str, object]) -> int:
+    return 7
+
+
+def _ask(
+    transport: BoundedTransport,
+    sent: list[int],
+    charge: RecordingCharge | None = None,
+) -> dict[str, object]:
+    return transport.completion(
         "/api/v1/chat/completions",
         1024,
         transport.deadline(),
-        json_body={"question": 1},
-        on_sent=lambda: sent.append(1),
+        {"question": 1},
+        worst_case=_WORST_CASE,
+        charge=RecordingCharge() if charge is None else charge,
+        usage=_usage,
+        sent=lambda: sent.append(1),
     )
 
 
-@pytest.mark.parametrize("status", (200, 401, 429, 402, 404, 500, 302))
-def test_any_response_means_the_question_was_sent_once(status: int) -> None:
+@pytest.mark.parametrize(
+    ("status", "closed"),
+    (
+        (200, ("settle", 7)),
+        (401, ("release", None)),
+        (429, ("release", None)),
+        (402, ("release", None)),
+        (404, ("release", None)),
+        (408, ("settle", None)),
+        (500, ("settle", None)),
+        (302, ("settle", None)),
+    ),
+)
+def test_any_response_means_the_question_was_sent_once(
+    status: int, closed: tuple[str, int | None]
+) -> None:
+    """Every response counts the question; its charge is settled at the
+    reported cost on a 200, released on a 4xx other than 408, and settled
+    unconfirmed otherwise (ADR-0120)."""
     sent: list[int] = []
+    charge = RecordingCharge()
     transport = _bounded(lambda _request: httpx.Response(status, json={}))
     try:
         if status == 200:
-            assert _ask(transport, sent) == {}
+            assert _ask(transport, sent, charge) == {}
         else:
             with pytest.raises(OpenRouterReviewerError):
-                _ask(transport, sent)
+                _ask(transport, sent, charge)
     finally:
         transport.close()
     assert sent == [1]
+    assert charge.calls == [("open", _WORST_CASE), closed]
 
 
 @pytest.mark.parametrize(
-    ("error", "counted"),
+    ("error", "counted", "released"),
     (
-        (httpx.ReadTimeout, 1),
-        (httpx.ReadError, 1),
-        (httpx.RemoteProtocolError, 1),
-        (httpx.ConnectError, 0),
-        (httpx.ConnectTimeout, 0),
-        (httpx.WriteTimeout, 0),
-        (httpx.PoolTimeout, 0),
-        (httpx.LocalProtocolError, 0),
+        (httpx.ReadTimeout, 1, False),
+        (httpx.ReadError, 1, False),
+        (httpx.RemoteProtocolError, 1, False),
+        (httpx.ConnectError, 0, True),
+        (httpx.ConnectTimeout, 0, True),
+        (httpx.WriteTimeout, 0, False),
+        (httpx.PoolTimeout, 0, False),
+        (httpx.LocalProtocolError, 0, False),
     ),
     ids=(
         "read_timeout",
@@ -1504,23 +1633,30 @@ def test_any_response_means_the_question_was_sent_once(status: int) -> None:
     ),
 )
 def test_a_transport_failure_counts_only_a_read_after_the_question_left(
-    error: type[httpx.TransportError], counted: int
+    error: type[httpx.TransportError], counted: int, released: bool
 ) -> None:
     """A transport that reports no trace events (MockTransport) shows a sent
     question only by a failed read; a failure to connect or to write it, or
-    to get a connection at all, sent nothing."""
+    to get a connection at all, sent nothing. Only a failure to connect
+    proves nothing was charged, so only that releases the charge; any other
+    loss settles it unconfirmed (ADR-0120)."""
     sent: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise error("synthetic", request=request)
 
+    charge = RecordingCharge()
     transport = _bounded(handler)
     try:
         with pytest.raises(OpenRouterReviewerError):
-            _ask(transport, sent)
+            _ask(transport, sent, charge)
     finally:
         transport.close()
     assert sent == [1] * counted
+    assert charge.calls == [
+        ("open", _WORST_CASE),
+        ("release", None) if released else ("settle", None),
+    ]
 
 
 def test_a_question_past_its_deadline_is_never_sent() -> None:
@@ -1534,13 +1670,15 @@ def test_a_question_past_its_deadline_is_never_sent() -> None:
     transport = _bounded(handler)
     try:
         with pytest.raises(OpenRouterReviewerError, match="^timed_out$"):
-            transport.json_request(
-                "POST",
+            transport.completion(
                 "/api/v1/chat/completions",
                 1024,
                 time.monotonic() - 1,
-                json_body={},
-                on_sent=lambda: sent.append(1),
+                {},
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                sent=lambda: sent.append(1),
             )
     finally:
         transport.close()
@@ -1568,7 +1706,7 @@ def test_a_body_that_fails_after_its_headers_is_counted_once(failure: str) -> No
     else:
         # The call starts at 0 (the count itself takes no time) and its body
         # arrives after the 30-second budget.
-        moments = [0.0, 0.0, 0.0, 0.0]
+        moments = [0.0] * 7
         transport = _bounded(
             lambda _request: httpx.Response(200, json={}),
             monotonic=lambda: moments.pop(0) if moments else 31.0,
@@ -1596,7 +1734,7 @@ def test_a_body_that_fails_after_its_headers_is_counted_once(failure: str) -> No
 def test_a_charged_requests_outcome_is_the_same_with_or_without_a_count(
     answer: str, outcome: str, counted: int
 ) -> None:
-    """Counting a sent completion changes nothing `charged_request` decides
+    """Counting a sent completion changes nothing a taste completion decides
     about its charge (#2279)."""
     from mechanical_librarian.application.cover_taste_contract import (
         TasteChargeUnknownError,
@@ -1616,13 +1754,17 @@ def test_a_charged_requests_outcome_is_the_same_with_or_without_a_count(
     def charged(on_sent: Callable[[], object] | None) -> str:
         transport = _bounded(handler)
         try:
-            transport.charged_request(
+            transport.completion(
                 "/api/v1/chat/completions",
                 1024,
                 transport.deadline(),
                 {"question": 1},
-                30.0,
-                on_sent=on_sent,
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                phase_seconds=30.0,
+                sent=on_sent,
+                taste=True,
             )
             return "answer"
         except TasteChargeUnknownError:
@@ -1698,13 +1840,15 @@ def test_a_question_is_counted_once_its_body_is_written() -> None:
 
         transport = _real(origin)
         try:
-            response = transport.json_request(
-                "POST",
+            response = transport.completion(
                 "/question",
                 1024,
                 transport.deadline(),
-                json_body={"question": 1},
-                on_sent=count,
+                {"question": 1},
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                sent=count,
             )
         finally:
             transport.close()
@@ -1727,13 +1871,15 @@ def test_a_slow_count_never_turns_an_answer_into_a_timeout() -> None:
         monotonic=lambda: now[0],
     )
     try:
-        response = transport.json_request(
-            "POST",
+        response = transport.completion(
             "/api/v1/chat/completions",
             1024,
             transport.deadline(),
-            json_body={"question": 1},
-            on_sent=count,
+            {"question": 1},
+            worst_case=_WORST_CASE,
+            charge=RecordingCharge(),
+            usage=_usage,
+            sent=count,
         )
     finally:
         transport.close()
@@ -1765,13 +1911,15 @@ def test_a_slow_count_still_reads_the_refusal_it_was_sent() -> None:
     )
     try:
         with pytest.raises(OpenRouterReviewerError, match="^model_unavailable$"):
-            transport.json_request(
-                "POST",
+            transport.completion(
                 "/api/v1/chat/completions",
                 1024,
                 transport.deadline(),
-                json_body={"question": 1},
-                on_sent=count,
+                {"question": 1},
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                sent=count,
             )
     finally:
         transport.close()
@@ -1795,13 +1943,15 @@ def test_a_slow_count_never_turns_a_lost_answer_into_a_timeout() -> None:
     transport = _bounded(drop, monotonic=lambda: now[0])
     try:
         with pytest.raises(OpenRouterReviewerError, match="^unreachable$"):
-            transport.json_request(
-                "POST",
+            transport.completion(
                 "/api/v1/chat/completions",
                 1024,
                 transport.deadline(),
-                json_body={"question": 1},
-                on_sent=count,
+                {"question": 1},
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                sent=count,
             )
     finally:
         transport.close()
@@ -1821,13 +1971,15 @@ def test_a_slow_count_at_the_written_body_keeps_the_answer() -> None:
 
         transport = BoundedTransport(origin, {}, transport=None, timeout_seconds=1.0)
         try:
-            response = transport.json_request(
-                "POST",
+            response = transport.completion(
                 "/question",
                 1024,
                 transport.deadline(),
-                json_body={"question": 1},
-                on_sent=count,
+                {"question": 1},
+                worst_case=_WORST_CASE,
+                charge=RecordingCharge(),
+                usage=_usage,
+                sent=count,
             )
         finally:
             transport.close()
@@ -1888,14 +2040,16 @@ def test_a_question_answered_before_its_body_was_written_is_not_counted() -> Non
             # A 4xx the provider names no reason for is its own refusal
             # (#2279).
             with pytest.raises(OpenRouterReviewerError, match="^request_refused$"):
-                transport.json_request(
-                    "POST",
+                transport.completion(
                     "/question",
                     1024,
                     transport.deadline(),
                     # Far past what loopback socket buffers hold.
-                    json_body={"question": "a" * 32_000_000},
-                    on_sent=lambda: sent.append(1),
+                    {"question": "a" * 32_000_000},
+                    worst_case=_WORST_CASE,
+                    charge=RecordingCharge(),
+                    usage=_usage,
+                    sent=lambda: sent.append(1),
                 )
         finally:
             transport.close()
@@ -1928,7 +2082,12 @@ def _priced(model: str) -> dict[str, object]:
     return catalogue
 
 
-def _call(reviewer: OpenRouterReviewer, task: str, sent: Callable[[], object]) -> None:
+def _call(
+    reviewer: OpenRouterReviewer,
+    task: str,
+    sent: Callable[[], object],
+    charge: RecordingCharge,
+) -> None:
     from mechanical_librarian.application.reviewer_contracts import (
         openrouter_taste_judge_profile,
     )
@@ -1947,6 +2106,7 @@ def _call(reviewer: OpenRouterReviewer, task: str, sent: Callable[[], object]) -
             b"{}",
             (),
             sent=sent,
+            charge=charge,
         )
     elif task == "description":
         reviewer.run_description(
@@ -1955,12 +2115,14 @@ def _call(reviewer: OpenRouterReviewer, task: str, sent: Callable[[], object]) -
             lab_reviewers.description_packet().encode(),
             DESCRIPTION_OUTPUT_SCHEMA.encode(),
             sent=sent,
+            charge=charge,
         )
     else:
         reviewer.run_taste_judge(
             openrouter_taste_judge_profile("example/vision"),
             judge_request(),
             sent=sent,
+            charge=charge,
         )
 
 
@@ -1978,9 +2140,10 @@ def test_each_runner_counts_its_question_after_the_lookups(
     monkeypatch: pytest.MonkeyPatch, task: str, lookup: str
 ) -> None:
     """The question is counted once, after the key and catalogue lookups,
-    when its completion is posted; a lookup that refuses sends no question
-    and counts nothing."""
+    when its completion is posted; a lookup that refuses sends no question,
+    counts nothing and opens no charge (ADR-0120)."""
     events: list[str] = []
+    charge = RecordingCharge(on_open=lambda: events.append("opened"))
 
     def handler(request: httpx.Request) -> httpx.Response:
         events.append(request.url.path)
@@ -2011,10 +2174,10 @@ def test_each_runner_counts_its_question_after_the_lookups(
     )
     try:
         if lookup == "answered":
-            _call(reviewer, task, lambda: events.append("sent"))
+            _call(reviewer, task, lambda: events.append("sent"), charge)
         else:
             with pytest.raises(OpenRouterReviewerError):
-                _call(reviewer, task, lambda: events.append("sent"))
+                _call(reviewer, task, lambda: events.append("sent"), charge)
     finally:
         reviewer.close()
     assert (
@@ -2023,6 +2186,7 @@ def test_each_runner_counts_its_question_after_the_lookups(
             "answered": [
                 "/api/v1/key",
                 "/api/v1/models",
+                "opened",
                 "/api/v1/chat/completions",
                 "sent",
             ],
@@ -2030,3 +2194,89 @@ def test_each_runner_counts_its_question_after_the_lookups(
             "other_model": ["/api/v1/key", "/api/v1/models"],
         }[lookup]
     )
+    # The reply's usage names no cost, so the question settles unconfirmed.
+    assert [name for name, _amount in charge.calls] == (
+        ["open", "settle"] if lookup == "answered" else []
+    )
+    if lookup == "answered":
+        assert charge.calls[1] == ("settle", None)
+        assert charge.calls[0][1] is not None and charge.calls[0][1] > 0
+
+
+@pytest.mark.parametrize(
+    ("usage", "cost"),
+    (
+        ({"cost": 0.0012}, 1_200_000),
+        ({"cost": 3}, 3_000_000_000),
+        ({"cost": 0.0012, "is_byok": False}, 1_200_000),
+        (
+            {
+                "cost": 0.0001,
+                "is_byok": True,
+                "cost_details": {"upstream_inference_cost": 0.002},
+            },
+            2_100_000,
+        ),
+        ({"cost": 0.0001, "is_byok": True}, None),
+        ({"cost": 0.0001, "is_byok": 1}, None),
+        ({}, None),
+        ({"cost": -0.1}, None),
+        ({"cost": True}, None),
+        ({"cost": "0.0012"}, None),
+        ({"cost": float("nan")}, None),
+        ({"cost": float("inf")}, None),
+        ({"cost": 10_001}, None),
+        (None, None),
+    ),
+)
+def test_a_replys_reported_cost_settles_its_charge_once(
+    usage: dict[str, object] | None, cost: int | None
+) -> None:
+    """The charge opens at the catalogue's worst case and settles at the
+    cost the reply reports, adding the upstream cost on the owner's own
+    provider key; a missing or malformed cost settles unconfirmed
+    (ADR-0120)."""
+    from mechanical_librarian.domain.description_advice import (
+        DESCRIPTION_INSTRUCTION,
+        DESCRIPTION_OUTPUT_SCHEMA,
+    )
+    from tests.support import lab_reviewers
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/key":
+            return httpx.Response(200, json=_key())
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json=_priced("example/vision"))
+        body: dict[str, object] = {
+            "model": "example/vision",
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"description":"Rewritten text.",'
+                        '"disposition":"ready"}'
+                    }
+                }
+            ],
+        }
+        if usage is not None:
+            body["usage"] = usage
+        # NaN and Infinity as Python writes them, which JSON does not allow.
+        return httpx.Response(200, content=json.dumps(body).encode())
+
+    charge = RecordingCharge()
+    reviewer = OpenRouterReviewer(
+        "synthetic-secret", "example/vision", transport=httpx.MockTransport(handler)
+    )
+    try:
+        reviewer.run_description(
+            openrouter_profile("example/vision"),
+            DESCRIPTION_INSTRUCTION.encode(),
+            lab_reviewers.description_packet().encode(),
+            DESCRIPTION_OUTPUT_SCHEMA.encode(),
+            charge=charge,
+        )
+    finally:
+        reviewer.close()
+    [(opened, worst_case), closed] = charge.calls
+    assert opened == "open" and worst_case is not None and worst_case > 0
+    assert closed == ("settle", cost)

@@ -6,6 +6,7 @@ import sqlite3
 import time
 from collections.abc import Collection
 from threading import RLock
+from typing import cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
@@ -21,9 +22,15 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
     LimitedTask,
+    OpenedQuestion,
+    QuestionRefusal,
     ReviewerAccessRepositoryError,
     ReviewerDailyLimit,
     ReviewerHold,
+)
+from mechanical_librarian.application.reviewer_spending import (
+    MAX_QUESTION_COST,
+    REPORT_CEILING,
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
@@ -45,9 +52,16 @@ _TASKS = (
     "cover_taste_build",
     "cover_taste_judge",
 )
+# The tasks whose day records when its limit first refused a question (#2773).
+_DAILY_LIMITED = ("cover_observation", "description_rewrite")
 ReviewerKeys = dict[ReviewerEngine, str]
 # The live access revision; a pause at any other is no pause (#2279).
 _LIVE_REVISION = "COALESCE((SELECT revision FROM reviewer_access WHERE singleton=1),1)"
+
+
+def _month(now: int) -> str:
+    """The UTC calendar month of ``now``, as a charge belongs to it."""
+    return time.strftime("%Y-%m", time.gmtime(now))
 
 
 def _hold_pace(refusals: int) -> int:
@@ -233,35 +247,6 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
         return self._serialized(read)
 
-    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
-        """Take the paused service's one due question, moving its next check
-        on by its pace, so no other question goes through meanwhile."""
-
-        def claim() -> bool:
-            transaction = self._transaction("claim_reviewer_hold")
-            try:
-                transaction.begin()
-                row = self._paused(
-                    "SELECT refusals FROM reviewer_service_holds WHERE engine=? "
-                    "AND access_revision=? AND access_revision="
-                    + _LIVE_REVISION
-                    + " AND next_check_at<=?",
-                    (engine, revision, now),
-                ).fetchone()
-                if row is not None:
-                    self._paused(
-                        "UPDATE reviewer_service_holds SET next_check_at=? "
-                        "WHERE engine=?",
-                        (now + _hold_pace(row[0]), engine),
-                    )
-                transaction.commit()
-                return row is not None
-            except BaseException:
-                transaction.rollback()
-                raise
-
-        return self._serialized(claim)
-
     def record_refusal(
         self,
         engine: ReviewerEngine,
@@ -352,62 +337,241 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     # --- Daily limits (#2773) ---------------------------------------------------
 
-    def count_request(self, task: LimitedTask, now: int, limit: int) -> bool:
-        """Count one request of ``task`` on the UTC day of ``now``, in its own
-        committed transaction, just before it is sent; whether it may be sent.
-        At ``limit`` nothing is counted, and the day records when a request
-        was first refused."""
-        return self._limited(task, now, limit, count=True)
-
     def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool:
         """Whether ``task`` is at ``limit`` today, recording the refusal of a
         question that will not be sent; nothing is counted."""
-        return not self._limited(task, now, limit, count=False)
-
-    def _limited(self, task: LimitedTask, now: int, limit: int, *, count: bool) -> bool:
-        if (
-            task not in ("cover_observation", "description_rewrite")
-            or type(now) is not int
-            or now < 0
-            or type(limit) is not int
-            or limit < 1
-        ):
+        if task not in _DAILY_LIMITED:
             raise ReviewerAccessStoreError("reviewer access is invalid")
+        self._valid_day(now, limit)
 
         def limited() -> bool:
-            # A count inside a caller's transaction would be lost with it.
+            # A refusal recorded inside a caller's transaction would be lost
+            # with it.
             if self._connection.in_transaction:
                 raise ReviewerAccessStoreError("reviewer access is unavailable")
-            transaction = self._transaction("count_reviewer_request")
+            transaction = self._transaction("reviewer_daily_limit")
             try:
                 transaction.begin()
-                day = now // 86_400
-                row = self._paused(
-                    "SELECT requests FROM reviewer_task_requests "
-                    "WHERE task=? AND day=?",
-                    (task, day),
-                ).fetchone()
-                allowed = (0 if row is None else row[0]) < limit
-                if allowed and count:
-                    self._paused(
-                        "INSERT INTO reviewer_task_requests(task,day,requests) "
-                        "VALUES(?,?,1) "
-                        "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
-                        (task, day),
-                    )
-                elif not allowed:
-                    self._paused(
-                        "UPDATE reviewer_task_requests SET "
-                        "reached_at=COALESCE(reached_at,?) WHERE task=? AND day=?",
-                        (now, task, day),
-                    )
+                capped = self._capped(task, now, limit)
                 transaction.commit()
-                return allowed
+                return capped
             except BaseException:
                 transaction.rollback()
                 raise
 
         return self._serialized(limited)
+
+    @staticmethod
+    def _valid_day(now: int, limit: int) -> None:
+        if type(now) is not int or now < 0 or type(limit) is not int or limit < 1:
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+
+    def _capped(self, task: LimitedTask, now: int, limit: int) -> bool:
+        """Whether today refuses another question of ``task``: its limit, or
+        a taste day stopped by an unknown charge. A cover or description day
+        records when it first refused one (#2773)."""
+        day = now // 86_400
+        row = self._paused(
+            "SELECT requests,stopped FROM reviewer_task_requests "
+            "WHERE task=? AND day=?",
+            (task, day),
+        ).fetchone()
+        requests, stopped = (0, None) if row is None else row
+        if requests >= limit and task in _DAILY_LIMITED:
+            self._paused(
+                "UPDATE reviewer_task_requests SET "
+                "reached_at=COALESCE(reached_at,?) WHERE task=? AND day=?",
+                (now, task, day),
+            )
+        return requests >= limit or stopped is not None
+
+    # --- What each question costs (ADR-0120) ---------------------------------
+
+    def open_question(
+        self,
+        task: LimitedTask,
+        engine: ReviewerEngine,
+        model: str,
+        revision: int,
+        now: int,
+        limit: int,
+        worst_case: int | None,
+        *,
+        early: bool,
+    ) -> OpenedQuestion | QuestionRefusal:
+        """Just before a question is sent, in one committed transaction:
+        refuse it at its daily limit; take a paused service's due check, or
+        refuse it while the check is not due, unless it may go ``early``
+        without one; then count it and open its charge at ``worst_case``. A
+        refusal changes no count, check or charge."""
+        self._valid_day(now, limit)
+        if (
+            task not in _TASKS
+            or engine not in _SECRET_FIELDS
+            or type(model) is not str
+            or not 1 <= len(model) <= 256
+            or type(revision) is not int
+            or (
+                worst_case is not None
+                and (
+                    type(worst_case) is not int
+                    or not 0 <= worst_case <= MAX_QUESTION_COST
+                )
+            )
+        ):
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+
+        def opened() -> OpenedQuestion | QuestionRefusal:
+            # A charge inside a caller's transaction would be lost with it.
+            if self._connection.in_transaction:
+                raise ReviewerAccessStoreError("reviewer access is unavailable")
+            transaction = self._transaction("open_reviewer_question")
+            try:
+                transaction.begin()
+                refusal = self._open(
+                    task, engine, model, revision, now, limit, worst_case, early
+                )
+                transaction.commit()
+                return refusal
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(opened)
+
+    def _open(
+        self,
+        task: LimitedTask,
+        engine: ReviewerEngine,
+        model: str,
+        revision: int,
+        now: int,
+        limit: int,
+        worst_case: int | None,
+        early: bool,
+    ) -> OpenedQuestion | QuestionRefusal:
+        if self._capped(task, now, limit):
+            return "daily_limit"
+        hold = self._paused(
+            "SELECT reason,refusals,next_check_at FROM reviewer_service_holds "
+            "WHERE engine=? AND access_revision=? AND access_revision="
+            + _LIVE_REVISION,
+            (engine, revision),
+        ).fetchone()
+        checked = hold is not None and hold[2] <= now
+        if checked:
+            self._paused(
+                "UPDATE reviewer_service_holds SET next_check_at=? WHERE engine=?",
+                (now + _hold_pace(hold[1]), engine),
+            )
+        elif hold is not None and not early:
+            return cast("CreditRefusal", hold[0])
+        self._paused(
+            "INSERT INTO reviewer_task_requests(task,day,requests) VALUES(?,?,1) "
+            "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
+            (task, now // 86_400),
+        )
+        cursor = self._paused(
+            "INSERT INTO reviewer_open_charges(month,task,engine,model,"
+            "worst_case,opened_at) VALUES(?,?,?,?,?,?)",
+            (_month(now), task, engine, model, worst_case, now),
+        )
+        return OpenedQuestion(cast(int, cursor.lastrowid), checked)
+
+    def settle_question(self, charge_id: int, cost: int | None) -> None:
+        """Close an open charge into its month's total: the reported
+        ``cost``, or its worst case when the service confirmed none or
+        reported more than ten of them or than any question costs; a charge
+        already closed is left."""
+        if type(charge_id) is not int or (
+            cost is not None and (type(cost) is not int or cost < 0)
+        ):
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+        self._close("settle_reviewer_charge", charge_id, cost, settle=True)
+
+    def release_question(self, charge_id: int) -> None:
+        """Close an open charge for a question that cost nothing."""
+        if type(charge_id) is not int:
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+        self._close("release_reviewer_charge", charge_id, None, settle=False)
+
+    def settle_open_charges(self) -> None:
+        """Settle each charge still open, cut off by the last stop, at its
+        worst case in the month it was opened (ADR-0120)."""
+
+        def settle() -> None:
+            ids = [
+                charge_id
+                for (charge_id,) in self._paused(
+                    "SELECT charge_id FROM reviewer_open_charges ORDER BY charge_id",
+                    (),
+                )
+            ]
+            for charge_id in ids:
+                self._close("settle_reviewer_charge", charge_id, None, settle=True)
+
+        self._serialized(settle)
+
+    def _close(
+        self, name: str, charge_id: int, cost: int | None, *, settle: bool
+    ) -> None:
+        def close() -> None:
+            transaction = self._transaction(name)
+            try:
+                transaction.begin()
+                row = self._paused(
+                    "DELETE FROM reviewer_open_charges WHERE charge_id=? "
+                    "RETURNING month,task,engine,model,worst_case",
+                    (charge_id,),
+                ).fetchone()
+                if row is not None and settle:
+                    month, task, engine, model, worst_case = row
+                    self._add_to_month(month, task, engine, model, worst_case, cost)
+                transaction.commit()
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        self._serialized(close)
+
+    def _add_to_month(
+        self,
+        month: str,
+        task: str,
+        engine: str,
+        model: str,
+        worst_case: int | None,
+        cost: int | None,
+    ) -> None:
+        if cost is not None and (
+            cost > MAX_QUESTION_COST
+            or (worst_case is not None and cost > REPORT_CEILING * worst_case)
+        ):
+            cost = None
+        reported = 0 if cost is None else cost
+        unconfirmed = int(cost is None and worst_case is not None)
+        unpriced = int(cost is None and worst_case is None)
+        self._paused(
+            "INSERT INTO reviewer_spending(month,task,engine,model,questions,"
+            "reported,unconfirmed_questions,unconfirmed,unpriced_questions) "
+            "VALUES(?,?,?,?,1,?,?,?,?) ON CONFLICT(month,task,engine,model) "
+            "DO UPDATE SET questions=questions+1,"
+            "reported=reported+excluded.reported,"
+            "unconfirmed_questions=unconfirmed_questions"
+            "+excluded.unconfirmed_questions,"
+            "unconfirmed=unconfirmed+excluded.unconfirmed,"
+            "unpriced_questions=unpriced_questions+excluded.unpriced_questions",
+            (
+                month,
+                task,
+                engine,
+                model,
+                reported,
+                unconfirmed,
+                unconfirmed * (worst_case or 0),
+                unpriced,
+            ),
+        )
 
     def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:
         """Each limited task that refused a request on the UTC day of
