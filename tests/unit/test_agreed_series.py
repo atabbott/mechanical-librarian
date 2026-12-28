@@ -397,6 +397,13 @@ def test_the_agreed_series_replaces_another_choice_of_the_offered_lists() -> Non
     assert _cited(report, field) == {"second", "other-0"}
 
 
+def test_a_number_too_long_to_read_leaves_the_series_to_the_owner() -> None:
+    title = "Real Tigers: Slough House Book " + "9" * 309
+    report = _ebook(_candidate("catalogue", title=title), title=title)
+
+    assert _agreed(report) is None
+
+
 def test_an_ebook_offered_the_agreed_series_only_with_another_asks() -> None:
     """Automatic could not add the other later (ADR-0119), and it does not fall
     back to the series the evidence agrees less on."""

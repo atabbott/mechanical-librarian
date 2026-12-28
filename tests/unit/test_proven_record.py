@@ -516,8 +516,22 @@ def test_a_records_part_matching_its_own_series_position_fills(
         ("Slough House Part", ("Slough House", "3")),
         ("Slough House Part 3: Prologue", ("Slough House", "3")),
         ("Slough House Part 3: Sampler", ("Slough House", "3")),
+        ("Slough House Part 3.5", ("Slough House", "3")),
+        ("Slough House Part 3-4", ("Slough House", "3")),
+        ("Slough House Part 3 & 4", ("Slough House", "3")),
+        ("Slough House Part Three of Four", ("Slough House", "3")),
     ),
-    ids=("other_position", "other_number_word", "no_number", "prologue", "sampler"),
+    ids=(
+        "other_position",
+        "other_number_word",
+        "no_number",
+        "prologue",
+        "sampler",
+        "half_number",
+        "range",
+        "two_parts",
+        "one_of_several",
+    ),
 )
 def test_a_records_part_without_its_series_position_still_refuses(
     subtitle: str, series: tuple[str, str]

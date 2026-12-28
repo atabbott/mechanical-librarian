@@ -168,6 +168,15 @@ LEFT_OUT = (
             None,
             id="an audiobook with only format words",
         ),
+        # The second record's genre is left out, but its tag is in the list.
+        pytest.param(
+            sourced_genre_report(
+                ("hardcover", "hardcover", ("Ghost Stories",), ()),
+                ("audnexus", "audnexus", ("Literature & Fiction",), ("Horror",)),
+            ),
+            None,
+            id="a record that gives its tag",
+        ),
         # Control: the second source's only name is left out of the list.
         pytest.param(
             sourced_genre_report(

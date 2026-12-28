@@ -731,7 +731,10 @@ def _require_builds(before: Mapping[str, object], after: Mapping[str, object]) -
         )
     if before.get("source_changed") is not False:
         raise Refusal("--before comes from a main checkout with changed code")
-    if after.get("derived_version") != schema.DERIVED_VERSION:
+    if (
+        after.get("derived_version") != schema.DERIVED_VERSION
+        or after.get("commit") != build_commit()[0]
+    ):
         raise Refusal("--after is not from this checkout's build")
     if before.get("database_sha256") != after.get("database_sha256"):
         raise Refusal("the files read different databases")

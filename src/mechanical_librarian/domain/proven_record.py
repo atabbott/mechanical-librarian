@@ -124,9 +124,12 @@ _PART_OF_BOOK: Final = re.compile(
     re.IGNORECASE,
 )
 # "Part" and the number after it, read as `_PART_OF_BOOK` reads one: digits,
-# a number word or a roman numeral, after a space or a hyphen.
+# a number word or a roman numeral, after a space or a hyphen. A number that
+# goes on ("Part 2.5", "Part 2-3", "Part 2 of 3") is not that one part.
 _PART_NUMBER: Final = re.compile(
-    rf"part[\t\n\r\f\v \-\u2010\u2011]*([0-9]{{1,4}}\b|{_NUMBER_WORD})",
+    rf"part[\t\n\r\f\v \-\u2010\u2011]*([0-9]{{1,4}}\b|{_NUMBER_WORD})"
+    r"(?:\.0+\b)?(?![\t\n\r\f\v ]*(?:[.,/&+\-\u2010-\u2014]|(?:and|of|or|to)\b)"
+    rf"[\t\n\r\f\v ]*(?:[0-9]|{_NUMBER_WORD}))",
     re.IGNORECASE,
 )
 _NUMBER_WORDS: Final = {

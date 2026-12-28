@@ -402,6 +402,20 @@ def test_the_emission_records_its_build(tmp_path: Path) -> None:
     assert emitted["commit"] == commit
 
 
+def test_an_after_file_from_another_commit_is_refused(tmp_path: Path) -> None:
+    database = _store(tmp_path / "application.sqlite3", _reports())
+    after = tmp_path / "after.json"
+    before = _as_main(_emit(database, after), tmp_path / "before.json")
+    document = json.loads(after.read_text(encoding="utf-8"))
+    document["commit"] = "a" * 40
+    after.write_text(json.dumps(document), encoding="utf-8")
+
+    code, stdout, stderr = _compare_files(before, after)
+
+    assert (code, stdout) == (2, "")
+    assert "not from this checkout's build" in stderr
+
+
 def test_an_existing_detail_path_is_refused(tmp_path: Path) -> None:
     database = _store(tmp_path / "application.sqlite3", _reports())
     after = tmp_path / "after.json"

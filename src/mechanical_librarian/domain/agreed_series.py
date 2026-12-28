@@ -18,6 +18,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Final, Literal
 
 from mechanical_librarian.domain.letter_case import roman_numeral
@@ -350,7 +351,8 @@ def _is_number(word: str) -> bool:
 def _word_number(word: str) -> Decimal | None:
     ordinal = _ORDINAL.fullmatch(word)
     stated = stated_number(word if ordinal is None else ordinal[1])
-    return None if stated is None else Decimal(int(stated))
+    # A run of digits past a float's range is no number a series has.
+    return Decimal(int(stated)) if stated is not None and isfinite(stated) else None
 
 
 __all__ = ["AgreedSeries", "agreed_series"]
