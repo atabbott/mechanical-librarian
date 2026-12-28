@@ -1,6 +1,7 @@
 # ADR-0120: Limit what the reviewer spends in a month
 
-- Status: accepted (2026-12-27, the owner's own answer)
+- Status: accepted (2026-12-27, the owner's own answer); amendment to
+  decision 12 accepted 2026-12-28
 - Date: 2026-12-27
 - Owners: project maintainers
 - Issues: #2278
@@ -146,12 +147,12 @@ unknown charge at its worst case; the daily limits unchanged underneath.
     before it starts: ask until the limit, prepare books without new
     questions, or cancel.
 
-    Amendment (proposed 2026-12-27): only a model change asks at the click.
-    Preparation starts before a limit can exist, a new library's works are
-    not counted until it is read, and a cover preference asks almost nothing
-    again since #2277, so those reads follow decision 13. A clock set back
-    to an earlier month counts questions against that month, as one set
-    forward does.
+    Amendment (accepted by the owner on 2026-12-28): only a model change
+    asks at the click. Preparation starts before a limit can exist, a
+    new library's works are not counted until it is read, and a cover
+    preference asks almost nothing again since #2277, so those reads
+    follow decision 13. A clock set back to an earlier month counts
+    questions against that month, as one set forward does.
 13. **A read nobody confirmed that way** (after an upgrade, an automatic
     scan, Scan now) never asks a new question as it goes while a limit is
     set. It prepares every book, uses the kept answers, and leaves out each
