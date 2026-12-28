@@ -269,3 +269,65 @@ def test_a_service_paused_in_a_release_leaves_no_question_out_for_good(
     assert _codes(volume) == _ANSWERED
     # The refused question once more, and each left out by the pause once.
     assert sum(asked.values()) == 4
+
+
+def _unchanged_wake(database: Path, now: int) -> tuple[int, list[str]]:
+    """The second of two idle wakes in a fresh process: the virtual machine
+    steps it took and the statements it ran."""
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+
+    connection = sqlite3.connect(database, isolation_level=None)
+    try:
+        operations = ReviewerAccessOperations(
+            ReviewerAccessStore(connection),
+            openrouter_factory=lambda *_args: None,  # type: ignore[arg-type]
+            clock=lambda: now,
+        )
+        operations.resume_after_spending()
+        steps = [0]
+        statements: list[str] = []
+
+        def step() -> int:
+            steps[0] += 1
+            return 0
+
+        connection.set_progress_handler(step, 1)
+        connection.set_trace_callback(statements.append)
+        assert operations.resume_after_spending() is False
+        return steps[0], statements
+    finally:
+        connection.close()
+
+
+def test_an_unchanged_idle_wake_takes_no_write_lock_and_costs_the_same_at_any_size(
+    volume: _Volume, tmp_path: Path
+) -> None:
+    """S8, F1: once the group is weighed, the next idle wake neither takes the
+    write lock nor reads more of a larger library: it costs the same at 12
+    and at 102 works, with the group still waiting."""
+    from tests.support.spending_library import grow
+
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    assert _codes(volume) == _HELD
+    costs = []
+    for copies in (5, 50):
+        database = tmp_path / f"grown-{copies}.sqlite3"
+        with (
+            sqlite3.connect(volume.database) as source,
+            sqlite3.connect(database) as copy,
+        ):
+            source.backup(copy)
+        grow(database, copies)
+        steps, statements = _unchanged_wake(database, volume.now)
+        assert not [
+            statement
+            for statement in statements
+            if statement.lstrip()
+            .upper()
+            .startswith(("BEGIN", "INSERT", "UPDATE", "DELETE", "REPLACE"))
+        ]
+        costs.append(steps)
+    assert costs[0] == costs[1]

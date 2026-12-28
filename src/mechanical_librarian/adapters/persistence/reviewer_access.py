@@ -975,36 +975,33 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             ),
         )
 
-    def spending_wake(self, now: int) -> SpendingGroup | None:
+    def spending_wake(self, now: int, weighed: object) -> SpendingGroup | None:
         """At each background wake (ADR-0120 S8): a read begins when
         preparation turns busy, and starts its count again; it ends when
-        preparation turns idle, which closes the window and records the
-        read's questions and works. An idle wake also closes a window opened
-        while idle. The group as an idle wake finds it, None while a read
-        goes on. With nothing changed nothing is written."""
+        preparation turns idle, which closes the window. An idle wake also
+        closes a window opened while idle. The group as an idle wake finds
+        it; None while a read goes on, or when nothing it is weighed on
+        moved since ``weighed``, the marker of the group last weighed. Only
+        a wake that writes takes the write lock; one that finds nothing
+        changed reads a few rows, whatever the library's size."""
 
         def wake() -> SpendingGroup | None:
+            busy, was_busy, asking = self._wake_state()
+            if busy == was_busy and not (asking and not busy):
+                if busy or self._marker(now) == weighed:
+                    return None
+                return self._group(now, False)
             transaction = self._transaction("spending_wake")
             try:
                 transaction.begin()
-                row = self._paused(
-                    "SELECT (" + _BUSY_SQL + "),busy,asking FROM "
-                    "(SELECT 1) LEFT JOIN reviewer_spending_state",
-                    (),
-                ).fetchone()
-                busy, was_busy, asking = bool(row[0]), bool(row[1]), bool(row[2])
+                busy, was_busy, asking = self._wake_state()
                 ended = was_busy and not busy
                 if busy and not was_busy:
                     self._mark_busy(True)
-                elif ended:
+                elif not busy and (was_busy or asking):
                     self._paused(
                         "UPDATE reviewer_spending_state SET busy=0,asking=0,"
                         "asking_since=NULL",
-                        (),
-                    )
-                elif not busy and asking:
-                    self._paused(
-                        "UPDATE reviewer_spending_state SET asking=0,asking_since=NULL",
                         (),
                     )
                 group = None if busy else self._group(now, ended)
@@ -1015,6 +1012,40 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 raise
 
         return self._serialized(wake)
+
+    def _wake_state(self) -> tuple[bool, bool, bool]:
+        """Whether preparation is busy, was at the last wake, and a window
+        is open."""
+        row = self._paused(
+            "SELECT (" + _BUSY_SQL + "),busy,asking FROM "
+            "(SELECT 1) LEFT JOIN reviewer_spending_state",
+            (),
+        ).fetchone()
+        return bool(row[0]), bool(row[1]), bool(row[2])
+
+    def _marker(self, now: int) -> tuple[object, ...]:
+        """What the group and its weighing rest on, read from a bounded
+        number of rows: the month, the limit and the answer, the state, the
+        month's figures and estimates, and the newest comparison, decision
+        and description attempt. Anything that changes the group while
+        preparation is idle moves it; a read moves it at its end."""
+        return (
+            _month(now),
+            *self._paused(
+                "SELECT (SELECT revision||':'||COALESCE(answer,'')||':'||"
+                "COALESCE(answered_at,'') FROM reviewer_spending_limit),"
+                "(SELECT evaluated_month||':'||evaluated_revision||':'||"
+                "COALESCE(released_at,'') FROM reviewer_spending_state),"
+                "(SELECT total(questions)||':'||total(reported+unconfirmed) "
+                "FROM reviewer_spending),"
+                "(SELECT count(*)||':'||total(worst_case) FROM "
+                "reviewer_question_bounds),"
+                "(SELECT max(rowid) FROM cover_considerations),"
+                "(SELECT max(rowid) FROM cover_consideration_events),"
+                "(SELECT max(rowid) FROM description_advice_attempts)",
+                (),
+            ).fetchone(),
+        )
 
     def spending_group(self, now: int) -> SpendingGroup:
         """The group as it stands, read only."""
@@ -1279,6 +1310,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     (),
                 )
             },
+            self._marker(now),
         )
 
     def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:

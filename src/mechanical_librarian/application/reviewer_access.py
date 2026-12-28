@@ -278,7 +278,8 @@ class SpendingGroup:
     wake; ``answer`` the owner's answer while it is valid, and ``pressed``
     whether it was the press. ``settled`` holds each task, service and
     model's counted amount and priced questions over every month, and
-    ``bounds`` each largest worst case opened, for the estimate."""
+    ``bounds`` each largest worst case opened, for the estimate; ``marker``
+    what the store reads, at a few rows, to tell whether any of it moved."""
 
     limit: SpendingLimit
     month: str
@@ -296,6 +297,7 @@ class SpendingGroup:
     works: int
     settled: dict[SpendingKey, tuple[int, int]]
     bounds: dict[SpendingKey, int | None]
+    marker: tuple[object, ...]
 
     @property
     def token(self) -> tuple[object, ...]:
@@ -411,7 +413,7 @@ class ReviewerAccessRepository(Protocol):
     def spending_month(self, now: int) -> SpendingMonth: ...
 
     # Asking first (ADR-0120 S8 and S9), derived beside the ledger answer.
-    def spending_wake(self, now: int) -> SpendingGroup | None: ...
+    def spending_wake(self, now: int, weighed: object) -> SpendingGroup | None: ...
 
     def spending_group(self, now: int) -> SpendingGroup: ...
 
@@ -1022,15 +1024,13 @@ def _waiting(
 
 
 def _weigh(
-    group: SpendingGroup, document: ReviewerAccessDocument, weighed: object
+    group: SpendingGroup, document: ReviewerAccessDocument
 ) -> SpendingRelease | None:
-    """How an idle wake settles the group (ADR-0120 S9), None when it is as
-    last weighed and nothing is written: at a read's end, at a new month or
-    another limit, or when the group changed since the last weighing."""
+    """How an idle wake settles the group (ADR-0120 S9), weighed when
+    something it rests on moved: a read's end, a new month or another limit,
+    or a change to the group; None when nothing is written."""
     current = (group.month, group.limit.revision)
     changed = group.evaluated is None or group.evaluated[:2] != current
-    if not (group.ended or changed or group.token != weighed):
-        return None
     if not (any(group.members) or any(group.excluded)):
         return "none" if changed else None
     if group.limit.limit is None:
@@ -1115,7 +1115,7 @@ class ReviewerAccessOperations:
             "cover_taste_build": taste_daily_requests,
             "cover_taste_judge": judge_daily_requests,
         }
-        # The group's token when last weighed, and the cover suggestions
+        # The marker of the group last weighed, and the cover suggestions
         # due that last waited (ADR-0120 S8 and decision 16): in memory, so
         # the first idle wake after a start weighs once.
         self._weighed: object = None
@@ -2578,7 +2578,9 @@ class ReviewerAccessOperations:
         now = int(self._clock())
         group = cast(
             "SpendingGroup | None",
-            self._serialized(lambda: self._repository.spending_wake(now)),
+            self._serialized(
+                lambda: self._repository.spending_wake(now, self._weighed)
+            ),
         )
         if group is None:
             return False
@@ -2586,7 +2588,9 @@ class ReviewerAccessOperations:
             "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
             self._serialized(self._repository.read),
         )
-        release = _weigh(group, document, self._weighed)
+        release = _weigh(group, document)
+        # Weighed again only once something it rests on moves.
+        self._weighed = group.marker
         if release is None:
             return False
         released = cast(
@@ -2597,16 +2601,9 @@ class ReviewerAccessOperations:
                 )
             ),
         )
-        if released is None:
-            # The group moved since this wake read it: the next re-weighs.
-            return False
-        # Weighed again only once the group moves after this settling.
-        settled = cast(
-            "SpendingGroup",
-            self._serialized(lambda: self._repository.spending_group(now)),
-        )
-        self._weighed = settled.token
-        return released
+        # Settled or not, the group moved: the next wake weighs it again.
+        self._weighed = None
+        return bool(released)
 
     def revision_is_current(self, revision: int) -> bool:
         return cast(
