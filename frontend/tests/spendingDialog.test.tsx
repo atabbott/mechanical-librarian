@@ -18,7 +18,7 @@ import {
   modelEstimateLine,
   shownWaiting,
   suggestionsAtLimit,
-  tasteEstimateLines,
+  tasteEstimateLine,
   waitingHeading,
   waitingParagraph,
 } from '../src/reviewerSpending'
@@ -29,7 +29,6 @@ const dollar = 1_000_000_000
 const waiting = (overrides: Partial<SpendingWaiting> = {}): SpendingWaiting => ({
   cover_observation: 380,
   description_rewrite: 32,
-  cover_taste_judge: 0,
   at_limit: false,
   estimate: 21 * dollar,
   fits: false,
@@ -62,7 +61,7 @@ describe('the words for questions that wait', () => {
     )
   })
 
-  it('says one kind, the limit, the suggestions due and no estimate', () => {
+  it('says one kind, the limit and no estimate', () => {
     const view = limited()
     expect(waitingParagraph(view, waiting({ description_rewrite: 0 }))).toBe(
       'The last scan prepared every book and left out 380 cover comparisons. Their estimate is $21, and $11.60 of your $30 monthly limit is left.',
@@ -70,23 +69,10 @@ describe('the words for questions that wait', () => {
     expect(
       waitingParagraph(
         limited({ left: 30 * dollar }),
-        waiting({ at_limit: true, estimate: 41 * dollar, cover_taste_judge: 310 }),
+        waiting({ at_limit: true, estimate: 41 * dollar }),
       ),
     ).toBe(
-      '380 cover comparisons and 32 description suggestions were left out at the monthly limit. Their estimate is $41, and $30 of your $30 monthly limit is left. 310 cover suggestions are due too.',
-    )
-    expect(
-      waitingParagraph(
-        limited({ left: 1_600_000_000 }),
-        waiting({
-          cover_observation: 0,
-          description_rewrite: 0,
-          cover_taste_judge: 310,
-          estimate: 4 * dollar,
-        }),
-      ),
-    ).toBe(
-      '310 cover suggestions are due. Their estimate is $4, and $1.60 of your $30 monthly limit is left.',
+      '380 cover comparisons and 32 description suggestions were left out at the monthly limit. Their estimate is $41, and $30 of your $30 monthly limit is left.',
     )
     expect(waitingParagraph(view, waiting({ description_rewrite: 0, estimate: null }))).toBe(
       'The last scan prepared every book and left out 380 cover comparisons. There is no estimate for this model. $11.60 of your $30 monthly limit is left.',
@@ -119,13 +105,8 @@ describe('the words for questions that wait', () => {
       'Claude Sonnet writes description suggestions for your 1,722 works again, an estimated $3. $1.60 of your $30 monthly limit is left. At the limit, books are prepared without the remaining suggestions.',
     )
     expect(
-      tasteEstimateLines(
-        limited({ taste: { build: 400_000_000, suggestions_due: 310, suggestions: 4 * dollar } }),
-      ),
-    ).toEqual([
-      'Estimate for one taste profile: about $0.40',
-      'Estimate for the 310 suggestions due: about $4',
-    ])
+      tasteEstimateLine(limited({ taste: { build: 400_000_000, suggestions_held: false } })),
+    ).toBe('Estimate for one taste profile: about $0.40')
     expect(
       suggestionsAtLimit(Date.UTC(2027, 0, 1) / 1000, new Date(Date.UTC(2026, 11, 28))),
     ).toMatch(
@@ -213,19 +194,11 @@ describe('Activity’s condition while questions wait', () => {
 
 describe('the words for one question, and for no estimate', () => {
   it('says the singular lines and the removal with no estimate as accepted', () => {
-    const one = waiting({
-      cover_observation: 0,
-      description_rewrite: 0,
-      cover_taste_judge: 1,
-      estimate: 20_000_000,
-    })
+    const one = waiting({ cover_observation: 1, description_rewrite: 0, estimate: 20_000_000 })
     const view = limited({ left: 10_000_000, waiting: one })
     expect(waitingParagraph(view, one)).toBe(
-      '1 cover suggestion is due. Its estimate is $0.02, and $0.01 of your $30 monthly limit is left.',
+      'The last scan prepared every book and left out 1 cover comparison. Its estimate is $0.02, and $0.01 of your $30 monthly limit is left.',
     )
-    expect(
-      waitingParagraph(view, waiting({ description_rewrite: 0, cover_taste_judge: 1 })),
-    ).toMatch(/ 1 cover suggestion is due too\.$/u)
     const single = limited({
       waiting: waiting({ cover_observation: 1, description_rewrite: 0, estimate: 50_000_000 }),
     })

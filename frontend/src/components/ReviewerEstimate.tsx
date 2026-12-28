@@ -6,7 +6,7 @@ import type { SpendingEstimate } from '../reviewerSpending'
 import {
   estimateFor,
   modelEstimateLine,
-  tasteEstimateLines,
+  tasteEstimateLine,
   useReviewerSpending,
 } from '../reviewerSpending'
 import { useReviewContext } from '../router'
@@ -32,16 +32,10 @@ export const ReviewerEstimate = ({
   )
 }
 
-// Beside the taste models: one profile, and the suggestions due.
+// Beside the taste profile model, once one is chosen: one profile.
 export const TasteEstimate = () => {
   const { http } = useReviewContext()
   const view = useReviewerSpending(http).data
   if (view?.limit == null) return null
-  return (
-    <>
-      {tasteEstimateLines(view).map((line) => (
-        <p key={line}>{line}</p>
-      ))}
-    </>
-  )
+  return <p className="settings-reviewer-note">{tasteEstimateLine(view)}</p>
 }

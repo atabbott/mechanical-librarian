@@ -2604,7 +2604,7 @@
       },
       "SpendingTasteView": {
         "additionalProperties": false,
-        "description": "One taste profile build's estimate, the suggestions due and theirs.",
+        "description": "One taste profile build's estimate, and whether the last cover\nsuggestion due was held for the monthly limit (decision 16).",
         "properties": {
           "build": {
             "anyOf": [
@@ -2619,30 +2619,14 @@
             ],
             "title": "Build"
           },
-          "suggestions": {
-            "anyOf": [
-              {
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Suggestions"
-          },
-          "suggestions_due": {
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Suggestions Due",
-            "type": "integer"
+          "suggestions_held": {
+            "title": "Suggestions Held",
+            "type": "boolean"
           }
         },
         "required": [
           "build",
-          "suggestions_due",
-          "suggestions"
+          "suggestions_held"
         ],
         "title": "SpendingTasteView",
         "type": "object"
@@ -2673,7 +2657,7 @@
       },
       "SpendingWaitingView": {
         "additionalProperties": false,
-        "description": "The questions that wait for the press or a changed limit (ADR-0120\ndecision 13): covers and descriptions, the cover suggestions due that\nwere not cleared, whether all were left out at the limit rather than\nheld for a read's end, their estimate and whether it fits, and the\nowner's answer 'without' while it holds them.",
+        "description": "The questions that wait for the press or a changed limit (ADR-0120\ndecision 13): covers and descriptions, whether all were left out at the\nlimit rather than held for a read's end, their estimate and whether it\nfits, as the background wake weighs them, and the owner's answer\n'without' while it holds them.",
         "properties": {
           "answer": {
             "anyOf": [
@@ -2695,12 +2679,6 @@
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Cover Observation",
-            "type": "integer"
-          },
-          "cover_taste_judge": {
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Cover Taste Judge",
             "type": "integer"
           },
           "description_rewrite": {
@@ -2730,7 +2708,6 @@
         "required": [
           "cover_observation",
           "description_rewrite",
-          "cover_taste_judge",
           "at_limit",
           "estimate",
           "fits",

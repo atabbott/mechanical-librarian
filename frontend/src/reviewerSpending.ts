@@ -181,25 +181,15 @@ export const estimateFor = (
 ) =>
   view?.estimates.find((row) => row.task === task && row.engine === engine && row.model === model)
 
-/** Beside the taste models: one profile, and the suggestions due. */
-export const tasteEstimateLines = (view: ReviewerSpendingView) => {
-  const { build, suggestions, suggestions_due: due } = view.taste
-  const lines = [
-    build === null ? noEstimate : `Estimate for one taste profile: about ${estimated(build)}`,
-    ...(due < 1
-      ? []
-      : [
-          suggestions === null
-            ? noEstimate
-            : `Estimate for the ${count(due)} suggestions due: about ${estimated(suggestions)}`,
-        ]),
-  ]
-  return lines.filter((line, index) => lines.indexOf(line) === index)
-}
+/** Beside the taste profile model: one profile. */
+export const tasteEstimateLine = ({ taste }: ReviewerSpendingView) =>
+  taste.build === null
+    ? noEstimate
+    : `Estimate for one taste profile: about ${estimated(taste.build)}`
 
-/** Every question the group holds or leaves out, suggestions included. */
+/** Every cover and description question the group holds or leaves out. */
 export const waitingCount = (waiting: SpendingWaiting) =>
-  waiting.cover_observation + waiting.description_rewrite + waiting.cover_taste_judge
+  waiting.cover_observation + waiting.description_rewrite
 
 // Under the field while questions wait and a higher amount is typed. Its
 // singular form is not in the accepted wording, so it is not said for one.
@@ -275,19 +265,15 @@ const leftOfLimit = (view: ReviewerSpendingView) =>
 
 export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWaiting) => {
   const kinds = leftOutKinds(waiting)
-  const due = waiting.cover_taste_judge
   const one = waitingCount(waiting) === 1
   const estimate =
     waiting.estimate === null
       ? `There is no estimate for this model. ${leftOfLimit(view)}`
       : `${one ? 'Its' : 'Their'} estimate is ${estimated(waiting.estimate)}, and ${leftOfLimit(view)}`
-  const suggestions =
-    due === 1 ? '1 cover suggestion is due' : `${count(due)} cover suggestions are due`
-  if (kinds === '') return `${suggestions}. ${estimate}`
   const lead = waiting.at_limit
     ? `${kinds} ${one ? 'was' : 'were'} left out at the monthly limit.`
     : `The last scan prepared every book and left out ${kinds}.`
-  return [lead, estimate, due > 0 ? `${suggestions} too.` : null].filter(Boolean).join(' ')
+  return `${lead} ${estimate}`
 }
 
 // Attention's line; with no estimate it says only how many wait.

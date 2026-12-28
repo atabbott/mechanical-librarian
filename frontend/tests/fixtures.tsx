@@ -399,7 +399,7 @@ export const noLimitSpending: ReviewerSpendingView = {
   read: null,
   waiting: null,
   estimates: [],
-  taste: { build: null, suggestions_due: 0, suggestions: null },
+  taste: { build: null, suggestions_held: false },
 }
 export const createHttp = (): ReviewHttp => ({
   getOwnerLinkView: vi.fn(async () => unofferedLinkView),

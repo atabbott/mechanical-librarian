@@ -855,14 +855,13 @@ class SpendingReadView(_Closed):
 
 class SpendingWaitingView(_Closed):
     """The questions that wait for the press or a changed limit (ADR-0120
-    decision 13): covers and descriptions, the cover suggestions due that
-    were not cleared, whether all were left out at the limit rather than
-    held for a read's end, their estimate and whether it fits, and the
-    owner's answer 'without' while it holds them."""
+    decision 13): covers and descriptions, whether all were left out at the
+    limit rather than held for a read's end, their estimate and whether it
+    fits, as the background wake weighs them, and the owner's answer
+    'without' while it holds them."""
 
     cover_observation: _Amount
     description_rewrite: _Amount
-    cover_taste_judge: _Amount
     at_limit: StrictBool
     estimate: _Amount | None
     fits: StrictBool
@@ -917,11 +916,11 @@ class TestedDescriptionModel(DescriptionModelMetadata):
 
 
 class SpendingTasteView(_Closed):
-    """One taste profile build's estimate, the suggestions due and theirs."""
+    """One taste profile build's estimate, and whether the last cover
+    suggestion due was held for the monthly limit (decision 16)."""
 
     build: _Amount | None
-    suggestions_due: _Amount
-    suggestions: _Amount | None
+    suggestions_held: StrictBool
 
 
 class ReviewerSpendingView(_Closed):
@@ -1152,11 +1151,11 @@ class ReviewerAccessOperations:
             "cover_taste_build": taste_daily_requests,
             "cover_taste_judge": judge_daily_requests,
         }
-        # The marker of the group last weighed, and the cover suggestions
-        # due that last waited (ADR-0120 S8 and decision 16): in memory, so
-        # the first idle wake after a start weighs once.
+        # The marker of the group last weighed, and whether the last cover
+        # suggestion due was held (ADR-0120 S8 and decision 16): in memory,
+        # so the first idle wake after a start weighs once.
         self._weighed: object = None
-        self._suggestions_due = 0
+        self._suggestions_held = False
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
@@ -2475,11 +2474,9 @@ class ReviewerAccessOperations:
     ) -> tuple[
         SpendingWaitingView | None, list[SpendingEstimateView], SpendingTasteView
     ]:
-        due = self._suggestions_due
         counts: dict[ReviewerTask, int] = {
             "cover_observation": group.members[0],
             "description_rewrite": group.members[1],
-            "cover_taste_judge": due,
         }
         waiting_questions = _waiting(group, document, counts)
         left = (
@@ -2493,7 +2490,6 @@ class ReviewerAccessOperations:
             else SpendingWaitingView(
                 cover_observation=counts["cover_observation"],
                 description_rewrite=counts["description_rewrite"],
-                cover_taste_judge=due,
                 at_limit=not group.held,
                 estimate=_bounded(estimate(waiting_questions)),
                 fits=fits(waiting_questions, left),
@@ -2514,17 +2510,12 @@ class ReviewerAccessOperations:
                 _estimate_row(task, service, model, prices, group)
                 for service, model, prices in chosen
             )
-        build, judge = (
-            _waiting(group, document, {task: 1})[0].per_question
-            for task in ("cover_taste_build", "cover_taste_judge")
-        )
+        build = _waiting(group, document, {"cover_taste_build": 1})[0].per_question
         return (
             waiting,
             rows,
             SpendingTasteView(
-                build=_bounded(build),
-                suggestions_due=due,
-                suggestions=None if judge is None else _bounded(judge * due),
+                build=_bounded(build), suggestions_held=self._suggestions_held
             ),
         )
 
@@ -2580,8 +2571,8 @@ class ReviewerAccessOperations:
     def suggestions_cleared(self, due: int) -> bool:
         """Whether the cover suggestions due may be asked at this wake: no
         limit, an open window, the press, or their estimate fits; else they
-        wait and join the questions waiting (ADR-0120 decision 16). Unread,
-        they are held, the safe side."""
+        wait, and the taste page says so (ADR-0120 decision 16). Unread, they
+        are held, the safe side."""
         now = int(self._clock())
         try:
             document, _engines = cast(
@@ -2608,7 +2599,7 @@ class ReviewerAccessOperations:
                 )
             )
         )
-        self._suggestions_due = 0 if cleared else due
+        self._suggestions_held = not cleared
         return cleared
 
     def resume_after_spending(self) -> bool:

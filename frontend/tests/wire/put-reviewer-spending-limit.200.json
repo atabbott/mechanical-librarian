@@ -9,8 +9,7 @@
     "revision": 1,
     "taste": {
       "build": null,
-      "suggestions": null,
-      "suggestions_due": 0
+      "suggestions_held": false
     },
     "unconfirmed": {
       "amount": 0,
@@ -23,7 +22,6 @@
       "answer": null,
       "at_limit": true,
       "cover_observation": 0,
-      "cover_taste_judge": 0,
       "description_rewrite": 1,
       "estimate": null,
       "fits": false

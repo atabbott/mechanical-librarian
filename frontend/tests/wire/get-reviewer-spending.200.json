@@ -9,8 +9,7 @@
     "revision": 0,
     "taste": {
       "build": null,
-      "suggestions": null,
-      "suggestions_due": 0
+      "suggestions_held": false
     },
     "unconfirmed": {
       "amount": 0,

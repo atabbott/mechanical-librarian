@@ -2944,19 +2944,19 @@ def test_with_no_limit_nothing_is_held_and_nothing_waits(tmp_path: Any) -> None:
 def test_the_suggestions_due_wait_unless_the_window_is_open_or_the_owner_pressed(
     tmp_path: Any,
 ) -> None:
-    """Decision 16 over the number due: a taste model has no estimate until
-    20 of its questions are settled, so under a limit the due suggestions
-    wait and join the questions waiting, until a read is let ask or the
-    owner presses; then they are cleared."""
+    """Decision 16: a taste model has no estimate until 20 of its questions
+    are settled, so under a limit the due suggestions wait until a read is
+    let ask or the owner presses. The taste page says they wait; the group
+    Activity weighs is the wake's, covers and descriptions only, so its
+    estimate and fit are the ones the wake acts on (R6)."""
     operations, _now = _held_operations(tmp_path)
     assert operations.suggestions_cleared(310) is False
     view = operations.spending()
-    assert view.waiting is not None
-    assert (view.waiting.cover_taste_judge, view.waiting.estimate) == (310, None)
-    assert (view.taste.suggestions_due, view.taste.suggestions) == (310, None)
+    assert view.waiting is None
+    assert view.taste.suggestions_held is True
     view = operations.ask_until_the_limit(view.revision)
     assert operations.suggestions_cleared(310) is True
-    assert operations.spending().waiting is None
+    assert operations.spending().taste.suggestions_held is False
 
 
 def test_without_holds_the_group_and_only_a_new_month_or_limit_voids_it(

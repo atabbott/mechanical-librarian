@@ -278,7 +278,7 @@ function SuggestionsHeld({ view }: { view: TasteProfile }) {
   const line =
     resumes !== null && spending.reached?.at != null
       ? suggestionsAtLimit(resumes, new Date())
-      : (shownWaiting(spending)?.cover_taste_judge ?? 0) > 0
+      : spending.taste.suggestions_held
         ? suggestionsWaiting
         : null
   return line === null ? null : (
