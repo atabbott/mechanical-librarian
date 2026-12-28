@@ -122,7 +122,7 @@ A walk of a large share takes minutes, and a request must not wait for one.
 
 ## Amendment: hash the files whose size another shares (#1344)
 
-Status: proposed (2026-12-27) (#1344)
+Status: accepted (2026-12-28, the owner's own answer)
 
 The owner's decision of 2026-10-31 allows a file to be opened to hash it, only
 when its size ties with another file's, read-only and within a run's budget.
