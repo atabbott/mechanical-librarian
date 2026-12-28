@@ -1068,6 +1068,79 @@ def test_another_record_decides_beside_a_close_link(tmp_path: Path) -> None:
     assert {"narrators", "genres", "tags", "description", "language"} <= decided
 
 
+@pytest.mark.parametrize("gap", [180, 600])
+def test_another_books_asin_in_the_file_decides_nothing_beside_a_close_link(
+    tmp_path: Path, gap: int
+) -> None:
+    """The file's tag holds another book's ASIN, whose recording runs exactly as
+    long as the file. Only that recording states these fields (#2893)."""
+    other = "B0SYNE7P9K"
+    only_the_other_states = {
+        "description",
+        "genres",
+        "isbn",
+        "language",
+        "narrators",
+        "publisher",
+        "tags",
+    }
+    named = {
+        "title": "Harbour of Glass",
+        "authors": [{"name": "Mara Quill"}],
+        "narrators": [{"name": "Olaf Other"}],
+    }
+
+    def audible(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/products"):
+            return prep._json(
+                payload("audible_search") | {"products": [], "total_results": 0}
+            )
+        product = payload("audible_search")["products"][0]
+        return prep._json(
+            {
+                "product": product
+                | named
+                | {"asin": other, "runtime_length_min": (STATED - gap) // 60}
+                if request.url.path.endswith(other)
+                else product
+                | dict.fromkeys(
+                    (
+                        "language",
+                        "merchandising_summary",
+                        "narrators",
+                        "publisher_name",
+                        "publisher_summary",
+                    )
+                )
+            }
+        )
+
+    def audnexus(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chapters") or other not in request.url.path:
+            return httpx.Response(404, json={})
+        body = json.loads(_audnexus((STATED - gap) // 60)(request).content)
+        return prep._json(body | named)
+
+    report = _report(
+        tmp_path / "r",
+        STATED - gap,
+        (ClaimKind.ASIN, other, "embedded_tag", None),
+        audible=audible,
+        audnexus=audnexus,
+    )
+
+    assert _outcome(report) == ("admitted", None)
+    assert owner_band_recordings(report)
+    for name in ("audible_catalog", "audnexus"):
+        assert any(
+            candidate.identity.endswith(other)
+            for candidate in prep._provider(report, name).candidates
+        ), name
+    decided, _ = _automatic(tmp_path / "a", report)
+    assert "title" in decided
+    assert decided.isdisjoint(only_the_other_states)
+
+
 def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
     tmp_path: Path,
 ) -> None:
