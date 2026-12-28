@@ -360,12 +360,17 @@ _WAITING_STAMP_ROWS = {
     "field_effect_authorities": "decision_id,current,updated_at",
     "field_effects": "plan_id,decision_id,connection_name,library_name,work_id,"
     "destination,state,attempt,updated_at",
+    # The genre list revision a case's set was read under, and the changes
+    # that list folds, which its check reads it through (#1347). Neither has a
+    # rowid to name its rows by.
+    "genre_list_changes": "*",
     "ledger_meta": "*",
     "metadata_policy_resolutions": "*",
     "metadata_policy_state": "*",
     "owner_cover_pointers": "*",
     "owner_field_answers": "*",
     "owner_settings": "*",
+    "proposal_set_genre_lists": "*",
     "review_case_episodes": "*",
     "review_case_field_facts": "*",
     "reviewer_access": "*",

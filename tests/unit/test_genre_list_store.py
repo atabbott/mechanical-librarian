@@ -732,3 +732,33 @@ def test_a_policy_save_and_a_change_under_one_running_action_restart_it_once(
         assert published
     finally:
         repository.close()
+
+
+def test_a_change_and_a_set_read_under_it_move_the_waiting_stamp(
+    tmp_path: Path,
+) -> None:
+    """A waiting decision's check reads its set's genre list, so a change and
+    the revision a set is recorded under each move the stamp that lets an
+    idle pass skip evaluating again (#2653)."""
+    repository, published = genre_store(
+        tmp_path / "store", ((("Werewolves",), None), (("Fantasy",), None))
+    )
+    try:
+        before = repository.field_effect_waiting_stamp()
+        assert before is not None
+        assert repository.field_effect_waiting_stamp() == before
+        _map_werewolves(repository, 3)
+        changed = repository.field_effect_waiting_stamp()
+        assert changed not in {None, before}
+        # The unmoved work's set, published again under revision 1, records it.
+        republished = evaluate_report(published[1][0])
+        repository.publish_proposal(republished)
+        assert (
+            proposal_genre_list(
+                repository._connection, republished.proposal_set_id, LIBRARY
+            )[0]
+            == 1
+        )
+        assert repository.field_effect_waiting_stamp() not in {None, changed}
+    finally:
+        repository.close()
