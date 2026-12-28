@@ -1439,12 +1439,13 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Automatic fills an empty series,
   description or genre list when one source record proves the value is about
   this book and none describes another work. A record that agrees but proves
-  nothing no longer stops the fill. Empty genres now need a proving record.
-  Four cases are left to you: one book's place in a series for a title naming
-  more than one book, a sample or part of a book, a translation or adaptation,
-  and a series named after an author. A record the book's own ISBN or ASIN
-  lookup found is not taken for another book, "Part 2" at position 2 of a
-  series is not a part, and a translation in the book's own language fills
+  nothing no longer stops the fill. Empty genres now need a proving record,
+  except an audiobook's genres that hold only format words. Four cases are
+  left to you: one book's place in a series for a title naming more than one
+  book, a sample or part of a book, a translation or adaptation, and a series
+  named after an author. A record the book's own ISBN or ASIN lookup found is
+  not taken for another book, "Part 2" at position 2 of a series is not a
+  part, and a translation in the book's own language fills
   (#1311). A record the book's own ISBN lookup found also proves an ebook
   whose title adds only a decoration such as a series in brackets,
   "A Novel" or a blurb after a colon, when the authors are the same people

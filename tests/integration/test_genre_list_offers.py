@@ -160,6 +160,14 @@ LEFT_OUT = (
             None,
             id="two records of one provider",
         ),
+        # Format words count as no genres, so the same is true beside them.
+        pytest.param(
+            audiobook_genre_report(
+                ("Audiobook",), ("Horror Fiction",), ("Ghost Stories", "History")
+            ),
+            None,
+            id="an audiobook with only format words",
+        ),
         # Control: the second source's only name is left out of the list.
         pytest.param(
             sourced_genre_report(

@@ -602,10 +602,11 @@ list's order. Two that share none are offered side by side.
 Automatic does not read the list. Genres and tags copy one complete, ordered
 list from a source tied to this work, with nothing added or renamed. Filling
 empty genres needs a record that proves the list is about this book
-([Empty fields](#empty-fields)). Changing genres already set needs only no
-contradiction, and creator names that differ only in a fixed set of display
-forms count as none. They do not prove the same work. When real alternatives
-compete, Automatic abstains. Under `fill_empty`, genres already set are kept.
+([Empty fields](#empty-fields)). Changing genres already set, or filling an
+audiobook's list of only format words, needs only no contradiction, and creator
+names that differ only in a fixed set of display forms count as none. They do
+not prove the same work. When real alternatives compete, Automatic abstains.
+Under `fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed

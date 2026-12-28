@@ -4326,13 +4326,18 @@ def _automatic_withheld(
         # No source offered a value other than the current one, so there is
         # no disagreement to state (#2012).
         message = None
+    elif (
+        outcome.reason_code == "ambiguous_evidence"
+        and genres_read_as_one
+        and len(field["proposed_values"]) == 1
+    ):
+        # Only the sources' own names differ; the one list offered holds them
+        # all, whatever the field has now.
+        message = None
     elif outcome.reason_code == "ambiguous_evidence" and _lone_candidate_for_empty(
         field
     ):
-        if genres_read_as_one:
-            message = None
-        else:
-            message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
+        message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
     elif outcome.reason_code == "evidence_sufficiency_manual" and (
         "competing_evidence" in field.get("notices", ())
     ):
