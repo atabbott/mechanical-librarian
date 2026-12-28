@@ -1028,8 +1028,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
     def _marker(self, now: int) -> tuple[object, ...]:
         """What the group and its weighing rest on, read from a bounded
         number of rows: the month, the reviewer document (its models and
-        prices), the limit and the answer, the state, the month's figures
-        and estimates, and the newest comparison, decision and description
+        prices), the limit and the answer, the state, the month's figures,
+        open charges and estimates, and the newest comparison, decision and description
         attempt. Anything that changes the group while
         preparation is idle moves it; a read moves it at its end."""
         return (
@@ -1042,6 +1042,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 "COALESCE(released_at,'') FROM reviewer_spending_state),"
                 "(SELECT total(questions)||':'||total(reported+unconfirmed) "
                 "FROM reviewer_spending),"
+                "(SELECT count(*)||':'||total(worst_case) FROM "
+                "reviewer_open_charges),"
                 "(SELECT count(*)||':'||total(worst_case) FROM "
                 "reviewer_question_bounds),"
                 "(SELECT max(rowid) FROM cover_considerations),"

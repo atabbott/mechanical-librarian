@@ -24,6 +24,7 @@ from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
     ReviewerAccessStoreError,
 )
+from mechanical_librarian.application.reviewer_access import OpenedQuestion
 from tests.support.reviewer_answer_volume import (
     _access,
     _limit,
@@ -523,3 +524,40 @@ def test_a_new_reviewer_document_moves_the_marker_so_new_prices_are_weighed(
         # Whatever read the new document starts has ended unseen.
         _idle(connection)
         assert store.spending_wake(volume.now, marker) is not None
+
+
+def test_an_open_question_that_then_costs_nothing_has_the_group_weighed_again(
+    volume: _Volume,
+) -> None:
+    """The group is weighed while other questions are out and does not fit
+    beside their worst case; the service then refuses them, so they cost
+    nothing. That moves the marker: the next idle wake sends the group."""
+    _limit(volume, 5)
+    _access(volume, lambda access: access.answer_spending("without"))
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        store = ReviewerAccessStore(connection)
+        operations = _operations(connection, volume.now)
+        store.set_spending_limit(6, store.spending_limit().revision, volume.now)
+        opened = [
+            store.open_question(
+                "cover_taste_build",
+                "openrouter",
+                "synthetic/reviewer",
+                store.read()[0].revision,
+                volume.now,
+                5000,
+                worst,
+                early=True,
+                exempt=True,
+            )
+            for worst in (5_000_000_000, 999_000_000)
+        ]
+        assert operations.resume_after_spending() is False
+        assert operations.spending().waiting.fits is False
+        for question in opened:
+            assert isinstance(question, OpenedQuestion)
+            store.release_question(question.charge_id)
+        assert operations.resume_after_spending() is True
+        assert operations.resume_after_spending() is False
