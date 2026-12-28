@@ -549,7 +549,7 @@ class _PricedJudgeLab(_JudgeLab):
     ) -> TasteJudgeReply:
         def ask() -> TasteJudgeReply:
             self.requests.append(request)
-            return TasteJudgeReply(cast(str, _answer(request)), True)
+            return TasteJudgeReply(_answer(request), True)
 
         return charged(charge, ask, worst_case=1_000_000, cost=500_000)
 
