@@ -838,7 +838,8 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         """Set, change or remove the limit at the next revision, refused when
         ``expected_revision`` is no longer current, and the month of ``now``
         as it committed. Nothing else changes: no pause ends, no answer goes
-        stale and no scan starts (decision 1)."""
+        stale and no scan starts (decision 1), but a first limit closes the
+        window its removal opened, so what that read finds is held."""
         if (
             (limit is not None and (type(limit) is not int or not 1 <= limit <= 10_000))
             or type(expected_revision) is not int
@@ -852,8 +853,11 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             transaction = self._transaction("set_reviewer_spending_limit")
             try:
                 transaction.begin()
-                if self._limit().revision != expected_revision:
+                current = self._limit()
+                if current.revision != expected_revision:
                     raise ReviewerAccessStoreError("reviewer spending limit is stale")
+                if current.limit is None:
+                    self._close_window()
                 self._paused(
                     "INSERT INTO reviewer_spending_limit(singleton,limit_dollars,"
                     "revision,changed_at) VALUES(1,?,?,?) ON CONFLICT(singleton) "
@@ -1131,11 +1135,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                     if answer == "ask":
                         self._window(now)
                     else:
-                        self._paused(
-                            "UPDATE reviewer_spending_state SET asking=0,"
-                            "asking_since=NULL",
-                            (),
-                        )
+                        self._close_window()
                 transaction.commit()
             except BaseException:
                 transaction.rollback()
@@ -1161,6 +1161,11 @@ class ReviewerAccessStore(ReviewerRequestCounting):
             "UPDATE reviewer_spending_state SET asking=1,asking_since=?", (now,)
         )
         self._mark_busy(bool(self._paused(_BUSY_SQL, ()).fetchone()[0]))
+
+    def _close_window(self) -> None:
+        self._paused(
+            "UPDATE reviewer_spending_state SET asking=0,asking_since=NULL", ()
+        )
 
     def _mark_busy(self, busy: bool) -> None:
         """Keep whether preparation is busy; a read that begins starts its

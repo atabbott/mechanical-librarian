@@ -561,3 +561,25 @@ def test_an_open_question_that_then_costs_nothing_has_the_group_weighed_again(
             store.release_question(question.charge_id)
         assert operations.resume_after_spending() is True
         assert operations.resume_after_spending() is False
+
+
+def test_a_limit_set_while_its_removal_releases_holds_what_that_read_finds(
+    volume: _Volume,
+) -> None:
+    """Removing the limit opens the window for the waiting questions; a new
+    limit closes it, so what the read still finds is asked about first. A
+    limit changed to another leaves the window as it is."""
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        store = ReviewerAccessStore(connection)
+        operations = _operations(connection, volume.now)
+        operations.set_monthly_limit(None, store.spending_limit().revision)
+        assert not store.spending_held("cover_observation")
+        operations.set_monthly_limit(1, store.spending_limit().revision)
+        assert store.spending_held("cover_observation")
+        operations.ask_until_the_limit(store.spending_limit().revision)
+        assert not store.spending_held("cover_observation")
+        operations.set_monthly_limit(2, store.spending_limit().revision)
+        assert not store.spending_held("cover_observation")
