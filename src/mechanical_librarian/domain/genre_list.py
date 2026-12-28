@@ -18,6 +18,10 @@ from functools import cache
 from types import MappingProxyType
 from typing import Final
 
+from mechanical_librarian.domain.evidence_bounds import (
+    EvidenceValueError,
+    validate_projection_text,
+)
 from mechanical_librarian.domain.starter_genres import STARTER_GENRE_LIST_TEXT
 
 # Apostrophes and full stops are dropped; dashes, hyphens and underscores read
@@ -145,6 +149,8 @@ GENRE_LIST_CHANGES: Final = (
 NAME_CHANGES: Final = frozenset(GENRE_LIST_CHANGES[:4])
 # ADR-0118 decision 12: the names and genres of an owner's own per library.
 MOST_OWNER_ROWS: Final = 2_000
+# The longest name a list takes, in code points.
+MOST_NAME_LENGTH: Final = 512
 MOST_GENRES_PER_NAME: Final = 2
 _GENRE_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -235,6 +241,14 @@ class GenreMeaning:
 UNKNOWN: Final = GenreMeaning()
 
 
+def _safe_name(name: object) -> bool:
+    try:
+        validate_projection_text(name, "genre name", MOST_NAME_LENGTH)
+    except EvidenceValueError:
+        return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class GenreListChange:
     """One owner change to a library's list, as its ledger row holds it."""
@@ -251,6 +265,7 @@ class GenreListChange:
             self.kind not in GENRE_LIST_CHANGES
             or (self.name is None) != (self.name_key is None)
             or (named and self.name_key != genre_name_key(str(self.name)))
+            or (named and not _safe_name(self.name))
             or (self.genre_id is not None and not _GENRE_ID.fullmatch(self.genre_id))
             or (
                 self.genres is not None
@@ -354,21 +369,29 @@ def apply_genre_list_changes(changes: Iterable[GenreListChange]) -> EffectiveGen
     removed: set[str] = set()
     added: dict[str, str] = {}
     named: dict[str, tuple[str, GenreMeaning]] = {}
+    # The names a rename took from a genre, each with the genre it still means.
+    # The latest answer for a name wins: its own, or the genre that took it.
+    former: dict[str, tuple[str, str]] = {}
     starter_ids = {genre_id_for_starter(name): name for name in starter_genres}
     for change in changes:
+        genre_id = str(change.genre_id)
+        if change.name_key is not None:
+            former.pop(change.name_key, None)
         if change.kind == "add_genre":
-            added[str(change.genre_id)] = str(change.name)
+            added[genre_id] = str(change.name)
         elif change.kind == "rename_genre":
-            if change.genre_id in added:
-                added[str(change.genre_id)] = str(change.name)
-            else:
-                renamed[str(change.genre_id)] = str(change.name)
+            held = added if genre_id in added else renamed
+            name = held.get(genre_id, starter_ids.get(genre_id, str(change.name)))
+            held[genre_id] = str(change.name)
+            if (key := genre_name_key(name)) != change.name_key:
+                former[key] = (name, genre_id)
         elif change.kind == "remove_genre":
-            if added.pop(str(change.genre_id), None) is None:
-                removed.add(str(change.genre_id))
+            if added.pop(genre_id, None) is None:
+                removed.add(genre_id)
         elif change.kind == "undo_genre":
-            renamed.pop(str(change.genre_id), None)
-            removed.discard(str(change.genre_id))
+            renamed.pop(genre_id, None)
+            removed.discard(genre_id)
+            former = {key: row for key, row in former.items() if row[1] != genre_id}
         elif change.kind == "undo_name":
             named.pop(str(change.name_key), None)
         else:
@@ -409,6 +432,20 @@ def apply_genre_list_changes(changes: Iterable[GenreListChange]) -> EffectiveGen
             None if starter is None else starter.starter,
             True,
         )
+    # A renamed genre keeps its former names, until an answer gives one another
+    # meaning; one the list reads that way already needs no row of its own.
+    kept_names = set(named)
+    for key, (name, genre_id) in former.items():
+        starter = names.get(key)
+        meaning = GenreMeaning((genre_id,))
+        if genre_id in live and (starter is None or starter.meaning != meaning):
+            names[key] = NameRow(
+                name if starter is None else starter.name,
+                meaning,
+                None if starter is None else starter.starter,
+                True,
+            )
+            kept_names.add(key)
     # A genre's own name always means that genre.
     for genre_row in live.values():
         key = genre_name_key(genre_row.name)
@@ -443,7 +480,7 @@ def apply_genre_list_changes(changes: Iterable[GenreListChange]) -> EffectiveGen
         reader,
         genres,
         MappingProxyType(names),
-        len(named) + len(added) + len(renamed.keys() | removed),
+        len(kept_names) + len(added) + len(renamed.keys() | removed),
     )
 
 
@@ -587,6 +624,7 @@ def changed_genre_list(
 __all__ = [
     "GENRE_LIST_CHANGES",
     "LEFT_OUT_REASONS",
+    "MOST_NAME_LENGTH",
     "MOST_OWNER_ROWS",
     "OWNER_LEFT_OUT",
     "UNKNOWN",

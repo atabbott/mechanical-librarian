@@ -4694,8 +4694,9 @@ _BODY_PATH_LIMITS = {
     "/api/v1/library/find/searches": 16_384,
     # A work's address and a link row id (#1477).
     "/api/v1/library/link/withdraw": 4_096,
-    # One genre list change: a 512-code-point name and two genre ids (#1347).
-    "/api/v1/library/genres/changes": 4_096,
+    # One genre list change: a 512-code-point name, even with every code point
+    # escaped as JSON surrogate pairs, and two genre ids (#1347).
+    "/api/v1/library/genres/changes": 8_192,
 }
 # A Find this book choice, a position and a scope, stays at the default.
 _BODY_PATTERN_LIMITS = (

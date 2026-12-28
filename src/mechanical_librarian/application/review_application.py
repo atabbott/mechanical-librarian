@@ -2067,9 +2067,12 @@ class ReviewApplication:
     ) -> dict[str, object]:
         """Keep one change to a library's genre list; no work is written."""
         genres = self._require_genre_lists()
-        result = self.serialized(
-            lambda: genres.change(self._library_labels(), request, idempotency_key)
-        )
+        try:
+            result = self.serialized(
+                lambda: genres.change(self._library_labels(), request, idempotency_key)
+            )
+        except MetadataReportError:
+            raise ReviewApplicationError("persistence") from None
         if not result["replayed"]:
             self._updates.publish("library")
         return result

@@ -252,6 +252,9 @@ const failureOf = (error: unknown): Failure => {
       return { kind: 'field', text: copy.changesFull }
     case 'genre_exists':
       return { kind: 'field', text: '', taken: 'genre' }
+    case 'invalid':
+      // Refused for good, so no Try again: the change's own sentence alone.
+      return { kind: 'field', text: '' }
     default:
       return { kind: 'retry' }
   }
@@ -325,6 +328,8 @@ function useGenreChange(list: GenreListView) {
         key: requestKey(),
       })
     },
+    /** The change Try again would send. */
+    failed: () => last.current?.change.change,
     retry: () => (last.current && !busy ? run(last.current) : Promise.resolve(false)),
     reload: () => {
       setFailure(undefined)
@@ -352,7 +357,9 @@ function ChangeFailure(props: {
   if (failure.kind === 'field')
     return (
       <p className="genres-field-note" role="alert">
-        <Isolates text={failure.taken ? copy.isGenre(props.typed ?? '') : failure.text} />
+        <Isolates
+          text={failure.taken ? copy.isGenre(props.typed ?? '') : failure.text || props.notSaved}
+        />
       </p>
     )
   return (
@@ -668,14 +675,16 @@ function NameDetail({
         change={change}
         notSaved={copy.notSaved(name.name)}
         typed={name.name}
-        onRetry={() =>
+        onRetry={() => {
+          const adding = change.failed() === 'add_genre'
           void change.retry().then((done) => {
             if (!done) return
+            if (adding) return onAdded(name.name)
             setChanging(false)
             if (name.mine) focusPicker()
             else focusState()
           })
-        }
+        }}
       />
       <NameWorks name={name} total={holding} list={held.data ? [...held.data.works] : []} />
     </>
@@ -1218,7 +1227,12 @@ function GenresPage() {
   })
   const list = read.data
   const library = list?.library ?? ''
-  const open = parseOpen(search.open)
+  // Until the chosen library's list reads, the one on screen is another
+  // library's: nothing in it opens or changes, so no change goes to it.
+  const switchingLibrary =
+    search.library === undefined ? read.isPlaceholderData : search.library !== library
+  const opened = list && switchingLibrary ? undefined : search.open
+  const open = parseOpen(opened)
 
   // Unknown names past the first page, read as Show more asks for them; a new
   // revision or library starts again from the list's own page.
@@ -1250,18 +1264,18 @@ function GenresPage() {
   useEffect(() => {
     homeRef.current = () => titleRef.current ?? listTitle.current
   }, [homeRef])
-  const shown = useRef(search.open)
+  const shown = useRef(opened)
   // A library switch closes what was open, but focus stays on the picker.
   const switching = useRef(false)
   useEffect(() => {
     const before = shown.current
-    shown.current = search.open
+    shown.current = opened
     const switched = switching.current
     switching.current = false
-    if (before === search.open || switched) return
-    if (search.open !== undefined) titleRef.current?.focus()
+    if (before === opened || switched) return
+    if (opened !== undefined) titleRef.current?.focus()
     else if (before !== undefined) (rows.current.get(before) ?? listTitle.current)?.focus()
-  }, [search.open])
+  }, [opened])
 
   const go = (next: Open | undefined, replace = false) =>
     navigate({
@@ -1274,7 +1288,9 @@ function GenresPage() {
       replace,
       resetScroll: false,
     })
-  const choose = (next: Open) => void go(next, !isPhone())
+  // The name last opened from a search, which stays open once the search
+  // no longer lists it.
+  const [opener, setOpener] = useState<{ at: string; token: string; name: string }>()
 
   if (noLibraryConnected || list?.library === null)
     return (
@@ -1324,7 +1340,18 @@ function GenresPage() {
       return { ...listed, ...(pending ? { held: pending.held, offered: pending.offered } : {}) }
     if (pending) return { ...pending, meaning: { kind: 'unknown' }, starter: null, mine: false }
     const searched = found.read.data?.names.find((name) => name.token === token)
-    return searched ? { ...searched, starter: null } : undefined
+    if (searched) return { ...searched, starter: null }
+    // The list names every name it knows, so one it does not name is unknown.
+    return opener?.at === library && opener.token === token && !isGenreName(list, opener.name)
+      ? { token, name: opener.name, meaning: { kind: 'unknown' }, starter: null, mine: false }
+      : undefined
+  }
+  const choose = (next: Open) => {
+    if (switchingLibrary) return
+    const name = next.kind === 'name' ? knownName(next.token)?.name : undefined
+    if (next.kind === 'name' && name !== undefined)
+      setOpener({ at: library, token: next.token, name })
+    void go(next, !isPhone())
   }
   const openName = open?.kind === 'name' ? knownName(open.token) : undefined
   const openGenre =
@@ -1400,6 +1427,7 @@ function GenresPage() {
   const remaining = list.unknown.total - shownCount
   const reveal = Math.min(Math.max(remaining, 0), 100)
   const showMore = async () => {
+    if (switchingLibrary) return
     setMoreFailed(false)
     let loaded = unknown
     if (unknown.length - shownCount < reveal && unknownCursor) {
@@ -1434,7 +1462,11 @@ function GenresPage() {
     <div className="library-page variant-m-workspace names-page genres-page">
       {heading}
       <div className={`library-workspace names-compare${detail ? ' has-selection' : ''}`}>
-        <section className="library-works names-side" aria-labelledby={`${id}-title`}>
+        <section
+          className="library-works names-side"
+          aria-labelledby={`${id}-title`}
+          aria-busy={switchingLibrary || undefined}
+        >
           <div className="genres-heading">
             <div className="library-works-heading">
               <h2 id={`${id}-title`} ref={listTitle} tabIndex={-1}>
@@ -1473,7 +1505,24 @@ function GenresPage() {
             inputRef={searchInput}
           />
           {needle ? (
-            results === undefined ? null : foundGenres.length + results.names.length ? (
+            results === undefined ? (
+              found.read.isError ? (
+                <div className="covers-failure" role="alert">
+                  <p>{copy.failed}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      // Try again goes with the failure, so focus returns to the field.
+                      void found.read.refetch().then((again) => {
+                        if (!again.isError) focusSoon(() => searchInput.current)
+                      })
+                    }
+                  >
+                    {copy.retry}
+                  </button>
+                </div>
+              ) : null
+            ) : foundGenres.length + results.names.length ? (
               <div aria-busy={!found.current || undefined}>
                 {foundGenres.length ? (
                   <>

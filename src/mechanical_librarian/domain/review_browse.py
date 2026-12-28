@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -70,6 +69,7 @@ from mechanical_librarian.domain.validation import (
     bounded_integer,
     closed_document,
     literal,
+    prefixed_hex_identity,
 )
 from mechanical_librarian.domain.value_flags import report_source_titles
 
@@ -127,6 +127,9 @@ _PROPOSAL_AT_LATER_EPOCH = closed_document(
 )
 
 
+_GENRE_READING = prefixed_hex_identity("")
+
+
 def _valid_proposal(value: object) -> bool:
     # An ignored subtitle or series's Ask me result, kept for the title
     # decision alone, is named only when there is one (#2722).
@@ -140,7 +143,7 @@ def _valid_proposal(value: object) -> bool:
         value = {key: item for key, item in value.items() if key != "level_fills"}
     # The reading of a changed genre list is named only where it differs (#1347).
     if type(value) is dict and "genre_reading" in value:
-        if re.fullmatch(r"[0-9a-f]{64}", str(value["genre_reading"])) is None:
+        if not _GENRE_READING(value["genre_reading"]):
             return False
         value = {key: item for key, item in value.items() if key != "genre_reading"}
     return _PROPOSAL_AT_EPOCH_0(value) or _PROPOSAL_AT_LATER_EPOCH(value)

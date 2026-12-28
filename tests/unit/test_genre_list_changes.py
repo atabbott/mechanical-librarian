@@ -73,6 +73,69 @@ def test_a_rename_keeps_every_name_and_the_former_name() -> None:
     assert 1 == effective.owner_rows
 
 
+def test_a_genre_renamed_twice_keeps_both_former_names() -> None:
+    added = genre_id_for_owner("Books", 1)
+    effective = apply_genre_list_changes(
+        [
+            _genre("add_genre", added, "Spooky"),
+            _genre("rename_genre", added, "Eerie"),
+            _genre("rename_genre", added, "Uncanny"),
+            _genre("rename_genre", HORROR, "Scary"),
+            _genre("rename_genre", HORROR, "Frightening"),
+        ]
+    )
+
+    for name in ("Spooky", "Eerie", "Uncanny"):
+        assert ("Uncanny",) == effective.reader.read(name)
+    for name in ("Horror", "Scary", "Frightening", "Ghost Stories"):
+        assert ("Frightening",) == effective.reader.read(name)
+    scary = effective.names[genre_name_key("Scary")]
+    assert (None, True) == (scary.starter, scary.mine)
+    # The added genre, the renamed one and the three former names of the owner's.
+    assert 5 == effective.owner_rows
+
+
+def test_an_answer_for_a_former_name_wins_and_undo_takes_it_back() -> None:
+    renames = [
+        _genre("rename_genre", HORROR, "Scary"),
+        _genre("rename_genre", HORROR, "Frightening"),
+    ]
+    mapped = apply_genre_list_changes([*renames, _name("map_name", "Scary", FANTASY)])
+    assert ("Fantasy",) == mapped.reader.read("Scary")
+    left = apply_genre_list_changes([*renames, _name("leave_out", "Scary")])
+    assert () == left.reader.read("Scary")
+    undone = apply_genre_list_changes([*renames, _name("undo_name", "Scary")])
+    assert None is undone.reader.read("Scary")
+    # An answer given before the genre took the name does not outlive it.
+    before = apply_genre_list_changes([_name("map_name", "Scary", FANTASY), *renames])
+    assert ("Frightening",) == before.reader.read("Scary")
+
+
+def test_a_former_name_goes_with_its_genre_and_to_the_genre_that_takes_it() -> None:
+    renames = [
+        _genre("rename_genre", HORROR, "Scary"),
+        _genre("rename_genre", HORROR, "Frightening"),
+    ]
+    assert apply_genre_list_changes([*renames, _genre("undo_genre", HORROR)]) == (
+        starter_effective_list()
+    )
+    removed = apply_genre_list_changes([*renames, _genre("remove_genre", HORROR)])
+    assert None is removed.reader.read("Scary")
+    assert genre_name_key("Scary") not in removed.names
+    taken = apply_genre_list_changes(
+        [
+            *renames,
+            _genre("rename_genre", ROMANCE, "Scary"),
+            _genre("rename_genre", ROMANCE, "Love"),
+        ]
+    )
+    assert ("Love",) == taken.reader.read("Scary")
+    assert ("Frightening",) == taken.reader.read("Horror")
+    # Renamed back, a genre keeps the names it had between.
+    back = apply_genre_list_changes([*renames, _genre("rename_genre", HORROR, "Scary")])
+    assert ("Scary",) == back.reader.read("Frightening")
+
+
 def test_a_removal_leaves_only_names_unknown_and_two_genre_names_keep_the_other() -> (
     None
 ):
@@ -273,6 +336,9 @@ def test_the_owner_rows_are_bounded() -> None:
         lambda: GenreListChange("map_name", "W", "w", None, (HORROR, HORROR)),
         lambda: GenreListChange("map_name", "W", "w", None, (HORROR, ROMANCE, FANTASY)),
         lambda: GenreListChange("rename", "W", "w", HORROR),
+        lambda: _name("leave_out", "bad\nname"),
+        lambda: _name("leave_out", "bad\u202ename"),
+        lambda: _name("leave_out", "x" * 513),
     ],
 )
 def test_a_change_whose_fields_do_not_fit_its_kind_is_refused(change: object) -> None:
