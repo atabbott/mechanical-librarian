@@ -33,32 +33,35 @@ document.addEventListener('keydown', (event) => {
 // jsdom drives animation frames and focus fixup from one shared timer, set
 // again for each frame. If it is set while fake timers are installed, it is a
 // fake timer that never fires after useRealTimers(), and jsdom waits on it for
-// ever, so every later requestAnimationFrame in that file never runs. While
-// fake timers are installed, one real frame callback stays pending, and it asks
-// for its next frame with the real setTimeout in place, so jsdom's timer is
-// always a real one.
-const realSetTimeout = globalThis.setTimeout
-const realRequestAnimationFrame = window.requestAnimationFrame.bind(window)
-const realCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
-let realFrame: number | null = null
-const holdRealFrames = () => {
-  const installed = globalThis.setTimeout
-  globalThis.setTimeout = realSetTimeout
-  try {
-    realFrame = realRequestAnimationFrame(holdRealFrames)
-  } finally {
-    globalThis.setTimeout = installed
+// ever, so every later requestAnimationFrame in that file never runs. jsdom's
+// scheduler therefore sets and clears its timer with the real functions,
+// whatever is installed.
+type FrameRequest = (document?: unknown) => void
+const scheduler = (
+  globalThis as unknown as {
+    jsdom: {
+      window: {
+        _renderingScheduler: Record<
+          'requestFrame' | 'requestStyleUpdate' | 'cancelFrame',
+          FrameRequest
+        >
+      }
+    }
   }
-}
-const installFakeTimers = vi.useFakeTimers.bind(vi)
-const restoreRealTimers = vi.useRealTimers.bind(vi)
-vi.useFakeTimers = (...args: Parameters<typeof vi.useFakeTimers>) => {
-  if (realFrame === null) holdRealFrames()
-  return installFakeTimers(...args)
-}
-vi.useRealTimers = () => {
-  const utils = restoreRealTimers()
-  if (realFrame !== null) realCancelAnimationFrame(realFrame)
-  realFrame = null
-  return utils
+).jsdom.window._renderingScheduler
+const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+for (const name of ['requestFrame', 'requestStyleUpdate', 'cancelFrame'] as const) {
+  const request = scheduler[name].bind(scheduler)
+  scheduler[name] = (document) => {
+    const installed = {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    }
+    Object.assign(globalThis, real)
+    try {
+      request(document)
+    } finally {
+      Object.assign(globalThis, installed)
+    }
+  }
 }
