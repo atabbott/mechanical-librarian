@@ -2735,7 +2735,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
   /* A name or a work's title can wrap above its count or its authors, so its
      target reaches only up into the row's padding and ends with the text. */
-  .genres-name-open, .genres-works .names-work-list a { display:block; margin-top:-.6rem; padding-top:.6rem; }
+  .genres-name-open, .genres-works .names-work-list a { display:flex; align-items:flex-end; min-width:2.75rem; min-height:2.75rem; margin-top:-.6rem; padding-top:.6rem; }
 }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
