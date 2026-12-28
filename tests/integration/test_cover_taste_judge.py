@@ -532,3 +532,77 @@ def test_a_lab_judge_records_its_engine_and_pinned_model(tmp_path: Path) -> None
         }
     finally:
         library.repository.close()
+
+
+@dataclass
+class _PricedJudgeLab(_JudgeLab):
+    """A lab whose question has a known worst case and cost, so a monthly
+    limit weighs it rather than refusing it unpriced."""
+
+    def run_taste_judge(
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        def ask() -> TasteJudgeReply:
+            self.requests.append(request)
+            return TasteJudgeReply(cast(str, _answer(request)), True)
+
+        return charged(charge, ask, worst_case=1_000_000, cost=500_000)
+
+
+def test_a_suggestion_held_by_the_monthly_limit_stays_held_when_claimed_again(
+    tmp_path: Path,
+) -> None:
+    """A cadence judgement the monthly limit held is deferred, and its next
+    claim is no Try again: it is held again, never sent exempt (ADR-0120
+    S11). Only the owner's Try again goes out past the hold."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    labs: list[_PricedJudgeLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _PricedJudgeLab:
+        labs.append(_PricedJudgeLab(key, model, engine=engine))
+        return labs[-1]
+
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast("Any", lab_factory),
+        clock=lambda: clock[0],
+    )
+    try:
+        access.configure_lab(
+            "openai",
+            access.read().revision,
+            "synthetic-lab-key",
+            "gpt_luna",
+            "cover_taste_judge",
+        )
+        _first_version(library, "Calm colour.")
+        store = library.repository.cover_taste_judge_store()
+        service = CoverTasteJudgeService(
+            lambda: store,
+            access,
+            library.artifacts.read_preview_digest,
+            daily_limit=50,
+            clock=lambda: clock[0],
+        )
+        access.set_monthly_limit(1000, 0)
+        access.answer_spending("without")
+        # Past each outage pause, so every held judgement is claimed again.
+        for step in range(6):
+            clock[0] = NOW + step * 20_000
+            while service.wake(clock[0]):
+                pass
+        assert sum(len(lab.requests) for lab in labs) == 0
+        assert library.repository._connection.execute(
+            "SELECT DISTINCT state,trigger FROM cover_taste_judgements"
+        ).fetchall() == [("requested", "cadence")]
+    finally:
+        library.repository.close()

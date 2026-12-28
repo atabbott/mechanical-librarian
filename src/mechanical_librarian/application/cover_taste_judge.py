@@ -231,7 +231,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> tuple[str, bool] | None: ...
+    ) -> tuple[str, bool, bool] | None: ...
 
     def fail(
         self,
@@ -457,17 +457,17 @@ class CoverTasteJudgeService:
             )
             if claimed is None:
                 return
-            judgement_id, first = claimed
+            judgement_id, first, owner = claimed
             failure, stop_day = "unknown_charge", True
             try:
                 # The pair's first question is counted for the upgrade
                 # notice once it is sent; the owner's Try again is not
-                # (#2189).
+                # (#2189), and only it is let past a monthly limit's hold.
                 reply = client.run_taste_judge(
                     profile,
                     request,
                     sent=self._access.counting("cover_taste_judge") if first else None,
-                    owner=not first,
+                    owner=owner,
                 )
             except TasteChargeUnknownError:
                 repository.fail(

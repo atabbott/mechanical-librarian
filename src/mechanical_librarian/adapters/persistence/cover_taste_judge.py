@@ -695,19 +695,16 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             cast("str | None", reason),
         )
 
-    def _try_again(self, consideration_id: str, version: int) -> tuple[str] | None:
-        """The pair's waiting Try again, if any."""
+    def _try_again(self, consideration_id: str, version: int) -> tuple[str, str] | None:
+        """The pair's waiting attempt and its trigger, if any."""
         return cast(
-            "tuple[str] | None",
+            "tuple[str, str] | None",
             self._connection.execute(
-                "SELECT judgement_id FROM cover_taste_judgements "
+                "SELECT judgement_id,trigger FROM cover_taste_judgements "
                 "WHERE consideration_id=? AND version=? AND state='requested'",
                 (consideration_id, version),
             ).fetchone(),
         )
-
-    def _try_again_waits(self, consideration_id: str, version: int) -> bool:
-        return self._try_again(consideration_id, version) is not None
 
     def _insert(
         self,
@@ -773,10 +770,10 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> tuple[str, bool] | None:
+    ) -> tuple[str, bool, bool] | None:
         """Insert the attempt `running` before dispatch (J7), with whether it
-        is the pair's first question; None at the ceiling, on a stopped day or
-        for a pair already tried. Its charge counts it against the day's
+        is the pair's first question and whether it is the owner's Try again;
+        None at the ceiling, on a stopped day or for a pair already tried. Its charge counts it against the day's
         ceiling as it is sent (ADR-0120); the upgrade notice counts a first
         question then too (#2189)."""
         transaction = self._transaction("taste_judge_claim")
@@ -789,7 +786,11 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             # Try again asks it again, so the upgrade notice leaves it out.
             # Decided here, so a Try again requested after this claim does
             # not change what this attempt is.
-            first = not self._try_again_waits(consideration_id, version)
+            # A deferred cadence attempt waits too, but only the owner's Try
+            # again is let past a monthly limit's hold (ADR-0120 S11).
+            waiting = self._try_again(consideration_id, version)
+            first = waiting is None
+            owner = waiting is not None and waiting[1] == "retry"
             try:
                 judgement_id = self._insert(
                     consideration_id, version, "running", None, model, now
@@ -798,7 +799,7 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 transaction.commit()
                 return None
             transaction.commit()
-            return judgement_id, first
+            return judgement_id, first, owner
         except BaseException:
             transaction.rollback()
             raise
