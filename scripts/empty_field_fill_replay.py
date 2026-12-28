@@ -39,8 +39,8 @@ rule, derived version and git commit, and the book's title and authors, so
 it is as private as the detail file.
 
 ``compare`` refuses two files that read different database bytes, a
-``--before`` that is not main's rule at derived version 67 (main at
-cfdf8438) or whose checkout has changed code, or an ``--after`` that is not this checkout's build. It prints
+``--before`` that is not main's rule at derived version 74 (main at
+691dddf2) or whose checkout has changed code, or an ``--after`` that is not this checkout's build. It prints
 counts only: both builds' derived versions and commits, and whether the
 ``--after`` checkout has changed code; reports read,
 replayed and not replayed; per medium and field, over fields empty now, the
@@ -66,7 +66,7 @@ emitted files and the detail file private, and delete them when the check is
 done.
 
 The database must be one both builds read: reports at ``metadata-report-v95``.
-Every build from derived version 60 (41f4561e) to 67 (main) writes them, so a
+Every build from derived version 60 (41f4561e) to 74 (main) writes them, so a
 copy from any of those builds replays on both without upgrading anything. A
 copy from an older build holds older reports, and each emit's summary shows
 at once that they were all ``schema_unsupported``. No offline step makes v95
@@ -80,9 +80,9 @@ consents against the same Audiobookshelf.
 The application database is ``/data/application.sqlite3`` inside the
 container's ``/data`` volume (docs/operations/backups-and-recovery.md). From
 a checkout of this pull request beside ``compose.yaml``, with main checked
-out at cfdf8438 beside it at ``../ml-main``:
+out at 691dddf2 beside it at ``../ml-main``:
 
-    git worktree add ../ml-main cfdf8438   # or: git -C ../ml-main checkout cfdf8438
+    git worktree add ../ml-main 691dddf2   # or: git -C ../ml-main checkout 691dddf2
     docker compose stop mechanical-librarian
     mkdir -p ~/ml-replay && chmod 700 ~/ml-replay
     docker compose cp mechanical-librarian:/data/application.sqlite3 \\
@@ -175,7 +175,7 @@ NOT_REPLAYED: Final = ("schema_unsupported", "replay_failed")
 # What a filled field means: written by Automatic, or projected by the
 # preview whether Automatic writes it or leaves it to the owner.
 READINGS: Final = ("automatic", "projected")
-# Main's build at cfdf8438, the "before" this replay measures against.
+# Main's build at 691dddf2, the "before" this replay measures against.
 MAIN_DERIVED_VERSION: Final = 74
 _COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 _COMMIT_KEYS: Final = frozenset({"commit_before", "commit_after"})
