@@ -28,7 +28,7 @@ export const ReviewerEstimate = ({
   if (view?.limit == null) return null
   const row = estimateFor(view, task, engine, model) ?? tested ?? undefined
   // The saved model lists no price: its row says only that (`noPriceModel`).
-  if (row !== undefined && row.estimate === null && unpriced(view, task)) return null
+  if (row?.estimate === null && unpriced(view, task)) return null
   return <p className="settings-reviewer-note">{modelEstimateLine(row)}</p>
 }
 
