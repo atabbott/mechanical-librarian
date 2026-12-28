@@ -1693,6 +1693,9 @@ class HumanDecision:
             applications=admitted_applications(case.media_kind),
         )
         _require_pinnable_value(case, self.outcome, self.destination)
+        _require_authors_read_back(
+            case, self.outcome, self.destination, self.selected_value, written
+        )
         if self.outcome == "owner_entered":
             validate_owner_value(
                 case,

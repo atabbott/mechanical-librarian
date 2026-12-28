@@ -931,8 +931,11 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 raise _UnreconciledCase
             offer = self._require_current_offer(case)
             entered = decision.outcome == "owner_entered"
+            # A write of the authors may have finished since the page read them.
             written = (
-                dict(self._written_field_values(case.review_case_id)) if entered else {}
+                dict(self._written_field_values(case.review_case_id))
+                if entered or decision.destination == "authors"
+                else {}
             )
             decision.validate_new_for(
                 case,

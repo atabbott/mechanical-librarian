@@ -110,6 +110,17 @@ def test_a_keep_that_would_come_back_in_another_order_is_refused(
     _refused(store, "unsupported", "keep_current", destination="authors")
 
 
+def test_a_write_that_ends_after_the_page_read_it_still_refuses_the_keep(
+    store: OwnerStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recording transaction reads the written authors again."""
+    store.write(
+        store.decide("owner_entered", _names("Bo Writer"), destination="authors")
+    )
+    monkeypatch.setattr(store.repository, "written_field_values", lambda _case: ())
+    _refused(store, "unsupported", "keep_current", destination="authors")
+
+
 def test_the_web_command_refuses_that_keep(store: OwnerStore) -> None:
     store.write(
         store.decide("owner_entered", _names("Bo Writer"), destination="authors")
