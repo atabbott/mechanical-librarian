@@ -8,8 +8,11 @@ import {
   reachedHeading,
   reachedParagraph,
   reachedPill,
+  leftOfLimit,
   readLine,
   shownWaiting,
+  suggestionsHeld,
+  suggestionsWaitingHeading,
   tooLargeHeading,
   tooLargeLine,
   useReviewerSpending,
@@ -46,6 +49,14 @@ export const useReviewerConditions = (
       ask: spending.revision,
     }
     // A group that does not fit waits for the owner (ADR-0120 decision 19).
+    return { pause, limit, limitPill: 'Action needed' }
+  }
+  if (waiting === null && suggestionsHeld(spending) && (reached?.at ?? null) === null) {
+    const limit = {
+      heading: suggestionsWaitingHeading,
+      paragraph: leftOfLimit(spending),
+      ask: spending.revision,
+    }
     return { pause, limit, limitPill: 'Action needed' }
   }
   if (reached === null || reached === undefined)

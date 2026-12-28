@@ -606,3 +606,61 @@ def test_a_suggestion_held_by_the_monthly_limit_stays_held_when_claimed_again(
         ).fetchall() == [("requested", "cadence")]
     finally:
         library.repository.close()
+
+
+def test_the_press_sends_held_suggestions_at_the_next_wake_when_nothing_else_waits(
+    tmp_path: Path,
+) -> None:
+    """S-only: with only cover suggestions waiting, the owner's press sends
+    them, up to the limit, at the next wake rather than after the hold's
+    pause; without the press they stay held."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    labs: list[_PricedJudgeLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _PricedJudgeLab:
+        labs.append(_PricedJudgeLab(key, model, engine=engine))
+        return labs[-1]
+
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast("Any", lab_factory),
+        clock=lambda: clock[0],
+    )
+    try:
+        access.configure_lab(
+            "openai",
+            access.read().revision,
+            "synthetic-lab-key",
+            "gpt_luna",
+            "cover_taste_judge",
+        )
+        _first_version(library, "Calm colour.")
+        store = library.repository.cover_taste_judge_store()
+        service = CoverTasteJudgeService(
+            lambda: store,
+            access,
+            library.artifacts.read_preview_digest,
+            daily_limit=50,
+            clock=lambda: clock[0],
+        )
+        view = access.set_monthly_limit(1000, 0)
+        access.answer_spending("without")
+        while service.wake(clock[0]):
+            pass
+        clock[0] += 1
+        assert not service.wake(clock[0])
+        assert sum(len(lab.requests) for lab in labs) == 0
+        assert access.spending().taste.suggestions_held
+        pressed = access.ask_until_the_limit(view.revision)
+        assert pressed.waiting is None
+        clock[0] += 1
+        while service.wake(clock[0]):
+            pass
+        assert sum(len(lab.requests) for lab in labs) == 3
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()

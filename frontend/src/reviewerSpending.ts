@@ -267,8 +267,18 @@ const leftFigure = (nanodollars: number) => {
   return shown.endsWith('.00') ? shown.slice(0, -3) : shown
 }
 
-const leftOfLimit = (view: ReviewerSpendingView) =>
+export const leftOfLimit = (view: ReviewerSpendingView) =>
   `${leftFigure(view.left ?? 0)} of your ${limitDollars(view.limit ?? 0)} monthly limit is left.`
+
+/** Whether cover suggestions wait for the monthly limit: a yes or no, never
+ * a count (decision 16). Said beside what else waits, or alone. */
+export const suggestionsHeld = (view: ReviewerSpendingView | undefined) =>
+  view?.limit != null && view.left !== null && view.taste.suggestions_held
+export const suggestionsWaitingHeading = 'Cover suggestions are waiting'
+export const suggestionsWaitingLine = (view: ReviewerSpendingView) =>
+  `${suggestionsWaitingHeading}. ${leftOfLimit(view)}`
+const alsoSuggestions = (view: ReviewerSpendingView, line: string) =>
+  suggestionsHeld(view) ? `${line} Cover suggestions are waiting too.` : line
 
 export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWaiting) => {
   const kinds = leftOutKinds(waiting)
@@ -280,14 +290,19 @@ export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWa
   const lead = waiting.at_limit
     ? `${kinds} ${one ? 'was' : 'were'} left out at the monthly limit.`
     : `The last scan prepared every book and left out ${kinds}.`
-  return `${lead} ${estimate}`
+  return alsoSuggestions(view, `${lead} ${estimate}`)
 }
 
 // Attention's line; with no estimate it says only how many wait.
 export const attentionWaiting = (view: ReviewerSpendingView, waiting: SpendingWaiting) =>
   waiting.estimate === null
-    ? waitingHeading(waiting)
-    : `${waitingCount(waiting) === 1 ? '1 new reviewer question is' : `${count(waitingCount(waiting))} new reviewer questions are`} estimated at ${estimated(waiting.estimate)}. ${leftOfLimit(view)}`
+    ? suggestionsHeld(view)
+      ? alsoSuggestions(view, `${waitingHeading(waiting)}.`)
+      : waitingHeading(waiting)
+    : alsoSuggestions(
+        view,
+        `${waitingCount(waiting) === 1 ? '1 new reviewer question is' : `${count(waitingCount(waiting))} new reviewer questions are`} estimated at ${estimated(waiting.estimate)}. ${leftOfLimit(view)}`,
+      )
 
 // The dialog at a model change whose rough number does not fit what is left.
 export const dialogTitle = 'Estimate is more than is left this month'
@@ -314,5 +329,6 @@ export const suggestionsResume = (resumes: number, now: Date) =>
   `Suggestions resume on ${formatWhen(resumes, now)}, or sooner if you raise the limit.`
 export const suggestionsAtLimit = (resumes: number, now: Date) =>
   `Mechanical Librarian reached your monthly limit. ${suggestionsResume(resumes, now)}`
+// Followed by a link to Activity, where the press is, and a full stop.
 export const suggestionsWaiting =
-  'Suggestions wait until the new questions fit what is left of your monthly limit.'
+  'Suggestions are waiting because of your monthly limit. Ask for them in'

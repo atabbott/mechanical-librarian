@@ -287,7 +287,17 @@ function SuggestionsHeld({ view }: { view: TasteProfile }) {
         : null
   return line === null ? null : (
     <div className="taste-build">
-      <p>{line}</p>
+      {line === suggestionsWaiting ? (
+        <p>
+          {line}{' '}
+          <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>
+            Activity
+          </Link>
+          .
+        </p>
+      ) : (
+        <p>{line}</p>
+      )}
     </div>
   )
 }

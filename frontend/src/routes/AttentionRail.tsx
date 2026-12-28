@@ -8,7 +8,13 @@ import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
-import { attentionWaiting, shownWaiting, useReviewerSpending } from '../reviewerSpending'
+import {
+  attentionWaiting,
+  shownWaiting,
+  suggestionsHeld,
+  suggestionsWaitingLine,
+  useReviewerSpending,
+} from '../reviewerSpending'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
@@ -411,9 +417,14 @@ function SpendingWaitingLine({
 }) {
   const spending = useReviewerSpending(http).data
   const waiting = shownWaiting(spending)
-  return spending === undefined || waiting === null ? null : (
+  // Only cover suggestions wait: said as a yes or no (decision 16).
+  const suggestions =
+    waiting === null && suggestionsHeld(spending) && (spending?.reached?.at ?? null) === null
+  return spending === undefined || (waiting === null && !suggestions) ? null : (
     <div className="attention-spending">
-      <p>{attentionWaiting(spending, waiting)}</p>
+      <p>
+        {waiting === null ? suggestionsWaitingLine(spending) : attentionWaiting(spending, waiting)}
+      </p>
       <AskUntilTheLimit
         revision={spending.revision}
         focusAfter={() => heading.current?.focus({ preventScroll: true })}

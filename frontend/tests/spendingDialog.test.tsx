@@ -353,6 +353,58 @@ describe('a press that fails', () => {
   })
 })
 
+describe('cover suggestions that wait for the monthly limit', () => {
+  const held = { build: null, suggestions_held: true }
+  const only = () => limited({ revision: 7, left: 1_600_000_000, waiting: null, taste: held })
+
+  it('are Activity’s condition when nothing else waits, with the press', async () => {
+    const http = { ...createHttp(), getReviewerSpending: vi.fn().mockResolvedValue(only()) }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useReviewerConditions(http, undefined, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    await waitFor(() => expect(result.current.limit).not.toBeNull())
+    expect(result.current.limit).toEqual({
+      heading: 'Cover suggestions are waiting',
+      paragraph: '$1.60 of your $30 monthly limit is left.',
+      ask: 7,
+    })
+    expect(result.current.limitPill).toBe('Action needed')
+  })
+
+  it('are said last, beside the other questions that wait', () => {
+    const view = limited({ taste: held })
+    const shown = shownWaiting(view)
+    if (shown === null) throw new Error('the waiting questions are shown')
+    expect(waitingParagraph(view, shown)).toBe(
+      'The last scan prepared every book and left out 380 cover comparisons and 32 description suggestions. Their estimate is $21, and $11.60 of your $30 monthly limit is left. Cover suggestions are waiting too.',
+    )
+    expect(attentionWaiting(view, shown)).toBe(
+      '412 new reviewer questions are estimated at $21. $11.60 of your $30 monthly limit is left. Cover suggestions are waiting too.',
+    )
+  })
+
+  it('are said in Attention with the press and the link', async () => {
+    const http = createHttp()
+    http.getReviewerSpending = vi.fn().mockResolvedValue(only())
+    http.askUntilTheLimit = vi.fn(async () => only())
+    renderRoute('/library?lens=all&attention=open', http)
+    const rail = await screen.findByRole('complementary', { name: /Attention/u })
+    expect(
+      await within(rail).findByText(
+        'Cover suggestions are waiting. $1.60 of your $30 monthly limit is left.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(rail).getByRole('link', { name: 'Change the limit in Settings' }),
+    ).toHaveAttribute('href', '/settings?group=reviewer')
+    await userEvent.setup().click(within(rail).getByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.askUntilTheLimit).toHaveBeenCalledWith(7))
+  })
+})
+
 describe('the limit conditions that only the owner can change', () => {
   it.each([
     [

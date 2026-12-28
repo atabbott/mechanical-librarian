@@ -275,6 +275,9 @@ class CoverTasteJudgeService:
         self._recovered = False
         self._idle_until = 0
         self._paused_until = 0
+        # The pause a monthly-limit hold began, and the owner's presses then:
+        # a press since ends it, so what it lets out goes at the next wake.
+        self._held: tuple[int, int] | None = None
         self._noticed_at: int | None = None
         self._queue: list[str] = []
         self._queue_version: int | None = None
@@ -292,7 +295,12 @@ class CoverTasteJudgeService:
             # process's first wake was left by an earlier process.
             repository.interrupt_recovered(now)
             self._recovered = True
-        if now < self._paused_until or now < self._idle_until:
+        pressed = (
+            self._held is not None
+            and self._held[0] == self._paused_until
+            and self._held[1] != self._access.presses
+        )
+        if (now < self._paused_until and not pressed) or now < self._idle_until:
             return False
         active = repository.active()
         model = self._access.current_taste_judge_model()
@@ -474,13 +482,15 @@ class CoverTasteJudgeService:
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
                 return
-            except ReviewerAccessApplicationError:
+            except ReviewerAccessApplicationError as error:
                 # Refused as its charge opened, so nothing was sent: the field
                 # stays due, asked again once the day or the pause allows it
                 # (#2817).
                 failure, stop_day = "unavailable", False
                 repository.defer(judgement_id, self._clock())
                 self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                if error.code == "spending_held":
+                    self._held = (self._paused_until, self._access.presses)
                 return
             except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False

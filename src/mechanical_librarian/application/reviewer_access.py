@@ -1158,6 +1158,9 @@ class ReviewerAccessOperations:
         # so the first idle wake after a start weighs once.
         self._weighed: object = None
         self._suggestions_held = False
+        # The owner's presses since the start, so a held suggestion goes out
+        # at the next wake after one.
+        self._presses = 0
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
@@ -2561,8 +2564,14 @@ class ReviewerAccessOperations:
                 lambda: self._repository.press_spending(expected_revision, now)
             ),
         )
+        self._presses += 1
         self._notify_changed()
         return self._spending_view(now, lambda: pressed)
+
+    @property
+    def presses(self) -> int:
+        """The owner's presses in this process, counted once each commits."""
+        return self._presses
 
     def answer_spending(self, answer: Literal["ask", "without"] | None) -> None:
         """The owner's answer at a click, once its work is queued: 'ask'

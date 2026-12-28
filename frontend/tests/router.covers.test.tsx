@@ -2782,6 +2782,30 @@ describe('Covers → Taste profile (#1372)', () => {
     expect(screen.getAllByText(/reached your monthly limit/u)).toHaveLength(1)
   })
 
+  it('says suggestions wait for the monthly limit and links Activity to ask for them', async () => {
+    renderRoute(tasteRoute, {
+      ...tasteHttp({ ...ready, judge: { ...ready.judge, configured: true } }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 30,
+        used: 28_400_000_000,
+        left: 1_600_000_000,
+        taste: { build: null, suggestions_held: true },
+      })),
+    })
+    const line = await screen.findByText(
+      (_text, element) =>
+        element?.tagName === 'P' &&
+        element.textContent ===
+          'Suggestions are waiting because of your monthly limit. Ask for them in Activity.',
+    )
+    expect(within(line).getByRole('link', { name: 'Activity' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/activity/u),
+    )
+  })
+
   it('keeps Try again for a build that failed while the limit was not reached', async () => {
     const http = tasteHttp({
       ...ready,
