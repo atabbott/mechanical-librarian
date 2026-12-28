@@ -1624,6 +1624,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 }
 .settings-reviewer h3 { margin:0; font-size:1.05rem; line-height:1.35; }
 .settings-reviewer h4 { margin:0; font-size:.9rem; line-height:1.4; }
+.settings-reviewer-limit h4 { margin-top:.75rem; }
 .settings-reviewer-actions { display:grid; gap:.5rem; min-width:0; }
 .settings-reviewer-facts { display:grid; gap:.75rem; min-width:0; margin:.5rem 0; font-size:.8rem; line-height:1.5; }
 .settings-reviewer-facts dt { font-weight:650; }
