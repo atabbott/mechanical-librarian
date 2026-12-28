@@ -1,0 +1,238 @@
+// Asking first (ADR-0120 decisions 11 to 16, #2278): the words for the new
+// questions that wait, the limit's raise and removal lines, and Activity's
+// condition with the owner's press. The model change dialog is driven through
+// Settings in router.settings.test.tsx.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { ReviewerSpendingView } from '../src/api/http'
+import { MonthlyLimit } from '../src/components/MonthlyLimit'
+import { useReviewerConditions } from '../src/reviewerConditions'
+import {
+  attentionWaiting,
+  dialogBody,
+  modelEstimateLine,
+  shownWaiting,
+  suggestionsAtLimit,
+  tasteEstimateLines,
+  waitingHeading,
+  waitingParagraph,
+} from '../src/reviewerSpending'
+import type { SpendingWaiting } from '../src/reviewerSpending'
+import { createHttp, noLimitSpending, renderRoute } from './fixtures'
+
+const dollar = 1_000_000_000
+const waiting = (overrides: Partial<SpendingWaiting> = {}): SpendingWaiting => ({
+  cover_observation: 380,
+  description_rewrite: 32,
+  cover_taste_judge: 0,
+  at_limit: false,
+  estimate: 21 * dollar,
+  fits: false,
+  answer: null,
+  ...overrides,
+})
+const limited = (overrides: Partial<ReviewerSpendingView> = {}): ReviewerSpendingView => ({
+  ...noLimitSpending,
+  limit: 30,
+  used: 18_400_000_000,
+  left: 11_600_000_000,
+  waiting: waiting(),
+  ...overrides,
+})
+
+describe('the words for questions that wait', () => {
+  it('says the heading, the text and Attention’s line as accepted', () => {
+    const view = limited()
+    const shown = shownWaiting(view)
+    if (shown === null) throw new Error('the waiting questions are shown')
+    expect(waitingHeading(shown)).toBe('412 new reviewer questions are waiting')
+    expect(waitingParagraph(view, shown)).toBe(
+      'The last scan prepared every book and left out 380 cover comparisons and 32 description suggestions. Their estimate is $21, and $11.60 of your $30 monthly limit is left.',
+    )
+    expect(attentionWaiting(view, shown)).toBe(
+      '412 new reviewer questions are estimated at $21. $11.60 of your $30 monthly limit is left.',
+    )
+    expect(waitingHeading(waiting({ cover_observation: 1, description_rewrite: 0 }))).toBe(
+      '1 new reviewer question is waiting',
+    )
+  })
+
+  it('says one kind, the limit, the suggestions due and no estimate', () => {
+    const view = limited()
+    expect(waitingParagraph(view, waiting({ description_rewrite: 0 }))).toBe(
+      'The last scan prepared every book and left out 380 cover comparisons. Their estimate is $21, and $11.60 of your $30 monthly limit is left.',
+    )
+    expect(
+      waitingParagraph(
+        limited({ left: 30 * dollar }),
+        waiting({ at_limit: true, estimate: 41 * dollar, cover_taste_judge: 310 }),
+      ),
+    ).toBe(
+      '380 cover comparisons and 32 description suggestions were left out at the monthly limit. Their estimate is $41, and $30 of your $30 monthly limit is left. 310 cover suggestions are due too.',
+    )
+    expect(
+      waitingParagraph(
+        limited({ left: 1_600_000_000 }),
+        waiting({
+          cover_observation: 0,
+          description_rewrite: 0,
+          cover_taste_judge: 310,
+          estimate: 4 * dollar,
+        }),
+      ),
+    ).toBe(
+      '310 cover suggestions are due. Their estimate is $4, and $1.60 of your $30 monthly limit is left.',
+    )
+    expect(waitingParagraph(view, waiting({ description_rewrite: 0, estimate: null }))).toBe(
+      'The last scan prepared every book and left out 380 cover comparisons. There is no estimate for this model. $11.60 of your $30 monthly limit is left.',
+    )
+  })
+
+  it('shows nothing that fits, nothing with no limit, and what the owner held', () => {
+    expect(shownWaiting(limited({ waiting: waiting({ fits: true }) }))).toBeNull()
+    expect(shownWaiting({ ...noLimitSpending, waiting: waiting() })).toBeNull()
+    expect(
+      shownWaiting(limited({ waiting: waiting({ fits: true, answer: 'without' }) })),
+    ).not.toBeNull()
+  })
+
+  it('says the estimates beside the models and in the dialog', () => {
+    const row = {
+      task: 'description_rewrite' as const,
+      engine: 'anthropic' as const,
+      model: 'claude-sonnet',
+      works: 1722,
+      questions: 1722,
+      per_question: 1_990_000,
+      estimate: 3 * dollar,
+    }
+    expect(modelEstimateLine({ ...row, estimate: 27 * dollar })).toBe(
+      'Estimate for your 1,722 works: about $27',
+    )
+    expect(modelEstimateLine({ ...row, estimate: null })).toBe('No estimate for this model.')
+    expect(modelEstimateLine(undefined)).toBe('No estimate for this model.')
+    expect(dialogBody(limited({ left: 1_600_000_000 }), row, 'Claude Sonnet')).toBe(
+      'Claude Sonnet writes description suggestions for your 1,722 works again, an estimated $3. $1.60 of your $30 monthly limit is left. At the limit, books are prepared without the remaining suggestions.',
+    )
+    expect(
+      tasteEstimateLines(
+        limited({ taste: { build: 400_000_000, suggestions_due: 310, suggestions: 4 * dollar } }),
+      ),
+    ).toEqual([
+      'Estimate for one taste profile: about $0.40',
+      'Estimate for the 310 suggestions due: about $4',
+    ])
+    expect(
+      suggestionsAtLimit(Date.UTC(2027, 0, 1) / 1000, new Date(Date.UTC(2026, 11, 28))),
+    ).toMatch(
+      /^Mechanical Librarian reached your monthly limit\. Suggestions resume on .+, or sooner if you raise the limit\.$/u,
+    )
+  })
+})
+
+const renderLimit = (view: ReviewerSpendingView, setMonthlyLimit = vi.fn()) => {
+  const http = { ...createHttp(), setMonthlyLimit }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <MonthlyLimit http={http} view={view} onDraft={vi.fn()} />
+    </QueryClientProvider>,
+  )
+}
+
+describe('the limit while questions wait', () => {
+  it('says what a higher amount asks, and nothing for a lower one', async () => {
+    renderLimit(limited())
+    const user = userEvent.setup()
+    const field = screen.getByRole('textbox', { name: 'Amount in US dollars' })
+    await user.clear(field)
+    await user.type(field, '50')
+    expect(
+      screen.getByText(
+        'Saving a higher limit asks the 412 waiting questions if their estimate fits.',
+      ),
+    ).toBeVisible()
+    await user.clear(field)
+    await user.type(field, '20')
+    expect(screen.queryByText(/Saving a higher limit/u)).toBeNull()
+  })
+
+  it('confirms a removal, and Keep limit returns focus and sends nothing', async () => {
+    const setMonthlyLimit = vi.fn(async () => ({ ...limited(), limit: null }))
+    renderLimit(limited(), setMonthlyLimit)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Remove limit' }))
+    expect(
+      screen.getByText('Removing the limit asks the 412 waiting questions, an estimated $21.'),
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Keep limit' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove limit' })).toHaveFocus())
+    expect(setMonthlyLimit).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Remove limit' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByText(/Removing the limit asks/u)).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Remove limit' }))
+    await user.click(screen.getByRole('button', { name: 'Remove limit' }))
+    await waitFor(() =>
+      expect(setMonthlyLimit).toHaveBeenCalledWith({ limit: null, expected_revision: 0 }),
+    )
+  })
+
+  it('removes a limit at once when nothing waits', async () => {
+    const setMonthlyLimit = vi.fn(async () => ({ ...limited(), limit: null }))
+    renderLimit(limited({ waiting: null }), setMonthlyLimit)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Remove limit' }))
+    await waitFor(() => expect(setMonthlyLimit).toHaveBeenCalled())
+  })
+})
+
+describe('Activity’s condition while questions wait', () => {
+  it('names the waiting questions with the revision the press answers, and no pill', async () => {
+    const view = limited({ revision: 7 })
+    const http = { ...createHttp(), getReviewerSpending: vi.fn().mockResolvedValue(view) }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useReviewerConditions(http, undefined, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    await waitFor(() => expect(result.current.limit).not.toBeNull())
+    expect(result.current.limit).toEqual({
+      heading: '412 new reviewer questions are waiting',
+      paragraph:
+        'The last scan prepared every book and left out 380 cover comparisons and 32 description suggestions. Their estimate is $21, and $11.60 of your $30 monthly limit is left.',
+      ask: 7,
+    })
+    expect(result.current.limitPill).toBeNull()
+  })
+})
+
+describe('the press on Activity', () => {
+  it('asks what waits once, then says the status the answer leaves', async () => {
+    const view = limited({ revision: 7 })
+    const asked = { ...view, waiting: null }
+    const http = createHttp()
+    http.getReviewerSpending = vi.fn().mockResolvedValueOnce(view).mockResolvedValue(asked)
+    http.askUntilTheLimit = vi.fn(async () => asked)
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', { name: '412 new reviewer questions are waiting' }),
+    ).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Change the limit in Settings' })).toHaveAttribute(
+      'href',
+      '/settings?group=reviewer',
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.askUntilTheLimit).toHaveBeenCalledWith(7))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Ask until the limit' })).toBeNull(),
+    )
+    expect(http.askUntilTheLimit).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 2, name: 'No action needed' })).toHaveFocus(),
+    )
+  })
+})

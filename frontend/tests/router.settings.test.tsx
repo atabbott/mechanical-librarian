@@ -3151,6 +3151,101 @@ it('says an estimate under a dollar in cents, rounded up', async () => {
   expect(await cover.findByText('Estimate for your 1,722 works: about $0.40')).toBeVisible()
 })
 
+// A cover model change while a monthly limit is set (ADR-0120 decision 16):
+// a fitting estimate saves with "ask" and no dialog; one that does not fit
+// asks first, and Escape is Cancel; one with no estimate saves as before.
+describe('the model change dialog', () => {
+  const change = async (estimate: number | null) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const spending = limitedSpending(null)
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...spending,
+      estimates:
+        estimate === null
+          ? []
+          : [
+              {
+                task: 'cover_observation' as const,
+                engine: 'openrouter' as const,
+                model: 'example/new',
+                works: 1722,
+                questions: 1722,
+                per_question: 15_680_000,
+                estimate,
+              },
+            ],
+    }))
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.configureOpenRouter = vi.fn(async () => ({ ...openRouterKeyed, revision: 1 }))
+    renderRoute('/settings?group=reviewer', http)
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    const user = userEvent.setup()
+    await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+    await pickModel(user, 'Cover model', 'Custom model ID')
+    await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/new')
+    if (estimate !== null) await cover.findByText(/^Estimate for your 1,722 works: about /u)
+    const use = cover.getByRole('button', { name: 'Use for cover reviews' })
+    await user.click(use)
+    return { http, user, use }
+  }
+
+  it('saves a change whose estimate fits with ask, and no dialog', async () => {
+    const { http } = await change(3_000_000_000)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      model: 'example/new',
+      spending: 'ask',
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('saves a change with no estimate without a dialog or an answer', async () => {
+    const { http } = await change(null)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).not.toHaveProperty('spending')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks first when the estimate does not fit; Escape is Cancel and returns focus', async () => {
+    const { http, user, use } = await change(27_000_000_000)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Estimate is more than is left this month',
+    })
+    expect(
+      within(dialog).getByText(
+        'example/new compares the covers of your 1,722 works again, an estimated $27. $11.60 of your $30 monthly limit is left. At the limit, books are prepared without the remaining comparisons.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Ask until the limit', 'Change model without new questions', 'Cancel'])
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(use).toHaveFocus()
+    expect(http.configureOpenRouter).not.toHaveBeenCalled()
+    await user.click(use)
+    await user.click(
+      await screen.findByRole('button', { name: 'Change model without new questions' }),
+    )
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'without',
+    })
+  })
+
+  it('sends ask when the owner chooses to ask until the limit', async () => {
+    const { http, user } = await change(27_000_000_000)
+    await user.click(await screen.findByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'ask',
+    })
+  })
+})
+
 // #1584: a pending reviewer command keeps its button focused. The button is
 // aria-disabled, not natively disabled, and a second press sends nothing.
 const configuredOpenRouter: ReviewerAccessView = {
