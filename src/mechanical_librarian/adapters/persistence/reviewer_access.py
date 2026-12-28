@@ -1050,14 +1050,15 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     def settle_spending_group(
         self, now: int, token: tuple[object, ...], release: SpendingRelease
-    ) -> bool | None:
+    ) -> tuple[object, ...] | None:
         """Settle the group as the application weighed it: record the month
         and limit it was weighed under, and release it, everything or all
         but what a release without a press leaves out, in one transaction;
         nothing at all once the limit, the month or the group moved since
-        (``token``). Whether it released; None when it moved (ADR-0120 S9)."""
+        (``token``). The marker the settled group then rests on, so the next
+        wake need not read it again; None when it moved (ADR-0120 S9)."""
 
-        def settle() -> bool | None:
+        def settle() -> tuple[object, ...] | None:
             transaction = self._transaction("settle_spending_group")
             try:
                 transaction.begin()
@@ -1068,8 +1069,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 if release != "none":
                     self._release(now, group, everything=release == "all")
                 self._evaluated(group)
+                marker = self._marker(now)
                 transaction.commit()
-                return release != "none"
+                return marker
             except BaseException:
                 transaction.rollback()
                 raise

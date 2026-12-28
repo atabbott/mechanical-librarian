@@ -419,7 +419,7 @@ class ReviewerAccessRepository(Protocol):
 
     def settle_spending_group(
         self, now: int, token: tuple[object, ...], release: SpendingRelease
-    ) -> bool | None: ...
+    ) -> tuple[object, ...] | None: ...
 
     def press_spending(self, expected_revision: int, now: int) -> SpendingMonth: ...
 
@@ -2624,17 +2624,12 @@ class ReviewerAccessOperations:
         self._weighed = group.marker
         if release is None:
             return False
-        released = cast(
-            "bool | None",
-            self._serialized(
-                lambda: self._repository.settle_spending_group(
-                    now, group.token, release
-                )
-            ),
+        # Settled, what the group then rests on; moved, the next wake
+        # weighs it again.
+        self._weighed = self._serialized(
+            lambda: self._repository.settle_spending_group(now, group.token, release)
         )
-        # Settled or not, the group moved: the next wake weighs it again.
-        self._weighed = None
-        return bool(released)
+        return self._weighed is not None and release != "none"
 
     def revision_is_current(self, revision: int) -> bool:
         return cast(

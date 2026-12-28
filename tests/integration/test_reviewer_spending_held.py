@@ -14,6 +14,7 @@ from __future__ import annotations
 import calendar
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -198,7 +199,7 @@ def test_a_question_refused_at_the_limit_is_not_released_at_each_scan_but_a_new_
     failures = [ReviewerAccessStoreError("reviewer access is unavailable")]
     settle = ReviewerAccessStore.settle_spending_group
 
-    def outage(self: ReviewerAccessStore, *args: Any) -> bool | None:
+    def outage(self: ReviewerAccessStore, *args: Any) -> tuple[object, ...] | None:
         if failures:
             raise failures.pop()
         return settle(self, *args)
@@ -271,21 +272,43 @@ def test_a_service_paused_in_a_release_leaves_no_question_out_for_good(
     assert sum(asked.values()) == 4
 
 
-def _unchanged_wake(database: Path, now: int) -> tuple[int, list[str]]:
+def _idle(connection: sqlite3.Connection) -> None:
+    """Preparation as it stands once a read has ended and a wake saw it."""
+    connection.execute(
+        "UPDATE review_preparation_work SET state='complete',"
+        "stage='complete',outcome='case'"
+    )
+    connection.execute("UPDATE review_preparation_scans SET state='completed'")
+    connection.execute("UPDATE reviewer_spending_state SET busy=0,asking=0")
+
+
+def _unchanged_wake(
+    database: Path, now: int, *, settled: bool = False
+) -> tuple[int, list[str]]:
     """The second of two idle wakes in a fresh process: the virtual machine
-    steps it took and the statements it ran."""
+    steps it took and the statements it ran. ``settled``: the limit is set
+    again first, so the first wake settles the group."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
 
     connection = sqlite3.connect(database, isolation_level=None)
     try:
+        _idle(connection)
         operations = ReviewerAccessOperations(
             ReviewerAccessStore(connection),
             openrouter_factory=lambda *_args: None,  # type: ignore[arg-type]
             clock=lambda: now,
         )
+        if settled:
+            store = ReviewerAccessStore(connection)
+            limit = store.spending_limit()
+            store.set_spending_limit(limit.limit, limit.revision, now)
         operations.resume_after_spending()
+        if settled:
+            assert connection.execute(
+                "SELECT evaluated_revision FROM reviewer_spending_state"
+            ).fetchone() == (limit.revision + 1,)
         steps = [0]
         statements: list[str] = []
 
@@ -306,12 +329,14 @@ def test_an_unchanged_idle_wake_takes_no_write_lock_and_costs_the_same_at_any_si
 ) -> None:
     """S8, F1: once the group is weighed, the next idle wake neither takes the
     write lock nor reads more of a larger library: it costs the same at 12
-    and at 102 works, with the group still waiting."""
+    and at 102 works, with the group held by the owner's answer."""
     from tests.support.spending_library import grow
 
     _limit(volume, 1)
     assert _read(volume) == {}
     assert _codes(volume) == _HELD
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as held:
+        ReviewerAccessStore(held).answer_spending("without", volume.now)
     costs = []
     for copies in (5, 50):
         database = tmp_path / f"grown-{copies}.sqlite3"
@@ -329,8 +354,22 @@ def test_an_unchanged_idle_wake_takes_no_write_lock_and_costs_the_same_at_any_si
             .upper()
             .startswith(("BEGIN", "INSERT", "UPDATE", "DELETE", "REPLACE"))
         ]
+        assert "max(rowid)" in statements[-1]
         costs.append(steps)
     assert costs[0] == costs[1]
+
+
+def test_a_wake_after_a_settled_group_reads_only_its_state_and_marker(
+    volume: _Volume,
+) -> None:
+    """R7: settling hands back what the group then rests on, so the wake
+    after one that settled a repeated limit neither reads the group again
+    nor releases it: the limit alone still releases nothing."""
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    _steps, statements = _unchanged_wake(volume.database, volume.now, settled=True)
+    assert len(statements) == 2
+    assert "max(rowid)" in statements[1]
 
 
 def test_a_press_on_a_large_group_releases_in_bounded_steps(
@@ -357,10 +396,7 @@ def test_a_press_on_a_large_group_releases_in_bounded_steps(
         grow(database, copies)
         connection = sqlite3.connect(database, isolation_level=None)
         try:
-            connection.execute(
-                "UPDATE review_preparation_work SET state='complete',"
-                "stage='complete',outcome='case'"
-            )
+            _idle(connection)
             store = ReviewerAccessStore(connection)
             statements: list[str] = []
             connection.set_trace_callback(statements.append)
