@@ -4212,13 +4212,19 @@ def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
 
     Automatic still finds their own names in disagreement (ADR-0118, decision
     10). Each list a record names, as Automatic reads it, is compared with the
-    records combined: when every one of them is cited by the list offered, no
-    record's value is missing, whether two providers or two records of one
-    gave them. A record whose names the list reads as nothing is cited by no
-    offered list, so its value is still said to be left out.
+    records combined: when the list offered cites one of its records, by a
+    genre or a tag, no record's value is missing, whether two providers or two
+    records of one gave them. A record whose names the list reads as nothing is
+    cited by no offered list, so its value is still said to be left out.
     """
+    records = {
+        claim.reference: (provider_index, candidate_index)
+        for provider_index, provider in enumerate(report.providers)
+        for candidate_index, candidate in enumerate(provider.candidates)
+        for claim in candidate.claims
+    }
     offered = {
-        reference
+        records.get(reference, reference)
         for result in proposal.results
         if result.destination is TargetDestination.GENRES
         for alternative in result.alternatives
@@ -4233,7 +4239,11 @@ def _genres_read_as_one(report: MetadataReport, proposal: ProposalSet) -> bool:
         if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
     )
     return len(named) > 1 and all(
-        offered.intersection(alternative.evidence_references) for alternative in named
+        any(
+            records.get(reference, reference) in offered
+            for reference in alternative.evidence_references
+        )
+        for alternative in named
     )
 
 

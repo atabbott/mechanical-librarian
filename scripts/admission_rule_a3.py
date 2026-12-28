@@ -204,7 +204,9 @@ original_unresolved = P._bibliographic_unresolved
 same_name = "title_kept" in inspect.signature(original_veto).parameters
 tried = []
 def tokens(value):
-    return list(P.bibliographic_tokens(value))
+    # A source tree from before bundle 71 names the helper with an underscore.
+    read = getattr(P, "bibliographic_tokens", None) or P._bibliographic_tokens
+    return list(read(value))
 def component(selection, targets, alternatives):
     value = P._selected_bibliographic_value(selection, targets, alternatives)
     texts, items = [], []
