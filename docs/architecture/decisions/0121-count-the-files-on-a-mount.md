@@ -84,7 +84,7 @@ on its file system, to tell a link from a copy. Neither allows opening a file.
   ebooks beside an audiobook as its companions. Neither is found.
 - An item whose list Audiobookshelf does not give usably is prepared as before.
 - Proving that two files are the same needs their content, so it is a separate
-  decision.
+  decision: the amendment below.
 
 ## Alternatives considered
 
@@ -119,3 +119,76 @@ A walk of a large share takes minutes, and a request must not wait for one.
 - 100,000 local files are walked in under a second and compared in about a
   second. A share is slower: the bound is 30 minutes.
 - The owner checks the figures against a real mount before release.
+
+## Amendment: hash the files whose size another shares (#1344)
+
+Status: accepted (2026-12-28, the owner's own answer)
+
+The owner's decision of 2026-10-31 allows a file to be opened to hash it, only
+when its size ties with another file's, read-only and within a run's budget.
+Duplicates needs that proof: titles and authors say two items may be one work,
+not that they hold the same file, and they say nothing of a copy Audiobookshelf
+never added or a second copy inside one work.
+
+1. **What is opened.** Only a book file the last walk saw whose size, above
+   zero, another file on a mount shares. Paths that are one stored file (one
+   device and inode) are links to it: one path is read for all, and a link is
+   never called a copy. A path that is not valid UTF-8, or that `local_media`
+   refuses (a backslash, or over 1,024 bytes), is not opened and is kept as not
+   read. Nothing else is opened. Only mounts whose last walk finished and was
+   compared with the catalogue are read; a mount away or not compared is left
+   out until it is back.
+2. **When.** Once a day, by the census thread, after every mount's walk has
+   finished. The budget is a day's: its runs share 20 GiB and 30 minutes. A run
+   interrupted by a stop, a restart, a settings save or a crash goes on at the
+   next check with what is left of the day. Each run stores its own bytes and
+   seconds, those of an ended read included; a read in progress notes both about
+   once a minute, with no transaction across the read, and the day's runs are never pruned. The
+   simplest skip rule: a read larger than what is left waits for the next day
+   while smaller reads go on; a read larger than a whole day's bytes is kept as
+   `too_large` (so a file over 20 GiB has only its ends read). A read cut by
+   time is `too_slow` only when no earlier read took time from the day; any other
+   is `cut` and read first on the next day, before any other of its size, so it is decided within two days and
+   holds back no larger file for long. `too_large` and `too_slow` stay until the
+   file changes. A file that could not be opened, or that changed while it was
+   read, is tried once on each later day. A failed open counts no bytes. The
+   comparison is finished only when the last run reached its end and read every
+   mount set up.
+3. **How.** As preparation opens media: below the mount, component by component,
+   without following a link, read-only. The file is read only while its device,
+   inode, size and modification time are what the walk saw. It is read a MiB at
+   a time; the stop and the time bound are checked before each MiB. If its
+   identity, change time included, differs when the read ends, it is kept as
+   changed and proves nothing. No change time is stored. The open is read-only,
+   but the mount need not be, so a read may change a file's access time. A
+   digest stands while device, inode, size and modification time are unchanged:
+   an edit that keeps the size and the modification time keeps the old digest,
+   so a copy is as current as the last daily look.
+4. **Steps.** A file over 2 MiB is first sampled: the SHA-256 of its first and
+   last MiB together. It is read whole only while another file's samples match
+   its own. A file of 2 MiB or less is read whole at once. Two files are the same
+   file only on two equal SHA-256 digests of their whole bytes. Samples only
+   rule a copy out.
+5. **Resumable without locks.** Each read's result is kept as soon as it is
+   known, against the file's identity, so no finished file is read again while
+   it is unchanged. No store is locked while a file is read.
+6. **What is kept and shown.** The store becomes `mount-census-v2`: it adds the
+   digests and the runs. Digests are compared, never shown, logged or exported.
+   Duplicates (`review-duplicates-v2`) shows the proof: works of one file are
+   one Same file group whatever their titles, and a file not added or inside a
+   work is listed in its work's group at its path, naming the work it equals
+   (at most 50 such files a group, with the number left out). A digest counts
+   for a work's file only while the catalogue's size, when stated, equals the
+   size read; catalogue and walk paths pair as the census pairs them, Unicode
+   forms included. The answer says whether the day's comparison is finished,
+   in progress or not started, and how many files could not be read. An audiobook's copy is a folder that holds a
+   copy of each of its files and nothing else. A folder of several books is never
+   offered to move whole.
+7. **Meaning.** The digests inform the owner. They merge, decide and write
+   nothing, and change no identity.
+
+The ledger and derived state do not change. A store of the first version is set
+aside at start and the mounts are walked and hashed again.
+
+Disks are woken for the run as for the walk. A share that hangs during a read
+holds the census thread, as a walk does.

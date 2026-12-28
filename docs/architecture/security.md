@@ -102,9 +102,9 @@ media.
 ### Walking a mount
 
 The file count ([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)) opens
-folders without following links and only `lstat`s files. Names, depth and time
-are bounded; nested mounts walked; odd characters replaced. The route
-needs a session.
+folders without following links and `lstat`s files. It hashes size-tied files,
+read-only, within a daily budget. Names, depth and time are bounded. The
+route needs a session.
 
 ### Sign-in and sessions
 

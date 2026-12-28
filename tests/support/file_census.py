@@ -7,6 +7,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from mechanical_librarian.adapters.evidence_extractors.mount_hash import (
+    hash_census_file,
+)
 from mechanical_librarian.adapters.evidence_extractors.mount_walk import (
     still_there,
     walk_mount,
@@ -29,7 +32,7 @@ START = 1_798_380_000
 class MountedLibrary:
     """One library on one mount. `now` is the container's clock."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, hashing: bool = False) -> None:
         self.mount = tmp_path / "mount"
         self.mount.mkdir()
         self.data = tmp_path / "data"
@@ -40,6 +43,8 @@ class MountedLibrary:
         self.works = 0
         self.details: dict[str, dict[str, Any]] = {}
         self.others: tuple[dict[str, Any], ...] = ()
+        # Whether each check also reads the files whose size another shares.
+        self.hashing = hashing
         self.configuration = ApplicationConfiguration(
             (
                 TargetConnectionConfiguration(
@@ -64,6 +69,7 @@ class MountedLibrary:
             walk=walk_mount,
             still_there=still_there,
             works=lambda: {("primary", "ebooks"): self.works},
+            hash_file=hash_census_file if self.hashing else None,
             clock=lambda: self.now,
         )
 

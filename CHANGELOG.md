@@ -989,6 +989,12 @@ brackets are GitHub issues.
   has the new finding "Several ebook files in one work": nothing is decided or
   written for it until each book has a folder of its own and the library is
   scanned again. The first scan after the upgrade reads every work again (#1344).
+- Duplicates proves which copies are the same file, by comparing the content of
+  book files of equal size once a day, read-only. Works that hold one file are
+  one group whatever their titles, and a copy Audiobookshelf has not added, or a
+  second file inside a work, is listed beside the work it matches. A link is
+  never counted as an extra copy, and the page says while comparing has not
+  finished. The library folders are counted again after the upgrade (#1344).
 - **Derived regeneration required.** File health lists a one-file audiobook of
   an hour or more with one chapter or none, and an audiobook whose chapter
   titles say no more than their position. A work's Media health leaves both out

@@ -62,6 +62,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     TypeAdapter,
+    ValidationError,
     create_model,
     model_validator,
 )
@@ -2510,32 +2511,56 @@ class _DuplicateMember(_ClosedModel):
     """One copy, with the facts the comparison shows (#1342)."""
 
     asin: _DuplicateText | None
+    # A work's own authors and title, which can differ within a group whose
+    # files are one (#1344); a member that is no work has neither.
+    authors: list[_DuplicateName] = Field(max_length=32)
     format: _DuplicateFormat
     isbn: _DuplicateText | None
     key: _DuplicateKey
     language: _DuplicateText | None
+    # Both empty for a file not added that lies in no one library's folder.
     library: str = Field(max_length=512)
     library_display_name: str = Field(max_length=512)
+    # One stored file with another member, which this names: removing one
+    # of them frees no space. A link is never counted as an extra copy (#1344).
+    link_to: _DuplicateKey | None
     narrators: list[_DuplicateText] = Field(max_length=128)
-    # The copy's folder as the service names it; the owner moves it.
-    path: str = Field(max_length=4096)
+    # The copy's folder as the service names it, or its file when the folder
+    # holds several books; for a member that is no work, the file, or the
+    # folder of audio files, that holds a work's bytes. The owner moves it.
+    path: str = Field(max_length=8192)
+    # A work in Audiobookshelf, or a file that holds a work's bytes inside
+    # another work or not added by Audiobookshelf (#1344). Only a work can be
+    # kept or compared.
+    placement: Literal["item", "inside_item", "not_added"]
     publisher: _DuplicateText | None
     # True only when a current report for the copy's current file stated
     # its facts; a copy not read states none of them.
     read: bool
     running_seconds: int | None = Field(ge=0)
+    # For a member that is no work, the work whose bytes it holds; null for
+    # a work (#1344).
+    same_as: _DuplicateKey | None
     size_bytes: int | None = Field(ge=0)
+    title: str | None = Field(max_length=512)
     tracks: int = Field(ge=1)
     year: _DuplicateText | None
 
 
 class _DuplicateGroup(_ClosedModel):
     authors: list[_DuplicateName] = Field(max_length=32)
+    # Files that hold a member's bytes beyond the 50 listed (#1344).
+    files_not_shown: int = Field(ge=0)
     # Null unless `reason` is `format`.
     format_reason: _DuplicateFormat | None
     key: _DuplicateKey
     kind: Literal["ebook", "audiobook"]
-    members: list[_DuplicateMember] = Field(min_length=2, max_length=5_000)
+    # How many of `files_not_shown` are one stored file with a member or with
+    # another file not shown (#1344).
+    links_not_shown: int = Field(ge=0)
+    # Every work a catalogue can hold and the 50 files: one file can be any
+    # number of works, whatever their titles.
+    members: list[_DuplicateMember] = Field(min_length=2, max_length=10_050)
     reason: Literal[
         "added_first",
         "identical_none",
@@ -2546,6 +2571,7 @@ class _DuplicateGroup(_ClosedModel):
         "longer",
         "larger",
         "tie",
+        "only_item",
     ]
     # A member's key, or null when nothing is recommended.
     recommended: _DuplicateKey | None
@@ -2574,13 +2600,20 @@ class _DuplicatesResponse(_ClosedModel):
     the groups shown. Nothing here writes or stores anything.
     """
 
+    # Whether the files in the library folders have all been compared as the
+    # last daily look found them; `none` when no mount is walked (#1344).
+    comparison: Literal["finished", "in_progress", "not_started", "none"]
     groups: list[_DuplicateGroup] = Field(max_length=5_000)
-    # Current catalogue entries not compared: no report for their file yet.
+    # Current catalogue entries not compared: their folder is not seen.
     left_out: int = Field(ge=0)
     match: Literal["title_and_creator_exact", "title_and_creator"]
+    # Items holding several books, none of them the main file (#1344).
+    no_main_file: int = Field(ge=0)
     pairs: list[_DuplicatePair] = Field(max_length=5_000)
     resolved: list[_DuplicateResolved] = Field(max_length=5_000)
     schema_version: ReviewDuplicatesSchemaVersion
+    # Files whose size another shares that could not be read (#1344).
+    unread_files: int = Field(ge=0)
 
 
 # The failures and the catalogue reasons File health lists, transcribed as
@@ -7221,13 +7254,16 @@ def _register_browse_and_preparation_routes(
 
         def read(check_active: Callable[[], None]) -> _DuplicatesResponse:
             _require_session(sessions, ml_session)
-            return _DuplicatesResponse.model_validate(
-                _query_call(
-                    lambda: application.duplicates(
-                        WorkIdentityLevel(match), check_active=check_active
-                    )
+            body = _query_call(
+                lambda: application.duplicates(
+                    WorkIdentityLevel(match), check_active=check_active
                 )
             )
+            try:
+                return _DuplicatesResponse.model_validate(body)
+            except ValidationError:
+                # A validation error quotes the value, which can be a path.
+                raise HTTPException(503, detail={"code": "unavailable"}) from None
 
         return await _browse_response(request, read)
 

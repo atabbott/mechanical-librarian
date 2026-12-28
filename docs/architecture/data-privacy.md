@@ -109,7 +109,10 @@ built again from the application database.
 on a media mount, its path, size and modification time, the device and inode
 numbers that let it know the file again, and when a walk first saw it; for each
 file listed to check, the title of the item that holds it
-([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)). No file is opened.
+([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)). For a file whose
+size another shares, it also keeps the SHA-256 of its first and last MiB, of
+its whole bytes, or why it was not read; never the bytes. The digests are
+compared to show copies in Duplicates and are never shown, logged or exported.
 Paths name the owner's books, so the file is private like the reports. A path
 leaves it only in the answer to a signed-in request: no log line, error,
 diagnostic or support bundle holds one. A new walk replaces the last, and a

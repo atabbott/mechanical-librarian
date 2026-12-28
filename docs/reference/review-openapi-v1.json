@@ -7417,6 +7417,11 @@
             "title": "Authors",
             "type": "array"
           },
+          "files_not_shown": {
+            "minimum": 0.0,
+            "title": "Files Not Shown",
+            "type": "integer"
+          },
           "format_reason": {
             "anyOf": [
               {
@@ -7443,11 +7448,16 @@
             "title": "Kind",
             "type": "string"
           },
+          "links_not_shown": {
+            "minimum": 0.0,
+            "title": "Links Not Shown",
+            "type": "integer"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/_DuplicateMember"
             },
-            "maxItems": 5000,
+            "maxItems": 10050,
             "minItems": 2,
             "title": "Members",
             "type": "array"
@@ -7462,7 +7472,8 @@
               "format",
               "longer",
               "larger",
-              "tie"
+              "tie",
+              "only_item"
             ],
             "title": "Reason",
             "type": "string"
@@ -7497,9 +7508,11 @@
         },
         "required": [
           "authors",
+          "files_not_shown",
           "format_reason",
           "key",
           "kind",
+          "links_not_shown",
           "members",
           "reason",
           "recommended",
@@ -7524,6 +7537,15 @@
               }
             ],
             "title": "Asin"
+          },
+          "authors": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
           },
           "format": {
             "maxLength": 16,
@@ -7570,6 +7592,19 @@
             "title": "Library Display Name",
             "type": "string"
           },
+          "link_to": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link To"
+          },
           "narrators": {
             "items": {
               "maxLength": 2048,
@@ -7580,8 +7615,17 @@
             "type": "array"
           },
           "path": {
-            "maxLength": 4096,
+            "maxLength": 8192,
             "title": "Path",
+            "type": "string"
+          },
+          "placement": {
+            "enum": [
+              "item",
+              "inside_item",
+              "not_added"
+            ],
+            "title": "Placement",
             "type": "string"
           },
           "publisher": {
@@ -7612,6 +7656,19 @@
             ],
             "title": "Running Seconds"
           },
+          "same_as": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same As"
+          },
           "size_bytes": {
             "anyOf": [
               {
@@ -7623,6 +7680,18 @@
               }
             ],
             "title": "Size Bytes"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "tracks": {
             "minimum": 1.0,
@@ -7644,18 +7713,23 @@
         },
         "required": [
           "asin",
+          "authors",
           "format",
           "isbn",
           "key",
           "language",
           "library",
           "library_display_name",
+          "link_to",
           "narrators",
           "path",
+          "placement",
           "publisher",
           "read",
           "running_seconds",
+          "same_as",
           "size_bytes",
+          "title",
           "tracks",
           "year"
         ],
@@ -7728,6 +7802,16 @@
         "additionalProperties": false,
         "description": "Works held more than once, computed on each read (#1342).\n\nPer-tier counts are the browser's, from `groups`, so they always match\nthe groups shown. Nothing here writes or stores anything.",
         "properties": {
+          "comparison": {
+            "enum": [
+              "finished",
+              "in_progress",
+              "not_started",
+              "none"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/_DuplicateGroup"
@@ -7749,6 +7833,11 @@
             "title": "Match",
             "type": "string"
           },
+          "no_main_file": {
+            "minimum": 0.0,
+            "title": "No Main File",
+            "type": "integer"
+          },
           "pairs": {
             "items": {
               "$ref": "#/components/schemas/_DuplicatePair"
@@ -7766,18 +7855,26 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "review-duplicates-v1",
+            "const": "review-duplicates-v2",
             "title": "Schema Version",
             "type": "string"
+          },
+          "unread_files": {
+            "minimum": 0.0,
+            "title": "Unread Files",
+            "type": "integer"
           }
         },
         "required": [
+          "comparison",
           "groups",
           "left_out",
           "match",
+          "no_main_file",
           "pairs",
           "resolved",
-          "schema_version"
+          "schema_version",
+          "unread_files"
         ],
         "title": "_DuplicatesResponse",
         "type": "object"

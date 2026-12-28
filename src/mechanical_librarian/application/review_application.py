@@ -3322,8 +3322,13 @@ def compose_review_application(
         align_book_matching=align_book_matching,
         owner_search=owner_search,
         # Each mount's service path, so a copy's path reads as the service
-        # names it (#1342).
-        duplicates=DuplicateWorks(library_store, mount_paths or {}),
+        # names it (#1342), and the files the census proved hold a work's
+        # bytes (#1344).
+        duplicates=DuplicateWorks(
+            library_store,
+            mount_paths or {},
+            None if file_census is None else file_census.same_files,
+        ),
         name_variants=NameVariants(library_store),
         genre_lists=GenreLists(library_store, clock),
         file_health=library_store,
