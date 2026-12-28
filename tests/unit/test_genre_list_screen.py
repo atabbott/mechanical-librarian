@@ -112,6 +112,12 @@ def test_unknown_names_page_by_a_cursor_bound_to_the_revision(tmp_path: Path) ->
         with pytest.raises(GenreListRefused) as malformed:
             service.unknown(LABELS, LIBRARY, "0.not-a-cursor")
         assert malformed.value.code == "invalid"
+        # A revision is ASCII digits: `int` reads no superscript two, and
+        # refuses thousands of digits.
+        for revision in ("\u00b2", "9" * 5_000, ""):
+            with pytest.raises(GenreListRefused) as malformed:
+                service.unknown(LABELS, LIBRARY, f"{revision}.x")
+            assert malformed.value.code == "invalid"
         service.change(
             LABELS,
             GenreListChangeRequest(LIBRARY, 0, "leave_out", name="Shelf 000"),

@@ -13,6 +13,7 @@ for the December automatic-decisions audit and kept for its proofs (#2357).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -64,6 +65,8 @@ class Reader:
     report: MetadataReport
     now: int = 100
     researched: list[bool] = field(default_factory=list)
+    # What happens to the store while the next reading runs.
+    during: Callable[[SQLiteMetadataReportRepository], object] | None = None
     pipeline: ReviewPreparationPipeline = field(init=False)
 
     def __post_init__(self) -> None:
@@ -96,6 +99,9 @@ class Reader:
         ) -> tuple[str, bool]:
             self.researched.append(action.research)
             concrete = cast(SQLiteMetadataReportRepository, repository)
+            if self.during is not None:
+                during, self.during = self.during, None
+                during(concrete)
             report = self.report
             target = report.target
             current = concrete.current_optional(

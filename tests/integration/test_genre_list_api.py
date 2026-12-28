@@ -20,6 +20,7 @@ from mechanical_librarian.application.genre_lists import (
     GENRE_LIST_CHANGE_SCHEMA,
     REVIEW_GENRE_LIST_SCHEMA,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.owner_settings import (
     FileOwnerSettingsRepository,
     OwnerSettingsOperations,
@@ -292,6 +293,49 @@ def test_an_added_genre_is_found_by_its_id_in_the_refreshed_list(
         assert found["exact_token"] is None
 
 
+def test_the_longest_name_is_kept_escaped_or_not(tmp_path: Path) -> None:
+    """512 code points outside the basic plane, each twelve bytes as JSON
+    surrogate pairs, fit the request's bound as they do in UTF-8."""
+    name = "\U00010400" * 512
+    with _live(tmp_path) as live:
+        for revision, escaped in enumerate((True, False)):
+            body = json.dumps(
+                {
+                    "library": LIBRARY,
+                    "revision": revision,
+                    "change": "map_name",
+                    "name": name,
+                    "genres": [HORROR],
+                    "replace": True,
+                },
+                ensure_ascii=escaped,
+            )
+            answer = live.client.post(
+                CHANGES,
+                content=body.encode(),
+                headers={
+                    **live.headers,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": f"long-name-key-000{revision}",
+                },
+            )
+            assert answer.status_code == 200, answer.text
+
+
+def test_a_change_the_store_cannot_keep_answers_as_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _live(tmp_path) as live:
+
+        def fail(*_args: object, **_fields: object) -> None:
+            raise MetadataReportError("genre list persistence failed")
+
+        monkeypatch.setattr(live.repository, "record_genre_list_change", fail)
+        answer = _post(live, _map(), "genre-change-key-0020")
+        assert answer.status_code == 503, answer.text
+        assert SENTINEL not in answer.text
+
+
 def test_a_change_needs_a_session_a_token_an_origin_and_a_bounded_body(
     tmp_path: Path,
 ) -> None:
@@ -309,7 +353,7 @@ def test_a_change_needs_a_session_a_token_an_origin_and_a_bounded_body(
             live, _map(), "genre-change-key-0011", Origin="https://evil.test"
         )
         assert foreign.status_code == 403
-        large = _post(live, {**_map(), "name": "x" * 5_000}, "genre-change-key-0012")
+        large = _post(live, {**_map(), "name": "x" * 9_000}, "genre-change-key-0012")
         assert large.status_code == 413
         missing_key = live.client.post(CHANGES, json=_map(), headers=live.headers)
         assert missing_key.status_code == 422
