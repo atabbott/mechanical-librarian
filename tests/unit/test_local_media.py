@@ -219,6 +219,26 @@ def test_a_file_changed_while_it_is_read_proves_nothing(mount: Path) -> None:
         hash_census_file(str(mount), file, part="full", stopped=touch)
 
 
+def test_a_rewrite_that_puts_the_modification_time_back_is_still_seen(
+    mount: Path,
+) -> None:
+    path = mount / "a.epub"
+    path.write_bytes(b"x" * (END_SAMPLE * 2))
+    file = _census(mount, "a.epub")
+    # The clock of change times can be coarse, so the rewrite must be later.
+    before = path.stat().st_ctime_ns
+
+    def rewrite() -> bool:
+        while path.stat().st_ctime_ns == before:
+            with path.open("r+b") as opened:
+                opened.write(b"y")
+            os.utime(path, ns=(file.mtime_ns, file.mtime_ns))
+        return False
+
+    with pytest.raises(FileChangedError):
+        hash_census_file(str(mount), file, part="full", stopped=rewrite)
+
+
 def test_a_linked_folder_or_file_is_not_followed(mount: Path) -> None:
     (mount / "real").mkdir()
     (mount / "real" / "a.epub").write_bytes(b"x" * 10)

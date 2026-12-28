@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.evidence_extractors.mount_walk import walk_mount
 from mechanical_librarian.adapters.persistence.mount_census import (
     SQLiteMountCensusStore,
     open_mount_census,
@@ -25,6 +26,7 @@ from mechanical_librarian.application.same_file import (
     HashStoppedError,
     MountedLibrary,
     NameRefusedError,
+    SameFiles,
     hash_tied_files,
     run_due,
     same_files,
@@ -1104,7 +1106,8 @@ def test_a_file_two_libraries_of_a_mount_list_is_one_copy_and_never_a_work_s_own
             ),
         ],
     )
-    assert len(found.items) == 3
+    # The second library's work of the same file is no copy of the first's.
+    assert set(found.items) == {("primary", "ebooks", "A"), ("primary", "own", "Own")}
     assert [copy.path for copy in found.copies] == [b"A/A (1).epub"]
 
 
@@ -1164,6 +1167,113 @@ def test_a_link_to_a_work_s_file_is_one_stored_file_with_it() -> None:
     )
     (copy,) = found.copies
     assert copy.storage == found.items[("primary", "ebooks", "A")].storage
+
+
+def _seen_twice(tmp_path: Path) -> list[StoredFile]:
+    """One folder on disk as two mounts show it, walked and stored: `books` is
+    the folder itself and `all` the one around it, which also holds a link."""
+    root = tmp_path / "disk"
+    for name in ("books/A/A.epub", "books/I/01.mp3", "books/I/02.mp3"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    (root / "Spare").mkdir()
+    (root / "Spare/A.epub").hardlink_to(root / "books/A/A.epub")
+    store = _store(tmp_path)
+    for mount, folder in (("books", root / "books"), ("all", root)):
+        files: list[CensusFile] = []
+        outcome = walk_mount(str(folder), keep=files.extend, stopped=lambda: False)
+        assert outcome is not None
+        walk_id = store.begin_walk(mount, 1)
+        assert store.add_files(walk_id, files, 1)
+        assert store.finish_walk(walk_id, outcome, 1)
+    return list(store.stored_files())
+
+
+def _twice(
+    files: list[StoredFile], *listed_by: str, gaps: tuple[Gap, ...] = ()
+) -> SameFiles:
+    """What two servers sharing the folder prove, when the mounts of
+    `listed_by` have added its ebook and its audiobook."""
+    libraries = []
+    for mount, under in (("books", ""), ("all", "books/")):
+        ebook, tracks = f"{under}A/A.epub", [f"{under}I/0{n}.mp3" for n in (1, 2)]
+        entries = (
+            _entry("A", connection=mount, main=ebook),
+            _entry("I", connection=mount, audio=True, size=28),
+        )
+        listed = (
+            ("A", ItemFile(ebook, 14, False)),
+            *(("I", ItemFile(track, 14, False)) for track in tracks),
+        )
+        libraries.append(
+            MountedLibrary(
+                mount,
+                f"/{mount}",
+                mount,
+                "ebooks",
+                entries if mount in listed_by else (),
+                listed if mount in listed_by else (),
+            )
+        )
+    held = _Held(files, list(gaps), {b"I": 2})
+    return same_files(held, libraries)  # type: ignore[arg-type]  # reason: the evidence reads only these.
+
+
+def test_a_file_another_mount_shows_as_a_work_is_not_a_copy_not_added(
+    tmp_path: Path,
+) -> None:
+    """Moving that "copy" would take the only file."""
+    gaps = (
+        Gap(b"A/A.epub", 14, "not_added"),
+        Gap(b"I/01.mp3", 14, "not_added"),
+        Gap(b"I/02.mp3", 14, "not_added"),
+        Gap(b"Spare/A.epub", 14, "not_added"),
+    )
+    found = _twice(_seen_twice(tmp_path), "all", gaps=gaps)
+    assert set(found.items) == {("all", "ebooks", "A"), ("all", "ebooks", "I")}
+    # The other name of the stored file is a real link.
+    (link,) = found.copies
+    assert (link.mount, link.path) == ("all", b"Spare/A.epub")
+    assert link.storage == found.items[link.of].storage
+
+
+def test_a_file_no_work_holds_is_one_copy_however_many_mounts_show_it(
+    tmp_path: Path,
+) -> None:
+    files = _seen_twice(tmp_path)
+    # A work with the same bytes in a file of its own.
+    key = "1" * 64
+    files = [
+        replace(file, digest=key) if file.path.endswith(b"A.epub") else file
+        for file in files
+        if not file.path.startswith(b"Spare")
+    ]
+    files.append(StoredFile("books", b"B/B.epub", 14, 1, 1, key))
+    gaps = [Gap(b"A/A.epub", 14, "not_added"), Gap(b"books/A/A.epub", 14, "not_added")]
+    libraries = [
+        MountedLibrary(
+            "books",
+            "/books",
+            "books",
+            "ebooks",
+            (_entry("B", connection="books", main="B/B.epub"),),
+            (("B", ItemFile("B/B.epub", 14, False)),),
+        ),
+        MountedLibrary("all", "/all", "all", "ebooks", (), ()),
+    ]
+    found = same_files(_Held(files, gaps, {}), libraries)  # type: ignore[arg-type]  # reason: the evidence reads only these.
+    assert [(copy.mount, copy.path) for copy in found.copies] == [
+        ("all", b"books/A/A.epub")
+    ]
+
+
+def test_two_works_of_one_file_seen_through_two_mounts_prove_no_copy(
+    tmp_path: Path,
+) -> None:
+    found = _twice(_seen_twice(tmp_path), "books", "all")
+    assert set(found.items) == {("all", "ebooks", "A"), ("all", "ebooks", "I")}
+    assert found.copies == ()
 
 
 def test_a_result_with_no_proven_bytes_names_nothing() -> None:

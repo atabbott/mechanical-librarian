@@ -12,7 +12,7 @@ import posixpath
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import groupby
 from operator import itemgetter
 from typing import Final, Literal
@@ -110,6 +110,9 @@ class CensusFile:
     mtime_ns: int
     device: int
     inode: int
+    # The inode of the folder that names it. Two paths of one stored file with
+    # the same folder and name are one file seen two ways, never two links.
+    folder: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

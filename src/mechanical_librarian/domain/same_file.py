@@ -38,6 +38,8 @@ RETRIED: Final = frozenset({"unreadable", "changed", "cut"})
 HashStop = Literal["done", "bytes", "time", "interrupted"]
 # A stored file: its device and inode.
 Storage = tuple[int, int]
+# A name a stored file has: its folder's inode and its name in it, or its path.
+Name = tuple[object, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +68,18 @@ class StoredFile:
     inode: int
     digest: str | None = None
     mtime_ns: int = 0
+    folder: int | None = None
 
     @property
     def storage(self) -> Storage:
         return (self.device, self.inode)
+
+    @property
+    def name(self) -> Name:
+        """The one name on disk this path reaches, whatever mount it is under."""
+        if self.folder is None:
+            return (self.mount, self.path)
+        return (self.device, self.folder, self.path.rpartition(b"/")[2])
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +91,7 @@ class Content:
     storage: Storage
     # The size that was hashed.
     size: int = 0
+    name: Name = ()
 
 
 def bytes_to_read(part: HashPart, size: int) -> int:
@@ -157,7 +168,7 @@ def contents(files: Iterable[StoredFile]) -> dict[tuple[str, bytes], Content]:
                 key = f"stored:{storage[0]}:{storage[1]}:{size}:{mtime_ns}"
             else:
                 continue
-            found[(file.mount, file.path)] = Content(key, storage, size)
+            found[(file.mount, file.path)] = Content(key, storage, size, file.name)
     return found
 
 
@@ -174,6 +185,7 @@ __all__ = [
     "HashFailure",
     "HashPart",
     "HashStop",
+    "Name",
     "RETRIED",
     "Storage",
     "StoredFile",
