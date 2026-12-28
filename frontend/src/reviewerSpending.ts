@@ -161,7 +161,7 @@ export type SpendingEstimate = ReviewerSpendingView['estimates'][number]
 // An estimate in whole dollars from $1, in cents below, rounded up.
 export const estimated = (nanodollars: number) =>
   nanodollars >= 1_000_000_000
-    ? `$${count(Math.round(nanodollars / 1_000_000_000))}`
+    ? `$${count(Math.ceil(nanodollars / 1_000_000_000))}`
     : cents(nanodollars, 'up')
 
 export const noEstimate = 'No estimate for this model.'

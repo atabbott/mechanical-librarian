@@ -102,6 +102,10 @@ describe('the words for questions that wait', () => {
     expect(modelEstimateLine({ ...row, estimate: 27 * dollar })).toBe(
       'Estimate for your 1,722 works: about $27',
     )
+    // Rounded up, never down, so "more than is left" holds for its figures.
+    expect(modelEstimateLine({ ...row, estimate: 20_100_000_000 })).toBe(
+      'Estimate for your 1,722 works: about $21',
+    )
     expect(modelEstimateLine({ ...row, estimate: null })).toBe('No estimate for this model.')
     expect(modelEstimateLine(undefined)).toBe('No estimate for this model.')
     expect(dialogBody(limited({ left: 1_600_000_000 }), row, 'Claude Sonnet')).toBe(
