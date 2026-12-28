@@ -4547,6 +4547,15 @@ def _provider_consensus_contributor_display_election(
     provider_value = authority_displays[0][2]
     if provider_value == local_value:
         return result
+    if (
+        destination is TargetDestination.AUTHORS
+        and audiobookshelf_author_order(
+            target.value, cast("tuple[str, ...]", provider_value)
+        )
+        != provider_value
+    ):
+        # Audiobookshelf would store another order or other capitals.
+        return result
     if not all(
         _provider_contributor_claims_agree(provider_claims, local_claims)
         for _, provider_claims, _ in authority_displays
@@ -4700,6 +4709,15 @@ def _written_form_contributor_election(
         if (width < 2 and not own_isbn) or len(spoken) != 1:
             return result
         turned = spoken.pop()
+    if (
+        destination is TargetDestination.AUTHORS
+        and audiobookshelf_author_order(
+            target.value, cast("tuple[str, ...]", turned)
+        )
+        != turned
+    ):
+        # Audiobookshelf would store another order or other capitals.
+        return result
     if turned == current or others:
         preserving = tuple(
             alternative
