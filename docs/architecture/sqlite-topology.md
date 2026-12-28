@@ -1,8 +1,8 @@
 # SQLite topology
 
-Mechanical Librarian keeps its state in eight SQLite databases under the
+Mechanical Librarian keeps its state in nine SQLite databases under the
 `/data` volume. Each database has one owner, its own connections and its own
-exact schema. The application database holds all review state; the other seven
+exact schema. The application database holds all review state; the other eight
 hold state that must not queue behind it or that can be rebuilt.
 
 | Database | Path | Holds | If it is lost |
@@ -14,6 +14,7 @@ hold state that must not queue behind it or that can be rebuilt.
 | Reviewer answers | `/data/private/reviewer-answers.sqlite` | Reviewer answers kept for reuse | A fresh empty store is created on start; the reviewer is asked again |
 | Cover downloads | `/data/private/cover-downloads.sqlite` | Cover images sources offered, kept for reuse | A fresh empty store is created on start; covers are downloaded again |
 | Activity facts | `/data/private/activity-facts.sqlite` | Activity's rendered events and the witnesses they were rendered from | Rebuilt in the background; Activity answers from the canonical path until it is |
+| Mount census | `/data/private/mount-census.sqlite` | The book files on each media mount, and those Audiobookshelf has not added | Each mount is walked again |
 | Catalogue | `/data/catalogue.sqlite3` | The current bounded Audiobookshelf catalogue generation | A refresh rebuilds it |
 
 Cover originals and previews live in the artifact store at `/data/artifacts`,
@@ -31,22 +32,22 @@ tables stay separate is recorded in
 ## Rules every database follows
 
 - **Absent or exact.** A store accepts only a missing file (or, for provider
-  recovery and the kept-answer stores, meaning provider responses, reviewer
-  answers and cover downloads, an empty one), which it creates with the exact
-  schema, or its exact current schema. An earlier schema, an extra object,
-  altered SQL or a failed integrity check refuses before any mutation;
-  kept-answer stores check each row when read instead. Nothing is migrated,
-  imported or repaired
+  recovery, the mount census and the kept-answer stores, meaning provider
+  responses, reviewer answers and cover downloads, an empty one), which it
+  creates with the exact schema, or its exact current schema. An earlier
+  schema, an extra object, altered SQL or a failed integrity check refuses
+  before any mutation; kept-answer stores check each row when read instead.
+  Nothing is migrated, imported or repaired
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
   application database's ledger migrations; the Activity-facts file is
-  discarded and made again instead. Open-time admission is stated in
-  [Schema admission](security.md#schema-admission). The container entry point
-  runs `regenerate-derived` before the server opens the application database:
-  it updates plain indexes on derived tables in place, regenerates derived
-  state from another build, and migrates an earlier ledger format. When an
-  upgrade cannot go ahead, the server shows the waiting page and leaves the
-  database as it was, though an index update may already have replaced the
-  restore point; each reason says how to recover, as
+  discarded and made again instead. Open-time admission is stated in [Schema
+  admission](security.md#schema-admission). The container entry point runs
+  `regenerate-derived` before the server opens the application database: it
+  updates plain indexes on derived tables in place, regenerates derived state
+  from another build, and migrates an earlier ledger format. When an upgrade
+  cannot go ahead, the server shows the waiting page and leaves the database as
+  it was, though an index update may already have replaced the restore point;
+  each reason says how to recover, as
   [Upgrades](../operations/upgrades.md#the-waiting-page) lists. Three cases
   instead exit with status 1: a database with no ledger record or a ledger
   format this build cannot convert, which needs a [clean
@@ -56,14 +57,12 @@ tables stay separate is recorded in
   refuses this build's own derived state and the command's checks accept the
   database, the entry point regenerates that state too, [once per
   build](../operations/upgrades.md#working-data-the-server-refuses). The entry
-  point also moves
-  every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-recovery, catalogue
-  and kept-answer databases are created `0600`, and all but the application
-  database must be owned by the runtime user. The
-  application and catalogue databases refuse a parent directory other users
-  can access. The session, provider-recovery and kept-answer databases live in
-  `/data/private`, which must be a private directory.
+  point also moves every other database of another schema to
+  `/data/set-aside/`.
+- **Owner-only files.** Every database is created `0600`, and all but the
+  application database must be owned by the runtime user. The application and
+  catalogue databases refuse a parent directory other users can access. The
+  others live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
   every write starts with `BEGIN IMMEDIATE`, so a writer takes SQLite's write
   lock up front instead of failing part-way through. The application database
@@ -77,6 +76,7 @@ tables stay separate is recorded in
   or produces state the runtime will not trust. The product removes some rows
   itself: kept-answer stores, the oldest past the ceiling, rows refused or
   replaced, and a provider answer a clean re-search no longer supports; the
+  mount census, earlier walks; the
   session store, ended sessions and login failures; the
   catalogue, earlier generations; provider recovery, superseded jobs; the
   application database, rows of its mutable and derived tables.
@@ -482,10 +482,10 @@ deferred transaction, so a page's rows and totals come from one filtered
 relation. Visible rows are projected after that transaction ends, still
 inside admission.
 
-Library progress, the counts behind Activity's Library progress card, reads
-two grouped statements in one such transaction: works per library over the
-Library page's own candidate relation, and fields needing the owner per
-library over Attention's own count. Nothing it answers is stored.
+Activity's Library progress card reads two grouped statements in one such
+transaction: works per library over the Library page's own candidate relation,
+and fields needing the owner per library over Attention's own count. Neither
+is stored.
 
 Browse documents and cover currentness are reused only for the exact bytes
 they were validated from; the limits are in
@@ -493,11 +493,10 @@ they were validated from; the limits are in
 
 ### Other stores
 
-The session, provider-recovery, kept-answer, Activity-facts and catalogue
-databases each have their own connections and locks and never wait on the
-application database.
-Their admission is independent; a recovery call that enters the application
-repository uses the application coordinator.
+The session, provider-recovery, kept-answer, Activity-facts, mount-census and
+catalogue databases each have their own connections and locks and never wait on
+the application database. Their admission is independent; a recovery call that
+enters the application repository uses the application coordinator.
 
 ## Durability and recovery
 
@@ -592,9 +591,8 @@ recovery](../operations/backups-and-recovery.md)).
 Foreign keys are on. A claim's rollback snapshot is kept only in process;
 durable history is the source of truth after restart. Maintainer commands that
 only read it open it read-only. The throttling read behind the masthead walks
-each waiting scope's current episode of events, for its reason and for when its
-wait began, so it grows with how long a source has been waiting and with how
-many reports met a daily quota during the wait. How recovery runs is in
+each waiting scope's current episode of events, so it grows with the length of
+the wait and the reports that met a daily quota in it. See
 [Provider recovery](../operations/provider-recovery.md).
 
 ## Provider-response database
@@ -611,8 +609,8 @@ request text, header or credential.
   which would read every payload. A read measures the stored value before
   fetching it, inflates it within the row's stated length and compares
   its digest; a row that fails any of these is deleted and is a miss.
-- A clean observation's answers are written in one `BEGIN IMMEDIATE`
-  transaction that replaces the answer held for the same request unless that
+- A clean observation's answers are written in one transaction
+  that replaces the answer held for the same request unless that
   one was fetched later, then removes the answers fetched longest ago until
   the stored bytes are under 2 GiB. A
   covering index on fetch time and size serves that without reading payloads.
@@ -638,13 +636,11 @@ time it was kept in microseconds; no request text, header or credential.
 - It opens and reads like the provider-response database: a row failing its
   check is deleted. A kept answer is admitted as a live reply; one refused is
   deleted and asked again.
-- An answer is at most 64 KiB, written in one `BEGIN IMMEDIATE` transaction
-  that replaces the held answer, keeping the later time, then removes the
-  oldest until the stored bytes are under 512 MiB, through a covering index on
-  time and size. Neither a hit nor the scan for set answers, which skips a
-  failing row, writes.
-- A store that cannot be opened or used leaves every request sent, and is
-  otherwise handled as a provider-response store is.
+- An answer is at most 64 KiB, written in one transaction that replaces the
+  held answer, keeping the later time, then removes the oldest until the
+  stored bytes are under 512 MiB, through a covering index on time and size.
+  The scan for set answers skips a failing row and writes nothing.
+- A store that cannot be used leaves every request sent.
 
 ## Cover-download database
 
@@ -655,30 +651,37 @@ with the media type, Open Library's final host family, fetch time and content
 digest; and `cover_download_contents`, each picture's bytes once by SHA-256.
 
 - It opens like the other two. A read refuses a value over 8 MiB unread and
-  checks length, digest, media type and host; a row that fails is deleted. A
-  hit writes nothing.
+  checks length, digest, media type and host; a row that fails is deleted.
 - Past 8 GiB, the downloads fetched longest ago are removed through an age
   index, then pictures no address names; a covering index serves the size
   sum. The file never shrinks.
+
+## Mount-census database
+
+`/data/private/mount-census.sqlite` holds each media mount's last walk and its
+comparison with Audiobookshelf's lists
+([ADR-0121](decisions/0121-count-the-files-on-a-mount.md),
+[Files on disk](../operations/catalogue.md#files-on-disk)). It is made
+after a scan, never while the server is composed. A walk saves 1,000 files a transaction; an unfinished one
+restarts.
 
 ## Catalogue database
 
 `/data/catalogue.sqlite3` holds the catalogue schema
 ([current versions](../reference/compatibility.md#current-versions)): a schema
-marker, numbered generations with at most one current, and up to 10,000
-entries per generation. Opening the catalogue and reading it wait up to 5
+marker, numbered generations with at most one current, up to 10,000 entries
+per generation, and the current generation's libraries and the book files of
+its items. Opening the catalogue and reading it wait up to 5
 seconds for another connection's lock. A refresh takes the write lock with a
 zero busy timeout, so a second concurrent refresh returns busy instead of
-waiting. A new generation is published in one transaction, and the previous
-one stays readable until then.
+waiting.
 
 The first time preparation opens a catalogue file in a process, and again
 after the file changes, it validates the file in full: a read-only pass with
 CHECK constraints, then the integrity and foreign-key checks. Later opens of
 the unchanged file compare only the exact schema and its version. A file
 counts as changed when its device, inode or change time differs, or when its
-write-ahead log holds frames whose device, inode, size or times differ, since
-a commit reaches the log before it is checkpointed into the file.
+write-ahead log holds frames whose device, inode, size or times differ.
 See [Current book catalogue](../operations/catalogue.md).
 
 ## Changing the topology
@@ -699,8 +702,8 @@ To see which tables a bounded set of public tests writes, run:
 .venv/bin/python scripts/audit_sqlite_row_deltas.py
 ```
 
-It reports committed row-count deltas per table against a fresh schema, so
-misses update-only changes and rolled-back work.
+It reports committed row-count changes per table, so it misses updates and
+rolled-back work.
 
 ### Ledger and derived state
 

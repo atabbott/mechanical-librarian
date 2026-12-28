@@ -37,6 +37,7 @@ from tests.support.file_health_library import (
     catalogued,
     ebook_file,
     over_512,
+    several_epubs,
 )
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.preparation_pipeline import PRODUCER
@@ -550,6 +551,34 @@ def test_a_report_that_does_not_read_makes_the_listing_unavailable(
     monkeypatch.setattr(store, "document_audio_health", refuse)
     with pytest.raises(MetadataReportError):
         _listed(library)
+
+
+def test_a_work_of_several_ebook_files_is_listed_with_their_format(
+    tmp_path: Path, library: FileHealthLibrary
+) -> None:
+    """What an earlier preparation stopped on no longer says anything (#1344)."""
+    library.scan(
+        catalogued("ebooks", "one", "One work", ebook_file("epub")),
+        catalogued("ebooks", "fine", "Fine work", ebook_file("epub")),
+    )
+    library.fail("ebooks", "one", "unsupported_media", "encrypted")
+    library.scan(
+        several_epubs("ebooks", "one", "One work"),
+        catalogued("ebooks", "fine", "Fine work", ebook_file("epub")),
+    )
+    body = _read(tmp_path, library, "?kind=several_ebook_files")
+    assert body["counts"] == [{"kind": "several_ebook_files", "works": 1}]
+    (item,) = body["items"]
+    assert (item["title"], item["link"], item["preparation"]) == (
+        "One work",
+        None,
+        None,
+    )
+    assert item["excluded"] == {
+        "reason": "several_ebook_files",
+        "format": "epub",
+        "audiobook": False,
+    }
 
 
 def test_the_response_states_the_listings_own_kinds() -> None:

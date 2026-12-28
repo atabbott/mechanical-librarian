@@ -7,12 +7,14 @@ import ssl
 import tempfile
 import threading
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.library_services import audiobookshelf_catalogue
 from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
     AudiobookshelfCatalogueReader,
     _get,
@@ -28,6 +30,7 @@ from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     CatalogueError,
     CatalogueLibraryError,
+    ItemFile,
     RefreshCurrentCatalogue,
     TargetConnectionError,
     catalogue_fingerprint,
@@ -56,6 +59,13 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.metadata_report import ProviderStatus, canonical_json
 from mechanical_librarian.infrastructure.security.credentials import (
     target_client_token,
+)
+from tests.support.file_census import MountedLibrary
+from tests.support.listed_files import (
+    SERVICE,
+    answering_reader,
+    item_detail,
+    recorded_details,
 )
 from tests.support.loopback import answering
 from tests.support.tls import synthetic_tls_identity
@@ -165,7 +175,7 @@ def test_singular_unmounted_book_is_catalogued_but_not_eligible_and_matches_item
         maximum_bytes=65_536,
         timeout_seconds=1,
     )
-    entry = reader.read_library("primary", _library(), 10)[0]
+    entry = reader.read_library("primary", _library(), 10).entries[0]
     expected = hashlib.sha256(
         canonical_json(
             {
@@ -740,14 +750,18 @@ def test_every_catalogue_request_is_bounded_and_asks_for_plain_answers() -> None
             return httpx.Response(200, json={"total": 1, "results": [row]})
         return httpx.Response(200, json=_item("item/1"))
 
-    (entry,) = AudiobookshelfCatalogueReader(
-        client_factory=lambda _: httpx.Client(
-            transport=httpx.MockTransport(handler), base_url="https://abs.invalid"
-        ),
-        mounts={},
-        maximum_bytes=65_536,
-        timeout_seconds=7,
-    ).read_library("primary", _library(), 10)
+    (entry,) = (
+        AudiobookshelfCatalogueReader(
+            client_factory=lambda _: httpx.Client(
+                transport=httpx.MockTransport(handler), base_url="https://abs.invalid"
+            ),
+            mounts={},
+            maximum_bytes=65_536,
+            timeout_seconds=7,
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
 
     assert entry.unread is None
     # The expanded item is the one form that states every file's own record.
@@ -772,9 +786,9 @@ def test_missing_items_and_one_element_plural_remain_unusable() -> None:
         }
     entries = {
         entry.item_id: entry
-        for entry in _page_reader({"missing": missing, "plural": plural}).read_library(
-            "primary", _library(), 10
-        )
+        for entry in _page_reader({"missing": missing, "plural": plural})
+        .read_library("primary", _library(), 10)
+        .entries
     }
     assert (
         entries["missing"].unread,
@@ -791,9 +805,13 @@ def test_one_unreadable_item_in_a_page_leaves_its_siblings_entries() -> None:
     """#2013: one item the service cannot give no longer fails the library."""
     unreadable = _item("unreadable")
     unreadable["media"]["metadata"]["authors"] = "Ada"
-    entries = _page_reader(
-        {"first": _item("first"), "unreadable": unreadable, "last": _item("last")}
-    ).read_library("primary", _library(), 10)
+    entries = (
+        _page_reader(
+            {"first": _item("first"), "unreadable": unreadable, "last": _item("last")}
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
     assert [(entry.item_id, entry.unread) for entry in entries] == [
         ("first", None),
         ("unreadable", "unreadable"),
@@ -885,10 +903,14 @@ def test_each_item_condition_is_recorded_with_its_code(
     detail: object, code: str
 ) -> None:
     details: dict[str, object] = {} if detail is None else {"item-1": detail}
-    (entry,) = _page_reader(
-        details,
-        summaries=[{"id": "item-1", "libraryId": "library-1", "updatedAt": 1}],
-    ).read_library("primary", _library(), 10)
+    (entry,) = (
+        _page_reader(
+            details,
+            summaries=[{"id": "item-1", "libraryId": "library-1", "updatedAt": 1}],
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
     assert (entry.unread, entry.classification, entry.file_identity, entry.mount) == (
         code,
         "needs-attention",
@@ -919,17 +941,21 @@ def test_each_item_condition_is_recorded_with_its_code(
 )
 def test_item_conditions_keep_their_precedence(detail: object, code: str) -> None:
     details: dict[str, object] = {} if detail is None else {"item-1": detail}
-    (entry,) = _page_reader(
-        details,
-        summaries=[
-            {
-                "id": "item-1",
-                "libraryId": "library-1",
-                "updatedAt": 1,
-                "isMissing": True,
-            }
-        ],
-    ).read_library("primary", _library(), 10)
+    (entry,) = (
+        _page_reader(
+            details,
+            summaries=[
+                {
+                    "id": "item-1",
+                    "libraryId": "library-1",
+                    "updatedAt": 1,
+                    "isMissing": True,
+                }
+            ],
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
     assert entry.unread == code
 
 
@@ -940,8 +966,10 @@ def test_an_item_only_the_listing_marks_invalid_has_no_media() -> None:
         "updatedAt": 1,
         "isInvalid": True,
     }
-    (entry,) = _page_reader({"item-1": _item()}, summaries=[listed]).read_library(
-        "primary", _library(), 10
+    (entry,) = (
+        _page_reader({"item-1": _item()}, summaries=[listed])
+        .read_library("primary", _library(), 10)
+        .entries
     )
     assert entry.unread == "no_media"
 
@@ -956,7 +984,9 @@ def test_an_item_only_the_listing_marks_invalid_has_no_media() -> None:
 )
 def test_a_usable_author_name_is_kept(author: object, name: str) -> None:
     detail = _with("item-1", media=_ebook_media(authors=[author]))
-    (entry,) = _page_reader({"item-1": detail}).read_library("primary", _library(), 10)
+    (entry,) = (
+        _page_reader({"item-1": detail}).read_library("primary", _library(), 10).entries
+    )
     assert (entry.authors, entry.unread) == ((name,), None)
 
 
@@ -965,19 +995,23 @@ def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     from_detail["media"] = {
         "metadata": {"title": "  Detail title  ", "authors": [{"name": "Ada"}]}
     }
-    entries = _page_reader(
-        {"detail": from_detail},
-        summaries=[
-            {"id": "detail", "libraryId": "library-1", "updatedAt": 4},
-            {
-                "id": "listing",
-                "libraryId": "library-1",
-                "updatedAt": "4",
-                "media": {"metadata": {"title": "Listing title"}},
-            },
-            {"id": "unnamed", "libraryId": "library-1", "updatedAt": 1},
-        ],
-    ).read_library("primary", _library(), 10)
+    entries = (
+        _page_reader(
+            {"detail": from_detail},
+            summaries=[
+                {"id": "detail", "libraryId": "library-1", "updatedAt": 4},
+                {
+                    "id": "listing",
+                    "libraryId": "library-1",
+                    "updatedAt": "4",
+                    "media": {"metadata": {"title": "Listing title"}},
+                },
+                {"id": "unnamed", "libraryId": "library-1", "updatedAt": 1},
+            ],
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
     assert [
         (entry.item_id, entry.title, entry.authors, entry.updated_at, entry.unread)
         for entry in entries
@@ -1002,17 +1036,21 @@ def test_a_detail_for_another_item_never_names_the_listed_one(
     other["media"] = {
         "metadata": {"title": "Another book", "authors": [{"name": "Someone Else"}]}
     }
-    (entry,) = _page_reader(
-        {"item-1": other},
-        summaries=[
-            {
-                "id": "item-1",
-                "libraryId": "library-1",
-                "updatedAt": 1,
-                "media": {"metadata": {"title": "Listed book"}},
-            }
-        ],
-    ).read_library("primary", _library(), 10)
+    (entry,) = (
+        _page_reader(
+            {"item-1": other},
+            summaries=[
+                {
+                    "id": "item-1",
+                    "libraryId": "library-1",
+                    "updatedAt": 1,
+                    "media": {"metadata": {"title": "Listed book"}},
+                }
+            ],
+        )
+        .read_library("primary", _library(), 10)
+        .entries
+    )
     assert (entry.item_id, entry.title, entry.authors, entry.unread) == (
         "item-1",
         "Listed book",
@@ -1174,7 +1212,7 @@ def test_a_count_at_or_below_the_list_reads_every_listed_book(
     names = [f"item-{value}" for value in range(listed)]
     reader, asked = _paged_reader(names, total)
 
-    entries = reader.read_library("primary", _library(), 10_000)
+    entries = reader.read_library("primary", _library(), 10_000).entries
 
     assert names == [entry.item_id for entry in entries]
     assert pages == asked
@@ -2519,3 +2557,320 @@ def test_an_item_path_that_does_not_read_plainly_is_unknown(
     # identifiers-file matching; it never changes how the item is classified.
     mount = MediaMountConfiguration("media", "/media", "/library", True)
     assert _item_path({"path": path, "isFile": False}, mount) == expected
+
+
+_MOUNTED = LibraryConfiguration("books", "primary", "library-1", "book", "books", ())
+
+
+def _listed(
+    files: list[tuple[str, int]], **detail: Any
+) -> tuple[CatalogueEntry, tuple[ItemFile, ...] | None]:
+    """One item holding `files`, as a scan reads it."""
+    read = answering_reader(
+        {"item-1": item_detail("item-1", "/books/One", files, **detail)}
+    ).read_library("primary", _MOUNTED, 10)
+    (entry,) = read.entries
+    return entry, read.files["item-1"]
+
+
+def _epubs(count: int) -> list[tuple[str, int]]:
+    return [(f"/books/One/Book {number}.epub", number) for number in range(count)]
+
+
+def test_the_recorded_listing_withholds_only_items_holding_several_books() -> None:
+    """Read from what Audiobookshelf 2.39.0 and 3.0.1 answer (#1344): one book
+    in four formats and one file listed twice are one book each, and an
+    audiobook's ebooks are not other books."""
+    read = answering_reader(recorded_details()).read_library("primary", _MOUNTED, 100)
+    withheld = {
+        entry.item_path: sum(file.extra for file in read.files[entry.item_id] or ())
+        for entry in read.entries
+        if entry.excluded == "several_ebook_files"
+    }
+    assert withheld == {"Author B": 2, "Author C": 2, "Flat Folder": 4}
+    assert all(entry.files_known for entry in read.entries)
+    by_path = {entry.item_path: entry for entry in read.entries}
+    # Repeated, one book in several formats, and audio beside two EPUBs.
+    for path in (
+        "Author D/Series/Deep/Deeper",
+        "Author A/Formats",
+        "Audio B/With Ebook",
+    ):
+        entry = by_path[path]
+        assert entry.eligible, path
+        assert not any(file.extra for file in read.files[entry.item_id] or ())
+    repeated = read.files[by_path["Author D/Series/Deep/Deeper"].item_id]
+    assert repeated is not None and len(repeated) == 1
+    assert (read.folders, read.audiobooks_only) == (("/books",), False)
+
+
+def test_an_item_of_several_books_is_withheld_with_its_format_and_size() -> None:
+    entry, files = _listed(_epubs(13), ebook="/books/One/Book 3.epub")
+    assert entry.excluded == "several_ebook_files"
+    assert (entry.classification, entry.file_identity, entry.eligible) == (
+        "needs-attention",
+        None,
+        False,
+    )
+    # Duplicates still compares it.
+    assert (entry.format, entry.size) == ("epub", 3)
+    assert files is not None
+    assert [file.path for file in files if not file.extra] == ["One/Book 3.epub"]
+    single, _ = _listed(_epubs(1), ebook="/books/One/Book 0.epub")
+    assert single.eligible
+    assert single.source_fingerprint != entry.source_fingerprint
+
+
+@pytest.mark.parametrize(
+    ("files", "detail", "excluded"),
+    [
+        pytest.param(
+            [("/books/One/A.epub", 1), ("/books/One/A.mobi", 1)],
+            {"ebook": "/books/One/A.epub"},
+            None,
+            id="two_formats",
+        ),
+        pytest.param(
+            [("/books/One/A.epub", 1), ("/books/One/B.EPUB", 1)],
+            {"ebook": "/books/One/A.epub"},
+            "several_ebook_files",
+            id="upper_case_extension",
+        ),
+        pytest.param(
+            [("/books/One/A.epub", 1), ("/books/One/._B.epub", 1)],
+            {"ebook": "/books/One/A.epub"},
+            None,
+            id="litter",
+        ),
+        pytest.param(
+            [("/books/One/A.pdf", 1), ("/books/One/B.pdf", 1)],
+            {"ebook": "/books/One/A.pdf"},
+            "format_not_prepared",
+            id="earlier_reason_stays",
+        ),
+        pytest.param(
+            [("/books/One/A.epub", 1), ("/books/One/B.epub", 1)],
+            {"ebook": "/books/One/A.epub", "title": " Spaced"},
+            "title_unreadable",
+            id="unreadable_title_stays",
+        ),
+    ],
+)
+def test_only_another_file_of_the_main_format_withholds_an_item(
+    files: list[tuple[str, int]], detail: dict[str, Any], excluded: str | None
+) -> None:
+    assert _listed(files, **detail)[0].excluded == excluded
+
+
+def test_a_title_or_format_reason_still_records_the_extra_files() -> None:
+    _, files = _listed(
+        [("/books/One/A.pdf", 1), ("/books/One/B.pdf", 2)], ebook="/books/One/A.pdf"
+    )
+    assert files == (
+        ItemFile("One/A.pdf", 1, False),
+        ItemFile("One/B.pdf", 2, True),
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(None, id="absent"),
+        pytest.param({"not": "a list"}, id="another_shape"),
+        pytest.param([{"metadata": {"size": 1}}], id="record_without_a_path"),
+        pytest.param([{"metadata": {"path": "B.epub"}}], id="relative_path"),
+        pytest.param(
+            [{"metadata": {"path": "/books/One/\ud83d.epub"}}], id="half_an_emoji"
+        ),
+        pytest.param(
+            [{"metadata": {"path": "/books/One/A.jpg"}}] * 1_153, id="past_the_bound"
+        ),
+    ],
+)
+def test_a_file_list_that_does_not_read_whole_is_unknown_and_withholds_nothing(
+    change: object,
+) -> None:
+    """A missing file would then mean nothing, so the item stays prepared."""
+    detail = item_detail(
+        "item-1", "/books/One", _epubs(2), ebook="/books/One/Book 0.epub"
+    )
+    detail["libraryFiles"] = change
+    read = answering_reader({"item-1": detail}).read_library("primary", _MOUNTED, 10)
+    assert read.files == {"item-1": None}
+    assert (read.entries[0].files_known, read.entries[0].eligible) == (False, True)
+
+
+def test_only_book_files_under_the_mount_are_kept() -> None:
+    _, files = _listed(
+        [
+            ("/books/One/A.epub", 1),
+            ("/books/One/cover.jpg", 1),
+            ("/books/One/A.fb2", 5),
+            ("/elsewhere/One/B.epub", 1),
+        ],
+        ebook="/books/One/A.epub",
+    )
+    assert files == (ItemFile("One/A.epub", 1, False), ItemFile("One/A.fb2", 5, False))
+
+
+def test_an_unmounted_library_keeps_no_file_list() -> None:
+    detail = item_detail("item-1", "/books/One", _epubs(2))
+    read = answering_reader({"item-1": detail}).read_library("primary", _library(), 10)
+    assert read.files == {"item-1": None}
+
+
+def test_an_unread_item_keeps_its_folder_and_an_unknown_list() -> None:
+    """Files under it are unknown rather than missing."""
+    detail = item_detail("item-1", "/books/One", _epubs(1))
+    read = answering_reader(
+        {"item-1": {**detail, "isMissing": True}},
+        library={"settings": {"audiobooksOnly": True}},
+    ).read_library("primary", _MOUNTED, 10)
+    (entry,) = read.entries
+    assert (entry.unread, entry.item_path, entry.files_known) == (
+        "no_media",
+        "One",
+        False,
+    )
+    assert read.files == {"item-1": None}
+    assert read.audiobooks_only is True
+
+
+def test_the_service_s_other_libraries_give_their_folders() -> None:
+    """Any of them can lie inside this one, or share its folder (#1344)."""
+    read = answering_reader(
+        {},
+        others=(
+            {
+                "id": "podcasts",
+                "mediaType": "podcast",
+                "folders": [{"fullPath": "/books/Podcasts"}, {"fullPath": "/pods"}],
+            },
+            {"id": "shared", "mediaType": "book", "folders": [{"fullPath": "/books"}]},
+            {"id": "none", "mediaType": "book", "folders": []},
+        ),
+    ).read_library("primary", _MOUNTED, 10)
+    assert read.others == (
+        ("podcasts", "/books/Podcasts"),
+        ("podcasts", "/pods"),
+        ("shared", "/books"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ({"id": "odd"}, (("odd", "/"),)),
+        ({"id": "odd", "folders": {"fullPath": "/books/Odd"}}, (("odd", "/"),)),
+        (
+            {"id": "odd", "folders": [{"fullPath": "/pods"}, {"path": "/books/Odd"}]},
+            (("odd", "/pods"), ("odd", "/")),
+        ),
+        ({"id": "odd", "folders": [{"fullPath": "/books/\ud800"}]}, (("odd", "/"),)),
+        ({"id": 7, "folders": [{"fullPath": "/books/Odd"}]}, (("", "/books/Odd"),)),
+        ("odd", (("", "/"),)),
+    ],
+    ids=[
+        "no-folders",
+        "folders-not-a-list",
+        "one-folder-without-a-path",
+        "path-not-encodable",
+        "library-id-unreadable",
+        "library-unreadable",
+    ],
+)
+def test_another_library_s_unreadable_folder_could_be_any(
+    other: object, expected: tuple[tuple[str, str], ...]
+) -> None:
+    """Dropping it would call the files in it missing (#1344)."""
+    read = answering_reader({}, others=(other,)).read_library("primary", _MOUNTED, 10)
+    assert read.others == expected
+
+
+def test_a_path_longer_than_any_file_s_makes_the_list_unknown() -> None:
+    def named(length: int) -> str:
+        # Two bytes each, so characters are not what is counted.
+        return "/books/One/" + "\u00e9" * ((length - 16) // 2) + ".epub"
+
+    assert len(named(4_096).encode()) == 4_096
+    _, files = _listed([(named(4_096), 1)])
+    assert files is not None and len(files) == 1
+    entry, files = _listed([(named(4_098), 1)])
+    assert (files, entry.files_known) == (None, False)
+
+
+def test_a_library_s_paths_past_their_total_make_the_later_lists_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audiobookshelf_catalogue, "MAX_LIBRARY_PATH_BYTES", 20)
+    read = answering_reader(
+        {
+            item: item_detail(
+                item,
+                f"/books/{item}",
+                [(f"/books/{item}/{name}.epub", 1) for name in names],
+                ebook=f"/books/{item}/{names[0]}.epub",
+            )
+            # Eight bytes a path, inside the mount.
+            for item, names in (("1", "a"), ("2", "ab"), ("3", "a"), ("4", "a"))
+        }
+    ).read_library("primary", _MOUNTED, 10)
+
+    assert {entry.item_id: entry.files_known for entry in read.entries} == {
+        "1": True,
+        "2": False,
+        "3": True,
+        "4": False,
+    }
+    # Nothing is decided from a list that is not kept.
+    assert all(entry.eligible for entry in read.entries)
+
+
+def test_paths_kept_from_earlier_scans_count_towards_the_library_s_total(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each scan reads another item again and reuses the rest."""
+    monkeypatch.setattr(audiobookshelf_catalogue, "MAX_LIBRARY_PATH_BYTES", 40)
+    library = MountedLibrary(tmp_path)
+
+    def holds(item: str, *names: str) -> None:
+        # Nine bytes a path in the mount: two for the accent.
+        library.details[item] = item_detail(
+            item,
+            f"{SERVICE}/{item}",
+            [(f"{SERVICE}/{item}/{name}.epub", 1) for name in names],
+            ebook=f"{SERVICE}/{item}/{names[0]}.epub",
+        )
+
+    def scanned(later: int) -> dict[str, bool]:
+        library.now += later
+        library.scan()
+        with closing(open_catalogue(library.catalogue)) as catalogue:
+            return {
+                entry.item_id: entry.files_known
+                for entry in catalogue.inspect(
+                    catalogue_fingerprint(library.configuration).digest
+                )
+            }
+
+    for item in "123":
+        holds(item, "\u00e9")
+    assert scanned(0) == {"1": True, "2": True, "3": True}
+    # Its own earlier nine bytes are replaced, so 36 are kept now.
+    holds("1", "\u00e9", "\u00e8")
+    assert scanned(300) == {"1": True, "2": True, "3": True}
+    holds("2", "\u00e9", "\u00e8")
+    assert scanned(300) == {"1": True, "2": False, "3": True}
+    # A day later every item is read again.
+    holds("1", "\u00e9")
+    assert scanned(86_400) == {"1": True, "2": True, "3": True}
+
+
+@pytest.mark.parametrize(
+    ("size", "kept"),
+    [(2**63 - 1, 2**63 - 1), (2**63, None), (-1, None)],
+    ids=["largest", "too_large", "negative"],
+)
+def test_a_size_no_file_has_is_unknown(size: int, kept: int | None) -> None:
+    _, files = _listed([("/books/One/A.epub", size)])
+    assert files == (ItemFile("One/A.epub", kept, False),)

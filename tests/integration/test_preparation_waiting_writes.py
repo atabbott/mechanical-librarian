@@ -16,6 +16,10 @@ queued, moves on exactly as a requested refresh does (ADR-0102).
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases build the same pipeline
 over the real owner cover decision of `tests/support/waiting_cover_lane.py`.
+
+A work the library lists several books' files under leaves its case in the
+discovery that finds them, with other works still queued, and nothing decided
+for it is sent after that (#1344, the ADR-0031 amendment).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -45,6 +50,7 @@ from mechanical_librarian.application.field_effects import (
 )
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
+    ReviewPipelineError,
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
 )
@@ -53,7 +59,10 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     admitted_source_records,
@@ -68,6 +77,7 @@ from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import prepared
+from tests.support.prepared_library import preview_library as preview_library
 from tests.support.record_lookups import _Hardcover, _hc_book
 from tests.support.record_lookups import _prepare as _record_prepare
 from tests.support.record_lookups import _store as _record_store
@@ -1026,4 +1036,309 @@ def test_a_changed_scheduled_search_meets_an_executing_write_as_a_refresh_does(
         ("admitted", None, case_before),
         ("superseded", case_before, case_after),
     ]
+    _reopen_fields(library, tmp_path)
+
+
+def _withhold(
+    repository: SQLiteMetadataReportRepository, at: int, *, finish: bool = False
+) -> None:
+    """One scan finds several books' files under the work, and leaves another
+    new work of the library queued, unless it is to finish."""
+    connection, library, item = _target(repository)
+    withheld = replace(
+        _entry(connection, library, item, "", 2, "needs-attention"),
+        file_identity=None,
+        excluded="several_ebook_files",
+        files_known=True,
+    )
+    other = _entry(connection, library, "item-2", "2" * 64, 1)
+    repository.request_review_scan(connection, library, "lib-1", _PRODUCER, at)
+    _discover(repository, (withheld,) if finish else (withheld, other), at + 1, 2)
+    assert repository._connection.execute(
+        "SELECT item_id,state FROM review_preparation_work"
+    ).fetchall() == ([] if finish else [("item-2", "queued")])
+    if finish:
+        assert repository.claim_review_pipeline_action(at + 2) is None
+
+
+def _assert_withheld(repository: SQLiteMetadataReportRepository, case_id: str) -> None:
+    """The work is off its case and out of Works, and no absence is staged."""
+    assert repository._connection.execute(
+        "SELECT from_review_case_id,to_review_case_id,actor,kind,reason "
+        "FROM review_case_transitions ORDER BY checkpoint DESC LIMIT 1"
+    ).fetchone() == (case_id, None, "review-preparation-v1", "retired", "ineligible")
+    assert _cover_case(repository) is None
+    for table in ("current_review_packages", "review_preparation_absences"):
+        assert repository._connection.execute(
+            f"SELECT count(*) FROM {table}"
+        ).fetchone() == (0,)
+
+
+def test_a_work_of_several_books_leaves_its_undecided_case_at_once(
+    preview_library: _Library, tmp_path: Path
+) -> None:
+    library = preview_library
+    case_id = library.case_id()
+    assert library.library("all") and library.attention()
+
+    _withhold(library.root, 20)
+
+    _assert_withheld(library.root, case_id)
+    assert (library.library("all"), library.attention()) == ([], [])
+    _reopen_fields(library, tmp_path)
+
+
+def test_an_answer_authorises_nothing_while_the_work_holds_several_books(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer stays recorded, plans nothing while the work is withheld, and
+    is carried to the case of a later scan that finds one book again."""
+    decision_id = _owner_decision_id(library)
+    document = _decision_document(library, decision_id)
+    destination = str(json.loads(document)["destination"])
+    case_id = library.case_id()
+    lane = _FieldLane(library, tmp_path)
+
+    _withhold(library.root, 20)
+
+    _assert_withheld(library.root, case_id)
+    lane.reconnect()
+    assert _decision_document(library, decision_id) == document
+    assert _decision_plans(library.root, decision_id) == []
+    assert (library.pending(), lane.sent) == ([], [])
+
+    extract = library.pipeline._extract
+
+    def only_the_work(
+        repository: ReviewPipelineRepository, action: PipelineAction, claim_next: bool
+    ) -> tuple[str, bool]:
+        if action.item_id == "item-2":
+            raise ReviewPipelineError("item_unreadable")
+        return extract(repository, action, claim_next)
+
+    monkeypatch.setattr(library.pipeline, "_extract", only_the_work)
+    library.now[0] = 30
+    library.drain()
+    _rescan(library, 40)
+
+    again = library.case_id()
+    assert hold_root(library.root, again, destination) == decision_id
+    assert _transitions(library.root)[-1][1:] == ("admitted", None, again)
+    _reopen_fields(library, tmp_path)
+
+
+def _decision_document(library: _Library, decision_id: str) -> str:
+    return str(
+        library.root._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (decision_id,)
+        ).fetchone()[0]
+    )
+
+
+@pytest.mark.parametrize("moment", ["planned", "claimed", "sent"])
+def test_a_write_for_a_work_of_several_books_is_never_sent_again(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """A planned write and a claimed one end unsent, because each is checked
+    against the case before the send; one already sent is read back."""
+    decision_id = _owner_decision_id(library)
+    lane = _FieldLane(library, tmp_path)
+    library.now[0] = 13
+    lane.scheduler.schedule()
+    ((plan_id, state, _),) = _decision_plans(library.root, decision_id)
+    assert state == "planned"
+    lane.target.seed(library.root.get_field_effect(plan_id).plan)
+    case_id = library.case_id()
+    transition = SQLiteMetadataReportRepository.transition_field_effect
+    apply = lane.target.apply
+
+    def claimed(
+        repository: SQLiteMetadataReportRepository, plan: str, *states: Any
+    ) -> FieldEffectOperation:
+        if states[:2] == ("claimed", "applying"):
+            _withhold(library.root, 20)
+        return transition(repository, plan, *states)
+
+    def sending(plan: FieldEffectPlan) -> TargetEffectResult:
+        _withhold(library.root, 20)
+        return apply(plan)
+
+    if moment == "planned":
+        _withhold(library.root, 20)
+    elif moment == "claimed":
+        monkeypatch.setattr(
+            SQLiteMetadataReportRepository, "transition_field_effect", claimed
+        )
+    else:
+        lane.target.ambiguous_next = "desired"
+        lane.target.apply = sending  # type: ignore[method-assign]  # reason: the scan runs inside the fake's write, once its request is out.
+
+    lane.reconnect()
+
+    _assert_withheld(library.root, case_id)
+    assert _decision_plans(library.root, decision_id) == [
+        (plan_id, "verified", None)
+        if moment == "sent"
+        else (plan_id, "stale", "authority")
+    ]
+    assert lane.sent == ([plan_id] if moment == "sent" else [])
+    assert decision_id not in library.pending()
+    _reopen_fields(library, tmp_path)
+
+
+def test_a_waiting_write_for_a_work_of_several_books_closes_at_once(
+    library: _Library, tmp_path: Path
+) -> None:
+    decision_id, waiting_id, lane = _waiting_field(library, tmp_path)
+    case_id = library.case_id()
+
+    _withhold(library.root, 20)
+
+    _assert_withheld(library.root, case_id)
+    _assert_field_closed(library, lane, decision_id, waiting_id)
+    _reopen_fields(library, tmp_path)
+
+
+def test_a_waiting_cover_for_a_work_of_several_books_closes_at_once(
+    cover: _CoverLane,
+) -> None:
+    waiting_id = _waiting_cover(cover)
+    case_id = str(_cover_case(cover.repository))
+
+    _withhold(cover.repository, 300)
+
+    _assert_withheld(cover.repository, case_id)
+    left = cover.repository.get_field_effect(waiting_id)
+    assert (left.state, left.failure) == _CLOSED
+    _drive_cleanup(cover)
+    assert not cover.recovery.exists(waiting_id)
+    cover.reopen()
+
+
+def test_a_work_of_several_books_leaves_a_case_its_failed_scan_read_past(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan published a newer report and then failed, so the package names no
+    case while the work is still on its old one."""
+    case_id = library.case_id()
+
+    def fail(*_: object) -> str:
+        raise ReviewPipelineError("unknown")
+
+    monkeypatch.setattr(
+        library.pipeline,
+        "_extract",
+        _publishing(rewritten(library.report, title="Another title")),
+    )
+    monkeypatch.setattr(library.pipeline, "_propose", fail)
+    _rescan(library, 20)
+    assert library.root._connection.execute(
+        "SELECT review_case_id,outcome FROM current_review_packages"
+    ).fetchall() == [(None, "report_only")]
+    assert library.case_id() == case_id
+
+    _withhold(library.root, 40)
+
+    _assert_withheld(library.root, case_id)
+    _reopen_fields(library, tmp_path)
+
+
+def test_a_settled_work_of_several_books_leaves_works(tmp_path: Path) -> None:
+    """A work with nothing left to decide has no case, and Works lists it from
+    its package alone. It comes back once it is one book again."""
+    with prepared(tmp_path, automatic=False, library_model="advance") as library:
+        held = library.held
+        assert held is not None
+        held.write(TargetDestination.AUTHORS, ("Ada Example",))
+        held.write(TargetDestination.TITLE, "Fixture Registry Title")
+        held.write(TargetDestination.LANGUAGE, "English")
+        held.providers = ()
+        library.now[0] = 21
+        _rescan(library, 20)
+        assert _cover_case(library.root) is None
+        assert len(library.library("all")) == 1
+        transitions = _transitions(library.root)
+
+        _withhold(library.root, 40, finish=True)
+
+        assert library.library("all") == []
+        assert _transitions(library.root) == transitions
+        _rescan(library, 60)
+        assert len(library.library("all")) == 1
+
+
+def test_a_write_kept_across_a_policy_change_closes_with_several_books(
+    cover: _CoverLane,
+) -> None:
+    """The policy change takes the case and keeps the write for the next one.
+    The write must not be sent once the work is one book again."""
+    waiting_id = _waiting_cover(cover)
+    repository = cover.repository
+    _activate_cover_policy(cover, MetadataPolicyProfile.builtin(), reconcile=True)
+    assert _cover_case(repository) is None
+    assert repository.get_field_effect(waiting_id).state == "stale"
+
+    _withhold(repository, 300, finish=True)
+
+    left = repository.get_field_effect(waiting_id)
+    assert (left.state, left.failure) == _CLOSED
+    _prepare(cover, _current_report(cover), 400)
+    assert _cover_case(repository) is not None
+    _drive_cleanup(cover)
+    left = repository.get_field_effect(waiting_id)
+    assert (left.state, left.failure) == _CLOSED
+
+
+@pytest.mark.parametrize("reactivated", [True, False], ids=["reactivated", "unchanged"])
+def test_an_answer_whose_write_closed_with_several_books_returns_in_a_new_episode(
+    library: _Library, tmp_path: Path, reactivated: bool
+) -> None:
+    """Leaving Automatic while the library is read takes the case away for it
+    to return as itself. Its write closes with the withheld work, so the case
+    returns as a new episode, and the answer is not left pending on it."""
+    decision_id, waiting_id, lane = _waiting_field(library, tmp_path)
+    case_id = library.case_id()
+    several = replace(
+        _entry("primary", "ebooks", "item-1", "", 2, "needs-attention"),
+        file_identity=None,
+        excluded="several_ebook_files",
+        files_known=True,
+    )
+    library.root.request_review_scan("primary", "ebooks", "lib-1", _PRODUCER, 20)
+    discovery = library.root.claim_review_pipeline_action(21)
+    assert discovery is not None
+    if reactivated:
+        assert library.root.enter_shadow_preview(22, ("ebooks",)) == "preview"
+        assert _transitions(library.root)[-1][0] == "policy-activation-v1"
+
+    library.root.complete_review_discovery(discovery, 2, "a" * 64, (several,), 23)
+
+    _assert_withheld(library.root, case_id)
+    library.now[0] = 24
+    library.drain()
+    _rescan(library, 40)
+    assert library.case_id() == case_id
+    lane.reconnect()
+    assert _decision_plans(library.root, decision_id) == [(waiting_id, *_CLOSED)]
+    assert decision_id not in library.pending()
+    assert library.root._connection.execute(
+        "SELECT review_case_id FROM review_case_episodes"
+    ).fetchall() == [(case_id,)]
+    _reopen_fields(library, tmp_path)
+
+
+def test_any_other_ineligible_work_keeps_its_case_until_a_second_read(
+    library: _Library, tmp_path: Path
+) -> None:
+    case_id = library.case_id()
+    entry = _entry("primary", "ebooks", "item-1", "", 2, "needs-attention")
+    entry = replace(entry, file_identity=None, excluded="ebook_shape_not_prepared")
+
+    library.root.request_review_scan("primary", "ebooks", "lib-1", _PRODUCER, 20)
+    _discover(
+        library.root, (entry, _entry("primary", "ebooks", "item-2", "2" * 64, 1)), 21, 2
+    )
+
+    assert library.case_id() == case_id
+    assert len(library.library("all")) == 1
     _reopen_fields(library, tmp_path)

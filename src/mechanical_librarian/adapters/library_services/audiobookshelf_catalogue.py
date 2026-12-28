@@ -20,12 +20,15 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_ebook_locatio
     EbookLocation,
     item_relative_path,
     normalize_ebook_location,
+    relative_service_path,
 )
 from mechanical_librarian.application.catalogue import (
     UNTITLED_CATALOGUE_TITLE,
     CatalogueEntry,
     CatalogueError,
     CatalogueLibraryError,
+    ItemFile,
+    LibraryRead,
     TargetConnectionError,
 )
 from mechanical_librarian.application.configuration import (
@@ -37,6 +40,7 @@ from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
     MAX_TRACK_SEQUENCE,
 )
+from mechanical_librarian.domain.file_census import extra_files, file_kind
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     PREPARED_EBOOK_FORMATS,
@@ -124,7 +128,8 @@ class AudiobookshelfCatalogueReader:
         *,
         reusable: Mapping[str, CatalogueEntry] | None = None,
         read_at: int | None = None,
-    ) -> tuple[CatalogueEntry, ...]:
+        kept_path_bytes: Mapping[str, int] | None = None,
+    ) -> LibraryRead:
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise CatalogueLibraryError("library_too_large")
         try:
@@ -132,7 +137,8 @@ class AudiobookshelfCatalogueReader:
                 libraries = _get(
                     client, "/api/libraries", self._maximum_bytes, self._timeout_seconds
                 )
-                if library.library_id not in _book_library_ids(libraries):
+                stated = _book_libraries(libraries).get(library.library_id)
+                if stated is None:
                     raise CatalogueLibraryError("library_unavailable")
                 summaries: list[dict[str, Any]] = []
                 page = 0
@@ -188,24 +194,49 @@ class AudiobookshelfCatalogueReader:
                     raise CatalogueLibraryError("response_unreadable")
                 mount = None if library.mount is None else self._mounts[library.mount]
                 entries: list[CatalogueEntry] = []
-                for summary in summaries:
-                    # The whole row, so any value Audiobookshelf changes in
-                    # it reads the item again: a library-wide rename changes
-                    # the row but not `updatedAt` (#2373). A lone surrogate,
-                    # half of an emoji, is hashed as it is, so one damaged
-                    # row leaves the library read (#2582).
-                    digest = hashlib.sha256(
+                files: dict[str, tuple[ItemFile, ...] | None] = {}
+                # The whole row, so any value Audiobookshelf changes in it
+                # reads the item again: a library-wide rename changes the row
+                # but not `updatedAt` (#2373). A lone surrogate, half of an
+                # emoji, is hashed as it is, so one damaged row leaves the
+                # library read (#2582).
+                digests = {
+                    summary["id"]: hashlib.sha256(
                         canonical_json(summary).encode("utf-8", "surrogatepass")
                     ).hexdigest()
-                    previous = (reusable or {}).get(summary["id"])
-                    if previous is not None and previous.listing_digest == digest:
-                        entries.append(previous)
+                    for summary in summaries
+                }
+                reused = {
+                    item: entry
+                    for item, entry in (reusable or {}).items()
+                    if entry.listing_digest == digests.get(item)
+                }
+                room = MAX_LIBRARY_PATH_BYTES - sum(
+                    (kept_path_bytes or {}).get(item, 0) for item in reused
+                )
+                for summary in summaries:
+                    if summary["id"] in reused:
+                        entries.append(reused[summary["id"]])
                         continue
-                    entry = self._read_item(client, connection, library, mount, summary)
-                    entries.append(
-                        replace(entry, listing_digest=digest, read_at=read_at)
+                    entry, listed = self._read_item(
+                        client, connection, library, mount, summary, room
                     )
-                return tuple(entries)
+                    files[entry.item_id] = listed
+                    room -= sum(len(file.path.encode()) for file in listed or ())
+                    entries.append(
+                        replace(
+                            entry,
+                            listing_digest=digests[summary["id"]],
+                            read_at=read_at,
+                            files_known=listed is not None,
+                        )
+                    )
+                return LibraryRead(
+                    tuple(entries),
+                    *_library_folders(stated),
+                    files,
+                    _other_libraries(libraries, library.library_id),
+                )
         except CatalogueError:
             raise
         except httpx.TransportError as error:
@@ -222,8 +253,10 @@ class AudiobookshelfCatalogueReader:
         library: LibraryConfiguration,
         mount: MediaMountConfiguration | None,
         summary: dict[str, Any],
-    ) -> CatalogueEntry:
-        """Read one listed item, or record why the service could not give it.
+        room: int,
+    ) -> tuple[CatalogueEntry, tuple[ItemFile, ...] | None]:
+        """Read one listed item and its files, or record why the service could
+        not give it.
 
         Only conditions of this one item are kept here (#2013); everything
         connection-wide still raises, so one bad item no longer stops the
@@ -243,8 +276,10 @@ class AudiobookshelfCatalogueReader:
         except CatalogueLibraryError as error:
             code = "oversized" if error.code == "response_too_large" else "unreadable"
         else:
+            files = None if mount is None else _item_files(detail, mount, room)
             try:
-                return _entry(connection, library, mount, summary, detail)
+                entry = _entry(connection, library, mount, summary, detail, files)
+                return entry, files
             except _UnreadItem as error:
                 code = error.code
             # A detail for another item or library says nothing about this
@@ -254,7 +289,7 @@ class AudiobookshelfCatalogueReader:
                 or detail.get("libraryId") != library.library_id
             ):
                 detail = None
-        return _unread_entry(connection, library, summary, detail, code)
+        return _unread_entry(connection, library, mount, summary, detail, code), None
 
     def probe_connection(
         self, connection: str, libraries: tuple[LibraryConfiguration, ...]
@@ -268,7 +303,7 @@ class AudiobookshelfCatalogueReader:
                     self._maximum_bytes,
                     self._timeout_seconds,
                 )
-                available = _book_library_ids(payload)
+                available = _book_libraries(payload)
                 if any(library.library_id not in available for library in libraries):
                     # Deliberately retain only the closed owner-actionable
                     # condition; configured IDs never cross this boundary.
@@ -333,6 +368,7 @@ def _entry(
     mount: MediaMountConfiguration | None,
     summary: dict[str, Any],
     detail: dict[str, Any],
+    files: tuple[ItemFile, ...] | None = None,
 ) -> CatalogueEntry:
     item_id = summary.get("id")
     if (
@@ -428,6 +464,10 @@ def _entry(
             # own header (#751).
             if location.format not in PREPARED_EBOOK_FORMATS:
                 excluded = "format_not_prepared"
+            elif any(file.extra for file in files or ()):
+                # Which of them the item's title and author describe is not
+                # known, so none is prepared (#1344).
+                excluded = "several_ebook_files"
             else:
                 file_identity = location.identity
                 service_path = location.relative_path
@@ -701,6 +741,7 @@ def _metadata_of(value: object) -> dict[str, Any] | None:
 def _unread_entry(
     connection: str,
     library: LibraryConfiguration,
+    mount: MediaMountConfiguration | None,
     summary: dict[str, Any],
     detail: dict[str, Any] | None,
     code: str,
@@ -730,6 +771,8 @@ def _unread_entry(
         False,
         False,
         "needs-attention",
+        # The files under it are unknown, not missing (#1344).
+        item_path=_item_path(summary, mount),
         unread=code,
     )
 
@@ -747,6 +790,69 @@ def _item_path(
         # An item at the mount's root has no path of its own ("" or None).
         return item_relative_path(detail, mount.service_path) or None
     except ValueError:
+        return None
+
+
+# The widest item file list read: every audio record the payload may state, and
+# room for the ebooks, images and documents beside them.
+MAX_ITEM_FILE_RECORDS = MAX_AUDIO_FILE_RECORDS + 128
+# Linux's own limit on a path.
+MAX_FILE_PATH_BYTES = 4_096
+# What the paths kept for one library may hold together.
+MAX_LIBRARY_PATH_BYTES = 32 * 1024 * 1024
+
+
+def _item_files(
+    detail: dict[str, Any], mount: MediaMountConfiguration, room: int
+) -> tuple[ItemFile, ...] | None:
+    """The book files the service lists under one item, each path once, or
+    None for a list that is absent, too long, past the library's `room` in path
+    bytes, or holds a record with no usable path: a file missing from it would
+    then mean nothing (#1344)."""
+    records = detail.get("libraryFiles")
+    if type(records) is not list or len(records) > MAX_ITEM_FILE_RECORDS:
+        return None
+    sizes: dict[str, int | None] = {}
+    for record in records:
+        metadata = record.get("metadata") if type(record) is dict else None
+        path = metadata.get("path") if type(metadata) is dict else None
+        if (
+            not _is_text(path)
+            or not path.startswith("/")
+            or len(path.encode()) > MAX_FILE_PATH_BYTES
+        ):
+            return None
+        try:
+            relative = relative_service_path(path, mount.service_path)
+        except ValueError:
+            # A file in another of the library's folders.
+            continue
+        if file_kind(relative.rpartition("/")[2]) is not None:
+            size = cast("dict[str, Any]", metadata).get("size")
+            sizes[relative] = size if type(size) is int and 0 <= size < 2**63 else None
+    if sum(len(path.encode()) for path in sizes) > room:
+        return None
+    main = _main_ebook(detail, mount)
+    extras = frozenset() if main is None else extra_files(sizes, main)
+    return tuple(ItemFile(path, size, path in extras) for path, size in sizes.items())
+
+
+def _main_ebook(detail: dict[str, Any], mount: MediaMountConfiguration) -> str | None:
+    """The one ebook file the service names for an item with no audio of its
+    own, as a path in the mount."""
+    media = detail.get("media")
+    if (
+        type(media) is not dict
+        or media.get("ebookFiles") is not None
+        or included_audio_records(media.get("audioFiles"))
+    ):
+        return None
+    ebook = media.get("ebookFile")
+    metadata = ebook.get("metadata") if type(ebook) is dict else None
+    path = metadata.get("path") if type(metadata) is dict else None
+    try:
+        return relative_service_path(path, mount.service_path) if path else None
+    except (AttributeError, ValueError):
         return None
 
 
@@ -998,17 +1104,50 @@ def _fingerprint_observed_title(value: object) -> object:
     return value
 
 
-def _book_library_ids(payload: dict[str, Any]) -> set[str]:
+def _book_libraries(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     values = payload.get("libraries")
     if type(values) is not list:
         raise CatalogueLibraryError("response_unreadable")
     return {
-        value["id"]
+        value["id"]: value
         for value in values
         if type(value) is dict
         and type(value.get("id")) is str
         and value.get("mediaType") == "book"
     }
+
+
+def _library_folders(stated: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """The library's folders as the service names them, and whether it is set
+    to audiobooks only. A folder that cannot be read could be any, so it is
+    given as the root, which holds them all (#1344)."""
+    folders = stated.get("folders")
+    settings = stated.get("settings")
+    return (
+        tuple(
+            folder["fullPath"]
+            if type(folder) is dict and _is_text(folder.get("fullPath"))
+            else "/"
+            for folder in (folders if type(folders) is list else (None,))
+        ),
+        type(settings) is dict and settings.get("audiobooksOnly") is True,
+    )
+
+
+def _other_libraries(
+    payload: dict[str, Any], library_id: str
+) -> tuple[tuple[str, str], ...]:
+    """Every folder of the service's other libraries, of any media type, each
+    with its library's id. One whose record or id cannot be read has none, and
+    its folders still count."""
+    others: list[tuple[str, str]] = []
+    for value in payload["libraries"]:
+        stated = value if type(value) is dict else {}
+        stated_id = stated.get("id")
+        known = stated_id if _is_text(stated_id) else ""
+        if known != library_id:
+            others.extend((known, folder) for folder in _library_folders(stated)[0])
+    return tuple(others)
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:

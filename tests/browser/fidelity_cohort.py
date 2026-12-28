@@ -10,7 +10,7 @@ import zlib
 from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import cast
+from typing import Any, cast
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -19,10 +19,23 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 from mechanical_librarian.adapters.persistence.owner_settings import _settings_view
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    LibraryConfiguration,
+    MediaMountConfiguration,
+    TargetConnectionConfiguration,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
 from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
+from mechanical_librarian.application.file_census import (
+    CensusMount,
+    CensusResult,
+    FileCensus,
+    MountCensusStore,
+    census_mounts,
+)
 from mechanical_librarian.application.file_health import (
     FileHealthPage,
     FileHealthWork,
@@ -60,6 +73,7 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthObservation,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
+from mechanical_librarian.domain.file_census import Gap
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.kindle_inspection import EBOOK_ENCRYPTED
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
@@ -2999,7 +3013,7 @@ def _names(path: str, query: dict[str, list[str]]) -> dict[str, object]:
 def _file_health_work(
     item: str, title: str, authors: tuple[str, ...] = ("Mara Venn",), **found: object
 ) -> FileHealthWork:
-    ebooks = {"locked", "kindle", "pdf", "shape"}
+    ebooks = {"locked", "kindle", "pdf", "shape", "folder"}
     library = "ebooks" if item in ebooks else "audiobooks"
     return FileHealthWork(
         "primary",
@@ -3085,6 +3099,9 @@ def _file_health_works() -> tuple[FileHealthWork, ...]:
             "shape", "Two Editions", excluded=("ebook_shape_not_prepared", None, False)
         ),
         _file_health_work(
+            "folder", "Low Tide", excluded=("several_ebook_files", "epub", False)
+        ),
+        _file_health_work(
             "untitled", "Untitled", excluded=("title_unreadable", None, True)
         ),
     ]
@@ -3130,6 +3147,108 @@ def _file_health(query: dict[str, list[str]]) -> dict[str, object]:
         query["kind"][0] if "kind" in query else None,
         int(query.get("page", ["1"])[0]),
     )
+
+
+# The files in the library folder (#1344), answered by the real read model over
+# two folders' stored results: every reason, one count of each kind, a name that
+# is markup, one no line can hold, one with a character that cannot be shown,
+# and enough files for a second page.
+_CENSUS_GAPS = (
+    Gap(b"Loose Pages.epub", 1_310_720, "not_added"),
+    *(
+        Gap(
+            f"Mara Venn/Low Tide/Low Tide {part}.epub".encode(),
+            size,
+            "several_in_item",
+            "Low Tide",
+        )
+        for part, size in (("2", 2_411_724), ("3", 1_887_437), ("4", 3_355_443))
+    ),
+    Gap(b"Mara Venn/Low Tide/Notes.kfx", 943_718, "format_not_read"),
+    Gap(b"N\xffrd/Salt \xff.epub", 734_003, "name_unreadable"),
+    Gap(
+        f"Unsorted/{UNBROKEN_TITLE_SEGMENT[:186]}/{HOSTILE_TEXT}.epub".encode(),
+        52_429,
+        "not_added",
+    ),
+    Gap(b"Unsorted/Winter Signals.epub", 1_992_294, "not_added"),
+    *(
+        Gap(
+            f"Volumes/Volume {number:03}.epub".encode(),
+            number * 104_858,
+            "not_added",
+        )
+        for number in range(1, 98)
+    ),
+)
+
+
+class _CohortCensusStore:
+    """Two folders in the configuration's order: audiobooks, then ebooks."""
+
+    def __init__(self, mounts: tuple[CensusMount, ...]) -> None:
+        self._audio, _ = (mount.key for mount in mounts)
+
+    def result(self, mount: str) -> CensusResult:
+        if mount == self._audio:
+            return CensusResult(
+                "", int(time.time()) - 86_000, "ready", 1_388, gaps=1, files=1_389
+            )
+        gaps = len(_CENSUS_GAPS)
+        return CensusResult(
+            "",
+            int(time.time()) - 7_800,
+            "ready",
+            4_212,
+            2,
+            1,
+            gaps,
+            4_212 + 3 + gaps - 3,
+            1,
+            1,
+            1,
+        )
+
+    def gaps(self, mount: str, after: int, limit: int) -> tuple[Gap, ...]:
+        if mount == self._audio:
+            return (Gap(b"Iris Vale/Bonus.epub", 419_430, "audiobooks_only"),)
+        return _CENSUS_GAPS[after : after + limit]
+
+    def close(self) -> None:
+        pass
+
+
+def _file_census(query: dict[str, list[str]]) -> dict[str, object]:
+    assert set(query) <= {"page"}, query
+    configuration = ApplicationConfiguration(
+        (
+            TargetConnectionConfiguration(
+                "primary", "https://abs.invalid", "/synthetic/primary.secret"
+            ),
+        ),
+        tuple(
+            LibraryConfiguration(name, "primary", f"id-{name}", "book", name, ())
+            for name in ("audiobooks", "ebooks")
+        ),
+        tuple(
+            MediaMountConfiguration(name, f"/media/{name}", f"/{name}", True)
+            for name in ("audiobooks", "ebooks")
+        ),
+        (),
+    )
+    store = _CohortCensusStore(census_mounts(configuration))
+
+    def unused(*_: object, **__: object) -> Any:
+        raise AssertionError("the page only reads the stored result")
+
+    return FileCensus(
+        configuration,
+        open_store=lambda create: cast("MountCensusStore", store),
+        open_catalogue=unused,
+        walk=unused,
+        still_there=unused,
+        works=lambda: {("primary", "ebooks"): 4_020, ("primary", "audiobooks"): 311},
+    ).read(_NAME_LIBRARIES, int(query.get("page", ["1"])[0]))
 
 
 def with_formatted_copies(payload: object) -> object:
@@ -3427,6 +3546,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _duplicates(query)
     if path == "/api/v1/library/file-health":
         return _file_health(query)
+    if path == "/api/v1/library/file-census":
+        return _file_census(query)
     if path.startswith("/api/v1/library/names"):
         return _names(path, query)
     if path == "/api/v1/covers":

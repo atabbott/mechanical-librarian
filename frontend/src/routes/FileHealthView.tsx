@@ -2,11 +2,13 @@ import { Link, Navigate, useNavigate } from '@tanstack/react-router'
 import { useEffect, useId, useRef } from 'react'
 
 import type { FileHealthKind, FileHealthWork, LibrarySearch } from '../api/http'
+import { FilesOnDisk, FilesToCheckLink } from '../components/FilesOnDisk'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListPager } from '../components/ListControls'
 import { MediaHealthRows } from '../components/MediaHealth'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { bookSearch } from '../coverDecision'
+import { useFileCensus } from '../fileCensus'
 import {
   ebookEncryptedGuidance,
   excludedGuidance,
@@ -19,8 +21,8 @@ import { routeFailureCopy } from '../routeFailure'
 import { libraryRoute, usePreparation, useReviewContext } from '../router'
 
 // Library's File health view (#1343): every work with a finding about its
-// files, under the number of works for each kind. Read only, and never a path
-// or a file name.
+// files, under the number of works for each kind, then the files in the library
+// folder (#1344). Read only; the works carry no path or file name.
 
 const copy = {
   heading: 'File health',
@@ -117,6 +119,8 @@ export default function FileHealthView() {
     }),
     retry: false,
   })
+  const census = useFileCensus(http)
+  const files = useRef<HTMLHeadingElement>(null)
   const go = (next: { kind?: FileHealthKind | undefined; page?: number }, resetScroll: boolean) =>
     navigate({
       search: {
@@ -176,12 +180,15 @@ export default function FileHealthView() {
       <div className="library-page variant-m-workspace">
         {heading}
         {read.isError ? (
-          <div className="covers-failure" role="alert">
-            <p>{routeFailureCopy(read.error).message}</p>
-            <button type="button" onClick={() => void read.refetch()}>
-              Reload
-            </button>
-          </div>
+          <>
+            <div className="covers-failure" role="alert">
+              <p>{routeFailureCopy(read.error).message}</p>
+              <button type="button" onClick={() => void read.refetch()}>
+                Reload
+              </button>
+            </div>
+            <FilesOnDisk census={census} heading={files} />
+          </>
         ) : (
           <p role="status">{copy.loading}</p>
         )}
@@ -227,6 +234,7 @@ export default function FileHealthView() {
           <div className="library-works-heading">
             <h2 id={`${id}-title`}>{copy.heading}</h2>
             {empty ? null : <span>{workCount(shown.works)}</span>}
+            <FilesToCheckLink census={census} heading={files} />
           </div>
           {empty ? (
             <p className="covers-empty">{copy.empty}</p>
@@ -266,6 +274,7 @@ export default function FileHealthView() {
           </section>
         )}
       </div>
+      <FilesOnDisk census={census} heading={files} />
     </div>
   )
 }

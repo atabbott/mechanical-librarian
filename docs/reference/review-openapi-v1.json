@@ -8229,6 +8229,257 @@
         "title": "_FieldPin",
         "type": "object"
       },
+      "_FileCensusFile": {
+        "additionalProperties": false,
+        "description": "One file to check. A character that cannot be shown is U+FFFD.",
+        "properties": {
+          "folder": {
+            "maxLength": 4096,
+            "title": "Folder",
+            "type": "string"
+          },
+          "item_title": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Title"
+          },
+          "key": {
+            "maxLength": 32,
+            "title": "Key",
+            "type": "string"
+          },
+          "mount": {
+            "maxLength": 32,
+            "title": "Mount",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 4096,
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "several_in_item",
+              "name_unreadable",
+              "format_not_read",
+              "audiobooks_only",
+              "not_added"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "required": [
+          "folder",
+          "item_title",
+          "key",
+          "mount",
+          "name",
+          "reason",
+          "size"
+        ],
+        "title": "_FileCensusFile",
+        "type": "object"
+      },
+      "_FileCensusMount": {
+        "additionalProperties": false,
+        "description": "One mount's figures, or one library's with no mount. `files` and\n`added` are null until the mount is counted.",
+        "properties": {
+          "added": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
+          "hidden_folders": {
+            "minimum": 0.0,
+            "title": "Hidden Folders",
+            "type": "integer"
+          },
+          "key": {
+            "maxLength": 32,
+            "title": "Key",
+            "type": "string"
+          },
+          "libraries": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "links": {
+            "minimum": 0.0,
+            "title": "Links",
+            "type": "integer"
+          },
+          "recent": {
+            "minimum": 0.0,
+            "title": "Recent",
+            "type": "integer"
+          },
+          "service_path": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Path"
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "counting",
+              "ready",
+              "partial",
+              "unavailable",
+              "folder_mismatch",
+              "no_mount"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "unknown": {
+            "minimum": 0.0,
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "unreadable_folders": {
+            "minimum": 0.0,
+            "title": "Unreadable Folders",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "checked_at",
+          "files",
+          "hidden_folders",
+          "key",
+          "libraries",
+          "links",
+          "recent",
+          "service_path",
+          "state",
+          "unknown",
+          "unreadable_folders",
+          "works"
+        ],
+        "title": "_FileCensusMount",
+        "type": "object"
+      },
+      "_FileCensusResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/_FileCensusFile"
+            },
+            "maxItems": 100,
+            "title": "Files",
+            "type": "array"
+          },
+          "listed": {
+            "minimum": 0.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "mounts": {
+            "items": {
+              "$ref": "#/components/schemas/_FileCensusMount"
+            },
+            "maxItems": 256,
+            "title": "Mounts",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "review-file-census-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "files",
+          "listed",
+          "mounts",
+          "page",
+          "schema_version",
+          "total"
+        ],
+        "title": "_FileCensusResponse",
+        "type": "object"
+      },
       "_FileHealthCount": {
         "additionalProperties": false,
         "properties": {
@@ -8260,6 +8511,7 @@
               "format_not_prepared",
               "files_not_located",
               "ebook_shape_not_prepared",
+              "several_ebook_files",
               "title_unreadable"
             ],
             "title": "Kind",
@@ -8302,6 +8554,7 @@
               "format_not_prepared",
               "files_not_located",
               "ebook_shape_not_prepared",
+              "several_ebook_files",
               "title_unreadable"
             ],
             "title": "Reason",
@@ -8381,7 +8634,7 @@
             "items": {
               "$ref": "#/components/schemas/_FileHealthCount"
             },
-            "maxItems": 27,
+            "maxItems": 28,
             "title": "Counts",
             "type": "array"
           },
@@ -22819,6 +23072,84 @@
         "summary": "Library Duplicates"
       }
     },
+    "/api/v1/library/file-census": {
+      "get": {
+        "description": "Read-only: the book files on disk Audiobookshelf has not added.",
+        "operationId": "library_file_census_api_v1_library_file_census_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_FileCensusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library File Census"
+      }
+    },
     "/api/v1/library/file-health": {
       "get": {
         "description": "Read-only: works with something wrong with their files (#1343).",
@@ -22858,6 +23189,7 @@
                     "format_not_prepared",
                     "files_not_located",
                     "ebook_shape_not_prepared",
+                    "several_ebook_files",
                     "title_unreadable"
                   ],
                   "type": "string"

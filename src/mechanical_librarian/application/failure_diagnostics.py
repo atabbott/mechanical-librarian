@@ -747,6 +747,7 @@ _STORE_SET_ASIDE_EVENT_FIELDS: dict[str, FieldCheck] = {
         "provider_responses",
         "reviewer_answers",
         "cover_downloads",
+        "mount_census",
     ),
 }
 
@@ -755,6 +756,35 @@ def emit_store_set_aside(event: str, store: str) -> None:
     """One line for one store moved aside, or one copy deleted."""
     line = {"event": event, "store": store}
     _emit_events(_STORE_SET_ASIDE_EVENT_FIELDS, lambda: (line,), {})
+
+
+# The count of the book files on a mount (#1344) has its own allow-list: how
+# the walk ended, and the closed code of what stopped it. Never a count, a
+# mount, a library, a path or a file name.
+_MOUNT_CENSUS_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("mount_census"),
+    "outcome": one_of("complete", "partial", "failed"),
+    "code": one_of(
+        "entries",
+        "folders",
+        "depth",
+        "folder_entries",
+        "files",
+        "time",
+        "unreadable_folders",
+        "unreadable_root",
+        "mount",
+        "catalogue",
+        "store",
+        "unexpected",
+    ),
+}
+
+
+def emit_mount_census(outcome: str, code: str | None) -> None:
+    """One line for one finished walk, or one check that failed."""
+    event = {"event": "mount_census", "outcome": outcome, "code": code}
+    _emit_events(_MOUNT_CENSUS_EVENT_FIELDS, lambda: (event,), {})
 
 
 # Delete restore point in Settings (#2164) has its own allow-list: what the

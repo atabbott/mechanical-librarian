@@ -88,6 +88,8 @@ export interface FileHealthView {
   total: number
   items: readonly FileHealthWork[]
 }
+// Files on disk (#1344): each mount's book files beside Audiobookshelf's lists.
+export type FileCensusView = ResponseSchema<'_FileCensusResponse'>
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -1761,6 +1763,12 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<FileHealthView>
+  /** The book files on each media mount, and one page of those to check. */
+  getFileCensus(
+    page: number,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<FileCensusView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2415,6 +2423,9 @@ export class ReviewApiClient implements ReviewHttp {
   ) {
     const p = new URLSearchParams({ ...(kind ? { kind } : {}), page: String(page) })
     return mapFileHealth(await this.read(`/api/v1/library/file-health?${p}`, signal, workClass))
+  }
+  async getFileCensus(page: number, signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read(`/api/v1/library/file-census?page=${String(page)}`, signal, workClass)
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)
