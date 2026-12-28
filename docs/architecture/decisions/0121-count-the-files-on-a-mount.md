@@ -147,7 +147,7 @@ never added or a second copy inside one work.
    simplest skip rule: a read larger than what is left waits for the next day
    while smaller reads go on; a read larger than a whole day's bytes is kept as
    `too_large` (so a file over 20 GiB has only its ends read). A read cut by
-   time is `too_slow` only when it began with the whole day's time; any other
+   time is `too_slow` only when no earlier read took time from the day; any other
    is `cut` and read first on the next day, before any other of its size, so it is decided within two days and
    holds back no larger file for long. `too_large` and `too_slow` stay until the
    file changes. A file that could not be opened, or that changed while it was

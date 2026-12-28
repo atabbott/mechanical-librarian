@@ -7461,7 +7461,7 @@
             "items": {
               "$ref": "#/components/schemas/_DuplicateMember"
             },
-            "maxItems": 5050,
+            "maxItems": 10050,
             "minItems": 2,
             "title": "Members",
             "type": "array"

@@ -177,8 +177,8 @@ def hash_tied_files(
     read. A file that needs more than is left of the day's bytes waits for a
     later day while smaller ones are read; one that needs more than a whole
     day's bytes is kept as not read until it changes. Time ends a read between
-    two chunks: a read that began with the whole day's time is kept as too
-    slow until the file changes, and any other is cut and read first on the
+    two chunks: the day's first read is kept as too slow until the file
+    changes, and one that others took time from is cut and read first on the
     next day. A stop ends a read the same way, and it is read again next time.
     """
     today = store.begin_hash_run(int(clock()), container_paths)
@@ -186,6 +186,8 @@ def hash_tied_files(
     # The run's own bytes, those of the read in progress apart.
     read = begun = 0
     noted = [began]
+    # What this run's reads took. The store's own time is not a read's.
+    read_for = 0.0
     skipped: set[tuple[str, bytes, HashPart]] = set()
 
     def seconds() -> int:
@@ -227,7 +229,7 @@ def hash_tied_files(
 
     def one_size(size: int) -> HashStop | None:
         """Read what is due of one size; how the run ends, if it must."""
-        nonlocal read, begun
+        nonlocal read, begun, read_for
         while reads := [
             (tied, part)
             for tied, part in next_reads(
@@ -252,8 +254,8 @@ def hash_tied_files(
                     skipped.add((tied.mount, tied.file.path, part))
                     continue
                 start = monotonic()
-                # The whole day's time was before it when it began.
-                whole_day = today.seconds_used + start - began < 1
+                # No earlier read took any of the day's time from it.
+                whole_day = today.seconds_used + read_for < 1
                 try:
                     value, failure, spent = _read(
                         hash_file,
@@ -270,6 +272,7 @@ def hash_tied_files(
                     keep(tied, part, None, "too_slow" if whole_day else "cut")
                     return "time"
                 read, begun = read + spent, 0
+                read_for += monotonic() - start
                 keep(tied, part, value, failure)
         return None
 
@@ -624,15 +627,20 @@ def _library_around(
     service_path: str, path: bytes, folders: Iterable[LibraryFolder]
 ) -> tuple[str, str] | None:
     """The library whose folder is the nearest around a file of the mount; None
-    when it lies in no library's folder, or two libraries share that folder."""
-    whole = _composed(service_path.rstrip("/").encode() + b"/" + path)
-    around: dict[int, set[tuple[str, str]]] = defaultdict(set)
+    when it lies in no library's folder, or two libraries share that folder.
+    Of folders that differ only in Unicode form, the one spelled as the file's
+    path is."""
+    exact = service_path.rstrip("/").encode() + b"/" + path
+    whole = _composed(exact)
+    around: dict[int, set[tuple[bool, tuple[str, str]]]] = defaultdict(set)
     for library, folder in folders:
-        root = _composed(folder.rstrip("/").encode()) + b"/"
-        if whole.startswith(root):
-            around[len(root)].add(library)
+        root = folder.rstrip("/").encode() + b"/"
+        if whole.startswith(_composed(root)):
+            around[len(_composed(root))].add((exact.startswith(root), library))
     nearest = around[max(around)] if around else set()
-    return next(iter(nearest)) if len(nearest) == 1 else None
+    spelled = {library for same, library in nearest if same}
+    found = spelled or {library for _, library in nearest}
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _not_added(

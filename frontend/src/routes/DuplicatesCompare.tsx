@@ -310,7 +310,8 @@ function Detail(props: {
                 .filter(({ row, known }) =>
                   row.differing
                     ? new Set(known.map(row.value)).size > 1
-                    : known.some((m) => row.value(m)),
+                    : known.some((m) => row.value(m)) ||
+                      (fileRows.has(row.label) && group.members.some((m) => row.value(m))),
                 )
                 .map(({ row, known }) => {
                   // A copy that is no work states its library, format and

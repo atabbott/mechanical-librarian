@@ -195,8 +195,8 @@ another file on a mount shares, to prove which are copies of one another
   stop or a settings save goes on at the next check with what is left of that
   day. A file larger than what is left waits for the next day while smaller
   files are read. A file over 20 GiB has only its ends read, never the whole
-  file. A read that began with the whole day's time and ran out of it is not
-  tried again until the file changes; one that began later and ran out is read
+  file. The day's first read, when it runs out of the day's time, is not
+  tried again until the file changes; one that began after others and ran out is read
   first on the next day. A file that could not be opened, or that changed while it was
   read, is tried once on each later day; a failed open counts no bytes. A stop
   ends a run within one MiB. What each read found is kept at once, so no

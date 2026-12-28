@@ -39,7 +39,8 @@ numbered collection never joins one of its volumes. Works whose files are
 proven to be the same file (see [Copies that are not works](#copies-that-are-not-works))
 are one group whatever their titles and authors, and a group that holds them
 joins any other group either of them is in. A copy is in at most one group, and
-every two copies in a group are joined by title or by file. The level is held in the
+the copies in a group are joined by title or by file, directly or through
+another copy in it. The level is held in the
 page address and never stored.
 
 ## Tiers

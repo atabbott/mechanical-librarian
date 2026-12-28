@@ -24,6 +24,7 @@ from mechanical_librarian.application.same_file import (
 )
 from mechanical_librarian.domain.duplicate_works import DUPLICATE_LEVELS
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from mechanical_librarian.interfaces.web.app import _DuplicatesResponse
 
 ANY = WorkIdentityLevel.TITLE_AND_CREATOR
 EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
@@ -536,3 +537,19 @@ def test_items_of_several_books_with_no_main_file_are_counted_apart() -> None:
 
     body = _read(DuplicateWorks(Store([_candidate("a"), _candidate("b")]), {}))
     assert (body["left_out"], body["no_main_file"]) == (1, 2)
+
+
+def test_one_file_held_by_more_works_than_a_page_of_groups_is_still_answered() -> None:
+    """A catalogue holds 10,000 works, and one file can be any of them."""
+    names = [f"w{number}" for number in range(5_051)]
+    store = _Evidence([_candidate(name, title=f"Work {name}") for name in names], [])
+    evidence = SameFiles(
+        {
+            ("primary", "ebooks", name): _content("sha256:x", inode)
+            for inode, name in enumerate(names, 1)
+        },
+        (),
+    )
+    body = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))
+    (group,) = _DuplicatesResponse.model_validate(body).groups
+    assert len(group.members) == len(names)

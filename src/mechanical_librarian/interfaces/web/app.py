@@ -2556,7 +2556,9 @@ class _DuplicateGroup(_ClosedModel):
     # How many of `files_not_shown` are one stored file with a member or with
     # another file not shown (#1344).
     links_not_shown: int = Field(ge=0)
-    members: list[_DuplicateMember] = Field(min_length=2, max_length=5_050)
+    # Every work a catalogue can hold and the 50 files: one file can be any
+    # number of works, whatever their titles.
+    members: list[_DuplicateMember] = Field(min_length=2, max_length=10_050)
     reason: Literal[
         "added_first",
         "identical_none",

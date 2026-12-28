@@ -943,6 +943,26 @@ describe('works of one file, links alone, and copies not in the answer (#1344)',
     expect(screen.queryByText(/0 extra/u)).toBeNull()
   })
 
+  it('shows the size of a copy that is no work when the work states none', async () => {
+    const loose = group('g8', 'Lantern Street', {
+      tier: 'same_file',
+      reason: 'only_item',
+      members: [
+        member('g8a', { size_bytes: null }),
+        member('g8b', {
+          placement: 'not_added',
+          read: false,
+          language: null,
+          size_bytes: 3_000_000,
+          same_as: 'g8a',
+        }),
+      ],
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [loose] })))
+    const region = await detail('Lantern Street')
+    expect(within(region).getByRole('row', { name: /^Size None 3\.0 MB$/u })).toBeVisible()
+  })
+
   it('names no copy a file is the same as when that copy is not in the answer', async () => {
     const away = group('g9', 'Lantern Street', {
       tier: 'same_file',

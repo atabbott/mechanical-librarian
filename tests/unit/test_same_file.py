@@ -1219,3 +1219,54 @@ def test_a_file_not_added_belongs_to_the_library_whose_folder_it_lies_in() -> No
         "A.epub": None,
         decomposed: cafe,
     }
+
+
+def test_of_two_folders_that_differ_only_in_unicode_form_the_file_s_own_counts() -> (
+    None
+):
+    composed, decomposed = "Caf\u00e9", "Cafe\u0301"
+    held = _Held(
+        [
+            _held("E/A.epub", "1" * 64, 1),
+            _held(f"{composed}/A.epub", "1" * 64, 2),
+            _held(f"{decomposed}/A.epub", "1" * 64, 3),
+        ],
+        [
+            Gap(f"{folder}/A.epub".encode(), 10, "not_added")
+            for folder in (composed, decomposed)
+        ],
+        {},
+    )
+    one, two = ("primary", "one"), ("primary", "two")
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these three.
+        [
+            _library(
+                [_entry("A", main="E/A.epub")], [("A", ItemFile("E/A.epub", 10, False))]
+            )
+        ],
+        folders={_MOUNT: [(one, f"/books/{composed}"), (two, f"/books/{decomposed}")]},
+    )
+    assert {copy.path.decode(): copy.library for copy in found.copies} == {
+        f"{composed}/A.epub": one,
+        f"{decomposed}/A.epub": two,
+    }
+
+
+def test_a_slow_store_does_not_keep_a_file_that_is_too_slow_for_ever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time the store took before the day's first read is no other read's."""
+    store, disk = _store(tmp_path), _Disk(tmp_path)
+    _walk(store, disk, (b"a", b"x" * 10), (b"b", b"x" * 10))
+    clocks = _Clocks()
+    _timed(disk, clocks, {b"a": 10_000.0})
+    tied_files = store.tied_files
+
+    def slow(size: int, day: int) -> tuple[TiedFile, ...]:
+        clocks.now += 5
+        return tied_files(size, day)
+
+    monkeypatch.setattr(store, "tied_files", slow)
+    assert _run(store, disk, **clocks.options()) == "time"
+    assert {t.file.path: t.failure for t in tied_files(10, 0)}[b"a"] == "too_slow"
