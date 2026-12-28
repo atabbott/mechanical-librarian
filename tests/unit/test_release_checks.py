@@ -182,7 +182,7 @@ def test_a_price_table_older_than_30_days_at_the_tagged_commit_is_refused(
     facts = _facts(
         tag,
         git=_git_facts(commit_time=(_CHECKED + days) * _DAY + 3_600),
-        prices_checked=("2026-12-27", "2026-12-28"),
+        prices_checked=("2026-12-27",),
     )
     found = [line for line in refusals(facts) if "price table" in line]
     assert found == (
@@ -190,6 +190,25 @@ def test_a_price_table_older_than_30_days_at_the_tagged_commit_is_refused(
             "the reviewer price table was checked on 2026-12-27, more than 30"
             " days before the tagged commit"
         ]
+        if refused
+        else []
+    )
+
+
+@pytest.mark.parametrize(("days", "refused"), ((-1, True), (0, False), (1, False)))
+def test_a_price_table_checked_after_the_tagged_commit_is_refused(
+    days: int, refused: bool
+) -> None:
+    """F-obs3: no family's prices were checked after the tagged commit's
+    day: such a day cannot be true, and the age check would trust it."""
+    facts = _facts(
+        "v1.0.0",
+        git=_git_facts(commit_time=(_CHECKED + 1 + days) * _DAY + 3_600),
+        prices_checked=("2026-12-27", "2026-12-28"),
+    )
+    found = [line for line in refusals(facts) if "price table" in line]
+    assert found == (
+        ["the reviewer price table was checked on 2026-12-28, after the tagged commit"]
         if refused
         else []
     )

@@ -457,6 +457,11 @@ def _stale_prices(checked: tuple[str, ...], commit_time: int) -> str | None:
         return None
     oldest = datetime.strptime(checked[0], "%Y-%m-%d").replace(tzinfo=UTC)
     tagged = datetime.fromtimestamp(commit_time, UTC)
+    if checked[-1] > tagged.strftime("%Y-%m-%d"):
+        return (
+            f"the reviewer price table was checked on {checked[-1]}, after the"
+            " tagged commit"
+        )
     if (tagged - oldest).days <= PRICE_TABLE_DAYS:
         return None
     return (
