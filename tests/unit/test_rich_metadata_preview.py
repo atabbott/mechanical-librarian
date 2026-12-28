@@ -4158,6 +4158,184 @@ def test_a_format_only_genre_alternative_does_not_make_a_real_one_ambiguous(
     ) == {"kind": "list", "value": ["Fantasy"]}
 
 
+_IN_ENGLISH = {"language": "English", "source_language": "english"}
+
+
+@pytest.mark.parametrize(
+    ("current", "genres", "second", "options", "filled"),
+    (
+        (("Audiobook",), ("Fantasy",), None, _IN_ENGLISH, "Fantasy"),
+        # A second list, a set or empty list: each still asks.
+        (("Audiobook",), ("Fantasy",), ("Mystery",), _IN_ENGLISH, None),
+        (("Drama",), ("Fantasy",), None, _IN_ENGLISH, None),
+        (None, ("Fantasy",), None, _IN_ENGLISH, None),
+        # A format-only list beside the real one is no second list.
+        (("Audiobook",), ("Fantasy",), ("Unabridged",), _IN_ENGLISH, "Fantasy"),
+        # A list that mixes a format word into its genres.
+        (("Audiobook",), ("Fantasy", "Audiobook"), None, _IN_ENGLISH, None),
+        # The library's one declared language stands in for the item's.
+        (("Audiobook",), ("Fantasy",), None, {"library_languages": ("en",)}, "Fantasy"),
+        # With none of those, the source's own; not one that states none.
+        (("Audiobook",), ("Fantasy",), None, {"source_language": "english"}, "Fantasy"),
+        (("Audiobook",), ("Fantasy",), None, {}, None),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"source_language": "german", "library_languages": ("de", "en")},
+            "Krimis",
+        ),
+        # A current language nobody can read, and a list in another language
+        # than the item's or any its library declares.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language": "Synthetic tongue", "source_language": "english"},
+            None,
+        ),
+        # Nor a file tag nobody can read, whatever the current value names.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            _IN_ENGLISH | {"file_language": "en"},
+            "Fantasy",
+        ),
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            _IN_ENGLISH | {"file_language": "Synthetic tongue"},
+            None,
+        ),
+        *(
+            (
+                ("Audiobook",),
+                ("Fantasy",),
+                None,
+                _IN_ENGLISH
+                | {"file_language": "en", "file_language_state": FieldState(state)},
+                None,
+            )
+            for state in ("malformed", "oversized", "unsupported")
+        ),
+        # Nor a current value that names another language than the file or the
+        # library, or that nobody can read.
+        *(
+            (
+                ("Audiobook",),
+                ("Fantasy",),
+                None,
+                {"source_language": "english"} | named | current,
+                None,
+            )
+            for named in ({"file_language": "en"}, {"library_languages": ("en",)})
+            for current in (
+                {"language": "French"},
+                {"language": "Synthetic tongue"},
+                {"language_state": TargetFieldState.UNLOADED},
+            )
+        ),
+        # Nor one that is no one language, even where both say so.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language": "Multiple languages", "source_language": "mul"},
+            None,
+        ),
+        # Nor a source language nobody can read.
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language": "English", "source_language": "Synthetic tongue"},
+            None,
+        ),
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {
+                "language_state": TargetFieldState.MALFORMED,
+                "source_language": "english",
+            },
+            None,
+        ),
+        (
+            ("Audiobook",),
+            ("Fantasy",),
+            None,
+            {"language_state": TargetFieldState.EMPTY, "source_language": "english"},
+            "Fantasy",
+        ),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"language": "English", "source_language": "german"},
+            None,
+        ),
+        (
+            ("Audiobook",),
+            ("Krimis",),
+            None,
+            {"source_language": "german", "library_languages": ("fr", "en")},
+            None,
+        ),
+    ),
+)
+def test_an_unaccepted_recording_fills_only_format_only_genres(
+    current, genres, second, options, filled
+) -> None:
+    """The one automatic value beside a refused running time (#2898)."""
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        admitted_audiobook_identity,
+    )
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
+    from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+    from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+
+    report = audiobook_genre_report(
+        current, genres, second, recording_runtime="40000.000", **options
+    )
+    assert not admitted_audiobook_identity(report)
+
+    policy = resolve_policy(MetadataPolicyProfile.builtin(), report.target.library)
+    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
+    case = ReviewCase.create(proposal, report)
+    packet = ShadowReviewPacket.create(
+        case, proposal, report, include_policy_ignored=True
+    )
+    outcomes = {
+        value.destination: value
+        for value in ShadowOutcomeSet.create(
+            case,
+            decide_shadow_packet(packet),
+            policy,
+            1,
+            report,
+            proposal,
+            media_kind="audiobook",
+        ).outcomes
+    }
+
+    automatic = {
+        name: value
+        for name, value in outcomes.items()
+        if value.policy_destination == "automatic"
+    }
+    if filled is None:
+        assert automatic == {}
+        assert outcomes["genres"].disposition == "manual"
+    else:
+        assert set(automatic) == {"genres"}
+        assert automatic["genres"].disposition == "candidate"
+        assert automatic["genres"].policy_option == "fill_empty:audiobook_genres_fill"
+
+
 def test_two_real_audiobook_genre_lists_are_still_ambiguous() -> None:
     _, fields = _target_work_preview(
         audiobook_genre_report(None, ("Fantasy",), ("Mystery",))

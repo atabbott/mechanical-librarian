@@ -54,6 +54,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
+    TargetFieldState,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -979,8 +980,11 @@ _FILE_ISBN_CLAIM = LocalClaim.create(
 )
 
 
-def _google_volumes(*rows: tuple[str, str, str]) -> ProviderBinding:
-    """Google Books holding one volume for each ISBN, title and author."""
+def _google_volumes(
+    *rows: tuple[str, str, str], silent: str | None = None
+) -> ProviderBinding:
+    """Google Books holding one volume for each ISBN, title and author. The
+    `silent` ISBN's volume names no language."""
 
     def answer(query: str) -> object:
         for isbn, title, author in rows:
@@ -989,6 +993,8 @@ def _google_volumes(*rows: tuple[str, str, str]) -> ProviderBinding:
                 volume = found["items"][0]
                 volume["id"] = f"volume_{isbn}"
                 volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
+                if isbn == silent:
+                    del volume["volumeInfo"]["language"]
                 return found
         return {"totalItems": 0}
 
@@ -1159,3 +1165,161 @@ def test_one_record_turns_a_name_round_only_when_the_link_found_it(
     assert authors.outcome.value == outcome
     offered = {value.value.value for value in authors.alternatives}
     assert offered == ({stored, (prep.LOCAL_AUTHOR,)} if written is None else {written})
+
+
+_ISBN_WRITTEN = "file_stated_isbn"
+_ISBN_ASKS = "manifestation_verification_required"
+
+
+@pytest.mark.parametrize(
+    ("record", "alone", "linked"),
+    [
+        pytest.param(
+            (LINKED_TITLE, LINKED_AUTHOR), _ISBN_ASKS, _ISBN_WRITTEN, id="linked-book"
+        ),
+        # The ISBN is the book's the owner linked away from.
+        pytest.param(
+            (prep.LOCAL_TITLE, prep.LOCAL_AUTHOR),
+            _ISBN_WRITTEN,
+            _ISBN_ASKS,
+            id="files-book",
+        ),
+        pytest.param(None, "file_page_isbn", _ISBN_ASKS, id="no-record"),
+    ],
+)
+def test_only_the_linked_books_record_confirms_the_isbn_its_file_states(
+    tmp_path: Path, record: tuple[str, str] | None, alone: str, linked: str
+) -> None:
+    """The package and the copyright page of one file agree on its ISBN, which
+    fills an empty one by itself only while no link stands (#2253, #2893)."""
+    claims = tuple(
+        LocalClaim.create(
+            kind=ClaimKind.ISBN,
+            observed=_FILE_ISBN,
+            canonical=_FILE_ISBN,
+            excerpt=_FILE_ISBN,
+            applicability="unknown",
+            checksum="valid_isbn_13",
+            applicability_basis="unlabelled",
+            basis=basis,
+        )
+        for basis in ("package_metadata", "opening_matter")
+    )
+    path = prep._store(tmp_path)
+
+    def reasons() -> tuple[str, ...]:
+        report = prep._prepare_ebook(
+            path,
+            (
+                ProviderBinding(
+                    "hardcover",
+                    True,
+                    lambda: _hardcover(
+                        lambda: prep._json(books_envelope(_linked_book()))
+                    ),
+                    authority="hardcover",
+                ),
+                _google_volumes(*(((_FILE_ISBN, *record),) if record else ())),
+            ),
+            claims,
+        )
+        (isbn,) = (
+            result
+            for result in evaluate_report(report).results
+            if result.destination is TargetDestination.ISBN
+        )
+        return isbn.reasons
+
+    assert reasons() == (alone,)
+    prep._link(path, "ebooks", "ebook", WORK_LINK)
+    assert reasons() == (linked,)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
+    tmp_path: Path, linked: bool
+) -> None:
+    """Two sources name another language on the file's ISBN (#2256). Beside a
+    link to another edition, which names none, that ISBN is not the book's."""
+    work = {
+        "id": 77,
+        "title": LINKED_TITLE,
+        "contributions": [
+            {
+                "id": 1,
+                "contribution": "Author",
+                "author": {"id": 8, "name": LINKED_AUTHOR},
+            }
+        ],
+    }
+    row = {
+        "id": 901,
+        "book_id": 77,
+        "isbn_13": _FILE_ISBN,
+        "title": LINKED_TITLE,
+        "language": {"code2": "en", "code3": "eng", "language": "English"},
+    }
+
+    def hardcover(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        found = (
+            _FILE_ISBN in json.dumps(body.get("variables"))
+            and body["operationName"] == "MetadataEvidenceByIsbn"
+        )
+        return prep._json(
+            hardcover_answer(request, [row] if found else [], [work] if found else [])
+        )
+
+    path = prep._store(tmp_path)
+    if linked:
+        prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    values: dict[TargetDestination, str | tuple[str, ...]] = {
+        TargetDestination.LANGUAGE: "nl",
+        TargetDestination.AUTHORS: (LINKED_AUTHOR,),
+    }
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "hardcover",
+                True,
+                lambda: HardcoverMetadataProvider(
+                    "hardcover",
+                    httpx.Client(transport=httpx.MockTransport(hardcover)),
+                    65_536,
+                    sleep=lambda _: None,
+                    jitter=lambda: 0.0,
+                ),
+                authority="hardcover",
+            ),
+            _google_volumes(
+                (_FILE_ISBN, LINKED_TITLE, LINKED_AUTHOR),
+                (prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),
+                silent=prep.ISBN,
+            ),
+        ),
+        (_FILE_ISBN_CLAIM,),
+        title=LINKED_TITLE,
+        fields=tuple(
+            replace(
+                field,
+                state=TargetFieldState.VALUE,
+                value=values[field.destination],
+            )
+            if field.destination in values
+            else field
+            for field in prep._fields(LINKED_TITLE)
+        ),
+    )
+    assert (report.owner_link is not None) is linked
+    assert report.owner_link is None or report.owner_link.anchor is not None
+    (language,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.LANGUAGE
+    )
+    assert language.reasons == (
+        ("field_policy_conflict",)
+        if linked
+        else ("language_sources_contradict_current",)
+    )

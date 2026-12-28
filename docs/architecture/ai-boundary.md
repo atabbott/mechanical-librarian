@@ -197,6 +197,29 @@ reply. A task an earlier build gave to the contained Codex reviewer is off
 until the owner chooses another engine, and what Codex wrote stays readable in
 history. The mechanics are in [security](security.md#reviewer-egress).
 
+## What a question costs
+
+The ledger keeps what reviewer questions cost as one total for each month,
+task, service and model
+([ADR-0120](decisions/0120-limit-what-the-reviewer-spends.md)). Just before a
+question is sent, one transaction counts it toward its task's daily limit and
+opens its charge at the most it could cost. That most comes from the release's
+price table for Anthropic and OpenAI, and from the catalogue prices for
+OpenRouter. The reply's usage is read before its answer. For Anthropic and
+OpenAI, the token counts are priced at the release's table. For OpenRouter,
+the cost the reply reports is used, plus the upstream cost when the owner's
+own provider key was used. A question that never reached the service, could
+not connect, or was refused with a 4xx status other than 408 costs nothing.
+Any other question counts at the most it could cost when its reply names no
+cost that can be read, when a stop cut it off, or when the reported cost is
+more than ten times that most. No question is taken to cost more than
+$1,000: a larger most leaves it unpriced, with no price ceiling, and a larger
+reported cost is no report. A charge left open by a stop is settled that way
+when the server next starts. OpenAI requests name the standard service
+tier. OpenRouter requests carry a price ceiling of twice the catalogue
+prices. No amount reaches logs, health answers or the support bundle, and
+nothing is limited by these totals yet.
+
 ## Contributor workbench
 
 The [workbench](../development/contributor-workbench.md) sends no reviewer

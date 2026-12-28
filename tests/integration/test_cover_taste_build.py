@@ -36,7 +36,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterReviewerError,
+    QuestionCharge,
+)
 from mechanical_librarian.domain.cover_taste import TASTE_MIN_ARTS, TasteProfile
 from mechanical_librarian.interfaces.web.app import REVIEW_TASTE_PROFILE_SCHEMA
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
@@ -667,10 +670,14 @@ class _TasteLab(_TasteOpenRouter):
         return None
 
     def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
         self.profiles.append(profile)
-        return super().run_taste_build(profile, request)
+        return super().run_taste_build(profile, request, charge=charge)
 
 
 def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(

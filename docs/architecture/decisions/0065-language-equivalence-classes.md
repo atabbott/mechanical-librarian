@@ -182,13 +182,55 @@ language when the candidate fills an empty field, it is the only candidate,
 and at least two independent source correlations support it. Several sources
 repeating one upstream record remain one correlation. A second language, from
 a source or the file, is still a `field_policy_conflict` and stays the
-owner's, and so does a current value that names another language (#2256).
+owner's. A current value that names another language has its own rule, below
+(#2256).
 Respelling, the audiobook regional tag and the library's own language list
 (`library_languages_valid`) are unchanged. This switches on a narrowed form
 of `language_two_correlations_without_local`
 ([ADR-0092](0092-keep-the-automatic-decision-abstention-gate.md)). Decision
 policy `deterministic-shadow-decision-policy-v38` and derived version 68
 carry the change; the proposal policy does not move.
+
+## Amendment: sources replace a language none of them names (#2256)
+
+Status: accepted (accepted by the owner on 2026-12-27) (#2256)
+
+An ebook's current language is replaced automatically when every condition
+holds:
+
+1. The current value names a language, and the sources name one with another
+   base language.
+2. Every source that states a language names that one. None names the current
+   language or a third, and none states one that cannot be read.
+3. At least two independent sources name it on a record the book's own ISBN
+   reached. Sources repeating one upstream record count once, and a record
+   counts only when it names this book's title and author.
+4. The file names no third language.
+
+The file's package stating the current language does not stop this, because
+Audiobookshelf read the current value there: it is one statement, not two. A
+difference in script only, a value that cannot be read, and an audiobook still
+ask. So does a name that may cover the other or is closely related to it, such
+as Norwegian beside Norwegian Bokmål, Croatian beside Serbian, Greek beside
+Ancient Greek, or "Multiple languages" beside any language.
+
+On one full library every ebook whose language at least two sources contradict
+was checked. The package states the current language each time, and the sources'
+language is right each time. That was judged from stored front matter, covers
+and descriptions, not from the books' text and not by the owner. Most of them
+still ask, because the book's own ISBN reached no source or too few sources
+name its title and author. The owner's decision stands in place of the fresh
+measurement
+[ADR-0087](0087-operation-bound-qualification-authority.md) asks for before a
+broader write. The known risk is a translation that carries the original
+edition's ISBN: the sources then describe the original. It still asks when
+their title or author differs from this book's, and is replaced wrongly when
+both are the same.
+
+The proposal states its own reason, `language_sources_contradict_current`.
+Proposal policy `fixed-conservative-v66`, decision policy
+`deterministic-shadow-decision-policy-v40` and derived version 73 carry the
+change.
 
 ## Alternatives considered
 

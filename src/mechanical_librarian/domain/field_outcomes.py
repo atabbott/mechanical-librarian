@@ -118,6 +118,61 @@ def language_equivalence_class(value: str) -> tuple[str, str | None] | None:
     return identity.base, identity.script
 
 
+# Codes that name a group of languages, several at once, or none (ISO 639-2
+# collective and special codes), so they never name the language of one book.
+_NOT_ONE_LANGUAGE = frozenset(
+    """
+    afa alg apa art ath aus bad bai bat ber bih bnt btk cai cau cel cmc cpe cpf
+    cpp crp cus day dra fiu gem him ijo inc ine ira iro kar khi kro map mis mkh
+    mno mul mun myn nah nai nic nub oto paa phi pra roa sai sal sem sgn sio sit
+    sla smi son ssa tai tup tut wak wen ypk znd zxx
+    """.split()
+)
+# The family of each base whose books a record may name by another base: every
+# ISO 639-3 macrolanguage with two or more members in the table (Serbo-Croatian
+# itself is not in it), Tagalog, whose standard form is Filipino, and an older
+# stage of a language that records often give its modern name.
+_LANGUAGE_FAMILIES = {
+    base: family
+    for family, bases in {
+        "ak": "tw fat",
+        "de": "goh gmh",
+        "el": "grc",
+        "en": "ang enm",
+        "fr": "fro frm",
+        "ga": "sga mga",
+        "ms": "id min",
+        "new": "nwc",
+        "nl": "dum",
+        "no": "nb nn",
+        "oc": "pro",
+        "sh": "sr hr bs cnr",
+        "syr": "syc",
+        "tl": "fil",
+        "tr": "ota",
+    }.items()
+    for base in bases.split()
+}
+
+
+def language_names_one(base: str) -> bool:
+    """Whether a class's base names one language, not a group or none."""
+    return base not in _NOT_ONE_LANGUAGE
+
+
+def languages_exclude(left: str, right: str) -> bool:
+    """Whether a book in one base language cannot be in the other.
+
+    "Norwegian" beside "Norwegian Bokmål" may be the same statement said more
+    exactly, and "Multiple languages" may include the other.
+    """
+    return (
+        language_names_one(left)
+        and language_names_one(right)
+        and _LANGUAGE_FAMILIES.get(left, left) != _LANGUAGE_FAMILIES.get(right, right)
+    )
+
+
 def language_canonical_tag(value: str) -> str | None:
     """The canonical spelling of one supported tag, recased only (`EN-us` is
     `en-US`, `ENG` is `eng`), or None for a refused tag (#2251). A name that is
@@ -194,7 +249,9 @@ __all__ = [
     "language_identity",
     "language_canonical_name",
     "language_canonical_tag",
+    "language_names_one",
     "language_outcomes_compatible",
+    "languages_exclude",
     "library_languages_valid",
     "publisher_statement_valid",
 ]

@@ -234,9 +234,20 @@ def _automatic_store(
         repository.close()
 
 
+def one_series_store(database: Path) -> None:
+    """An ebook with no series whose source names one: Automatic writes it."""
+    source = _target_work_candidate("catalogue", "edition-1", "work-1")
+    _automatic_store(
+        database,
+        _target_work_report((("catalogue", "hardcover", (source,), True),)),
+        "series",
+        "primary_narrative",
+    )
+
+
 def two_series_store(database: Path) -> None:
-    """An ebook with no series whose source names two: Automatic writes the
-    first (`project_f20_automatic_decision_value`)."""
+    """An ebook with no series whose source names two: the owner's choice
+    (#2932)."""
     source = _target_work_candidate("catalogue", "edition-1", "work-1")
     candidate = ProviderCandidate(
         source.identity,

@@ -41,8 +41,10 @@ from mechanical_librarian.domain.proposal_set import (
     MEDIA_KINDS,
     PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
+    LevelEvidence,
     ProposalSet,
     canonical_target_fields,
+    level_evidence,
     malformed_identifier,
     select_language_representation,
     strip_series_names,
@@ -53,10 +55,11 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichFieldPreview,
     RichMetadataPreview,
     compile_rich_metadata_preview,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
-    held_isbn_refusal,
+    invalid_isbn_replacement_held,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -174,6 +177,7 @@ _RICH_REFUSAL_REASONS = {
             "series_membership_incomplete",
             "series_conflicting_membership",
             "series_provider_evidence_required",
+            "series_several_offered",
             "series_provider_failure_isbn",
             "series_provider_failure_work",
             "series_provider_failure_asin",
@@ -219,10 +223,8 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
-            # A file-stated ISBN held until its own record exists (#2253),
-            # and a replacement of an invalid ISBN until its own (#2429).
-            "file_isbn_unqualified",
-            "file_page_isbn_unqualified",
+            # A replacement of an invalid ISBN, held until its own record
+            # exists (#2429).
             "malformed_isbn_unqualified",
         }
     ),
@@ -525,30 +527,26 @@ def _rich_field_decision(
     candidate_id = (
         preview.source_candidate_id if preview.outcome == "projected" else None
     )
-    # An ISBN the file states waits for its own qualification record: until
-    # then Automatic abstains and says why, and the owner may still choose it
-    # (ADR-0080 amendment, #2253). So does replacing a current ISBN that is
-    # not valid, which says so even where a recording's own tranche already
-    # leaves it to the owner (#2429).
+    # Replacing a current ISBN that is not valid waits for its own
+    # qualification record: until then Automatic abstains and says why, and the
+    # owner may still choose it. It says so even where a recording's own
+    # tranche already leaves it to the owner (ADR-0080 amendment, #2429).
     held = (
-        held_isbn_refusal(
-            preview.reason,
-            replaces_invalid=preview.target_state == TargetFieldState.VALUE.value
-            and type(preview.current_value) is str
-            and malformed_identifier(
-                TargetField(
-                    TargetDestination.ISBN,
-                    TargetFieldState.VALUE,
-                    preview.current_value,
-                )
-            ),
-        )
-        if destination == "isbn"
+        destination == "isbn"
         and (requested_destination or policy_destination) == "automatic"
         and candidate_id is not None
-        else None
+        and preview.target_state == TargetFieldState.VALUE.value
+        and type(preview.current_value) is str
+        and malformed_identifier(
+            TargetField(
+                TargetDestination.ISBN,
+                TargetFieldState.VALUE,
+                preview.current_value,
+            )
+        )
+        and invalid_isbn_replacement_held()
     )
-    if held is not None and policy_destination == "automatic":
+    if held and policy_destination == "automatic":
         candidate_id = None
     disposition = (
         "ignore"
@@ -572,8 +570,8 @@ def _rich_field_decision(
         if disposition == "unsupported"
         else "no_eligible_action"
     )
-    if held is not None:
-        reason_code = held
+    if held:
+        reason_code = "malformed_isbn_unqualified"
     elif (
         (requested_destination or policy_destination) == "automatic"
         and disposition in {"abstention", "manual"}
@@ -751,6 +749,23 @@ def _current_values(report: MetadataReport) -> dict[str, object]:
     }
 
 
+def _unaccepted_recording_genres(
+    report: MetadataReport,
+    proposal: ProposalSet,
+    option: str,
+    preview: RichFieldPreview,
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether the genre fill beside an unaccepted recording is this value's."""
+    result = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.GENRES
+    )
+    fill = unaccepted_recording_genre_fill(report, result, option, level)
+    return fill is not None and fill.alternative_id == preview.source_candidate_id
+
+
 def _rich_routing(
     preview: RichMetadataPreview,
     report: MetadataReport,
@@ -760,6 +775,7 @@ def _rich_routing(
     options: dict[str, str],
     current_values: dict[str, object],
     media_kind: str,
+    work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
 ) -> _RichRouting:
     # The rich projection owns these destinations end to end, so the
     # deterministic decision policy's answer for them is not read at all.
@@ -785,6 +801,7 @@ def _rich_routing(
             else ()
         ),
     )
+    level = level_evidence(report, work_identity_level)
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
@@ -798,7 +815,15 @@ def _rich_routing(
                 rich[rich_category].desired_value,
             )
             rich_destination = _audiobook_destination(
-                identity if admitted_audiobook_identity(report) else None,
+                identity
+                if admitted_audiobook_identity(report)
+                or (
+                    rich_category == "genres"
+                    and _unaccepted_recording_genres(
+                        report, proposal, options["genres"], rich["genres"], level
+                    )
+                )
+                else None,
                 rich_destination,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
@@ -1304,6 +1329,7 @@ class ShadowOutcomeSet:
             options=options,
             current_values=current_values,
             media_kind=media_kind,
+            work_identity_level=work_identity_level,
         )
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:

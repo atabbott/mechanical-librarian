@@ -23,6 +23,7 @@ from mechanical_librarian.application.review_web import MetadataReport
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.bootstrap import composition
 from tests.support.preparation_pipeline import _pipeline_configuration
+from tests.support.question_charges import charged
 
 # The OpenRouter vision model a synthetic cover reviewer runs on, and the key
 # its selection is saved with.
@@ -48,10 +49,15 @@ class _CoverOpenRouter:
             observed_at=1,
         )
 
-    def run(self, profile, instruction, packet, schema, images, *, sent=None) -> str:
-        if sent is not None:
-            sent()
-        return self._runner(profile, instruction, packet, schema, images)
+    def run(
+        self, profile, instruction, packet, schema, images, *, charge, sent=None
+    ) -> str:
+        def ask() -> str:
+            if sent is not None:
+                sent()
+            return self._runner(profile, instruction, packet, schema, images)
+
+        return charged(charge, ask)
 
     def close(self) -> None:
         return None

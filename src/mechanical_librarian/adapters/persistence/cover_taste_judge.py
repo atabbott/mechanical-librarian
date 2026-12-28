@@ -774,11 +774,11 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         model: str,
         daily_limit: int,
     ) -> tuple[str, bool] | None:
-        """Insert the attempt `running` and count it against the day's
-        ceiling before dispatch (J7), with whether it is the pair's first
-        question; None at the ceiling, on a stopped day or for a pair already
-        tried. The upgrade notice counts a first question when it is sent
-        (#2189)."""
+        """Insert the attempt `running` before dispatch (J7), with whether it
+        is the pair's first question; None at the ceiling, on a stopped day or
+        for a pair already tried. Its charge counts it against the day's
+        ceiling as it is sent (ADR-0120); the upgrade notice counts a first
+        question then too (#2189)."""
         transaction = self._transaction("taste_judge_claim")
         try:
             transaction.begin()
@@ -797,12 +797,6 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             except sqlite3.IntegrityError:
                 transaction.commit()
                 return None
-            self._connection.execute(
-                "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
-                "VALUES(?,?,1,NULL) "
-                "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
-                (_TASK, _day(now)),
-            )
             transaction.commit()
             return judgement_id, first
         except BaseException:
@@ -839,8 +833,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     @local_operation
     def defer(self, judgement_id: str, now: int) -> None:
         """Leave a judgement its service refused for credit waiting, as a Try
-        again waits, so its field is still due (#2817). Its request stays
-        counted."""
+        again waits, or one refused unsent as its charge opened, so its field is
+        still due (#2817); a request it sent stays counted."""
         self._connection.execute(
             "UPDATE cover_taste_judgements SET state='requested',model=NULL,"
             "updated_at=max(?,updated_at) WHERE judgement_id=? AND state='running'",

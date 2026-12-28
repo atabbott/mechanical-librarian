@@ -39,6 +39,7 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",
         "series_conflicting_membership": "The sources disagree about the series.",
         "series_provider_evidence_required": "No source confirms this series.",
+        "series_several_offered": "A source lists more than one series for this book, so the choice is left to you.",
         "subtitle_local_corroboration_required": "No other source confirms this subtitle.",
         "subtitle_restates_series": "The proposed subtitle only repeats the series, so it is never written for you.",
         "subtitle_segment_provider_dissent": "The sources disagree with splitting the title this way.",
@@ -58,8 +59,6 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "series_provider_failure_isbn": "An ISBN lookup did not return a usable answer.",
         "series_provider_failure_work": "A title and author lookup did not return a usable answer.",
         "series_provider_failure_asin": "An ASIN lookup did not return a usable answer.",
-        "file_isbn_unqualified": "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
-        "file_page_isbn_unqualified": "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
         "malformed_isbn_unqualified": "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
     }
 )

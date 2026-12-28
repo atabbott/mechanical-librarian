@@ -27,10 +27,10 @@ field in scope falls in the first group that holds it:
 - ``none``: everything else.
 
 The value judged for ``changed`` is the value Automatic writes, read with the
-review projection's own ``_automatic_decision_value`` (a series candidate
-writes its first membership, an add keeps the values already there, an
-audiobook's tags are a union of its sources). Otherwise it is the case's
-report's target value (the package's report without a case). An empty field
+review projection's own ``_automatic_decision_value`` (an audiobook's
+series candidate writes its first membership, an add keeps the values already
+there, an audiobook's tags are a union of its sources). Otherwise it is the
+case's report's target value (the package's report without a case). An empty field
 is judged too. A ``kept`` or ``none`` field whose target value is unloaded,
 malformed or oversized is ``unreadable``: counted, never asked. So is a
 ``changed`` field whose written value cannot be worked out from the copy.
@@ -99,7 +99,6 @@ from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 try:
     from scripts import admission_rule_ledger as ledger
     from scripts import cold_start_report as cold_start
-    from scripts import file_isbn_sample as isbn_sample
     from scripts import hardcover_series_sample as series_sample
     from scripts import qualifier_pack
     from scripts import relaxation_label_sample as relaxation
@@ -107,7 +106,6 @@ try:
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import admission_rule_ledger as ledger  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import cold_start_report as cold_start  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
-    import file_isbn_sample as isbn_sample  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import hardcover_series_sample as series_sample  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import qualifier_pack  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import relaxation_label_sample as relaxation  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
@@ -119,6 +117,11 @@ DEFAULT_SIZE = 50
 DEFAULT_RESERVE = 10
 DEFAULT_SEED = 746
 MAX_RESERVE = 500
+_INSIDE_CHECKOUT = (
+    "The --output path is inside the checkout. Give a path outside it, such as "
+    "one in your home folder."
+)
+_EXISTS = "A file already exists at the --output path. Give a new path."
 FIELDS = (
     "title",
     "subtitle",
@@ -793,6 +796,13 @@ def render_sheet(works: list[Work], seed: int, size: int, origin: str | None) ->
     )
 
 
+def _seed(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("give a whole number") from error
+
+
 def _reserve(value: str) -> int:
     try:
         reserve = int(value)
@@ -834,16 +844,16 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     parser.add_argument(
         "--seed",
         default=DEFAULT_SEED,
-        type=isbn_sample._seed,
+        type=_seed,
         help=f"the sample's seed (default {DEFAULT_SEED})",
     )
     arguments = parser.parse_args(argv)
     output = sys.stdout if stdout is None else stdout
     target: Path = arguments.output.expanduser().absolute()
     if target.resolve().is_relative_to(ROOT):
-        raise SystemExit(isbn_sample._INSIDE_CHECKOUT)
+        raise SystemExit(_INSIDE_CHECKOUT)
     if target.exists() or target.is_symlink():
-        raise SystemExit(isbn_sample._EXISTS)
+        raise SystemExit(_EXISTS)
     works = read_copy(arguments.database)
     sampled = draw(works, arguments.seed, arguments.size + arguments.reserve)
     page = render_sheet(
@@ -852,7 +862,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     try:
         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as error:
-        raise SystemExit(isbn_sample._EXISTS) from error
+        raise SystemExit(_EXISTS) from error
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(page)
     to_check = min(arguments.size, len(sampled))

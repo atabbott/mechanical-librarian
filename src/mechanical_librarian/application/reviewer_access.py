@@ -32,6 +32,7 @@ from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
     OpenRouterPublicFailure,
     OpenRouterReviewerError,
+    QuestionCharge,
     ReviewerDispatch,
     ReviewerStatus,
     ReviewerStatusReason,
@@ -176,9 +177,21 @@ class ReviewerHold:
     next_check_at: int
 
 
-# The tasks whose requests have a daily limit counted just before each is
-# sent (#2773); the taste tasks keep their own ceilings.
-LimitedTask = Literal["cover_observation", "description_rewrite"]
+# The tasks whose requests are counted toward a daily limit just before each
+# is sent (#2773, ADR-0120): every reviewer task.
+LimitedTask = ReviewerTask
+# Why a question is refused unsent as it would be sent: its task's daily
+# limit, or the pause of its service while the check is not due (#2279).
+QuestionRefusal = Literal["daily_limit", "quota_exhausted", "spend_limit_reached"]
+
+
+@dataclass(frozen=True, slots=True)
+class OpenedQuestion:
+    """A question counted with its charge open, and whether it took its
+    paused service's check (ADR-0120)."""
+
+    charge_id: int
+    checked: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,8 +232,6 @@ class ReviewerAccessRepository(Protocol):
         libraries: Collection[tuple[str, str]] | None,
     ) -> int | None: ...
 
-    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
-
     def record_refusal(
         self,
         engine: ReviewerEngine,
@@ -234,13 +245,31 @@ class ReviewerAccessRepository(Protocol):
     def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
     # The daily limits (#2773), per task and UTC day, in the ledger.
-    def count_request(self, task: LimitedTask, now: int, limit: int) -> bool: ...
-
     def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool: ...
 
     def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]: ...
 
     def resume_limited_descriptions(self, now: int) -> bool: ...
+
+    # What each question costs (ADR-0120), in the ledger.
+    def open_question(
+        self,
+        task: LimitedTask,
+        engine: ReviewerEngine,
+        model: str,
+        revision: int,
+        now: int,
+        limit: int,
+        worst_case: int | None,
+        *,
+        early: bool,
+    ) -> OpenedQuestion | QuestionRefusal: ...
+
+    def settle_question(self, charge_id: int, cost: int | None) -> None: ...
+
+    def release_question(self, charge_id: int) -> None: ...
+
+    def settle_open_charges(self) -> None: ...
 
 
 class OpenRouterClient(Protocol):
@@ -251,6 +280,7 @@ class OpenRouterClient(Protocol):
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str: ...
 
@@ -266,6 +296,7 @@ class OpenRouterClient(Protocol):
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str: ...
 
@@ -285,6 +316,7 @@ class LabClient(Protocol):
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str: ...
 
@@ -295,6 +327,7 @@ class LabClient(Protocol):
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str: ...
 
@@ -306,7 +339,11 @@ class TasteBuildClient(Protocol):
     """What a taste build needs from the selected engine's client (#1372)."""
 
     def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply: ...
 
     def close(self) -> None: ...
@@ -321,34 +358,74 @@ class TasteJudgeClient(Protocol):
         profile: bytes,
         request: AdmittedTasteJudgeRequest,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply: ...
 
     def close(self) -> None: ...
 
 
+class _QuestionCharge:
+    """One question's charge, bound to its task, identity and whether it may
+    go early (ADR-0120). Opened once; settled or released at most once,
+    never raising. Whether it took a paused service's check is read when the
+    answer is recorded."""
+
+    def __init__(
+        self,
+        identity: tuple[int, str, str, bytes],
+        opening: Callable[[int | None], OpenedQuestion | QuestionRefusal],
+        closing: Callable[[int, int | None, bool], None],
+    ) -> None:
+        self._identity = identity
+        self._opening = opening
+        self._closing = closing
+        self._charge_id: int | None = None
+        self._opened = False
+        self.checked = False
+
+    def open(self, worst_case: int | None) -> None:
+        if self._opened:
+            raise ReviewerAccessApplicationError(
+                "reviewer_access_invalid", self._identity
+            )
+        self._opened = True
+        try:
+            opened = self._opening(worst_case)
+        except Exception:
+            raise ReviewerAccessApplicationError(
+                "reviewer_access_invalid", self._identity
+            ) from None
+        if not isinstance(opened, OpenedQuestion):
+            raise ReviewerAccessApplicationError(opened, self._identity)
+        self._charge_id, self.checked = opened.charge_id, opened.checked
+
+    def settle(self, cost: int | None) -> None:
+        self._close(cost, settled=True)
+
+    def release(self) -> None:
+        self._close(None, settled=False)
+
+    def _close(self, cost: int | None, *, settled: bool) -> None:
+        charge_id, self._charge_id = self._charge_id, None
+        if charge_id is not None:
+            self._closing(charge_id, cost, settled)
+
+
 class TasteQuestion:
     """One opened taste client, whose credit refusal pauses its service and
-    whose answer ends the pause, as any question's does (#2817). Its task's
-    own ceiling counts it."""
+    whose answer ends the pause, as any question's does (#2817). Its charge
+    counts it toward its task's daily limit as it is sent (ADR-0120)."""
 
     def __init__(
         self,
         client: TasteBuildClient | TasteJudgeClient,
-        take_check: Callable[[], bool],
-        settled: Callable[[bool, Callable[[], object]], object],
+        charge: _QuestionCharge,
+        settled: Callable[[_QuestionCharge, Callable[[], object]], object],
     ) -> None:
         self._client = client
-        self._take_check = take_check
+        self._charge = charge
         self._settled = settled
-        self._checked = False
-
-    def take_check(self) -> None:
-        """Take the paused service's check, if it is paused by now. Called
-        when everything else is ready to send, so a question that is never
-        sent never spends the check; refused if it is not due, or another
-        question took it."""
-        self._checked = self._take_check()
 
     def run_taste_build(
         self, profile: bytes, request: AdmittedTasteBuildRequest
@@ -357,7 +434,8 @@ class TasteQuestion:
         return cast(
             "TasteBuildReply",
             self._settled(
-                self._checked, lambda: client.run_taste_build(profile, request)
+                self._charge,
+                lambda: client.run_taste_build(profile, request, charge=self._charge),
             ),
         )
 
@@ -372,8 +450,10 @@ class TasteQuestion:
         return cast(
             "TasteJudgeReply",
             self._settled(
-                self._checked,
-                lambda: client.run_taste_judge(profile, request, sent=sent),
+                self._charge,
+                lambda: client.run_taste_judge(
+                    profile, request, charge=self._charge, sent=sent
+                ),
             ),
         )
 
@@ -577,6 +657,8 @@ class ReviewerAccessOperations:
         self._daily_requests: dict[LimitedTask, int] = {
             "cover_observation": cover_daily_requests,
             "description_rewrite": description_daily_requests,
+            "cover_taste_build": taste_daily_requests,
+            "cover_taste_judge": judge_daily_requests,
         }
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
@@ -1021,10 +1103,8 @@ class ReviewerAccessOperations:
             profile,
             TasteQuestion(
                 client,
-                lambda: self._take_check(
-                    identity, self._admit(engine, identity, early), early
-                ),
-                lambda checked, ask: self._settled(identity, checked, ask),
+                self._charge(task, identity, early),
+                lambda charge, ask: self._settled(identity, charge, ask),
             ),
         )
 
@@ -1056,8 +1136,18 @@ class ReviewerAccessOperations:
                     family=entry.family,
                     engine=entry.engine,
                     model=entry.model,
-                    prices=entry.prices,
-                    long_prompt=entry.long_prompt,
+                    # The view keeps its own shape: Settings shows no
+                    # price for stored input (ADR-0120).
+                    prices=FamilyPrices.model_validate(
+                        entry.prices.model_dump(exclude={"stored_input"})
+                    ),
+                    long_prompt=(
+                        None
+                        if entry.long_prompt is None
+                        else LongPromptPrices.model_validate(
+                            entry.long_prompt.model_dump(exclude={"stored_input"})
+                        )
+                    ),
                     image_tokens=entry.image_tokens,
                 )
                 for entry in model_families().families
@@ -1395,16 +1485,14 @@ class ReviewerAccessOperations:
             or document.description_metadata.model != selection.model
         ):
             raise ReviewerAccessApplicationError("model_unavailable", identity)
-        paused = self._admit("openrouter", identity)
-        checked = False
+        self._admit("openrouter", identity)
         try:
-            # The runner reads `checked` when it asks, after `_hand_out`.
             dispatch = self._openrouter_dispatch(
-                document.revision, key, selection.model, task, lambda: checked
+                document.revision, key, selection.model, task
             )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable", identity) from None
-        checked = self._hand_out(identity, paused, dispatch.close, expected, task)
+        self._hand_out(identity, dispatch.close, expected)
         return dispatch
 
     def _lab_dispatch(
@@ -1423,8 +1511,7 @@ class ReviewerAccessOperations:
         key = keys.get(selection.engine)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable", identity)
-        paused = self._admit(selection.engine, identity)
-        checked = False
+        self._admit(selection.engine, identity)
         try:
             client = self._lab_client(selection.engine, key, model)
         except Exception:
@@ -1442,24 +1529,33 @@ class ReviewerAccessOperations:
         ) -> str:
             try:
                 return self._answer(
-                    cast("LimitedTask", task),
+                    task,
                     identity,
-                    checked,
-                    lambda: (
+                    lambda charge: (
                         client.run_description(
-                            profile, instruction, packet, schema, sent=sent
+                            profile,
+                            instruction,
+                            packet,
+                            schema,
+                            charge=charge,
+                            sent=sent,
                         )
                         if task == "description_rewrite"
                         else client.run(
-                            profile, instruction, packet, schema, images, sent=sent
+                            profile,
+                            instruction,
+                            packet,
+                            schema,
+                            images,
+                            charge=charge,
+                            sent=sent,
                         )
                     ),
                 )
             finally:
                 client.close()
 
-        # `run` reads `checked` when it asks, after `_hand_out`.
-        checked = self._hand_out(identity, paused, client.close, expected, task)
+        self._hand_out(identity, client.close, expected)
         return ReviewerDispatch(
             revision,
             selection.engine,
@@ -1467,7 +1563,7 @@ class ReviewerAccessOperations:
             profile,
             run,
             client.close,
-            self.counting(cast("LimitedTask", task)),
+            self.counting(cast("ReviewerAnswerTask", task)),
         )
 
     def dispatch_description_rewrite(
@@ -1556,93 +1652,75 @@ class ReviewerAccessOperations:
     def _hand_out(
         self,
         identity: tuple[int, str, str, bytes],
-        paused: CreditRefusal | None,
         close: Callable[[], None],
         expected: tuple[int, str, str, bytes] | None,
-        task: ReviewerTask,
-    ) -> bool:
+    ) -> None:
         """Hand out a question that is built: refused, and closed, if access
-        changed or it is not the question ``expected``; while its service is
-        paused, it takes the due check now, so one that fails before it is
-        sent never spends it, or is refused if another question took it.
-        A check its task's daily limit would refuse is refused first, so it
-        never spends the check (#2773). Whether it is the check. A store that
-        fails meanwhile closes it too."""
-        revision = identity[0]
+        changed or it is not the question ``expected``. A store that fails
+        meanwhile closes it too. Its daily count and a paused service's
+        check are taken with its charge, as it is sent (ADR-0120)."""
         try:
-            current = self._repository.revision_is_current(revision)
+            current = self._repository.revision_is_current(identity[0])
         except BaseException:
             close()
             raise
         if not current or (expected is not None and identity != expected):
             close()
             raise ReviewerAccessApplicationError("access_changed", identity)
-        if paused is None:
-            return False
-        now = int(self._clock())
-        limited = cast("LimitedTask", task)
-        try:
-            capped = cast(
-                "bool",
+
+    def _charge(
+        self,
+        task: LimitedTask,
+        identity: tuple[int, str, str, bytes],
+        early: bool = False,
+    ) -> _QuestionCharge:
+        """The question's charge: opened in one ledger transaction with its
+        daily count and its paused service's check, on this clock; closed
+        best effort, since the answer's outcome stands (ADR-0120)."""
+        revision, engine, model = identity[0], identity[1], identity[2]
+
+        def opening(worst_case: int | None) -> OpenedQuestion | QuestionRefusal:
+            return cast(
+                "OpenedQuestion | QuestionRefusal",
                 self._serialized(
-                    lambda: self._repository.at_limit(
-                        limited, now, self._daily_requests[limited]
+                    lambda: self._repository.open_question(
+                        task,
+                        cast("ReviewerEngine", engine),
+                        model,
+                        revision,
+                        int(self._clock()),
+                        self._daily_requests[task],
+                        worst_case,
+                        early=early,
                     )
                 ),
             )
-        except BaseException:
-            close()
-            raise
-        if capped:
-            close()
-            raise ReviewerAccessApplicationError("daily_limit", identity)
-        try:
-            return self._take_check(identity, paused)
-        except BaseException:
-            close()
-            raise
 
-    def _take_check(
-        self,
-        identity: tuple[int, str, str, bytes],
-        paused: CreditRefusal | None,
-        early: bool = False,
-    ) -> bool:
-        """Take the paused service's due check, or be refused if another
-        question took it; whether the question is the check. One that may go
-        ``early`` goes without the check when it is not due, so a refusal of
-        it leaves the pause's pace alone."""
-        if paused is None:
-            return False
-        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
-        claimed = cast(
-            "bool",
-            self._serialized(
-                lambda: self._repository.claim_hold(
-                    engine, revision, int(self._clock())
-                )
-            ),
-        )
-        if not claimed and not early:
-            raise ReviewerAccessApplicationError(paused, identity)
-        return claimed
+        def closing(charge_id: int, cost: int | None, settled: bool) -> None:
+            self._best_effort(
+                (lambda: self._repository.settle_question(charge_id, cost))
+                if settled
+                else (lambda: self._repository.release_question(charge_id))
+            )
+
+        return _QuestionCharge(identity, opening, closing)
 
     def _answer(
         self,
         task: LimitedTask,
         identity: tuple[int, str, str, bytes],
-        checked: bool,
-        ask: Callable[[], str],
+        ask: Callable[[QuestionCharge], str],
     ) -> str:
-        """One question's answer. It is counted toward its task's daily limit
-        just before it is sent, and refused unsent at the limit, or when the
-        count cannot be kept (#2773)."""
+        """One question's answer. At its task's daily limit it is refused
+        before any lookup; its charge counts it just before it is sent
+        (#2773, ADR-0120)."""
+        now = int(self._clock())
         try:
-            counted = cast(
+            capped = cast(
                 "bool",
                 self._serialized(
-                    lambda: self._repository.count_request(
-                        task, int(self._clock()), self._daily_requests[task]
+                    lambda: self._repository.at_limit(
+                        task, now, self._daily_requests[task]
                     )
                 ),
             )
@@ -1650,18 +1728,20 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError(
                 "reviewer_access_invalid", identity
             ) from None
-        if not counted:
+        if capped:
             raise ReviewerAccessApplicationError("daily_limit", identity)
-        return self._settled(identity, checked, ask)
+        charge = self._charge(task, identity)
+        return self._settled(identity, charge, lambda: ask(charge))
 
     def _settled[Answer](
         self,
         identity: tuple[int, str, str, bytes],
-        checked: bool,
+        charge: _QuestionCharge,
         ask: Callable[[], Answer],
     ) -> Answer:
         """One sent question's answer. A credit refusal pauses the service
-        (or, for its check, paces it on), and any answer ends its pause.
+        (or, for its check, paces it on), and any answer ends its pause. One
+        refused unsent as its charge opens records nothing.
         Recording a pause is best effort and never replaces the question's
         own outcome."""
         revision, engine = identity[0], cast("ReviewerEngine", identity[1])
@@ -1672,7 +1752,11 @@ class ReviewerAccessOperations:
                 reason = cast("CreditRefusal", error.code)
                 self._best_effort(
                     lambda: self._repository.record_refusal(
-                        engine, reason, revision, int(self._clock()), checked=checked
+                        engine,
+                        reason,
+                        revision,
+                        int(self._clock()),
+                        checked=charge.checked,
                     )
                 )
             raise
@@ -1829,7 +1913,6 @@ class ReviewerAccessOperations:
         key: str,
         model: str,
         task: ReviewerTask = "cover_observation",
-        checked: Callable[[], bool] = lambda: False,
     ) -> ReviewerDispatch:
         client = self._openrouter_factory(key, model)
         identity = (
@@ -1855,16 +1938,26 @@ class ReviewerAccessOperations:
         ) -> str:
             try:
                 return self._answer(
-                    cast("LimitedTask", task),
+                    task,
                     identity,
-                    checked(),
-                    lambda: (
+                    lambda charge: (
                         client.run_description(
-                            profile, instruction, packet, schema, sent=sent
+                            profile,
+                            instruction,
+                            packet,
+                            schema,
+                            charge=charge,
+                            sent=sent,
                         )
                         if task == "description_rewrite"
                         else client.run(
-                            profile, instruction, packet, schema, images, sent=sent
+                            profile,
+                            instruction,
+                            packet,
+                            schema,
+                            images,
+                            charge=charge,
+                            sent=sent,
                         )
                     ),
                 )
@@ -1878,7 +1971,7 @@ class ReviewerAccessOperations:
             identity[3],
             run,
             client.close,
-            self.counting(cast("LimitedTask", task)),
+            self.counting(cast("ReviewerAnswerTask", task)),
         )
 
 
@@ -1946,6 +2039,8 @@ def _public_openrouter_failure(error: OpenRouterReviewerError) -> ReviewerAccess
 __all__ = [
     "CreditRefusal",
     "LimitedTask",
+    "OpenedQuestion",
+    "QuestionRefusal",
     "ReviewerDailyLimit",
     "ReviewerHold",
     "ReviewerAccessApplicationError",

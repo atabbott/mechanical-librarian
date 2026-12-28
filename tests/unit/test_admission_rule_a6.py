@@ -168,10 +168,12 @@ def test_candidate_and_field_states_are_not_checks() -> None:
     ]
 
 
-def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
+def test_the_checkout_engine_is_mirrored_by_the_v40_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
-    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v38"
+    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v40"
+    assert a6.table_for("deterministic-shadow-decision-policy-v40") == "v40"
+    assert a6.table_for("deterministic-shadow-decision-policy-v39") == "v38"
     assert a6.table_for("deterministic-shadow-decision-policy-v38") == "v38"
     assert a6.table_for("deterministic-shadow-decision-policy-v37") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
@@ -181,7 +183,7 @@ def test_the_checkout_engine_is_mirrored_by_the_v38_table() -> None:
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v41") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v42") is None
 
 
 def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
@@ -219,6 +221,24 @@ def test_the_v38_table_still_wants_local_support_for_other_languages(
     rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
     proposal = _proposal(text, "language", [candidate, *[rival] * rivals])
     assert a6.failing_checks(proposal, candidate, "v38", report_only=True) == (
+        "support_local",
+    )
+
+
+def test_the_v40_table_passes_a_language_its_sources_contradict() -> None:
+    """Only the reason the proposal states lifts local support (#2256)."""
+    text = Sentinels()
+    value = _candidate(text, local=0, correlations=2)
+    stated = _proposal(
+        text, "language", [value], reasons=("language_sources_contradict_current",)
+    )
+    assert a6.failing_checks(stated, value, "v40", report_only=True) == ()
+    assert a6.failing_checks(stated, value, "v38", report_only=True) == (
+        "support_local",
+    )
+    assert a6.relax(stated) == ("main_passes", None)
+    unstated = _proposal(text, "language", [value])
+    assert a6.failing_checks(unstated, value, "v40", report_only=True) == (
         "support_local",
     )
 

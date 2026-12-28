@@ -345,9 +345,14 @@ decision. What follows from it:
 - **Counting sources never outvotes the link.** Where the linked record states
   another title, another volume of the series included, or other authors than
   the ones ADR-0067's written-form rules would keep or write, the field asks
-  and the linked value stays a choice. Where one of those rules acts on the
-  book's own ISBN record alone, an edition link names that record; the file's
-  ISBN does not.
+  and the linked value stays a choice.
+- **An edition link names the book's own ISBN; the file's ISBN does not.** So
+  a rule that relies on a record the book's own ISBN reached reads the linked
+  record there: a name turned round (ADR-0067) and a language the sources
+  contradict (ADR-0065).
+- **The file alone never confirms its own ISBN while a link stands.** An empty
+  ISBN takes the one the file states (ADR-0080) only when a record of the
+  linked book states it too.
 - **What the file says never contradicts the linked record itself.** Its cover
   is compared with the anchor, and an ISBN in the file that names another book
   does not refuse it. Every other record is held to both as before.
@@ -371,8 +376,8 @@ decision. What follows from it:
 
 Works linked before the upgrade are decided again from their links, because the
 start regenerates every document that held the old outcome. The ledger does not
-change. The versions are `fixed-conservative-v65`,
-`deterministic-shadow-decision-policy-v40`, `shadow-review-packet-v11`,
+change. The versions are `fixed-conservative-v67`,
+`deterministic-shadow-decision-policy-v41`, `shadow-review-packet-v11`,
 `shadow-outcome-set-v13`, `cover-identity-report-v5`,
 `cover-policy-report-v7`, `cover-consideration-v13` and
 `review-case-detail-v23`.

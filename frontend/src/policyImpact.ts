@@ -92,12 +92,10 @@ const refusedInServerWords = new Set([
 ])
 
 // Automatic could name a value but leaves it to the owner, in the stored
-// outcome's words: not offered, or a file-stated ISBN
-// or the replacement of an invalid ISBN not yet qualified (#2253, #2429).
+// outcome's words: not offered, or the replacement of an invalid ISBN not yet
+// qualified (#2429).
 const leftToOwner = new Set([
   'automatic_unqualified',
-  'file_isbn_unqualified',
-  'file_page_isbn_unqualified',
   'malformed_isbn_unqualified',
 ])
 

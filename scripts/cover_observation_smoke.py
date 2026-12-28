@@ -99,6 +99,7 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_cover_profile,
 )
 from mechanical_librarian.application.reviewer_model_families import (
+    FamilyPrices,
     ModelFamilyEntry,
     family_entry,
     selection_model,
@@ -114,8 +115,10 @@ from mechanical_librarian.domain.reviewer_access import (
 # scripts namespace package.
 try:
     from scripts import database_copy
+    from scripts.uncounted_charge import UNCOUNTED
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import database_copy  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+    from uncounted_charge import UNCOUNTED  # type: ignore[no-redef,import-not-found]  # reason: as above
 
 RESULT_SCHEMA = "cover-observation-smoke-result-v1"
 LABELS_SCHEMA = "cover-owner-labels-v1"
@@ -496,7 +499,7 @@ def lab_cost(
 ) -> Decimal:
     """What these tokens cost at the family table's prices. ``cached`` and
     ``written`` are the parts of ``prompt`` read from and written to a cache."""
-    prices = entry.prices
+    prices: FamilyPrices = entry.prices
     tier = entry.long_prompt
     # A tier whose size is not verified may apply to any prompt.
     if tier is not None and (
@@ -907,7 +910,7 @@ def _observe(plan: Plan, item: Item, key: str, transport: TransportFactory) -> A
             profile,
             item.packet.encode("utf-8"),
             item.images,
-            client.run,
+            partial(client.run, charge=UNCOUNTED),
             contract=REVISED_CONTRACT,
         ).document
         report = json.loads(document)

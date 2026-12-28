@@ -67,8 +67,10 @@ from mechanical_librarian.domain.reviewer_cost import (
 # scripts namespace package.
 try:
     from scripts import database_copy
+    from scripts.uncounted_charge import UNCOUNTED
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import database_copy  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+    from uncounted_charge import UNCOUNTED  # type: ignore[no-redef,import-not-found]  # reason: as above
 
 
 def digest(payload: bytes) -> str:
@@ -570,9 +572,11 @@ def execute(
                     ),
                 )
                 envelope = (
-                    client.run(p, instruction, packet, schema, images)
+                    client.run(p, instruction, packet, schema, images, charge=UNCOUNTED)
                     if task == "cover"
-                    else client.run_description(p, instruction, packet, schema)
+                    else client.run_description(
+                        p, instruction, packet, schema, charge=UNCOUNTED
+                    )
                 )
                 if key and key in envelope:
                     envelope = None

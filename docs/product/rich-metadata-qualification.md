@@ -56,13 +56,8 @@ above:
 - The cover election qualification grants ebook
   `cover_order:fixed_source_order`.
 - An empty ebook ISBN chosen from the
-  [file's own statement](automation-policy.md#identifiers) has one record for
-  each of its two cases: the file with a source record, and the file's package
-  details with its copyright page. Neither record exists yet, so Automatic
-  writes neither fill. A field set to Automatic shows the ISBN and says why
-  it is left to you.
-  [Owner labels](../operations/owner-labels.md#file-stated-isbns) says how to
-  check a sample of the fills.
+  [file's own statement](automation-policy.md#identifiers) needs no record of
+  its own ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 - Replacing a current ISBN that is
   [not a valid one](automation-policy.md#identifiers) has its own record,
   whichever rule chose the replacement. The record does not exist yet, so

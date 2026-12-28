@@ -29,7 +29,10 @@ from mechanical_librarian.application.cover_observation import (
     OUTPUT_SCHEMA_VERSION,
     REVISED_CONTRACT,
 )
-from mechanical_librarian.application.reviewer_model_families import family_entry
+from mechanical_librarian.application.reviewer_model_families import (
+    FamilyPrices,
+    family_entry,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
@@ -1206,7 +1209,7 @@ def test_a_lab_ceiling_covers_the_dearest_the_same_tokens_can_cost(
     for images in (1, 12, 40):
         item = smoke.Item("report", "{}", (image,) * images)
         prompt = smoke.IMAGE_TOKEN_ALLOWANCE * images
-        tier = entry.prices
+        tier: FamilyPrices = entry.prices
         if entry.long_prompt is not None:
             size = entry.long_prompt.above_prompt_tokens
             assert size is not None

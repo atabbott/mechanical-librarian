@@ -43,8 +43,11 @@ def same_name_series_report(
     positions: tuple[str, ...] = ("1",),
     independent_title: bool = True,
     source_author: str | None = None,
+    second_series: tuple[str, str] | None = None,
 ) -> MetadataReport:
-    """One actual discovery/adapter report; positions are distinct candidates."""
+    """One actual discovery/adapter report; positions are distinct candidates.
+
+    `second_series` is a second name and position every candidate lists."""
     title = "Synthetic Journey" if media == "audiobook" else ebook_title
     name = title if name is None else name
     if media == "audiobook":
@@ -56,6 +59,16 @@ def same_name_series_report(
                 "authors": [{"name": source_author or "Example Author"}],
                 "narrators": [{"name": "Example Narrator"}],
                 "seriesPrimary": {"name": name, "position": position},
+                **(
+                    {
+                        "seriesSecondary": {
+                            "name": second_series[0],
+                            "position": second_series[1],
+                        }
+                    }
+                    if second_series
+                    else {}
+                ),
             }
             for index, position in enumerate(
                 positions if len(positions) > 1 else positions * 2
@@ -127,10 +140,17 @@ def same_name_series_report(
                     ],
                     "book_series": [
                         {
-                            "id": 1,
-                            "position": position,
-                            "series": {"id": 1, "name": name},
+                            "id": index,
+                            "position": place,
+                            "series": {"id": index, "name": label},
                         }
+                        for index, (label, place) in enumerate(
+                            (
+                                (name, position),
+                                *((second_series,) if second_series else ()),
+                            ),
+                            1,
+                        )
                     ],
                 }
                 for i, position in enumerate(positions)
