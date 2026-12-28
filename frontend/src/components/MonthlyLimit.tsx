@@ -148,6 +148,7 @@ export function MonthlyLimit({
           {view.limit !== null && confirming && removal ? (
             <div
               role="group"
+              className="settings-reviewer-removal"
               aria-labelledby="reviewer-monthly-limit-removal"
               onKeyDown={(event) => {
                 if (event.key === 'Escape') keep()

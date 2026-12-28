@@ -2697,3 +2697,5 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .spending-dialog p { margin:0 0 1rem; line-height:1.5; }
 .spending-dialog-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
 @media (max-width:480px) { .spending-dialog { padding:1rem; } .spending-dialog-actions { flex-direction:column; } }
+.settings-reviewer-removal { display:flex; flex-wrap:wrap; gap:.5rem; }
+.settings-reviewer-removal > p { flex-basis:100%; margin:0; font-size:.85rem; line-height:1.45; }
