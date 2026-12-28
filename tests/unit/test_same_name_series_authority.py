@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from typing import Any
 
 import pytest
 
@@ -437,7 +438,7 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
             return
         assert field["editable"]
         assert field["decision_actions"]
-        args = dict(
+        args: dict[str, Any] = dict(
             proposal_id=field["proposal_id"],
             target_fingerprint=field["target_fingerprint"],
             destination="series",
@@ -462,10 +463,10 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
             case_id,
             **(
                 args
-                | {
-                    "outcome": choice,
-                    "selected_value": expected if choice == "accept" else None,
-                }
+                | dict[str, Any](
+                    outcome=choice,
+                    selected_value=expected if choice == "accept" else None,
+                )
             ),
         )
         assert (
@@ -473,10 +474,10 @@ def test_series_owner_reachability_ignore_and_finality(tmp_path, media, mode, ch
                 case_id,
                 **(
                     args
-                    | {
-                        "outcome": choice,
-                        "selected_value": expected if choice == "accept" else None,
-                    }
+                    | dict[str, Any](
+                        outcome=choice,
+                        selected_value=expected if choice == "accept" else None,
+                    )
                 ),
             )
             == result

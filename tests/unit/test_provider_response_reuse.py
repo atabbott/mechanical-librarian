@@ -862,7 +862,7 @@ def test_a_held_answer_refused_by_its_adapter_heals(tmp_path: Path, lanes: str) 
     ).fetchall()
     # As if an older build had kept what this one cannot read.
     unread = b'{"error":{"code":503}}'
-    store.commit("google_books", tuple((*row, unread) for row in held))
+    store.commit("google_books", tuple((digest, at, unread) for digest, at in held))
     assert ProviderStatus.MALFORMED in observed()
     assert observed() == well
     store.close()
