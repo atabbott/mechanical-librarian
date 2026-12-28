@@ -1595,3 +1595,36 @@ def test_confirmed_is_the_stores_reading_of_a_reported_cost(tmp_path: Path) -> N
     assert isinstance(opened, OpenedQuestion)
     assert store.settle_question(opened.charge_id, 10_000, now=3_800) is True
     repository.close()
+
+
+def test_without_closes_an_open_window_and_ask_with_no_limit_opens_none(
+    tmp_path: Path,
+) -> None:
+    """'without' at a click holds that click's questions even while a read
+    asks under an earlier 'ask', a release or a press: it closes the window
+    in its own transaction. 'ask' with no limit set opens no window, so a
+    limit set later still holds the read (ADR-0120 decision 12, S8)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+
+    def window() -> tuple[object, ...] | None:
+        return cast(
+            "tuple[object, ...] | None",
+            store._connection.execute(
+                "SELECT asking,asking_since FROM reviewer_spending_state"
+            ).fetchone(),
+        )
+
+    store.answer_spending("ask", 900)
+    assert window() in (None, (0, None))
+    store.set_spending_limit(30, 0, 1_000)
+    store.answer_spending("ask", 1_010)
+    assert store.spending_held("cover_observation") is False
+    store.answer_spending("without", 1_020)
+    assert window() == (0, None)
+    assert store.spending_held("cover_observation") is True
+    repository.close()

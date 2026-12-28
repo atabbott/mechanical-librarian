@@ -2970,9 +2970,13 @@ def test_without_holds_the_group_and_only_a_new_month_or_limit_voids_it(
     assert (group.answer, group.pressed) == ("without", False)
     view = operations.set_monthly_limit(40, operations.spending().revision)
     assert store.spending_group(now[0]).answer is None
-    operations.set_monthly_limit(None, view.revision)
+    view = operations.set_monthly_limit(None, view.revision)
     operations.answer_spending("ask")
     assert store.spending_group(now[0]).answer is None
+    # With no limit 'ask' opens no window, so a limit set later holds.
+    assert store.spending_group(now[0]).asking is False
+    operations.set_monthly_limit(40, view.revision)
+    operations.answer_spending("ask")
     # 'ask' opens the window once the click's work is queued: idle, the
     # next wake closes it.
     assert store.spending_group(now[0]).asking is True

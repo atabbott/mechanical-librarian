@@ -1086,16 +1086,25 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
     def answer_spending(self, answer: Literal["ask", "without"], now: int) -> None:
         """The owner's answer at a click that starts paid work, kept for this
-        month and limit while a limit is set; 'ask' opens the window once
-        the click's work is queued (ADR-0120 decision 12)."""
+        month and limit while a limit is set: 'ask' opens the window once the
+        click's work is queued, 'without' closes any window open, so the
+        click's questions are held. With no limit nothing changes (ADR-0120
+        decision 12)."""
 
         def write() -> None:
             transaction = self._transaction("answer_spending")
             try:
                 transaction.begin()
-                self._answer(answer, now, pressed=False)
-                if answer == "ask":
-                    self._window(now)
+                if self._limit().limit is not None:
+                    self._answer(answer, now, pressed=False)
+                    if answer == "ask":
+                        self._window(now)
+                    else:
+                        self._paused(
+                            "UPDATE reviewer_spending_state SET asking=0,"
+                            "asking_since=NULL",
+                            (),
+                        )
                 transaction.commit()
             except BaseException:
                 transaction.rollback()
