@@ -259,7 +259,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # new names follow (#2880, #2884; fixed-conservative-v67).
     74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
     # The genres offered to the owner are read through the shipped starter
-    # list, whose version joins the digest (#1347; fixed-conservative-v68).
+    # list, whose version joins the digest (#1347; fixed-conservative-v68). One
+    # proven record fills an empty series, description or genres field, and the
+    # refusals it adds decide those fields again (#1311).
     75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
