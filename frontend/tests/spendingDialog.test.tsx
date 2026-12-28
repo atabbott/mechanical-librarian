@@ -355,7 +355,8 @@ describe('a press that fails', () => {
 
 describe('cover suggestions that wait for the monthly limit', () => {
   const held = { build: null, suggestions_held: true }
-  const only = () => limited({ revision: 7, left: 1_600_000_000, waiting: null, taste: held })
+  const only = (taste: Partial<typeof held> = {}) =>
+    limited({ revision: 7, left: 1_600_000_000, waiting: null, taste: { ...held, ...taste } })
 
   it('are Activity’s condition when nothing else waits, with the press', async () => {
     const http = { ...createHttp(), getReviewerSpending: vi.fn().mockResolvedValue(only()) }
@@ -388,8 +389,10 @@ describe('cover suggestions that wait for the monthly limit', () => {
 
   it('are said in Attention with the press and the link', async () => {
     const http = createHttp()
-    http.getReviewerSpending = vi.fn().mockResolvedValue(only())
-    http.askUntilTheLimit = vi.fn(async () => only())
+    // The server's answer to the press no longer says they wait.
+    const asked = only({ suggestions_held: false })
+    http.getReviewerSpending = vi.fn().mockResolvedValueOnce(only()).mockResolvedValue(asked)
+    http.askUntilTheLimit = vi.fn(async () => asked)
     renderRoute('/library?lens=all&attention=open', http)
     const rail = await screen.findByRole('complementary', { name: /Attention/u })
     expect(
@@ -402,6 +405,26 @@ describe('cover suggestions that wait for the monthly limit', () => {
     ).toHaveAttribute('href', '/settings?group=reviewer')
     await userEvent.setup().click(within(rail).getByRole('button', { name: 'Ask until the limit' }))
     await waitFor(() => expect(http.askUntilTheLimit).toHaveBeenCalledWith(7))
+    await waitFor(() =>
+      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+    )
+    expect(within(rail).queryByText(/Cover suggestions are waiting/u)).toBeNull()
+  })
+
+  it('go from Activity at once after the press, and focus goes to its status', async () => {
+    const http = createHttp()
+    const asked = only({ suggestions_held: false })
+    http.getReviewerSpending = vi.fn().mockResolvedValueOnce(only()).mockResolvedValue(asked)
+    http.askUntilTheLimit = vi.fn(async () => asked)
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', { name: 'Cover suggestions are waiting' }),
+    ).toBeVisible()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 2, name: 'No action needed' })).toHaveFocus(),
+    )
+    expect(screen.queryByRole('button', { name: 'Ask until the limit' })).toBeNull()
   })
 })
 
