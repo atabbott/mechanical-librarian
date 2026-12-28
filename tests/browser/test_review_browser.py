@@ -9481,17 +9481,36 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                         "button", name=choice, exact=True
                     )
 
+                # An added source starts on, focused, and ticked for every
+                # library it serves (#1495).
                 expect(segment("Use Inventaire", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(segment("Use Inventaire", "On")).to_be_focused()
+                source_libraries = page.get_by_role(
+                    "group", name="Libraries for Inventaire"
+                )
+                expect(
+                    source_libraries.get_by_role("checkbox", checked=True)
+                ).to_have_count(128)
+                saving_scans = page.get_by_text(
+                    "Saving scans each newly ticked library. A large library "
+                    "takes hours or days.",
+                    exact=True,
+                )
+                expect(saving_scans).to_be_visible()
                 segment("Use Inventaire", "Off").click()
                 expect(segment("Use Inventaire", "Off")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(source_libraries).to_have_count(0)
                 segment("Use Inventaire", "On").click()
                 expect(segment("Use Inventaire", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                expect(
+                    source_libraries.get_by_role("checkbox", checked=True)
+                ).to_have_count(128)
                 # The tray floats while there is more to read, and at the end of
                 # the page it rests in its own reserved space covering no row.
                 expect(page.locator(".settings-tray")).to_have_css("position", "sticky")
@@ -9517,6 +9536,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 before_save = page.evaluate(heading_top)
                 page.get_by_role("button", name="Save settings").click()
                 expect(page.get_by_text("Settings saved and in use.")).to_be_visible()
+                expect(saving_scans).to_have_count(0)
                 # The notice floats; its arrival moves no heading.
                 assert abs(page.evaluate(heading_top) - before_save) <= 1
                 # Tabbing on after the save never leaves focus under the
@@ -9532,7 +9552,8 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     set_root_text(page, size)
                     page.set_viewport_size({"width": width, "height": height})
                     page.evaluate("scrollTo(0, 0); document.activeElement?.blur()")
-                    for _ in range(120):
+                    # Past the 128 libraries of the source's own list.
+                    for _ in range(248):
                         page.keyboard.press("Tab")
                         if page.evaluate("document.activeElement === document.body"):
                             break
@@ -9552,13 +9573,17 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 )
                 assert saved_inventaire["enabled"] is True
                 assert saved_inventaire["cover_enabled"] is True
+                assert all(
+                    library["provider_connections"] == ["inventaire"]
+                    for library in saved_settings["libraries"]
+                )
 
                 # #967: the audiobook sources that state a cover asset of
                 # their own carry an owner-visible switch; the two that restate
                 # Audible's carry none, and the heading names the provider
-                # while the instance name stays beside it. #2014: switching a
-                # cover source on turns its cover evidence on, and the owner
-                # can still turn it off.
+                # while the instance name stays beside it. #2014, #1495: a
+                # cover source starts on with its cover evidence on, and the
+                # owner can still turn it off.
                 page.get_by_role("button", name="Add Audible").click()
                 page.get_by_role("button", name="Add Audnexus").click()
                 expect(
@@ -9571,11 +9596,15 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     page.get_by_role("group", name="Audnexus cover evidence")
                 ).to_have_count(0)
                 audible_cover_on = segment("Audible cover evidence", "On")
-                expect(segment("Use Audible", "Off")).to_have_attribute(
+                expect(segment("Use Audible", "On")).to_have_attribute(
                     "aria-pressed", "true"
                 )
-                expect(audible_cover_on).to_be_disabled()
-                segment("Use Audible", "On").click()
+                # Every library here holds ebooks, which Audible is not asked about.
+                expect(
+                    page.get_by_text(
+                        "None of your libraries can use this source.", exact=True
+                    )
+                ).to_have_count(2)
                 expect(audible_cover_on).to_be_enabled()
                 expect(audible_cover_on).to_have_attribute("aria-pressed", "true")
                 audible_cover_off = segment("Audible cover evidence", "Off")

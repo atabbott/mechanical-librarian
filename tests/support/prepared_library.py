@@ -62,12 +62,12 @@ from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_evidence import CoverSource
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
-    human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -78,8 +78,12 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
-from mechanical_librarian.domain.review_case import ReviewAdmissionResult, ReviewCase
+from mechanical_librarian.domain.proposal_set import ProposalSet
+from mechanical_librarian.domain.review_case import (
+    ReviewAdmissionResult,
+    ReviewAdmissionStaleError,
+    ReviewCase,
+)
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.author_evidence import author_report
 from tests.support.ledger_partition import rewrite
@@ -260,14 +264,13 @@ def _resolved(
 def current_proposal(
     repository: SQLiteMetadataReportRepository, report: MetadataReport
 ) -> ProposalSet:
-    """The report's proposal set under its library's active policy, over the
-    ledger's derived epoch, as `CreateProposalSet` reads them."""
-    policy = _resolved(repository, report.target.library)
-    return evaluate_report(
+    """The report's proposal set under its library's active policy and the
+    Book matching level, over the ledger's derived epoch, as `CreateProposalSet` reads them."""
+    return live_proposal_set(
         report,
-        policy.resolved_id,
-        human_review_destinations(policy),
-        derived_epoch=repository.derived_epoch(),
+        _resolved(repository, report.target.library),
+        repository.book_matching_level(),
+        repository.derived_epoch(),
     )
 
 
@@ -307,6 +310,8 @@ def prepared(
     cover_order: str | None = None,
     library_model: Literal["publication", "advance"] | None = None,
     keeps_recent_writes: bool = False,
+    also_automatic: tuple[str, ...] = (),
+    amend: Callable[[MetadataReport], MetadataReport] | None = None,
 ) -> Iterator[Library]:
     """One work prepared under a qualified Automatic contributor-names policy.
 
@@ -328,6 +333,9 @@ def prepared(
     `keeps_recent_writes` admits at the pipeline's clock, as production
     does, so a work written in the last 30 days keeps its case though
     nothing is left to decide (#1523); without it the window never applies.
+
+    `also_automatic` names further fields the policy makes automatic, and
+    `amend`, when given, changes the report before the store reads it.
     """
     database = tmp_path / "application.sqlite3"
     report = author_report(tmp_path / "media", "supported")
@@ -340,6 +348,8 @@ def prepared(
             providers=report.providers if providers is None else providers,
             cover_sources=covers,
         )
+    if amend is not None:
+        report = amend(report)
     root = open_repository(database, cross_thread=True)
     options = dict(DEFAULT_OPTIONS)
     destinations = {
@@ -348,6 +358,7 @@ def prepared(
     }
     options["contributor_names"] = "canonical"
     destinations["contributor_names"] = "automatic"
+    destinations.update(dict.fromkeys(also_automatic, "automatic"))
     if cover_order is not None:
         options["cover_order"] = cover_order
         destinations["cover_order"] = "automatic"
@@ -435,11 +446,14 @@ def prepared(
             held.require_current(
                 MetadataReport.from_json(concrete.get(proposal.report_id))
             )
-        result = ReviewAdmissionResult.from_json(
-            concrete.admit_review_case(
+        try:
+            admitted = concrete.admit_review_case(
                 proposal, now=now[0] if keeps_recent_writes else None
             )
-        )
+        except ReviewAdmissionStaleError as error:
+            # As AdmitReviewCase and ReviewPipelineStages.admit do.
+            raise ReviewPipelineError("stale") from error
+        result = ReviewAdmissionResult.from_json(admitted)
         admissions.append((result.status, result.review_case_id))
         return result.status, result.review_case_id
 
@@ -447,10 +461,12 @@ def prepared(
         concrete = cast(SQLiteMetadataReportRepository, repository)
         # As ReviewPipelineStages.project does: Book matching first (#1355).
         if type(action) is str:
-            concrete.reconcile_case_level(action, now[0])
+            if concrete.reconcile_case_level(action, now[0]) == "refill":
+                return "stale"
             outcome = concrete.persist_shadow_outcome(action, now[0])
         else:
-            concrete.reconcile_case_level(action.review_case_id, now[0])
+            if concrete.reconcile_case_level(action.review_case_id, now[0]) == "refill":
+                return "stale"
             outcome = concrete.persist_shadow_outcome(
                 action.review_case_id, now[0], staged_action=action
             )
@@ -493,8 +509,8 @@ def prepared(
         prepared[0] = True
         if automatic:
             assert root.shadow_posture() == "automatic"
-            # Replaced providers carry no authors candidate to decide.
-            if providers is None:
+            # Another report or providers carry no authors candidate to decide.
+            if providers is None and amend is None:
                 assert value.automatic().outcome == "candidate"
         else:
             assert root.shadow_posture() == "preview"

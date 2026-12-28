@@ -64,7 +64,7 @@ from mechanical_librarian.adapters.persistence.genre_lists import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import steps_from
 from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
-    _unreconciled_case_sql,
+    _unchecked_effect_case_sql,
 )
 from mechanical_librarian.adapters.persistence.library_edits import (
     FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
@@ -1167,7 +1167,11 @@ _REVIEW_SCANS_SQL = (
     "total INTEGER NOT NULL DEFAULT 0 CHECK(total>=0), refresh_count INTEGER NOT NULL DEFAULT 0 CHECK(refresh_count BETWEEN 0 AND 3), rescan_requested INTEGER NOT NULL DEFAULT 0 CHECK(rescan_requested IN (0,1)), "
     # #2013: why a whole library's discovery stopped, kept only while the scan
     # stands failed; every writer that moves it on clears it.
-    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))))"
+    "discovery_failure TEXT CHECK(discovery_failure IS NULL OR (state='completed_with_failures' AND discovery_failure IN ('library_unavailable','library_too_large','response_too_large','response_unreadable','catalogue_unavailable','persistence','unknown'))), "
+    # #1495: a save gave the library a source while no scan of it was open.
+    # Only the request that answers it clears it, so a scan reopened or run
+    # during a pause cannot use it up.
+    "source_added INTEGER NOT NULL DEFAULT 0 CHECK(source_added IN (0,1)))"
 )
 # Preparation's scheduling: the claim order, the provider circuit and when
 # either last moved. Derived; the owner's controls are their own row.
@@ -1196,8 +1200,8 @@ _REVIEW_PREPARATION_PRESENTATION_SQL = (
     "row_id TEXT PRIMARY KEY NOT NULL, row_kind TEXT NOT NULL CHECK(row_kind IN ('run','trigger','enrollment','deferred_enrollment','work')), "
     "run_id TEXT NOT NULL CHECK(run_id GLOB 'preparation_run_[0-9a-f]*' AND length(run_id)=80), "
     "state TEXT CHECK(state IS NULL OR state IN ('starting','running','blocked','completed_clean','completed_with_failures','dismissed')), "
-    "trigger TEXT CHECK(trigger IS NULL OR trigger IN ('initial_setup','manual_scan','library_added','title_recovery','automatic_confirmed','matching_changed','book_linked','reviewer_changed')), "
-    "scan_id TEXT, connection_name TEXT, library_name TEXT, cycle_id TEXT CHECK(cycle_id IS NULL OR (substr(cycle_id,1,18)='preparation_cycle_' AND length(cycle_id)=82 AND substr(cycle_id,19) NOT GLOB '*[^0-9a-f]*')), pending_cycle_id TEXT CHECK(pending_cycle_id IS NULL OR (substr(pending_cycle_id,1,18)='preparation_cycle_' AND length(pending_cycle_id)=82 AND substr(pending_cycle_id,19) NOT GLOB '*[^0-9a-f]*')), cycle_state TEXT CHECK(cycle_state IS NULL OR cycle_state IN ('queued','discovering','processing','completed','completed_with_failures')), work_id TEXT, ordinal INTEGER CHECK(ordinal IS NULL OR ordinal>=0), trigger_ordinal INTEGER CHECK(trigger_ordinal IS NULL OR trigger_ordinal BETWEEN 0 AND 7), enrollment_ordinal INTEGER CHECK(enrollment_ordinal IS NULL OR enrollment_ordinal>=0), "
+    "trigger TEXT CHECK(trigger IS NULL OR trigger IN ('initial_setup','manual_scan','library_added','title_recovery','automatic_confirmed','matching_changed','book_linked','reviewer_changed','source_added')), "
+    "scan_id TEXT, connection_name TEXT, library_name TEXT, cycle_id TEXT CHECK(cycle_id IS NULL OR (substr(cycle_id,1,18)='preparation_cycle_' AND length(cycle_id)=82 AND substr(cycle_id,19) NOT GLOB '*[^0-9a-f]*')), pending_cycle_id TEXT CHECK(pending_cycle_id IS NULL OR (substr(pending_cycle_id,1,18)='preparation_cycle_' AND length(pending_cycle_id)=82 AND substr(pending_cycle_id,19) NOT GLOB '*[^0-9a-f]*')), cycle_state TEXT CHECK(cycle_state IS NULL OR cycle_state IN ('queued','discovering','processing','completed','completed_with_failures')), work_id TEXT, ordinal INTEGER CHECK(ordinal IS NULL OR ordinal>=0), trigger_ordinal INTEGER CHECK(trigger_ordinal IS NULL OR trigger_ordinal BETWEEN 0 AND 8), enrollment_ordinal INTEGER CHECK(enrollment_ordinal IS NULL OR enrollment_ordinal>=0), "
     "display_name TEXT CHECK(display_name IS NULL OR (typeof(display_name)='text' AND length(CAST(display_name AS BLOB)) BETWEEN 1 AND 2048)), "
     "work_stage TEXT CHECK(work_stage IS NULL OR work_stage IN ('extraction','provider','proposal','admission','projection')), "
     "current_work_state TEXT CHECK(current_work_state IS NULL OR current_work_state IN ('queued','delayed','running','complete','failed','stale')), work_outcome TEXT CHECK(work_outcome IS NULL OR work_outcome IN ('ready','failed')), recovery_high_water_stage TEXT CHECK(recovery_high_water_stage IS NULL OR recovery_high_water_stage IN ('extraction','provider','proposal','admission','projection')), recovery_high_water_outcome TEXT CHECK(recovery_high_water_outcome IS NULL OR recovery_high_water_outcome IN ('ready','failed')), completion_sequence INTEGER CHECK(completion_sequence IS NULL OR completion_sequence>0), completion_count INTEGER CHECK(completion_count IS NULL OR completion_count>=0), "
@@ -1900,17 +1904,21 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 
 
 # An owner's field choice on a case still reconciled at another Book matching
-# level waits for the check, which may ask the field again (#1355, S10). Cover
-# and automatic or consent-pending effects never wait on it.
+# level waits for the check, which may ask the field again (#1355, S10). So does
+# an automatic description or genre list, which the level may have filled
+# (#2899). Covers and every other automatic effect never wait on it.
 _LEVEL_CHECKED_DESTINATIONS_SQL = (
     "('title','subtitle','authors','description','genres','tags','series')"
 )
-_UNRECONCILED_OWNER_EFFECT_SQL = (
-    "(json_extract(effect.document,'$.plan.authority.origin')='human' "
-    "AND effect.destination IN "
+_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres')"
+_UNRECONCILED_EFFECT_SQL = (
+    "(CASE json_extract(effect.document,'$.plan.authority.origin') "
+    "WHEN 'human' THEN effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
-    + " AND "
-    + _unreconciled_case_sql(
+    + " WHEN 'automatic_policy' THEN effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " ELSE 0 END AND "
+    + _unchecked_effect_case_sql(
         "json_extract(effect.document,'$.plan.authority.review_case_id')"
     )
     + ")"
@@ -2038,7 +2046,7 @@ _FIELD_EFFECT_AUTHORITY_WAITS_SQL = (
     + "='human' AND "
     + _case_retired_sql(_EFFECT_CASE_SQL)
     + ") OR "
-    + _UNRECONCILED_OWNER_EFFECT_SQL
+    + _UNRECONCILED_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
     + " OR "
@@ -2063,7 +2071,11 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _EFFECT_ORIGIN_SQL
     + " WHEN 'automatic_policy' THEN ("
     + _AUTOMATIC_EFFECT_WAITS_SQL
-    + " OR "
+    + " OR (effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " AND "
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
+    + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + " OR "
     + _reading_replaced_case_sql(_EFFECT_CASE_SQL)
@@ -2072,7 +2084,7 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + " OR (effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
     + " AND "
-    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
     + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + ") ELSE ("
@@ -2854,8 +2866,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 13
-DERIVED_VERSION = 72
+LEDGER_FORMAT_VERSION = 14
+DERIVED_VERSION = 76
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2984,6 +2996,42 @@ REVIEWER_REQUESTS_SQL = (
     "task TEXT PRIMARY KEY NOT NULL CHECK(task IN ('description_rewrite',"
     "'cover_observation','cover_taste_judge')), "
     f"{_whole('requests', 0)})"
+)
+
+
+# What each reviewer question costs (ADR-0120): a charge open from just
+# before the question is sent until it is settled, and one total for each UTC
+# month, task, service and model, in whole nanodollars. Both are ledger, so a
+# regeneration keeps them; neither holds a title, question, reply or key.
+_REVIEWER_TASK_SET = (
+    "'cover_observation','description_rewrite','cover_taste_build','cover_taste_judge'"
+)
+_REVIEWER_CHARGE_KEY = (
+    "month TEXT NOT NULL CHECK(typeof(month)='text' AND length(month)=7 AND "
+    "month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'), "
+    f"task TEXT NOT NULL CHECK(task IN ({_REVIEWER_TASK_SET})), "
+    "engine TEXT NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')), "
+    "model TEXT NOT NULL CHECK(typeof(model)='text' AND "
+    "length(model) BETWEEN 1 AND 256)"
+)
+_REVIEWER_OPEN_CHARGES_SQL = (
+    "CREATE TABLE reviewer_open_charges ("
+    "charge_id INTEGER PRIMARY KEY, "
+    f"{_REVIEWER_CHARGE_KEY}, "
+    "worst_case INTEGER CHECK(worst_case IS NULL OR "
+    "(typeof(worst_case)='integer' AND worst_case>=0)), "
+    f"{_whole('opened_at', 0)})"
+)
+_REVIEWER_SPENDING_SQL = (
+    "CREATE TABLE reviewer_spending ("
+    f"{_REVIEWER_CHARGE_KEY}, "
+    f"{_whole('questions', 1)}, "
+    f"{_whole('reported', 0)}, "
+    f"{_whole('unconfirmed_questions', 0)}, "
+    f"{_whole('unconfirmed', 0)}, "
+    f"{_whole('unpriced_questions', 0)}, "
+    "PRIMARY KEY(month,task,engine,model), "
+    "CHECK(unconfirmed_questions+unpriced_questions<=questions))"
 )
 
 
@@ -3154,6 +3202,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
     connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
+    connection.execute(_REVIEWER_OPEN_CHARGES_SQL)
+    connection.execute(_REVIEWER_SPENDING_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3637,6 +3687,8 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
         ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
+        ("table", "reviewer_open_charges", _REVIEWER_OPEN_CHARGES_SQL),
+        ("table", "reviewer_spending", _REVIEWER_SPENDING_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3652,6 +3704,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
+        ("index", "sqlite_autoindex_reviewer_spending_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",
@@ -3904,6 +3957,8 @@ LEDGER_TABLES = frozenset(
         "review_preparation_owner_control",
         "reviewer_access",
         "reviewer_access_secrets",
+        "reviewer_open_charges",
+        "reviewer_spending",
         "reviewer_task_requests",
         # The ledger's own record (#2040).
         "derived_regenerations",
@@ -4187,8 +4242,18 @@ def setup_ledger_meta_row() -> tuple[int, int, int, int, str]:
 def _missing_ledger_object(
     connection: sqlite3.Connection, objects: tuple[_Object, ...]
 ) -> bool:
-    """Whether any of these ledger objects is absent or stored otherwise."""
-    stored = {(kind, name, sql) for kind, name, _, sql in _creation_order(connection)}
+    """Whether any of these ledger objects is absent or stored otherwise.
+
+    Text that is not UTF-8 is no build's: from SQLite 3.55 a read-only
+    connection does not parse triggers, so damage to one surfaces here, as
+    Python's own decoding error, which carries no SQLite code."""
+    try:
+        order = _creation_order(connection)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", None) is None:
+            return True
+        raise
+    stored = {(kind, name, sql) for kind, name, _, sql in order}
     return any((kind, name, sql) not in stored for kind, name, _, sql in objects)
 
 
@@ -5426,6 +5491,7 @@ def _validate_review_browse_row(
                 policy_destinations,
                 derived_epoch=proposal.derived_epoch,
                 genre_list=genre_list,
+                level_fills=proposal.level_fills,
             ).results
         )
         != case.results

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { CaseDetailView, DecisionCommand } from '../src/api/http'
 import {
+  authorsElseHow,
   automaticallySelected,
   choiceSelected,
   completionOutcome,
@@ -261,6 +262,8 @@ describe('the card that keeps the value the case read', () => {
         pinned: null,
       },
     })
+  const nowAuthors = (...current: string[]) =>
+    control({ current, names: { maxItems: 32, maxCharacters: 512, previous: null } })
   const previousGenres = (...values: string[]) =>
     control({
       subset: {
@@ -433,8 +436,51 @@ describe('the card that keeps the value the case read', () => {
       },
       null,
     ],
+    // Audiobookshelf keeps the authors a book has now first, in their own
+    // spelling (#2884).
+    [
+      'is left out where the authors would come back in another order',
+      {
+        destination: 'authors',
+        currentRaw: ['Ada Example', 'Bo Writer'],
+        ownerControl: nowAuthors('Bo Writer'),
+      },
+      null,
+    ],
+    [
+      'is left out where the authors would come back in other capitals',
+      {
+        destination: 'authors',
+        currentRaw: ['ada example'],
+        ownerControl: nowAuthors('Ada Example', 'Cy Writer'),
+      },
+      null,
+    ],
+    [
+      'goes back to authors that would come back as they were',
+      {
+        destination: 'authors',
+        currentRaw: ['Ada Example', 'Bo Writer'],
+        ownerControl: nowAuthors('Ada Example'),
+      },
+      'before',
+    ],
   ])('%s', (_, value, card) => {
     expect(keepCard(field({ writtenByCase: true, ...value }))).toBe(card)
+  })
+
+  it('offers no authors Audiobookshelf would store otherwise', () => {
+    const written = field({
+      destination: 'authors',
+      writtenByCase: true,
+      ownerControl: nowAuthors('Bo Writer'),
+    })
+    expect(authorsElseHow(written, ['Ada Example', 'Bo Writer'])).toBe(true)
+    expect(authorsElseHow(written, ['Bo Writer', 'Ada Example'])).toBe(false)
+    expect(authorsElseHow(written, ['bo writer'])).toBe(true)
+    expect(authorsElseHow({ ...written, writtenByCase: false }, ['Ada Example', 'Bo Writer'])).toBe(
+      false,
+    )
   })
 
   it.each<[string, Partial<Field>, string | null]>([

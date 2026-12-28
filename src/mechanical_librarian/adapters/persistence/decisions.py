@@ -35,13 +35,15 @@ from mechanical_librarian.adapters.persistence.description_advice import (
     _advised_reading,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     HUMAN_DECISION_INSERT_SQL,
     case_level_unreconciled,
     current_level_offer,
     decision_copies,
     stored_level_offer_documents,
-    target_level,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,

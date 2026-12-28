@@ -49,6 +49,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
 )
+from mechanical_librarian.application.reviewer_contracts import QuestionCharge
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.metadata_report import (
@@ -83,6 +84,7 @@ class OwnerResponsivenessFixture:
         *,
         mixed: bool = False,
         prepare: bool = False,
+        keep_preparing: bool = False,
         origin: str = "http://127.0.0.1:18444",
     ) -> None:
         self.root = root
@@ -91,6 +93,11 @@ class OwnerResponsivenessFixture:
         # As a store root does, Activity receives what validation parsed.
         self.activity_documents = ActivityDocuments()
         self._close_external_actors: Callable[[], None] | None = None
+        # Held back, the last work keeps preparation running until the fixture
+        # closes, so it outlasts any journey over it (#2929).
+        self._last_work_may_finish = threading.Event()
+        if not keep_preparing:
+            self._last_work_may_finish.set()
         with ExitStack() as activation:
             self.repository = open_repository(
                 self.database,
@@ -425,6 +432,7 @@ class OwnerResponsivenessFixture:
         def extract(bound, action, claim_next):
             report = self.reports[action.item_id]
             if action.item_id == sorted(self.reports)[-1]:
+                self._last_work_may_finish.wait()
                 raise ReviewPipelineError("unsupported_media")
             bound.publish(
                 report,
@@ -485,6 +493,9 @@ class OwnerResponsivenessFixture:
             pipeline, polling_interval_seconds=None, on_stop=self.recovery.close
         )
 
+    def finish_preparing(self) -> None:
+        self._last_work_may_finish.set()
+
     @contextmanager
     def hold_external_actors(self) -> Iterator[OwnerExternalActors]:
         actors = OwnerExternalActors(self)
@@ -496,6 +507,7 @@ class OwnerResponsivenessFixture:
             actors.close()
 
     def close(self) -> None:
+        self.finish_preparing()
         if self._close_external_actors is not None:
             self._close_external_actors()
         self.application.stop()
@@ -505,12 +517,19 @@ class OwnerResponsivenessFixture:
 
 
 @contextmanager
-def running_owner_fixture(root: Path, works: int, *, prepare: bool = False):
+def running_owner_fixture(
+    root: Path, works: int, *, prepare: bool = False, keep_preparing: bool = False
+):
     """Serve the same complete synthetic fixture over explicit local HTTP."""
     reservation = ReservedPort()
     origin = f"http://127.0.0.1:{reservation.number}"
     fixture = OwnerResponsivenessFixture(
-        root, works, mixed=True, prepare=prepare, origin=origin
+        root,
+        works,
+        mixed=True,
+        prepare=prepare,
+        keep_preparing=keep_preparing,
+        origin=origin,
     )
     server = uvicorn.Server(
         uvicorn.Config(
@@ -533,6 +552,8 @@ def running_owner_fixture(root: Path, works: int, *, prepare: bool = False):
         assert server.started
         yield fixture, origin
     finally:
+        # The server stops preparation as it exits, which waits for the work.
+        fixture.finish_preparing()
         server.should_exit = True
         thread.join(10)
         assert not thread.is_alive()
@@ -865,6 +886,7 @@ class OwnerExternalActors:
                 schema: bytes,
                 images: tuple[tuple[str, str, bytes], ...],
                 *,
+                charge: QuestionCharge,
                 sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")
@@ -876,6 +898,7 @@ class OwnerExternalActors:
                 packet: bytes,
                 schema: bytes,
                 *,
+                charge: QuestionCharge,
                 sent: Callable[[], object] | None = None,
             ) -> str:
                 raise AssertionError("reviewer execution is outside this fixture")

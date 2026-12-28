@@ -239,12 +239,33 @@ PINNED: dict[int, tuple[str, int]] = {
     # decided as the same value (#2250; fixed-conservative-v64 and shadow
     # decision policy v39).
     70: ("378607e27f38334f16a9dcce9cb89d8cb3967ea9b7676be824538272cba9c21b", 2250),
+    # A preparation run can record that a save added a metadata source to a
+    # library as its cause (#1495).
+    71: ("924ad727ec6d410f3a4909de8cd11ad06c3858c9989331d205f8da767229e0e0", 1495),
+    # A source listing one book twice is not a second work; authors are
+    # compared person by person; the book's own longer title and a narrator
+    # tag joining the names no longer ask (#2901; fixed-conservative-v65).
+    72: ("a33832b34ce9cc97caeea919ca5d07e79e17d9d9dc59bc3135ead0d820966b45", 2901),
+    # An ebook's language no source names is replaced by the one they all name
+    # (#2256; fixed-conservative-v66, shadow decision policy v40). An empty
+    # ebook ISBN the file states is written without its own record, and an
+    # unaccepted recording's format-only genres take the one offered list
+    # (#2898). An ebook offered several series is left to the owner (#2932).
+    73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
+    # An empty description or genre list the Book matching level fills is decided
+    # by the live set, and a short catalogue note is never the description chosen
+    # (#2899; shadow decision policy v41). Authors are offered in the order and
+    # capitals Audiobookshelf keeps: the names a book has stay as they are and
+    # new names follow (#2880, #2884; fixed-conservative-v67).
+    74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
     # The genres offered to the owner are read through the shipped starter
-    # list, whose version joins the digest (#1347; fixed-conservative-v65).
-    71: ("15aa6d770f4280ec437b6a54724e5a05eb74c6dc9fe33abc9656c1186c93bd18", 1347),
+    # list, whose version joins the digest (#1347; fixed-conservative-v68). One
+    # proven record fills an empty series, description or genres field, and the
+    # refusals it adds decide those fields again (#1311).
+    75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
     # The genre names each report holds or is sent, and the list revision a
     # set read under an owner's changes was read under (#1347).
-    72: ("0c53797ddbcd7b70d899f70558b9b61f509e780204fd586a56519920112dba4d", 1347),
+    76: ("b72a021b8bef06f60c3534d1184a929338c40cca256a856a0f9f208a1fdd995d", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

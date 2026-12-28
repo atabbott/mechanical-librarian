@@ -16,6 +16,8 @@ the shipped build can write:
   profile built from them;
 - a cover comparison day at its daily limit, and a description day that was
   resumed after its midnight (#2773);
+- the month's charges of reported, unconfirmed and unpriced questions, and
+  one charge still open (ADR-0120);
 - an identifiers file import with its link, and an authored description;
 - a genre list change giving a shelf name a genre;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
@@ -85,10 +87,15 @@ from mechanical_librarian.application.genre_lists import GenreListChangeRequest
 from mechanical_librarian.application.identifier_import import preview_digest
 from mechanical_librarian.application.reviewer_access import (
     LabFactory,
+    LimitedTask,
+    OpenedQuestion,
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    QuestionCharge,
+    openrouter_profile,
+)
 from mechanical_librarian.domain.cover_taste import TASTE_FIRST_BUILD_DECISIONS
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
@@ -153,6 +160,9 @@ REGENERATED_AT = 1_000
 # A taste build's and an advice attempt's ids are random; the fixture's are
 # fixed, as its clocks are.
 _TASTE_BUILD_ID = uuid.UUID(int=1)
+# What the taste build's charge was opened at and reported, in nanodollars.
+_TASTE_WORST_CASE = 300_000_000
+_TASTE_COST = 120_000_000
 _ATTEMPT_ID = uuid.UUID(int=2)
 _AUTHORED = "Ōwner-chosen synthetic description."
 # One more ebook of the library, which only the identifiers file names.
@@ -298,8 +308,14 @@ class _TasteBuilder:
         )
 
     def run_taste_build(
-        self, _profile: bytes, _request: AdmittedTasteBuildRequest
+        self,
+        _profile: bytes,
+        _request: AdmittedTasteBuildRequest,
+        *,
+        charge: QuestionCharge,
     ) -> TasteBuildReply:
+        charge.open(_TASTE_WORST_CASE)
+        charge.settle(_TASTE_COST)
         sections = {"drawn_to": ["Calm colour."], "avoid": ["Busy layouts."]}
         return TasteBuildReply(
             {"sections": {"keep_or_switch": [], "trade_offs": [], **sections}}, True
@@ -338,14 +354,38 @@ def _build_taste_profile(
 
 def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
     """Through the real store: a description day that reached its limit and
-    was resumed after its midnight, and a cover day at its limit (#2773)."""
+    was resumed after its midnight, and a cover day at its limit (#2773);
+    their charges settled unconfirmed and unpriced, one released, and one
+    still open (ADR-0120)."""
     store = repository.reviewer_access_store()
     day = 86_400
-    assert store.count_request("description_rewrite", day + 10, 1)
+
+    def ask(task: LimitedTask, now: int, worst_case: int | None) -> int:
+        opened = store.open_question(
+            task, "openrouter", "provider/model", 2, now, 1, worst_case, early=False
+        )
+        assert isinstance(opened, OpenedQuestion)
+        return opened.charge_id
+
+    store.settle_question(ask("description_rewrite", day + 10, 5_000), None)
     assert store.at_limit("description_rewrite", day + 20, 1)
     assert store.resume_limited_descriptions(2 * day + 60)
-    assert store.count_request("cover_observation", 2 * day + 10, 1)
-    assert not store.count_request("cover_observation", 2 * day + 20, 1)
+    store.settle_question(ask("cover_observation", 2 * day + 10, None), None)
+    assert (
+        store.open_question(
+            "cover_observation",
+            "openrouter",
+            "provider/model",
+            2,
+            2 * day + 20,
+            1,
+            None,
+            early=False,
+        )
+        == "daily_limit"
+    )
+    store.release_question(ask("cover_observation", 3 * day + 10, 7_000))
+    ask("description_rewrite", 3 * day + 20, 9_000)
 
 
 def _import_identifiers(repository: SQLiteMetadataReportRepository, path: Path) -> None:

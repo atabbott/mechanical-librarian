@@ -22,6 +22,10 @@ from mechanical_librarian.adapters.persistence.genre_lists import (
     record_proposal_genre_list,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    live_proposal_now,
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.schema import _validate_report_row
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -31,10 +35,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     ProposalNotFoundError,
 )
-from mechanical_librarian.domain.metadata_policy import (
-    ResolvedMetadataPolicy,
-    human_review_destinations,
-)
+from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ReportValueError,
@@ -45,6 +46,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueError,
     evaluate_report,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
     from mechanical_librarian.adapters.persistence.activity_documents import (
@@ -143,12 +145,11 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                         current_policy is None
                         or proposal_set.resolved_policy_id != current_policy.resolved_id
                         or proposal_set.to_json()
-                        != evaluate_report(
+                        != live_proposal_now(
+                            self._connection,
                             report,
-                            current_policy.resolved_id,
-                            human_review_destinations(current_policy),
-                            derived_epoch=epoch,
-                            genre_list=genre_list.reader,
+                            current_policy,
+                            genre_list.reader,
                         ).to_json()
                     )
                 )
@@ -202,6 +203,14 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             return derived_epoch(self._connection)
         except sqlite3.Error as error:
             raise MetadataReportError("persisted proposal is invalid") from error
+
+    @local_operation
+    def book_matching_level(self) -> WorkIdentityLevel:
+        """The configured level, which a new proposal set's empty fields use."""
+        try:
+            return target_level(self._connection)
+        except sqlite3.Error as error:
+            raise MetadataReportError("work identity level is invalid") from error
 
     @local_operation
     def get_proposal(self, proposal_set_id: str) -> str:

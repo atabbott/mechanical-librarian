@@ -15,7 +15,9 @@
   case);
   [ADR-0118](0118-a-genre-list-for-each-library.md) (accepted 2026-12-27: the
   genres a source offers are read through the library's genre list, so the
-  subset editor offers listed genres only)
+  subset editor offers listed genres only);
+  [ADR-0119](0119-one-identity-for-each-series.md) (accepted 2026-12-27:
+  a series Automatic wrote into an empty field may be emptied again)
 
 Amends [ADR-0030](0030-authenticated-review-web-boundary.md) (reversal),
 [ADR-0037](0037-origin-neutral-guarded-field-effects.md) (rollback) and

@@ -21,6 +21,28 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** With Book matching set wider than
+  "Confirmed matches only", Automatic fills an empty description or empty
+  genres from a record with the book's title and author. A short note such as
+  "Originally published in 1937" is never the description it chooses, at any
+  setting (#2899).
+- **Derived regeneration required.** An ebook's language that no source names
+  is replaced automatically when at least two independent sources, matched by
+  the book's ISBN, name one other language and no source disagrees. A record
+  counts only when it names the book's title and author (#2256).
+- Automatic fills an empty ebook ISBN the file itself states when a source
+  record for the same book states it too, or when the file gives it in both its
+  package details and its copyright page. It no longer waits for a sample you
+  check, and `scripts/file_isbn_sample.py` is gone (#2898).
+- An audiobook whose genres say only "Audiobook" or the like is filled when one
+  source list is offered in its language, even while no recording is accepted.
+  Every other field on such an audiobook still asks (#2898).
+- The foot of Settings says which release or commit is running and links its
+  licence and source (#2910).
+- **Derived regeneration required.** An ebook with no series is left to you
+  when its source lists more than one. Automatic wrote only the first, and could
+  not add the others later. You can accept the whole list. One series is still
+  filled, and a series already written stays (#2932).
 - **Ledger migration.** A work opens its own page in Audiobookshelf from More,
   in a new tab, once Settings, Audiobookshelf has a browser address. The
   address is optional, and separate from the endpoint, which your browser may
@@ -366,6 +388,10 @@ brackets are GitHub issues.
 - A cover comparison asks the reviewer only about the pictures it has not
   described before, in one request counted once, and sends nothing when it has
   described them all. Answers kept before are used picture by picture (#2277).
+- **Derived regeneration required.** Each metadata source lists its libraries
+  as tick boxes in Settings. A source added or turned back on is ticked for
+  every library it serves, and saving scans each library that gained one
+  (#1495).
 - Choosing an audiobook's subtitle before its automatic title and subtitle
   were written together could stop every change behind them. Your subtitle and
   the later changes are now written. The automatic title is not written alone:
@@ -383,6 +409,12 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
+- **Ledger migration.** The app records what each reviewer question costs, as
+  one total for each month, task, service and model: the tokens a lab reports
+  at its listed prices, or the cost OpenRouter reports. A question whose reply
+  says no cost, or that a stop cut off, counts at the most it could cost.
+  OpenAI requests name the standard tier, and OpenRouter requests carry a
+  price ceiling. Nothing is limited yet (#2278).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up
@@ -406,19 +438,49 @@ brackets are GitHub issues.
   now asked (#2881).
 - Lookups stopped by a refused key or permission are retried once the source
   answers another lookup, in every library that uses it, without Retry now. If
-  that check does not end the refusal, the next one comes no sooner than 24
-  hours later. The source's waiting line says so. The source stops counting as
-  waiting on you as soon as it answers, and counts again if it refuses (#2676).
+  that check does not end the refusal, that library's next one comes no sooner
+  than 24 hours later. The source's waiting line says so. The source stops
+  counting as waiting on you as soon as it answers, and counts again if it
+  refuses (#2676).
 - iTunes covers download again. Every one was reported unavailable, because
   Apple's image servers repeat a header of their own. A book gets them the next
   time its sources are searched (#2923).
+- The books of a library added after you saved a Metadata policy could not be
+  prepared until you saved another. They are now prepared under the active
+  policy (#2941).
+- Saving a Metadata policy was refused after you removed a library that had
+  books in review. It is now saved, and a library you add back is prepared
+  under the policy active then (#2942).
+- Saving a Metadata policy could be refused while a changed book was being
+  prepared again, or stop preparation until a restart while a book's covers
+  were being compared. Neither happens now, and a book in progress is prepared
+  under the new policy (#2942).
+- A database could be refused at the next start after you removed a library,
+  added it back and saved a policy during a pause (#2938).
+- Scan now and Resume could fail after a change in Settings while a library's
+  finished books were being worked through again, as after a policy save
+  (#2939).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- **Derived regeneration required.** Audiobookshelf keeps the capitals it
+  already has for an author, so a write that changed only capitals was never
+  confirmed. Your names entry now records an author the work already has in
+  Audiobookshelf's capitals, and automatic suggestions no longer offer a
+  change of capitals alone, which you can still make in Audiobookshelf itself.
+  On a work whose authors Mechanical Librarian has already written, the value
+  before your change and suggested authors are offered only when
+  Audiobookshelf would store them as shown, and your names entry remains the
+  way back (#2884).
 - You can now pin an advised description after its choice has been asked
   again. When a later change to the cleanup options or the description
   adviser asked your choice again, nothing was waiting to be written, but
   Pin was still refused as if it were (#2873).
+- **Derived regeneration required.** Audiobookshelf keeps the authors a work
+  already has in their order and adds new names after them, so a write of
+  authors in another order was never confirmed. Your names entry and automatic
+  suggestions now arrange authors in that order. For ebooks, the same authors
+  in another order are no longer suggested (#2880).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
@@ -1349,6 +1411,14 @@ brackets are GitHub issues.
   asking. A title naming an edition still asks. Authors written differently,
   such as `Last, First`, no longer ask, nor does a cover over such a title.
   A "Copyright" or "Contents" heading is never read as the title (#2250).
+- **Derived regeneration required.** More titles, authors and narrators that
+  differ only in how they are written are now settled without asking. A
+  source that lists one book twice no longer counts as naming two books.
+  Authors are compared person by person, in any order, and a surname-first
+  name can be turned round on the book's own ISBN record alone. When two
+  sources agree on a title, a longer form that only the book states no
+  longer keeps the title asking. A narrator tag that joins the names into
+  one line counts as the same list (#2901).
 - **Derived regeneration required.** An empty ebook ISBN can now come from the
   file. It is taken when a source record for the same book states it too. It is
   also taken when the file's package details and copyright page both state it.
@@ -1372,6 +1442,21 @@ brackets are GitHub issues.
   an audiobook's existing publication date, and an empty subtitle only one
   source offers. A value only one source suggests no longer asks while
   Automatic is on either (#2252).
+- **Derived regeneration required.** Automatic fills an empty series,
+  description or genre list when one source record proves the value is about
+  this book and none describes another work. A record that agrees but proves
+  nothing no longer stops the fill. Empty genres now need a proving record.
+  Four cases are left to you: one book's place in a series for a title naming
+  more than one book, a sample or part of a book, a translation or adaptation,
+  and a series named after an author. A record the book's own ISBN or ASIN
+  lookup found is not taken for another book, "Part 2" at position 2 of a
+  series is not a part, and a translation in the book's own language fills
+  (#1311). A record the book's own ISBN lookup found also proves an ebook
+  whose title adds only a decoration such as a series in brackets,
+  "A Novel" or a blurb after a colon, when the authors are the same people
+  (#2900). Initials with or without full stops are one name, and a library
+  title such as "Culture Book 8" agrees with a record that names that series
+  and position.
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

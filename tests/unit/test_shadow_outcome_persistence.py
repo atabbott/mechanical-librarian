@@ -2344,22 +2344,6 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             scope=ClaimScope.WORK,
             order=2,
         ),
-        _claim(
-            "catalogue",
-            "edition-1",
-            ClaimKind.SERIES,
-            "Publication Order",
-            scope=ClaimScope.WORK,
-            order=3,
-        ),
-        _claim(
-            "catalogue",
-            "edition-1",
-            ClaimKind.SERIES_SEQUENCE,
-            "4",
-            scope=ClaimScope.WORK,
-            order=4,
-        ),
     )
     series_report = _automatic_series_report(
         _series_provider(
@@ -2409,15 +2393,6 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
         ),
         providers=(_provider("catalogue", "edition-1", genre_claims),),
     )
-    genre_empty_report = _proposal_report(
-        fields=_fields(
-            genres=TargetField(
-                TargetDestination.GENRES,
-                TargetFieldState.EMPTY,
-            )
-        ),
-        providers=(_provider("catalogue", "edition-1", genre_claims),),
-    )
     work_report = _target_work_report(
         (
             (
@@ -2449,6 +2424,23 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
         providers=work_report.providers,
     )
     description_report = work_report
+    # #1311: an empty genre list fills only from a record proven to be this
+    # book, so the fill case reads the proven target-work record.
+    genre_empty_report = MetadataReport.create(
+        target=replace(
+            work_report.target,
+            fields=tuple(
+                TargetField(TargetDestination.GENRES, TargetFieldState.EMPTY)
+                if field.destination is TargetDestination.GENRES
+                else field
+                for field in work_report.target.fields
+            ),
+        ),
+        file=work_report.file,
+        local_claims=work_report.local_claims,
+        local_reasons=work_report.local_reasons,
+        providers=work_report.providers,
+    )
     subtitle_report = _bibliographic_report(
         current_title="Book",
         providers=(
@@ -2489,7 +2481,7 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             "fill_empty",
             genre_empty_report,
             "genres",
-            {"kind": "list", "value": ["Fantasy", "Adventure"]},
+            {"kind": "list", "value": ["Mystery"]},
         ),
         (
             "genres",
@@ -2589,7 +2581,7 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
                     for value in proposal.results
                     if value.destination is TargetDestination.SERIES
                 )
-                assert 2 == len(series_result.alternatives[0].value.value)
+                assert 1 == len(series_result.alternatives[0].value.value)
             case_id = _publish_case(repository, report, proposal)["review_case_id"]
             outcome = ShadowOutcomeSet.from_json(
                 repository.persist_shadow_outcome(case_id, 4)
@@ -7300,8 +7292,10 @@ def test_old_claim_cannot_project_same_ids_at_newer_lineage_checkpoint() -> None
             "SELECT COUNT(*) FROM current_review_packages"
         ).fetchone()
         repository.fail_review_pipeline_action(action, "stale", True, 5)
-        assert ("queued", "stale") == repository._connection.execute(
-            "SELECT state,failure_code FROM review_preparation_work WHERE work_id=?",
+        # Its proposal is under the replaced policy, so it is proposed again.
+        assert ("proposal", "queued", None, None) == repository._connection.execute(
+            "SELECT stage,state,proposal_set_id,failure_code "
+            "FROM review_preparation_work WHERE work_id=?",
             (work_id,),
         ).fetchone()
         assert (0,) == repository._connection.execute(
@@ -8876,7 +8870,7 @@ def test_an_audiobook_series_identity_cannot_authorize_an_ebook_effect(
             expected = _automatic_decision_value(ebook, case, report, proposal, outcome)
             assert expected == {
                 "kind": "series",
-                "value": [{"name": "Unrelated umbrella", "sequence": "8"}],
+                "value": [{"name": "Reading Order", "sequence": "2"}],
             }
 
             # Restate the same persisted pair under the F46 identity, which is
@@ -10883,16 +10877,6 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
             "The sources suggest this value belongs to a different work.",
         ),
         (
-            "file_source",
-            "file_isbn_unqualified",
-            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
-        ),
-        (
-            "file_page",
-            "file_page_isbn_unqualified",
-            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
-        ),
-        (
             "malformed_isbn",
             "malformed_isbn_unqualified",
             "The current ISBN is not a valid one, but replacing it for you is not checked yet, so it is left to you.",
@@ -10948,21 +10932,9 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
     elif scenario == "edition":
         report = synopsis_report()
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
-    elif scenario in {"file_source", "file_page"}:
-        # A file-stated ISBN is held until its own qualification record
-        # exists (#2253).
-        report = file_stated_isbn_report(scenario.removeprefix("file_"))
-        category, option, destination = "isbn_form", "preserve_exact", "isbn"
     elif scenario == "malformed_isbn":
         # Replacing a current ISBN that is not valid waits for its own
-        # record, even where the file-stated case has one (#2429).
-        from mechanical_librarian.domain import rich_metadata_qualification
-
-        monkeypatch.setattr(
-            rich_metadata_qualification,
-            "FILE_STATED_ISBN_QUALIFICATION_SHA256",
-            "7" * 64,
-        )
+        # record, though the same evidence fills an empty one (#2429).
         report = file_stated_isbn_report("source", current="12345")
         category, option, destination = "isbn_form", "preserve_exact", "isbn"
     elif scenario in {"unqualified", "malformed_asin"}:
@@ -11015,7 +10987,8 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
                 ),
             ),
         )
-        report = _target_work_report((("catalogue", "hardcover", (candidate,), True),))
+        # Not from the book's own ISBN lookup, which never contradicts (#1311).
+        report = _target_work_report((("catalogue", "hardcover", (candidate,), False),))
         category, option, destination = "genres", "fill_empty", "genres"
     elif scenario == "unusable":
         report = MetadataReport.create(
@@ -11095,68 +11068,46 @@ def test_recorded_refusal_survives_reopen_without_explanatory_compilation(
 
 
 @pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
-@pytest.mark.parametrize("recorded", ("source", "page"))
-def test_each_file_isbn_case_is_qualified_by_its_own_record(
-    tmp_path, monkeypatch, recorded, option
-):
-    """A record for one case decides its fills and leaves the other held (#2253)."""
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_automatic_fills_an_empty_isbn_the_file_states(tmp_path, case, option):
+    """Both file-stated cases are written like any other ISBN fill (#2898)."""
     from contextlib import closing
 
-    from mechanical_librarian.domain import rich_metadata_qualification
     from tests.support.automatic_decisions import _automatic_decisions
     from tests.support.proposal_evidence import (
         FILE_STATED_ISBN,
         file_stated_isbn_report,
     )
 
-    monkeypatch.setattr(
-        rich_metadata_qualification,
-        "FILE_STATED_ISBN_QUALIFICATION_SHA256"
-        if recorded == "source"
-        else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-        "7" * 64,
-    )
-    held = {"source": "file_isbn_unqualified", "page": "file_page_isbn_unqualified"}
-    for case in ("source", "page"):
-        path = tmp_path / f"{case}.sqlite"
-        with closing(open_repository(path)) as repository:
-            decisions = _automatic_decisions(
-                SimpleNamespace(repository=repository),
-                file_stated_isbn_report(case),
-                "isbn_form",
-                option,
-                qualified=True,
-            )
-            case_id = repository._connection.execute(
-                "SELECT review_case_id FROM review_cases"
-            ).fetchone()[0]
-            document = repository.read_current_review_case(
-                case_id, None
-            ).final_outcome_document
-            assert document is not None
-            field = next(
-                value
-                for value in ShadowOutcomeSet.from_json(document).outcomes
-                if value.destination == "isbn"
-            )
-            isbn = [value for value in decisions if value.destination == "isbn"]
-            if case == recorded:
-                assert ("candidate", "unique_supported_candidate") == (
-                    field.disposition,
-                    field.reason_code,
-                )
-                (decision,) = isbn
-                authority = repository.field_effect_authority_source(decision)
-                assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
-                    "decision_value"
-                ]
-            else:
-                assert ("abstention", held[case], None) == (
-                    field.disposition,
-                    field.reason_code,
-                    field.candidate_id,
-                )
-                assert [] == isbn
+    with closing(open_repository(tmp_path / f"{case}.sqlite")) as repository:
+        decisions = _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            file_stated_isbn_report(case),
+            "isbn_form",
+            option,
+            qualified=True,
+        )
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM review_cases"
+        ).fetchone()[0]
+        document = repository.read_current_review_case(
+            case_id, None
+        ).final_outcome_document
+        assert document is not None
+        field = next(
+            value
+            for value in ShadowOutcomeSet.from_json(document).outcomes
+            if value.destination == "isbn"
+        )
+        assert ("candidate", "unique_supported_candidate") == (
+            field.disposition,
+            field.reason_code,
+        )
+        (decision,) = [value for value in decisions if value.destination == "isbn"]
+        authority = repository.field_effect_authority_source(decision)
+        assert {"kind": "text", "value": FILE_STATED_ISBN} == authority[
+            "decision_value"
+        ]
 
 
 @pytest.mark.parametrize("current", ("12345", "1234567890128"))
@@ -11175,11 +11126,6 @@ def test_replacing_an_invalid_ebook_isbn_is_held_until_its_own_record(
         file_stated_isbn_report,
     )
 
-    for name in (
-        "FILE_STATED_ISBN_QUALIFICATION_SHA256",
-        "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-    ):
-        monkeypatch.setattr(rich_metadata_qualification, name, "7" * 64)
     if recorded:
         monkeypatch.setattr(
             rich_metadata_qualification,
@@ -11293,8 +11239,8 @@ def test_replacing_an_invalid_audiobook_isbn_is_held_until_its_own_record(
 
 
 @pytest.mark.parametrize("case", ("source", "page"))
-def test_a_held_file_isbn_under_ask_is_the_owners_as_before(tmp_path, case):
-    """Ask still leaves the field to the owner with no held reason (#2253)."""
+def test_a_file_stated_isbn_under_ask_is_the_owners(tmp_path, case):
+    """Ask still leaves the field to the owner (#2253)."""
     from contextlib import closing
 
     from tests.support.audiobook_reports import publish_audiobook_preview

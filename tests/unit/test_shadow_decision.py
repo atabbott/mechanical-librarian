@@ -245,7 +245,8 @@ def test_report_only_source_evidence_still_requires_local_support(destination) -
         ("language", "fills_empty", 2, 1, "recommend_candidate"),
         ("language", "fills_empty", 3, 1, "recommend_candidate"),
         ("language", "fills_empty", 1, 1, "manual"),
-        # A current language is never replaced on sources alone (#2256).
+        # Without the proposal's own reason a current language is never
+        # replaced on sources alone (#2256).
         ("language", "replaces_target", 2, 1, "manual"),
         # A second language beside it is the owner's choice.
         ("language", "fills_empty", 2, 2, "manual"),

@@ -2,8 +2,8 @@
 
 The model in `tests/support/preparation_store_model.py` plays seeded random
 steps against the real preparation pipeline and Settings store. This module
-plays a few short runs, and the shortest steps of each defect the model has
-found. `tests/slow/test_preparation_store_model.py` plays many longer ones.
+plays a few short runs, the shortest steps of each defect the model has found,
+and a source added after a scan finished (#1495). `tests/slow/test_preparation_store_model.py` plays many longer ones.
 
 To look at a failure, play its steps again: the message lists them in order,
 each as the `Step` it is.
@@ -16,8 +16,13 @@ from typing import Any
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import (
+    review_cases,
+    review_preparation,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_settings import (
     OwnerSettingsStore,
@@ -33,6 +38,15 @@ from tests.support.preparation_store_model import (
 
 _SEEDS = range(8)
 _STEPS = 30
+
+
+def _prepared(at: int) -> tuple[Step, ...]:
+    """Enough steps to prepare every book of one library."""
+    return (Step(at, "work_on"),) * 6
+
+
+# Every book of the first library prepared, and then of a second one added.
+_TWO_PREPARED = (*_prepared(0), Step(1, "save_library", 1), *_prepared(1))
 
 
 @pytest.mark.parametrize("seed", _SEEDS)
@@ -161,12 +175,141 @@ def test_a_random_run_keeps_the_store_and_every_save(tmp_path: Path, seed: int) 
             ),
             id="resume_after_a_clock_step_back",
         ),
+        pytest.param(
+            (*(Step(0, "work_on"),) * 6, Step(0, "save_sources")),
+            id="source_added_after_a_finished_scan",
+        ),
+        pytest.param(
+            (
+                *(Step(0, "work_on"),) * 6,
+                Step(0, "pause"),
+                Step(0, "save_sources"),
+                Step(0, "resume"),
+            ),
+            id="source_added_while_paused",
+        ),
+        pytest.param(
+            (
+                *_prepared(0),
+                Step(1, "save_policy"),
+                *_prepared(1),
+                Step(2, "save_library", 1),
+                *_prepared(2),
+            ),
+            id="library_added_after_a_policy_save",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "save_policy"),
+                Step(4, "save_library", 1),
+            ),
+            id="policy_saved_without_a_removed_library",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_policy"),
+                Step(3, "save_library", 1),
+                *_prepared(3),
+                Step(4, "save_policy"),
+            ),
+            id="library_removed_during_a_policy_save",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "pause"),
+                Step(4, "save_library", 1),
+                Step(5, "hand_back", 2),
+            ),
+            id="field_given_back_in_a_library_waiting_for_resume",
+        ),
+        pytest.param(
+            (
+                *_TWO_PREPARED,
+                Step(2, "save_library", 1),
+                Step(3, "pause"),
+                Step(4, "save_library", 1),
+                Step(5, "save_policy"),
+                Step(6, "resume"),
+            ),
+            id="policy_saved_with_a_library_waiting_for_resume",
+        ),
+        pytest.param(
+            (*_TWO_PREPARED, Step(2, "hand_back"), Step(3, "scan_now")),
+            id="scan_now_on_a_scan_from_before_a_save",
+        ),
+        pytest.param(
+            (*_prepared(0), Step(1, "hand_back"), Step(2, "work", 0, "save_policy")),
+            id="policy_saved_while_a_cover_is_compared",
+        ),
+        pytest.param(
+            (
+                *_prepared(0),
+                Step(1, "scan_now"),
+                Step(1, "work", 3),
+                Step(1, "work"),
+                Step(2, "save_policy"),
+            ),
+            id="policy_saved_while_a_changed_book_is_prepared",
+        ),
+        pytest.param(
+            (
+                *(Step(0, "work"),) * 4,
+                Step(1, "save_policy"),
+                Step(2, "save_matching", 1),
+            ),
+            id="policy_and_matching_saved_before_a_first_projection",
+        ),
+        pytest.param(
+            (*_prepared(0), Step(9, "save_policy"), *(Step(0, "work_on"),) * 6),
+            id="policy_transition_after_a_clock_step_back",
+        ),
     ),
 )
-def test_steps_that_once_cost_the_store_or_a_save(
+def test_steps_that_could_cost_the_store_or_a_save(
     tmp_path: Path, steps: tuple[Step, ...]
 ) -> None:
     run(tmp_path / "store.sqlite3", steps)
+
+
+def test_a_library_added_back_proposes_a_book_with_nothing_to_review_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A policy saved while its library was removed can ask about a book that
+    had nothing to review. No case says so, so only the discovery after the
+    library is added back can propose the book again (#2942)."""
+    for module in (review_cases, review_preparation):
+        monkeypatch.setattr(module, "is_actionable", lambda _proposal: False)
+    store = tmp_path / "preparation.sqlite3"
+    run(
+        store,
+        (
+            *_TWO_PREPARED,
+            Step(2, "save_library", 1),
+            Step(3, "save_policy"),
+            Step(4, "save_library", 1),
+        ),
+    )
+    repository = open_repository(store, create=False)
+    try:
+        works = repository._connection.execute(
+            "SELECT work.library_name,work.outcome,"
+            "json_extract(proposal.document,'$.resolved_policy_id') "
+            "FROM review_preparation_work work JOIN proposal_sets proposal "
+            "ON proposal.proposal_set_id=work.proposal_set_id"
+        ).fetchall()
+        added = [work for work in works if work[0] == "fiction"]
+        assert added
+        assert {outcome for _, outcome, _ in added} == {"no_case"}
+        assert {policy for _, _, policy in added} == {
+            repository.current_resolved_policy_id("fiction")
+        }
+    finally:
+        repository.close()
 
 
 def test_a_seed_always_plays_the_same_way(tmp_path: Path) -> None:

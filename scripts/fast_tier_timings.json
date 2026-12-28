@@ -254,7 +254,6 @@
   "tests/unit/test_field_value_comparison.py": 0.5,
   "tests/unit/test_file_health.py": 5.2,
   "tests/unit/test_file_isbn_from_epub.py": 51.0,
-  "tests/unit/test_file_isbn_sample.py": 2.7,
   "tests/unit/test_find_this_book_routes.py": 25.1,
   "tests/unit/test_first_boot.py": 2.1,
   "tests/unit/test_flagged_lens.py": 4.6,

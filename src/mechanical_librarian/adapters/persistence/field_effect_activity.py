@@ -136,7 +136,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _LINK_UNREAD_EFFECT_SQL,
     _READING_REPLACED_EFFECT_SQL,
     _STOPPED_WRITE_WAITING_SQL,
-    _UNRECONCILED_OWNER_EFFECT_SQL,
+    _UNRECONCILED_EFFECT_SQL,
     _link_unread_case_sql,
     _reading_replaced_case_sql,
     _validate_report_row,
@@ -4934,7 +4934,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     ):
                         raise FieldEffectError("persistence")
                     current_resolved_id = resolved.resolved_id
-                elif generation == 1:
+                elif generation == 1 or (
+                    consent.connection,
+                    consent.library,
+                ) in (self._consent_library_ids() or {}):
+                    # A library added since the policy was saved resolves from
+                    # it, as a write to it does (#2941); a removed one is
+                    # covered by no later policy.
                     if profile is None:
                         profile = MetadataPolicyProfile.from_data(
                             json.loads(draft_document)
@@ -6662,7 +6668,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "SELECT candidate.event_id,CASE WHEN "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " THEN 'waiting_for_link' WHEN "
-                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + _UNRECONCILED_EFFECT_SQL
                 + " THEN 'waiting_for_check' WHEN "
                 + _READING_REPLACED_EFFECT_SQL
                 + " THEN 'waiting_for_preparation' END "
@@ -7936,15 +7942,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if row is None or row[1] != expected_state:
                 raise FieldEffectError("claim_conflict")
-            # An owner write on a case still waiting for its Book matching
-            # check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10). So does any write once its
+            # An owner write, or a description or genre list Automatic fills
+            # (#2899), waits unclaimed while its case waits for its Book
+            # matching check, even when the check began after the pre-claim
+            # guards ran (#1355, S10). So does any write once its
             # work's book link changed (#2246), and a change Automatic
             # decided once its work was read again (#2325).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
                 "AND json_valid(effect.document) AND ("
-                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + _UNRECONCILED_EFFECT_SQL
                 + " OR "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " OR "

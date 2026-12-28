@@ -20,7 +20,9 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence import field_effect_validation, schema
-from mechanical_librarian.adapters.persistence.level_reconciliation import target_level
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.review_preparation import (
     request_matching_check,

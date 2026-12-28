@@ -84,6 +84,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    level_fill_evidence,
     malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
@@ -100,6 +101,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
@@ -173,6 +175,20 @@ _RICH_PRESERVATION_CATEGORIES = frozenset(
 )
 
 
+def _unaccepted_recording_genres(
+    decision: AutomaticDecision, report: MetadataReport, proposal_set: ProposalSet
+) -> bool:
+    """The one automatic value of an audiobook with no accepted recording (#2898)."""
+    if decision.policy_category != "genres" or decision.outcome != "candidate":
+        return False
+    fill = unaccepted_recording_genre_fill(
+        report,
+        decision.policy_option.split(":", 1)[0],
+        level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
+    )
+    return fill is not None and fill.alternative_id == decision.candidate_id
+
+
 def _validate_automatic_decision_authority(
     decision: AutomaticDecision,
     case: ReviewCase,
@@ -181,7 +197,11 @@ def _validate_automatic_decision_authority(
     source_outcome: ShadowOutcomeSet,
 ) -> ShadowFieldOutcome:
     """Bind an automatic decision to the exact immutable authorities it names."""
-    if report.audio is not None and not recording_identity_decides(report):
+    if (
+        report.audio is not None
+        and not recording_identity_decides(report)
+        and not _unaccepted_recording_genres(decision, report, proposal_set)
+    ):
         raise FieldEffectError("authority_binding")
     # An AZW3 or MOBI work has no automatic authority until the owner has run
     # its qualification (#751, #1482).
@@ -556,7 +576,10 @@ def _automatic_decision_value(
         selected = next(
             (
                 item.to_data()
-                for item in source_named_genre_result(report).alternatives
+                for item in source_named_genre_result(
+                    report,
+                    level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
+                ).alternatives
                 if item.alternative_id == decision.candidate_id
             ),
             None,
@@ -575,7 +598,11 @@ def _automatic_decision_value(
             for item in proposal_set.results
             if item.destination is TargetDestination.DESCRIPTION
         )
-        synopsis = automatic_description_candidate(report, result)
+        synopsis = automatic_description_candidate(
+            report,
+            result,
+            level_fill_evidence(report, proposal_set, TargetDestination.DESCRIPTION),
+        )
         if (
             synopsis is None
             or synopsis[0].alternative_id != decision.candidate_id

@@ -42,8 +42,11 @@ from mechanical_librarian.domain.proposal_set import (
     MEDIA_KINDS,
     PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
+    LevelEvidence,
     ProposalSet,
     canonical_target_fields,
+    level_evidence,
+    level_fill_evidence,
     malformed_identifier,
     select_language_representation,
     strip_series_names,
@@ -56,10 +59,11 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichFieldPreview,
     RichMetadataPreview,
     compile_rich_metadata_preview,
+    unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_QUALIFICATION_CANDIDATE_SHA256,
-    held_isbn_refusal,
+    invalid_isbn_replacement_held,
 )
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
@@ -157,6 +161,19 @@ _ISBN_ELECTION_REASONS = frozenset(
         "source_value_absent",
     }
 )
+# What `proven_record` refuses for an empty series, description or genres
+# field (#1311), beside each field's own reasons.
+_PROVEN_RECORD_REFUSALS = (
+    "target_work_contradicted",
+    "candidate_language_differs",
+    "source_translation_or_adaptation",
+    "book_part_or_excerpt",
+)
+_PROVIDER_FAILURES = (
+    "provider_failure_isbn",
+    "provider_failure_work",
+    "provider_failure_asin",
+)
 _RICH_REFUSAL_REASONS = {
     "subtitle": frozenset(
         {
@@ -177,11 +194,15 @@ _RICH_REFUSAL_REASONS = {
             "series_membership_incomplete",
             "series_conflicting_membership",
             "series_provider_evidence_required",
+            "series_several_offered",
             "series_provider_failure_isbn",
             "series_provider_failure_work",
             "series_provider_failure_asin",
             "target_work_applicability_unproved",
             "atomic_bundle_unavailable",
+            *_PROVEN_RECORD_REFUSALS,
+            "series_position_in_collection",
+            "series_author_grouping",
         }
     ),
     "genres": frozenset(
@@ -192,6 +213,9 @@ _RICH_REFUSAL_REASONS = {
             "target_work_contradicted",
             "policy_option_unavailable",
             "target_projection_oversized",
+            "target_work_applicability_unproved",
+            *_PROVEN_RECORD_REFUSALS,
+            *_PROVIDER_FAILURES,
         }
     ),
     "tags": frozenset(
@@ -213,6 +237,8 @@ _RICH_REFUSAL_REASONS = {
             "description_quality_floor_not_met",
             "policy_option_unavailable",
             "option_evidence_unavailable",
+            *_PROVEN_RECORD_REFUSALS,
+            *_PROVIDER_FAILURES,
         }
     ),
     "isbn": _ISBN_ELECTION_REASONS
@@ -222,10 +248,8 @@ _RICH_REFUSAL_REASONS = {
             "manifestation_verification_required",
             "policy_option_unavailable",
             "option_evidence_unavailable",
-            # A file-stated ISBN held until its own record exists (#2253),
-            # and a replacement of an invalid ISBN until its own (#2429).
-            "file_isbn_unqualified",
-            "file_page_isbn_unqualified",
+            # A replacement of an invalid ISBN, held until its own record
+            # exists (#2429).
             "malformed_isbn_unqualified",
         }
     ),
@@ -569,30 +593,26 @@ def _rich_field_decision(
     would_admit = None
     if link_only and policy_destination == "automatic" and candidate_id is not None:
         would_admit, candidate_id = candidate_id, None
-    # An ISBN the file states waits for its own qualification record: until
-    # then Automatic abstains and says why, and the owner may still choose it
-    # (ADR-0080 amendment, #2253). So does replacing a current ISBN that is
-    # not valid, which says so even where a recording's own tranche already
-    # leaves it to the owner (#2429).
+    # Replacing a current ISBN that is not valid waits for its own
+    # qualification record: until then Automatic abstains and says why, and the
+    # owner may still choose it. It says so even where a recording's own
+    # tranche already leaves it to the owner (ADR-0080 amendment, #2429).
     held = (
-        held_isbn_refusal(
-            preview.reason,
-            replaces_invalid=preview.target_state == TargetFieldState.VALUE.value
-            and type(preview.current_value) is str
-            and malformed_identifier(
-                TargetField(
-                    TargetDestination.ISBN,
-                    TargetFieldState.VALUE,
-                    preview.current_value,
-                )
-            ),
-        )
-        if destination == "isbn"
+        destination == "isbn"
         and (requested_destination or policy_destination) == "automatic"
         and candidate_id is not None
-        else None
+        and preview.target_state == TargetFieldState.VALUE.value
+        and type(preview.current_value) is str
+        and malformed_identifier(
+            TargetField(
+                TargetDestination.ISBN,
+                TargetFieldState.VALUE,
+                preview.current_value,
+            )
+        )
+        and invalid_isbn_replacement_held()
     )
-    if held is not None and policy_destination == "automatic":
+    if held and policy_destination == "automatic":
         candidate_id = None
     disposition = (
         "ignore"
@@ -618,8 +638,8 @@ def _rich_field_decision(
     )
     if would_admit is not None:
         reason_code = "owner_link_unqualified"
-    elif held is not None:
-        reason_code = held
+    elif held:
+        reason_code = "malformed_isbn_unqualified"
     elif (
         (requested_destination or policy_destination) == "automatic"
         and disposition in {"abstention", "manual"}
@@ -828,6 +848,17 @@ def _current_values(report: MetadataReport) -> dict[str, object]:
     }
 
 
+def _unaccepted_recording_genres(
+    report: MetadataReport,
+    option: str,
+    preview: RichFieldPreview,
+    level: LevelEvidence | None,
+) -> bool:
+    """Whether the genre fill beside an unaccepted recording is this value's."""
+    fill = unaccepted_recording_genre_fill(report, option, level)
+    return fill is not None and fill.alternative_id == preview.source_candidate_id
+
+
 def _rich_routing(
     preview: RichMetadataPreview,
     report: MetadataReport,
@@ -837,6 +868,7 @@ def _rich_routing(
     options: dict[str, str],
     current_values: dict[str, object],
     media_kind: str,
+    work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
 ) -> _RichRouting:
     # The rich projection owns these destinations end to end, so the
     # deterministic decision policy's answer for them is not read at all.
@@ -880,6 +912,7 @@ def _rich_routing(
     # except one only the link reached: that keeps its route, and
     # `_rich_field_decision` withholds it naming the link (#2220).
     owner_band = bool(owner_band_recordings(report))
+    level = level_evidence(report, work_identity_level)
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
@@ -896,6 +929,18 @@ def _rich_routing(
                 identity
                 if recording_identity_decides(report)
                 or (owner_band and rich_category in link_only)
+                or (
+                    rich_category == "genres"
+                    and _unaccepted_recording_genres(
+                        report,
+                        options["genres"],
+                        rich["genres"],
+                        level
+                        or level_fill_evidence(
+                            report, proposal, TargetDestination.GENRES
+                        ),
+                    )
+                )
                 else None,
                 rich_destination,
             )
@@ -1444,6 +1489,7 @@ class ShadowOutcomeSet:
             options=options,
             current_values=current_values,
             media_kind=media_kind,
+            work_identity_level=work_identity_level,
         )
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:

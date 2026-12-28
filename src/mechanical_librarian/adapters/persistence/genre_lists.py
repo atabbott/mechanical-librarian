@@ -257,6 +257,7 @@ def genre_list_current(
             destinations,
             derived_epoch=proposal.derived_epoch,
             genre_list=effective.reader,
+            level_fills=proposal.level_fills,
         ).to_json()
         == proposal.to_json()
     )

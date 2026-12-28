@@ -69,14 +69,15 @@ const preparationTriggerCopy: Record<
   matching_changed: 'Started when Book matching was saved',
   book_linked: 'Started when a book link changed',
   reviewer_changed: 'Started when the reviewer changed',
+  source_added: 'Started when a metadata source was added to a library',
 }
 // A request accepted once is just how the run began; a number there would be
 // noise on every ordinary run. Repeats are the case worth counting, so only
 // they carry one.
-// Initial setup records one acceptance per library, which is not a repeated
-// owner request, so it never carries a count.
+// Initial setup and a save that adds a source record one acceptance per
+// library, which is not a repeated owner request, so neither carries a count.
 const preparationRepeatedTriggerCopy: Record<
-  Exclude<PreparationPresentation['triggers'][number]['trigger'], 'initial_setup'>,
+  Exclude<PreparationPresentation['triggers'][number]['trigger'], 'initial_setup' | 'source_added'>,
   string
 > = {
   manual_scan: 'Scan now used',
@@ -88,7 +89,9 @@ const preparationRepeatedTriggerCopy: Record<
   reviewer_changed: 'Reviewer changed',
 }
 const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][number]) =>
-  trigger.accepted_count > 1 && trigger.trigger !== 'initial_setup'
+  trigger.accepted_count > 1 &&
+  trigger.trigger !== 'initial_setup' &&
+  trigger.trigger !== 'source_added'
     ? `${preparationRepeatedTriggerCopy[trigger.trigger]} ${String(trigger.accepted_count)} times`
     : preparationTriggerCopy[trigger.trigger]
 // The scope every count on this page reconciles to: one run, whose books are

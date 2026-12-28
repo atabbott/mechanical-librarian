@@ -98,8 +98,10 @@ title, description, genre, publication date and cover choices, and a narrator
 choice from an audio edition Audible cannot confirm, never subtitle
 ([review experience](../product/review-experience.md)). Such a case prepares
 its cover consideration with no image observer, and never an authored
-description. This work-only scope gives no authority to Automatic or to any
-other field.
+description. This work-only scope gives no authority to Automatic, except the
+genre fill over a list of format words
+([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
+or to any other field.
 
 Audiobook Automatic needs the exact field, option and operation named by the
 audiobook qualification record
@@ -150,7 +152,10 @@ decision, plan, write or deletion.
   rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
   16 hours apart, then every 24 hours, never sooner than the polling
   interval. Background activity says when. **Scan now** and **Retry** start a
-  new cycle for one library at once. Repeated requests coalesce.
+  new cycle for one library at once. A Settings save that gives a library a
+  source it did not have does the same for that library, or at Resume if
+  preparation is paused; a scan under way starts again with the new source.
+  Repeated requests coalesce.
 - **Concurrency.** Two fixed lanes let ready work pass a slow item. They
   serialize catalogue publication and share provider pacing.
 - **Reuse.** An unchanged work is reused; a changed source or producer
@@ -277,7 +282,7 @@ body is refused before parsing.
 - In a names value, a name the field already lists (current, proposed by a
   source or previous) is taken as it is spelled, even with an invisible
   spelling mark such as a Persian joiner, a soft hyphen or a direction mark, so
-  names can be added beside it or reordered, and previous names with such a
+  names can be added beside it, and previous names with such a
   mark are offered. A mark in a name the owner types or changes is still
   `owner_value_invalid`. Two names that differ only by such a mark count as one
   name, so a list with both is refused the same way.
@@ -288,6 +293,15 @@ body is refused before parsing.
   or an invisible mark is `owner_value_invalid`; an empty list is
   `owner_value_required`. A name or number the field, a source or the previous
   value lists is taken as it is spelled.
+- An authors value lists the authors the field already holds in their current
+  order and in the spelling Audiobookshelf holds, matched by lower case, with
+  new names after them, because Audiobookshelf stores authors that way and a
+  write in another order or spelling never reads back as sent (#2880, #2884).
+  Any other order or spelling is `owner_value_invalid`; the names entry
+  arranges what the owner types and records the held spelling. A keep or
+  accept of authors on the case that wrote them is `unsupported` when
+  Audiobookshelf would store the value in another order or spelling (#2884).
+  Narrators keep the owner's order.
 - A pin is refused with `409 pin_change_waiting` while a change to the field
   that is not the owner's standing answer waits to be written or was written
   and not yet read back by a scan, or while the owner's choice of the advised

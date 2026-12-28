@@ -15,7 +15,10 @@ table of the library each write permission was given for (#2418), over the
 frozen v8 fixture. Format 9 to 10 changes no row (#2373), over the frozen v9
 fixture. Format 10 to 11 recreates the daily request count, which then counts
 cover comparisons and description rewrites (#2773), over the frozen v10
-fixture. Format 11 to 12 changes no row (#2876), over the frozen v11 fixture.
+fixture. Format 11 to 12 changes no row (#2876), over the frozen v11 fixture,
+format 12 to 13 adds the empty tables of what each reviewer question costs
+(#2278), over the frozen v12 fixture, and format 13 to 14 the empty table of
+each library's genre list changes (#1347), over the frozen v13 fixture.
 """
 
 from __future__ import annotations
@@ -817,6 +820,38 @@ def _grant_at_the_first_generation(
         repository.close()
 
 
+def test_an_upgrade_carries_the_consent_of_a_library_added_after_a_policy_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library added since the policy was saved stores no resolution until
+    its first book is proposed. Consent given to it before that is carried
+    like any other, and `gone`'s, which the save lapsed, is not (#2941)."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    repository = open_repository(path, create=False)
+    try:
+        with monkeypatch.context() as earlier:
+            earlier.setattr(
+                field_effect_activity, "SUPPORTED_DESTINATIONS", consent_upgrade.EARLIER
+            )
+            repository.grant_field_effect_consents("primary", ("added",), ("title",), 6)
+    finally:
+        repository.close()
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert [
+        (destination, basis["kind"])
+        for library, destination, basis in _current_rows(path)
+        if library == "added"
+    ] == [("explicit", "upgrade_added"), ("title", "upgrade")]
+    assert not any(
+        basis["kind"] == "upgrade"
+        for library, _, basis in _current_rows(path)
+        if library == "gone"
+    )
+    assert opens(path)
+
+
 @pytest.mark.parametrize(
     "resolved",
     [lambda identity: identity, lambda identity: identity[:-1] + "0"],
@@ -867,7 +902,7 @@ def test_a_bound_first_generation_carries_only_what_its_resolution_holds(
         _, document = _rewritten(
             metadata_policy.resolve_policy(profile, "books").canonical_json
         )
-        repository.bind_initial_metadata_policy_resolution(document)
+        repository.bind_metadata_policy_resolution(document)
     finally:
         repository.close()
     rows = _consents(path)
@@ -2371,10 +2406,91 @@ def test_the_frozen_v11_fixture_migrates_to_format_12_keeping_its_settings(
     assert opens(path)
 
 
-# --- The real chain: format 12 to 13, each library's genre list (#1347) -------
+# --- The real chain: format 12 to 13, what each question costs (#2278) ------
 
 _V12 = _fixture(12)
-_GENRE_STEP = 12
+_CHARGE_TABLES = {"reviewer_open_charges", "reviewer_spending"}
+
+
+def test_the_frozen_ddl_of_format_13_is_this_builds() -> None:
+    """The step's v13 literals are this build's DDL, and it creates only the
+    two charge tables: no earlier object is dropped or altered."""
+    (step,) = (
+        value for value in ledger_migrations.LEDGER_MIGRATIONS if value.source == 12
+    )
+    build = {name: sql for _, name, _, sql in schema.build_partition().ledger_objects}
+    assert (
+        ledger_migrations.V13_REVIEWER_OPEN_CHARGES_SQL
+        == (build["reviewer_open_charges"])
+    )
+    assert ledger_migrations.V13_REVIEWER_SPENDING_SQL == build["reviewer_spending"]
+    assert step.replaced == ()
+    assert step.created == frozenset(("table", name) for name in _CHARGE_TABLES)
+    assert not _query(
+        _V12,
+        "SELECT name FROM sqlite_master WHERE name IN "
+        "('reviewer_open_charges','reviewer_spending')",
+    )
+
+
+def test_the_frozen_v12_fixture_migrates_to_format_13_keeping_every_ledger_row(
+    tmp_path: Path,
+) -> None:
+    """The real command over the frozen v12 ledger keeps every earlier row
+    and creates both charge tables empty; their checks then hold."""
+    path = _copy(tmp_path / "data", _V12)
+    before = ledger_dump(path)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION
+    assert _audit(path)[-1] == (12, schema.LEDGER_FORMAT_VERSION)
+    after = ledger_dump(path)
+    assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
+        t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
+    }
+    assert after["reviewer_open_charges"] == after["reviewer_spending"] == []
+    assert _not_byte_for_byte(path) == []
+    assert opens(path)
+    rewrite(
+        path,
+        "INSERT INTO reviewer_open_charges(month,task,engine,model,worst_case,"
+        "opened_at) VALUES('2026-12','cover_taste_judge','openai','gpt-6-luna',"
+        "NULL,1)",
+    )
+    for refused in (
+        "INSERT INTO reviewer_open_charges(month,task,engine,model,worst_case,"
+        "opened_at) VALUES('2026-12','cover_taste_judge','codex','m',1,1)",
+        "INSERT INTO reviewer_open_charges(month,task,engine,model,worst_case,"
+        "opened_at) VALUES('Dec 2026','cover_observation','openai','m',1,1)",
+        "INSERT INTO reviewer_open_charges(month,task,engine,model,worst_case,"
+        "opened_at) VALUES('2026-12','cover_observation','openai','m',-1,1)",
+        "INSERT INTO reviewer_spending VALUES"
+        "('2026-12','cover_observation','openai','m',1,0,1,5,1)",
+        "INSERT INTO reviewer_spending VALUES"
+        "('2026-12','cover_observation','openai','m',1,1.5,0,0,0)",
+    ):
+        with pytest.raises(sqlite3.IntegrityError):
+            rewrite(path, refused)
+
+
+def test_the_oldest_fixture_reaches_format_13_with_both_charge_tables_empty(
+    tmp_path: Path,
+) -> None:
+    """The whole chain from the frozen v1 ledger ends with both charge tables
+    created empty, as the step from format 12 makes them."""
+    path = _copy(tmp_path / "data", _fixture(1))
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _audit(path)[-1] == (1, schema.LEDGER_FORMAT_VERSION)
+    after = ledger_dump(path)
+    assert after["reviewer_open_charges"] == after["reviewer_spending"] == []
+    assert opens(path)
+
+
+# --- The real chain: format 13 to 14, each library's genre list (#1347) -------
+
+_V13 = _fixture(13)
+_GENRE_STEP = 13
 
 
 def test_the_frozen_ddl_of_the_genre_list_step_is_this_builds() -> None:
@@ -2387,10 +2503,10 @@ def test_the_frozen_ddl_of_the_genre_list_step_is_this_builds() -> None:
         if value.source == _GENRE_STEP
     )
     build = {name: sql for _, name, _, sql in schema.build_partition().ledger_objects}
-    assert ledger_migrations.V13_GENRE_LIST_CHANGES_SQL == build["genre_list_changes"]
+    assert ledger_migrations.V14_GENRE_LIST_CHANGES_SQL == build["genre_list_changes"]
     assert all(
         build[name] == sql
-        for name, sql in ledger_migrations.V13_GENRE_LIST_CHANGE_TRIGGERS.items()
+        for name, sql in ledger_migrations.V14_GENRE_LIST_CHANGE_TRIGGERS.items()
     )
     assert (step.replaced, step.created) == (
         (),
@@ -2404,13 +2520,13 @@ def test_the_frozen_ddl_of_the_genre_list_step_is_this_builds() -> None:
     )
 
 
-def test_the_frozen_v12_fixture_migrates_keeping_every_ledger_row(
+def test_the_frozen_v13_fixture_migrates_keeping_every_ledger_row(
     tmp_path: Path,
 ) -> None:
     """The step adds the empty, append-only table of each library's genre
     list changes and changes no other ledger row: every library's list is
     the shipped one until the owner changes it."""
-    path = _copy(tmp_path / "data", _V12)
+    path = _copy(tmp_path / "data", _V13)
     before = ledger_dump(path)
     assert "genre_list_changes" not in {
         name for (name,) in _query(path, "SELECT name FROM sqlite_master")

@@ -42,7 +42,10 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.dropped_volume import leaves_only_the_series
+from mechanical_librarian.domain.dropped_volume import (
+    leaves_only_the_series,
+    tail_numbers_a_volume,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -56,10 +59,12 @@ from mechanical_librarian.domain.field_outcomes import (
     language_identity,
     language_is_unknown,
     language_outcomes_compatible,
+    languages_exclude,
     publisher_statement_valid,
 )
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
+    audiobookshelf_author_order,
     canonical_text,
     creator_list_reordered,
     description_alternative_immaterial,
@@ -174,7 +179,8 @@ from mechanical_librarian.domain.written_form import (
     DecorationFamily,
     TitleDecoration,
     edition_named,
-    lists_written_alike,
+    names_written_alike,
+    people_written_alike,
     reads_as_series,
     title_decorations,
     written_span,
@@ -192,7 +198,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v65"
+POLICY_VERSION = "fixed-conservative-v68"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
@@ -415,8 +421,7 @@ RECORDING_ASSOCIATED_ISBN_REASON = "recording_associated_isbn"
 MANIFESTATION_ISBN_VERIFICATION_REQUIRED_REASON = "manifestation_verification_required"
 # An empty ebook ISBN the file itself states, with a second witness: a record
 # of the same book stating it, or else the package and the copyright page
-# together. Each is a separate reason with its own qualification record
-# (ADR-0080 amendment, #2253).
+# together. Each is a separate reason (ADR-0080 amendment, #2253).
 FILE_STATED_ISBN_REASON = "file_stated_isbn"
 FILE_PAGE_ISBN_REASON = "file_page_isbn"
 WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
@@ -426,6 +431,13 @@ WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
 POPULATED_VALUE_MEETS_FLOOR_REASON = "populated_value_meets_floor"
 # A current language one class's display name only spells differently (#1314).
 LANGUAGE_DISPLAY_NAME_REASON = "language_display_name"
+# Two independent sources name one other language than an ebook's current one,
+# and no source names the current one or a third (#2256).
+LANGUAGE_SOURCES_CONTRADICT_REASON = "language_sources_contradict_current"
+_LANGUAGE_REPLACEMENT_REASONS = (
+    (LANGUAGE_DISPLAY_NAME_REASON,),
+    (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+)
 
 _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
     ProposalOutcome.PROPOSE_CHANGE: frozenset(
@@ -433,7 +445,7 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
             ("unique_safe_cover",),
             (EVIDENCE_LED_TITLE_REASON,),
             ("unique_typed_candidate",),
-            (LANGUAGE_DISPLAY_NAME_REASON,),
+            *_LANGUAGE_REPLACEMENT_REASONS,
             ("explicit_author_corroborates_untyped_creator",),
             ("local_attested_subtitle",),
             (VERIFIED_MANIFESTATION_ISBN_REASON,),
@@ -961,10 +973,10 @@ class ProposalResult:
                         selected_alternative.assessment
                         is ProposalAssessment.REPLACES_TARGET
                     )
-                    != (self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,))
+                    != (self.reasons in _LANGUAGE_REPLACEMENT_REASONS)
                 )
                 or (
-                    self.reasons == (LANGUAGE_DISPLAY_NAME_REASON,)
+                    self.reasons in _LANGUAGE_REPLACEMENT_REASONS
                     and (
                         self.destination is not TargetDestination.LANGUAGE
                         or len(self.alternatives) != 1
@@ -1089,6 +1101,9 @@ class ProposalSet:
     # only for the title decision (#2722, #2729). Owner surfaces read
     # `results`, where the field is `policy_ignored` and offers nothing.
     policy_withheld: tuple[ProposalResult, ...] = ()
+    # The empty fields taken from the owner's wider Book matching level, named
+    # only when there are some (ADR-0096, #2899).
+    level_fills: LevelFills | None = None
     # The set's canonical text, when `create` has just written it to name it.
     written: InitVar[str | None] = None
 
@@ -1108,6 +1123,10 @@ class ProposalSet:
             or type(self.results) is not tuple
             or tuple(value.destination for value in self.results)
             != tuple(TargetDestination)
+            or (
+                self.level_fills is not None
+                and type(self.level_fills) is not LevelFills
+            )
             or type(self.bibliographic_combinations) is not tuple
             or len(self.bibliographic_combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS
             or any(
@@ -1208,6 +1227,7 @@ class ProposalSet:
         media_kind: str = "ebook",
         derived_epoch: int = 0,
         policy_withheld: tuple[ProposalResult, ...] = (),
+        level_fills: LevelFills | None = None,
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1227,6 +1247,7 @@ class ProposalSet:
                 media_kind,
                 derived_epoch,
                 policy_withheld,
+                level_fills,
             )
         )
         return cls(
@@ -1239,6 +1260,7 @@ class ProposalSet:
             media_kind,
             derived_epoch=derived_epoch,
             policy_withheld=policy_withheld,
+            level_fills=level_fills,
             written=written,
         )
 
@@ -1251,7 +1273,11 @@ class ProposalSet:
 
     def results_set_id(self) -> str:
         """The id a set of these results alone would have."""
-        if not self.bibliographic_combinations and not self.policy_withheld:
+        if (
+            not self.bibliographic_combinations
+            and not self.policy_withheld
+            and self.level_fills is None
+        ):
             # It is these results alone, and its id was checked against them.
             return self.proposal_set_id
         return proposal_set_content_address(
@@ -1280,6 +1306,7 @@ class ProposalSet:
             self.media_kind,
             self.derived_epoch,
             self.policy_withheld,
+            self.level_fills,
         )
 
     def to_json(self) -> str:
@@ -1315,6 +1342,51 @@ class ProposalSet:
         if value.proposal_set_id != _proposal_set_id(serialized.encode("utf-8")):
             raise ProposalValueError("proposal document is not canonical")
         return value
+
+
+@dataclass(frozen=True, slots=True)
+class LevelFills:
+    """The empty fields a live set takes from a wider Book matching level.
+
+    The owner chose the level, so an empty description or genre list that only
+    the level's admissions fill is decided from them (ADR-0096, #2899). Every
+    other result of the set is the ``identifier`` one.
+    """
+
+    level: WorkIdentityLevel
+    destinations: tuple[TargetDestination, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.level) is not WorkIdentityLevel
+            or self.level is WorkIdentityLevel.IDENTIFIER
+            or type(self.destinations) is not tuple
+            or not self.destinations
+            or self.destinations
+            != tuple(
+                value for value in LEVEL_FILL_DESTINATIONS if value in self.destinations
+            )
+        ):
+            raise ProposalValueError("proposal level fills are invalid")
+
+    @classmethod
+    def from_data(cls, raw: object) -> Self:
+        stored = _object(raw, {"destinations", "work_identity_level"})
+        try:
+            return cls(
+                WorkIdentityLevel(stored["work_identity_level"]),
+                tuple(
+                    TargetDestination(value) for value in _list(stored["destinations"])
+                ),
+            )
+        except ValueError as error:
+            raise ProposalValueError("proposal level fills are invalid") from error
+
+    def to_data(self) -> dict[str, object]:
+        return {
+            "destinations": [value.value for value in self.destinations],
+            "work_identity_level": self.level.value,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -1362,6 +1434,12 @@ def ignored_policy_targets(
 # An ignored subtitle or series is cut down only after the title combinations
 # are formed, so the title is decided as with that field on Ask me (#2722).
 _WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
+# The only fields a live set may take from a wider Book matching level, and only
+# while they are empty (ADR-0096, #2899).
+LEVEL_FILL_DESTINATIONS: Final = (
+    TargetDestination.DESCRIPTION,
+    TargetDestination.GENRES,
+)
 
 
 def _policy_ignored(result: ProposalResult) -> bool:
@@ -1983,6 +2061,7 @@ def evaluate_report(
     work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
     derived_epoch: int = 0,
     genre_list: GenreList | None = None,
+    level_fills: LevelFills | None = None,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
@@ -1994,8 +2073,24 @@ def evaluate_report(
     At ``identifier`` this is the live derivation, whatever level is
     configured. A wider ``work_identity_level`` derives the level set (#1355,
     S10): the level's admissions count as representing the work for S7's
-    destinations only, and nothing else differs.
+    destinations only, and nothing else differs. ``level_fills`` replays a live
+    set that takes empty fields from that level (#2899).
     """
+    if level_fills is not None:
+        if work_identity_level is not WorkIdentityLevel.IDENTIFIER:
+            raise ProposalValueError("proposal level fills are invalid")
+        live, level_set = (
+            evaluate_report(
+                report,
+                resolved_policy_id,
+                policy_destinations,
+                work_identity_level=value,
+                derived_epoch=derived_epoch,
+                genre_list=genre_list,
+            )
+            for value in (work_identity_level, level_fills.level)
+        )
+        return with_level_fills(live, level_set, level_fills)
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
     level = level_evidence(report, work_identity_level)
@@ -2330,6 +2425,36 @@ def _written_form_drops_volume(
         and type(selected) is str
         and leaves_only_the_series(current, selected, _stated_series_names(report))
     )
+
+
+def with_level_fills(
+    live: ProposalSet, level_set: ProposalSet, fills: LevelFills
+) -> ProposalSet:
+    """The live set with its filled fields' results from the level's set."""
+    return ProposalSet.create(
+        report_id=live.report_id,
+        target_fingerprint=live.target_fingerprint,
+        results=tuple(
+            wider if value.destination in fills.destinations else value
+            for value, wider in zip(live.results, level_set.results, strict=True)
+        ),
+        resolved_policy_id=live.resolved_policy_id,
+        bibliographic_combinations=live.bibliographic_combinations,
+        media_kind=live.media_kind,
+        derived_epoch=live.derived_epoch,
+        policy_withheld=live.policy_withheld,
+        level_fills=fills,
+    )
+
+
+def level_fill_evidence(
+    report: MetadataReport, proposal: ProposalSet, destination: TargetDestination
+) -> LevelEvidence | None:
+    """The level evidence behind one result of a live set, if it has any."""
+    fills = proposal.level_fills
+    if fills is None or destination not in fills.destinations:
+        return None
+    return level_evidence(report, fills.level)
 
 
 def _isbn_result(
@@ -3760,8 +3885,15 @@ def _record_carries_book_authors(
     candidate: ProviderCandidate,
     book_authors: tuple[tuple[str, ...], ...],
 ) -> bool:
-    """Whether a record's complete authors are the book's, as the ISBN-led
-    title election compares them."""
+    """Whether a record's complete authors are the book's.
+
+    The lists are compared person by person (#2901), as ADR-0096 compares a
+    record's creators: in any order, one to one, with the dotted-initials
+    fold and a middle name or initial stated on one side only. A name on the
+    book's list that the record credits in another role (a translator,
+    narrator or illustrator) is left out of the book's side; any other name
+    either side lacks still fails.
+    """
     claims = tuple(
         claim
         for claim in candidate.claims
@@ -3775,9 +3907,30 @@ def _record_carries_book_authors(
     ):
         return False
     authors = tuple(cast("str", claim.value) for claim in claims)
-    return bool(book_authors) and all(
-        creator_sequence_methods(authors, values) for values in book_authors
+    credited = tuple(
+        claim.value
+        for claim in candidate.claims
+        if claim.kind in {ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR}
+        and claim.role not in {None, "author"}
+        and claim.scope is ClaimScope.WORK
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+        and not any(names_written_alike(claim.value, author) for author in authors)
     )
+
+    def same_people(values: tuple[str, ...]) -> bool:
+        if creator_sequence_methods(authors, values):
+            return True
+        book = tuple(
+            value
+            for value in values
+            if not any(names_written_alike(value, name) for name in credited)
+        )
+        return bool(book) and (
+            creator_list_relation(book, authors, fold_initials=True) == "same"
+        )
+
+    return bool(book_authors) and all(same_people(values) for values in book_authors)
 
 
 def _written_titles(
@@ -3878,13 +4031,17 @@ def _book_series_names(
     return names_series
 
 
-def _written_form_material_variance(report: MetadataReport) -> bool:
+def _written_form_material_variance(
+    report: MetadataReport, names_series: Callable[[str], bool]
+) -> bool:
     """Whether anything but how the title is written sets the sources apart.
 
     The ISBN-led election's conflict also covers a provider naming two works,
     an author the book's opening pages name that a record does not, and
     explicit language, translator, adapter or abridger identities that
-    disagree; the written-form rules never decide over any of them.
+    disagree; the written-form rules never decide over any of them. Two work
+    records from one provider count as two works unless they are one book
+    entered twice (#2901, `_one_work_entered_twice`).
     """
     opening_authors = tuple(
         claim.observed
@@ -3912,7 +4069,7 @@ def _written_form_material_variance(report: MetadataReport) -> bool:
             for candidate in provider.candidates
             if candidate.work_identity != "unresolved"
         }
-        if len(works) > 1:
+        if len(works) > 1 and not _one_work_entered_twice(provider, names_series):
             return True
         for candidate in provider.candidates:
             authors = tuple(
@@ -3950,6 +4107,117 @@ def _written_form_material_variance(report: MetadataReport) -> bool:
         for values in identities.values()
         for first in values
         for second in values
+    )
+
+
+# Decorations that state no series or position: a longer form by one of
+# these can never be another volume.
+_PLAIN_DECORATION_FAMILIES = frozenset(
+    {DecorationFamily.GENERIC_TAIL, DecorationFamily.SALES_BLURB_SEGMENT}
+)
+
+
+def _longer_form_of(
+    longer: str,
+    shorter: str,
+    names_series: Callable[[str], bool],
+    *,
+    series_text: bool,
+) -> bool:
+    """Whether `longer` is `shorter` plus one closed decoration that names no
+    edition, or plus a subtitle after a colon that names no edition and
+    numbers no volume (#2901). Without `series_text`, only a decoration that
+    states no series or position counts, and a subtitle neither follows the
+    book's own series name nor reads as series text."""
+    if leaves_only_the_series(longer, shorter, ()):
+        # "Example Title: Book 2" may be another volume of "Example Title".
+        return False
+    key = written_title_key(shorter)
+    if any(
+        written_title_key(decoration.clean_title) == key
+        and not edition_named(decoration.removed)
+        and (series_text or decoration.family in _PLAIN_DECORATION_FAMILIES)
+        for decoration in _closed_decorations(longer, names_series)
+    ):
+        return True
+    head, colon, tail = longer.partition(":")
+    return bool(
+        colon
+        and tail.strip()
+        and written_title_key(head) == key
+        and not edition_named(tail)
+        and not tail_numbers_a_volume(tail)
+        and (
+            series_text
+            or not (
+                names_series(head)
+                or names_series(tail.strip())
+                or reads_as_series(tail.strip(), names_series)
+            )
+        )
+    )
+
+
+def _one_work_entered_twice(
+    provider: ProviderObservation, names_series: Callable[[str], bool]
+) -> bool:
+    """Whether a provider's work records are one book entered more than once.
+
+    Every record states one work title and a complete author list, every
+    pair names the same people (ADR-0096's person-by-person comparison), and
+    every pair of titles is written alike or one is the other's longer form
+    by a subtitle or a generic tail. A different title, series text or a
+    numbered tail, an edition word, or a record without an author list keeps
+    them two works (#2901).
+    """
+    records: list[tuple[str, tuple[str, ...]]] = []
+    for candidate in provider.candidates:
+        if candidate.work_identity == "unresolved":
+            continue
+        titles = tuple(
+            claim.value
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.TITLE
+            and claim.scope is ClaimScope.WORK
+            and claim.state is FieldState.VALID
+            and type(claim.value) is str
+        )
+        authors = tuple(
+            claim
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.CREATOR
+            and claim.role == "author"
+            and claim.scope is ClaimScope.WORK
+        )
+        if (
+            len(titles) != 1
+            or not authors
+            or any(
+                claim.state is not FieldState.VALID or type(claim.value) is not str
+                for claim in authors
+            )
+        ):
+            return False
+        records.append(
+            (
+                titles[0],
+                tuple(cast("str", claim.value) for claim in authors),
+            )
+        )
+    return all(
+        (
+            written_title_key(first_title) == written_title_key(second_title)
+            or _longer_form_of(
+                first_title, second_title, names_series, series_text=False
+            )
+            or _longer_form_of(
+                second_title, first_title, names_series, series_text=False
+            )
+        )
+        and creator_list_relation(first_authors, second_authors, fold_initials=True)
+        == "same"
+        for index, (first_title, first_authors) in enumerate(records)
+        for second_title, second_authors in records[index + 1 :]
     )
 
 
@@ -4238,18 +4506,29 @@ def _written_form_title_election(
     target = targets[TargetDestination.TITLE]
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return result, {}
-    if _written_form_material_variance(report):
+    names_series = _book_series_names(report, targets)
+    if _written_form_material_variance(report, names_series):
         return result, {}
     current = target.value
     titles = _written_titles(report, targets)
-    names_series = _book_series_names(report, targets)
     current_key = written_title_key(current)
     # A title only the book itself states, such as one its contents name, is
-    # never outvoted or dropped by how the sources write theirs.
+    # never outvoted or dropped by how the sources write theirs; except that
+    # the book's own longer form of a current title two sources state, with
+    # no source stating another, does not outvote it (#2901).
+    agreed = len(titles.supported.get(current_key, ())) >= 2 and not (
+        set(titles.stated) - {current_key}
+    )
     if any(
         type(alternative.value.value) is str
         and written_title_key(alternative.value.value)
         not in {current_key, *titles.stated}
+        and not (
+            agreed
+            and _longer_form_of(
+                alternative.value.value, current, names_series, series_text=True
+            )
+        )
         for alternative in result.alternatives
     ):
         return result, {}
@@ -4351,6 +4630,12 @@ def _provider_consensus_contributor_display_election(
     provider_value = authority_displays[0][2]
     if provider_value == local_value:
         return result
+    if (
+        destination is TargetDestination.AUTHORS
+        and audiobookshelf_author_order(target.value, provider_value) != provider_value
+    ):
+        # Audiobookshelf would store another order or other capitals.
+        return result
     if not all(
         _provider_contributor_claims_agree(provider_claims, local_claims)
         for _, provider_claims, _ in authority_displays
@@ -4408,6 +4693,8 @@ def _written_form_contributor_election(
     and outnumber every other list. A current `Family, Given` name is turned
     round as a source writes that same name.
     """
+    if destination is TargetDestination.NARRATORS:
+        return _joined_narrators_kept(targets[destination], result)
     target = targets[destination]
     if (
         destination is not TargetDestination.AUTHORS
@@ -4433,25 +4720,27 @@ def _written_form_contributor_election(
     stated = tuple(
         (_provider_correlation(provider), value) for provider, _, value in displays
     )
+    # A list naming the same people in another order states the current one
+    # (#2901); the current order is what stays.
     supporting = tuple(
         (source, value)
         for source, value in stated
-        if lists_written_alike(value, current)
+        if people_written_alike(value, current)
     )
     others = tuple(
-        value for _, value in stated if not lists_written_alike(value, current)
+        value for _, value in stated if not people_written_alike(value, current)
     )
     if (
         not supporting
         or any(
-            not lists_written_alike(first, second)
+            not people_written_alike(first, second)
             for _, first in supporting
             for _, second in supporting
         )
         or any(
             type(alternative.value.value) is tuple
             and not any(
-                lists_written_alike(
+                people_written_alike(
                     cast("tuple[str, ...]", alternative.value.value), value
                 )
                 for value in (current, *(value for _, value in stated))
@@ -4469,7 +4758,7 @@ def _written_form_contributor_election(
                 {
                     source
                     for source, value in stated
-                    if lists_written_alike(value, other)
+                    if people_written_alike(value, other)
                 }
             )
             >= width
@@ -4478,7 +4767,8 @@ def _written_form_contributor_election(
     ):
         return result
     # A `Family, Given` name is turned round only into a list some source
-    # states letter for letter, accents included, and only on two sources.
+    # states letter for letter, accents included, and only on two sources or
+    # on the record the book's own ISBN found (#2901).
     own = tuple(comma_inverted_name(name) or name for name in current)
     turned = current
     if own != current and not others:
@@ -4491,9 +4781,20 @@ def _written_form_contributor_election(
                 for first, second in zip(value, own, strict=True)
             )
         }
-        if width < 2 or len(spoken) != 1:
+        own_isbn = width == 1 and any(
+            _isbn_record_states(report, provider, claims)
+            for provider, claims, value in displays
+            if value in spoken
+        )
+        if (width < 2 and not own_isbn) or len(spoken) != 1:
             return result
         turned = spoken.pop()
+    if (
+        destination is TargetDestination.AUTHORS
+        and audiobookshelf_author_order(target.value, turned) != turned
+    ):
+        # Audiobookshelf would store another order or other capitals.
+        return result
     if turned == current or others:
         preserving = tuple(
             alternative
@@ -4543,6 +4844,75 @@ def _written_form_contributor_election(
         elected.alternative_id,
         (CONTRIBUTOR_NAME_TURNED_ROUND_REASON,),
         _dependencies(destination),
+    )
+
+
+def _joined_narrators_kept(
+    target: TargetField, result: ProposalResult
+) -> ProposalResult:
+    """Keep a narrator list every other offer writes as one string (#2901).
+
+    A recording's tag often holds the cast as one value, the names joined by
+    a comma or a semicolon. When every value offered beside the current list
+    is that list joined so, in the same order and written alike, it names
+    the same people and the current list stays, with no write. A string
+    naming anyone else, or in another order, still asks.
+    """
+    if (
+        result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        or result.reasons != ("competing_evidence",)
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not tuple
+        or len(target.value) < 2
+        or not all(type(value) is str for value in target.value)
+    ):
+        return result
+    current = cast("tuple[str, ...]", target.value)
+    joined = {written_title_key(separator.join(current)) for separator in (", ", "; ")}
+    preserving = tuple(
+        alternative
+        for alternative in result.alternatives
+        if alternative.assessment is ProposalAssessment.PRESERVES_TARGET
+    )
+    if len(preserving) != 1 or not all(
+        alternative is preserving[0]
+        or (
+            type(alternative.value.value) is tuple
+            and len(alternative.value.value) == 1
+            and type(alternative.value.value[0]) is str
+            and written_title_key(alternative.value.value[0]) in joined
+        )
+        for alternative in result.alternatives
+    ):
+        return result
+    return ProposalResult(
+        TargetDestination.NARRATORS,
+        ProposalOutcome.KEEP,
+        preserving,
+        None,
+        (CONTRIBUTOR_NAMES_WRITTEN_ALIKE_REASON,),
+        _dependencies(TargetDestination.NARRATORS),
+    )
+
+
+def _isbn_record_states(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    claims: tuple[ProviderClaim, ...],
+) -> bool:
+    """Whether the record stating these claims is one the book's own ISBN
+    found, through a lane `_target_backed_lookup_contains` accepts."""
+    references = {claim.reference for claim in claims}
+    return any(
+        references <= {claim.reference for claim in candidate.claims}
+        and any(
+            lane.kind is ProviderQueryKind.ISBN
+            and _target_backed_lookup_contains(
+                report, provider, candidate, required_lane=lane
+            )
+            for lane in provider.lanes
+        )
+        for candidate in provider.candidates
     )
 
 
@@ -7560,6 +7930,18 @@ def _evaluate(
             (LANGUAGE_DISPLAY_NAME_REASON,),
             dependencies,
         )
+    contradicting = _language_sources_contradict(
+        destination, target, observations, alternatives, report
+    )
+    if contradicting is not None:
+        return ProposalResult(
+            destination,
+            ProposalOutcome.PROPOSE_CHANGE,
+            (contradicting,),
+            contradicting.alternative_id,
+            (LANGUAGE_SOURCES_CONTRADICT_REASON,),
+            dependencies,
+        )
     if target.state in {
         TargetFieldState.UNLOADED,
         TargetFieldState.MALFORMED,
@@ -7781,6 +8163,93 @@ def _language_respelling(
     )
 
 
+def _language_sources_contradict(
+    destination: TargetDestination,
+    target: TargetField,
+    observations: tuple[_Observed, ...],
+    alternatives: tuple[ProposalAlternative, ...],
+    report: MetadataReport,
+) -> ProposalAlternative | None:
+    """The language an ebook's sources state in place of its current one (#2256).
+
+    Every source that states a language names this one, and at least two
+    independent sources do so on a record the book's own ISBN reached that
+    names this book's title and author. A record that leaves either open is no
+    witness: it may be the original edition of a translation carrying its ISBN.
+    The observations are read rather than the
+    alternatives, because one that only respells the current value is no longer
+    an alternative here. The file's own package stating the current language does
+    not count for it, because Audiobookshelf read the current value there.
+    """
+    if (
+        destination is not TargetDestination.LANGUAGE
+        or report.audio is not None
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not str
+        or (current := language_equivalence_class(target.value)) is None
+    ):
+        return None
+    local = _local_correlation(report)
+    stated: dict[bool, set[tuple[str, str | None] | None]] = {True: set(), False: set()}
+    for observed in observations:
+        stated[observed.correlation == local].add(
+            language_equivalence_class(cast("str", observed.value.value))
+        )
+    if len(stated[False]) != 1:
+        return None
+    (named,) = stated[False]
+    if (
+        named is None
+        or not languages_exclude(named[0], current[0])
+        or stated[True] - {named, current}
+    ):
+        return None
+    context = report_work_identity_context(report)
+    claims: list[LocalClaim | ProviderClaim] = [*report.local_claims]
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            claims.extend(candidate.claims)
+    # A value nobody can read, the file's own included, may name a third.
+    unreadable = any(
+        claim.kind is ClaimKind.LANGUAGE
+        and claim.scope is ClaimScope.EDITION
+        and claim.state not in {FieldState.VALID, FieldState.ABSENT}
+        for claim in claims
+    )
+    if context is None or unreadable:
+        return None
+    witnesses = {
+        _provider_correlation(provider)
+        for provider in field_evidence_providers(report)
+        for candidate in provider.candidates
+        if any(
+            claim.kind is ClaimKind.LANGUAGE
+            and claim.scope is ClaimScope.EDITION
+            and claim.state is FieldState.VALID
+            # A record stating "undetermined" names no language.
+            and type(claim.value) is str
+            and language_equivalence_class(claim.value) == named
+            for claim in candidate.claims
+        )
+        and _accepted_provider_manifestation_anchor(
+            report, provider.provider, candidate
+        )
+        and provider_candidate_work_identity_contradiction(candidate, *context)
+        is WorkIdentityContradiction.NOT_CONTRADICTED
+    }
+    if len(witnesses) < 2:
+        return None
+    return next(
+        (
+            value
+            for value in alternatives
+            if type(value.value.value) is str
+            and language_equivalence_class(value.value.value) == named
+        ),
+        None,
+    )
+
+
 def _field_policy_conflicts(
     destination: TargetDestination,
     alternatives: tuple[ProposalAlternative, ...],
@@ -7859,7 +8328,8 @@ def _respelled_people(
 ) -> tuple[ProposalValue, bool]:
     """The value one authors or narrators alternative states, and whether it
     was respelled to the target's own: a stored listed translator kept
-    (#1878), an incumbent spelling (#1283), a recording's order (#1252) or a
+    (#1878), an incumbent spelling (#1283), the order Audiobookshelf keeps
+    (#1252, #2880) or a
     producer-credited author's stored credit (#1880).
     """
     respelled = False
@@ -7887,27 +8357,29 @@ def _respelled_people(
         if spellings != proposal_value and (
             _matches(destination, target.value, spellings)
             or (
-                report.audio is not None
-                and destination is TargetDestination.AUTHORS
+                destination is TargetDestination.AUTHORS
                 and creator_list_reordered(target.value, spellings.value)
             )
         ):
             proposal_value = spellings
             respelled = True
     if (
-        report.audio is not None
-        and destination is TargetDestination.AUTHORS
+        destination is TargetDestination.AUTHORS
         and target.state is TargetFieldState.VALUE
-        and creator_list_reordered(target.value, proposal_value.value)
-    ):
-        # A recording's authors in another order name the same people, so
-        # the alternative states the target's own order and preserves it
-        # rather than adding to it; an ebook's order stays a difference
-        # (#1252). It is then one alternative with any source that names
-        # them in that order (#2074).
-        proposal_value = _value(
-            destination, tuple(cast("tuple[str, ...]", target.value))
+        and type(proposal_value.value) is tuple
+        and (
+            ordered := audiobookshelf_author_order(
+                target.value, cast("tuple[str, ...]", proposal_value.value)
+            )
         )
+        != proposal_value.value
+    ):
+        # Audiobookshelf keeps a book's authors in their order and adds new
+        # names after them, so the alternative states that order (#2880). The
+        # same authors in another order then preserve the field, and are one
+        # alternative with any source that names them in its order (#1252,
+        # #2074).
+        proposal_value = _value(destination, ordered)
         respelled = True
     if (
         destination is TargetDestination.AUTHORS
@@ -8087,6 +8559,12 @@ def _alternatives(
             kept = with_library_spelling(
                 destination, target.value, proposal_value.value
             )
+            if destination is TargetDestination.AUTHORS and type(kept) is tuple:
+                # A name now in the library's spelling is one the book has,
+                # so it takes its place in Audiobookshelf's order (#2880).
+                kept = audiobookshelf_author_order(
+                    target.value, cast("tuple[str, ...]", kept)
+                )
             if kept != proposal_value.value:
                 proposal_value = _value(
                     destination, cast("str | tuple[str, ...]", kept)
@@ -8913,8 +9391,8 @@ def _verified_manifestation_isbn_election(
         )
     if not qualified and report.audio is None and len(result.alternatives) == 1:
         alternative = result.alternatives[0]
-        witness = file_stated_isbn_witness(report, alternative)
-        if witness is not None:
+        reason = _file_stated_isbn_reason(report, alternative)
+        if reason is not None:
             if alternative.assessment is ProposalAssessment.PRESERVES_TARGET:
                 return result
             return ProposalResult(
@@ -8922,7 +9400,7 @@ def _verified_manifestation_isbn_election(
                 ProposalOutcome.PROPOSE_CHANGE,
                 result.alternatives,
                 alternative.alternative_id,
-                (witness[0],),
+                (reason,),
                 result.dependencies,
             )
     return ProposalResult(
@@ -8935,17 +9413,13 @@ def _verified_manifestation_isbn_election(
     )
 
 
-def file_stated_isbn_witness(
+def _file_stated_isbn_reason(
     report: MetadataReport,
     alternative: ProposalAlternative,
-) -> tuple[str, tuple[str, ...]] | None:
-    """The reason an ebook ISBN the file states is elected, and its witnesses.
+) -> str | None:
+    """The reason an ebook ISBN the file states is elected (ADR-0080, #2253).
 
-    The election and the owner's private sample list both read it, so the
-    list shows exactly the records the rule counted (ADR-0080 amendment,
-    #2253). It returns the reason and the providers whose same-book records
-    witness the ISBN (none for the page case), or ``None`` when any condition
-    fails: not a placeholder, no other ISBN stated at the back of the book, the
+    ``None`` when any condition fails: not a placeholder, no other ISBN stated at the back of the book, the
     file's own accepted claim of the family, no print or ambiguous label of
     it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
@@ -8982,7 +9456,7 @@ def file_stated_isbn_witness(
     ) or any(claim.applicability in {"print", "ambiguous"} for claim in local):
         return None
     context = target_work_identity_context(report.target)
-    witnesses: set[str] = set()
+    witnessed = False
     for provider in field_evidence_providers(report):
         for candidate in provider.candidates:
             claims = tuple(
@@ -9018,14 +9492,14 @@ def file_stated_isbn_witness(
                     for claim in claims
                 )
             ):
-                witnesses.add(provider.provider)
-    if witnesses:
-        return FILE_STATED_ISBN_REASON, tuple(sorted(witnesses))
+                witnessed = True
+    if witnessed:
+        return FILE_STATED_ISBN_REASON
     if any(claim.basis == "package_metadata" for claim in local) and any(
         claim.basis == "opening_matter" and claim.rear_provenance is None
         for claim in local
     ):
-        return FILE_PAGE_ISBN_REASON, ()
+        return FILE_PAGE_ISBN_REASON
     return None
 
 
@@ -9715,9 +10189,11 @@ def _proposal_data(
     media_kind: str,
     derived_epoch: int,
     policy_withheld: tuple[ProposalResult, ...] = (),
+    level_fills: LevelFills | None = None,
 ) -> dict[str, object]:
     return {
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
+        **({} if level_fills is None else {"level_fills": level_fills.to_data()}),
         "media_kind": media_kind,
         **(
             {"policy_withheld": [value.to_data() for value in policy_withheld]}
@@ -9757,6 +10233,10 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         keys.add("policy_withheld")
         if not _list(raw["policy_withheld"]):
             raise ProposalValueError("proposal document is invalid")
+    fills = None
+    if type(raw) is dict and "level_fills" in raw:
+        keys.add("level_fills")
+        fills = LevelFills.from_data(raw["level_fills"])
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -9784,6 +10264,7 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         policy_withheld=tuple(
             _result_from_data(value) for value in _list(root.get("policy_withheld", []))
         ),
+        level_fills=fills,
     )
     if (
         root["schema_version"] != proposal_set.schema_version
@@ -9957,7 +10438,9 @@ __all__ = [
     "malformed_identifier",
     "admitted_source_records",
     "LEVEL_READ_DESTINATIONS",
+    "LEVEL_FILL_DESTINATIONS",
     "LevelEvidence",
+    "LevelFills",
     "LevelAdmissionRecord",
     "LevelIdentityInputs",
     "candidate_title_and_creator_evidence",
@@ -9966,6 +10449,8 @@ __all__ = [
     "provider_candidate_bound_identifiers",
     "provider_candidate_level_admission",
     "level_evidence",
+    "level_fill_evidence",
+    "with_level_fills",
     "proposal_alternative_from_data",
     "DECORATION_EQUIVALENCE_DECORATED_CONSENSUS_REASON",
     "DECORATION_EQUIVALENCE_PROVIDER_DISSENT_REASON",
@@ -9974,6 +10459,7 @@ __all__ = [
     "DECORATION_TIDY_TITLE_REASONS",
     "FILE_PAGE_ISBN_REASON",
     "FILE_STATED_ISBN_REASON",
+    "LANGUAGE_SOURCES_CONTRADICT_REASON",
     "BibliographicCombination",
     "BibliographicSelection",
     "BibliographicSelectionKind",
@@ -10000,7 +10486,6 @@ __all__ = [
     "ProposalValueKind",
     "case_series_names",
     "evaluate_report",
-    "file_stated_isbn_witness",
     "source_named_genre_result",
     "ignored_policy_targets",
     "mark_stripped_letters",

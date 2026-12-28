@@ -41,6 +41,9 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     mark_preparation_work_fresh,
     preparation_work_id,
 )
+from mechanical_librarian.adapters.persistence.review_scans import (
+    request_source_scans,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_EFFECT_HELD_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
@@ -1821,6 +1824,36 @@ def test_a_work_a_cover_write_marked_will_be_prepared_again(
 
     assert marked() == (1, False)
     assert _discovered(database, references) == ("extraction", "queued")
+
+
+def test_a_library_given_a_source_will_be_scanned_again(tmp_path: Path) -> None:
+    """A save that gives a library a source marks its closed scan, and the next
+    start or Resume scans it, so the install is not quiet until then (#1495)."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    report = _cover_report(
+        tmp_path, connection="primary", library="ebooks", item="covered", identity="4"
+    )
+    _admit_report(repository, report)
+    repository.close()
+    _prepare_works(database, "complete")
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+
+    def given() -> tuple[object, object]:
+        quiescence = cast(
+            "dict[str, dict[str, object]]", _assemble(database, recovery)["quiescence"]
+        )
+        return (
+            quiescence["will_run"]["libraries_given_a_source"],
+            quiescence["quiescent"],
+        )
+
+    assert given() == (0, True)
+    connection = sqlite3.connect(database)
+    with connection:
+        request_source_scans(connection, (("primary", "ebooks"),), 300)
+    connection.close()
+    assert given() == (1, False)
 
 
 # A7 (GitHub review 6499855447): the field-effect scheduler's own work.

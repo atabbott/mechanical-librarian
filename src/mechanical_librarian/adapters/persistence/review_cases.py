@@ -55,6 +55,9 @@ from mechanical_librarian.adapters.persistence.genre_lists import (
     proposal_genre_list,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     reconcile_case_level_in_transaction,
 )
@@ -490,6 +493,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 destinations,
                 derived_epoch=derived_epoch(self._connection),
                 genre_list=own_genre_list,
+                level_fills=proposal_set.level_fills,
             ).to_json()
         ):
             raise ReviewAdmissionIncompatibleError
@@ -503,6 +507,8 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
         if not genre_list_current(
             self._connection, proposal_set, report, destinations, self._documents
         ):
+            raise ReviewAdmissionStaleError
+        if level_fills_changed(self._connection, report, current_policy, proposal_set):
             raise ReviewAdmissionStaleError
         if self._connection.execute(
             "SELECT report_id FROM current_metadata_report_lineages WHERE connection_name=? AND library_name=? AND item_id=?",
@@ -846,6 +852,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                     derived_epoch=derived_epoch(self._connection),
                     genre_list_revision=genre_list_revision,
                     genre_list=genre_list,
+                    level_fills=proposal.level_fills,
                 )
                 or report.target.to_data() != case.target
                 or report.target.fingerprint != case.target_fingerprint

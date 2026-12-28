@@ -3169,7 +3169,13 @@ def test_a_cast_repeating_a_member_in_two_spellings_is_never_written(destination
         for value in evaluate_report(report).results
         if value.destination.value == destination
     )
-    assert [value.value.value for value in result.alternatives] == [members]
+    # Audiobookshelf keeps the author the book has first and adds the other
+    # spelling after it, so the authors alternative is offered in that order
+    # (#2880); narrators keep the provider's order.
+    offered = (
+        members if destination == "narrators" else ("Seán Example", "Sean Example")
+    )
+    assert [value.value.value for value in result.alternatives] == [offered]
 
 
 @pytest.mark.parametrize(

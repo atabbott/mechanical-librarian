@@ -400,6 +400,37 @@ def test_activation_carries_each_current_consent_to_the_new_policy(
     assert _consent_rows(effects) == rows
 
 
+def test_activity_reads_the_consent_of_a_library_added_after_a_policy_save(
+    effects: _EffectEnvironment,
+) -> None:
+    """The active policy covers a library added since it was saved, before its
+    first book stores the resolution: an earlier policy's grant lapsed by the
+    policy, and one given now counts, in Activity as at a write (#2941)."""
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 1)
+    _activate_replacement(effects, ("remaining",), 2)
+    _consent_library(effects, "library-1")
+
+    def read() -> tuple[object, object]:
+        activity = effects.repository.field_effect_activity_data(
+            1, include_events=False
+        )
+        return activity["consented_destinations"], activity["lapsed_consents"]
+
+    assert read() == (
+        [],
+        [{"connection": "primary", "library": "books", "reason": "policy_changed"}],
+    )
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+    effects.repository.grant_field_effect_consents("primary", ("books",), ("title",), 3)
+    effects.repository.current_field_effect_consent("primary", "books", "title")
+    assert read() == (
+        [{"connection": "primary", "library": "books", "destination": "title"}],
+        [],
+    )
+
+
 def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
     effects: _EffectEnvironment,
 ) -> None:
@@ -3250,21 +3281,14 @@ def test_isbn_uses_persisted_guarded_effect_authority(
         )
         effects.repository.persist_shadow_outcome(case_id, 4)
     elif destination in {"file_stated_isbn", "file_page_isbn", "malformed_isbn"}:
-        # A file-stated ISBN is written once its own record exists, through
-        # the same guarded path and the unchanged write authority (#2253),
-        # and so is its replacement of a current ISBN that is not valid,
-        # over the stored text as the pre-value (#2429).
+        # A file-stated ISBN is written through the same guarded path and the
+        # unchanged write authority (#2253). Its replacement of a current ISBN
+        # that is not valid is too, once its own record exists, over the
+        # stored text as the pre-value (#2429).
         from mechanical_librarian.domain import rich_metadata_qualification
         from tests.support.proposal_evidence import file_stated_isbn_report
 
         case = "page" if destination == "file_page_isbn" else "source"
-        monkeypatch.setattr(
-            rich_metadata_qualification,
-            "FILE_STATED_ISBN_QUALIFICATION_SHA256"
-            if case == "source"
-            else "FILE_PAGE_ISBN_QUALIFICATION_SHA256",
-            "7" * 64,
-        )
         if destination == "malformed_isbn":
             monkeypatch.setattr(
                 rich_metadata_qualification,
@@ -8618,6 +8642,55 @@ def test_audiobook_pair_recomputed_plan_tamper_still_refuses_persist(
         "SELECT COUNT(*) FROM field_effects"
     ).fetchone() == (1,)
     assert not audiobook_pair.patches()
+
+
+@pytest.mark.parametrize("genre", ("Fantasy", "Hard Sci-Fi"))
+def test_an_unaccepted_recording_writes_its_one_genre_list(
+    effects: _EffectEnvironment, genre: str
+) -> None:
+    """Every other field routed to Automatic beside it still asks (#2898).
+
+    A genre the list reads as another is written as its source names it.
+    """
+    from tests.support.genre_reports import audiobook_genre_report
+
+    report = audiobook_genre_report(
+        ("Audiobook",),
+        (genre,),
+        recording_runtime="40000.000",
+        language="English",
+    )
+    case_id, _ = publish_audiobook_preview(
+        effects.repository, report, ("genres", "description_fill", "title_layout")
+    )
+    effects.repository.persist_shadow_outcome(case_id, 4)
+    (document,) = effects.repository.get_review_case_decisions(case_id)
+    decision = AutomaticDecision.from_json(document)
+    assert (decision.destination, decision.outcome) == ("genres", "candidate")
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.pre_value == ["Audiobook"]
+    assert snapshot.decision_value == {"kind": "list", "value": [genre]}
+    effects.repository.grant_field_effect_consents(
+        "primary", ("audio",), ("genres",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="genres",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    assert service.apply(operation.plan.plan_id).state == "verified"
 
 
 @pytest.mark.parametrize("supplied", (True, False, None))

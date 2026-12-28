@@ -10,7 +10,11 @@ from typing import TypeVar, cast
 
 from mechanical_librarian.domain.genre_list import EffectiveGenreList, GenreList
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    LevelFills,
+    ProposalSet,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
@@ -101,14 +105,15 @@ class ActivityDocuments:
         derived_epoch: int,
         genre_list_revision: int,
         genre_list: GenreList,
+        level_fills: LevelFills | None = None,
     ) -> str:
-        """``evaluate_report(...).to_json()`` at the default identifier level.
+        """``evaluate_report(...).to_json()`` of one live set.
 
-        The memo holds only for that level, which is why none can be passed.
         The caller passes the ``report`` that ``report_document`` parsed to;
         the report is keyed by that text. The policy id, the destinations, the
-        epoch and the revision of the report's library list `genre_list` is,
-        which the caller reads on every call, complete the key. An
+        epoch, the revision of the report's library list `genre_list` is and
+        the level fills, which the caller reads on every call, complete the
+        key. An
         input of any other type is evaluated without the store, so it refuses
         as before; a refusal is never held.
         """
@@ -118,6 +123,7 @@ class ActivityDocuments:
             or (resolved_policy_id is not None and type(resolved_policy_id) is not str)
             or type(derived_epoch) is not int
             or type(genre_list_revision) is not int
+            or (level_fills is not None and type(level_fills) is not LevelFills)
             or (
                 policy_destinations is not None
                 and (
@@ -135,6 +141,7 @@ class ActivityDocuments:
                 policy_destinations,
                 derived_epoch=derived_epoch,
                 genre_list=genre_list,
+                level_fills=level_fills,
             ).to_json()
         memo = (
             *key,
@@ -144,6 +151,7 @@ class ActivityDocuments:
             else tuple(sorted(policy_destinations.items())),
             derived_epoch,
             genre_list_revision,
+            level_fills,
         )
         held = self._held(self._reviewed, memo)
         if held is not _MISSING:
@@ -154,6 +162,7 @@ class ActivityDocuments:
             policy_destinations,
             derived_epoch=derived_epoch,
             genre_list=genre_list,
+            level_fills=level_fills,
         ).to_json()
         self._hold(self._reviewed, memo, value, len(value))
         return value

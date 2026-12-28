@@ -71,7 +71,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterReviewerError,
+    QuestionCharge,
+)
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -97,6 +100,7 @@ from tests.support.cover_taste_judgements import (
     _taste,
 )
 from tests.support.cover_taste_library import WORKS, _library
+from tests.support.question_charges import LedgerCharge, RecordingCharge, charged
 
 NOW = 1_000_000
 DAY = 86_400
@@ -124,7 +128,9 @@ def _verdict(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
 
 class _Client:
     """The engine: it sends each question, then answers it; `unsent` is
-    raised before a question is sent, as a refused lookup is (#2189)."""
+    raised before a question is sent, as a refused lookup is (#2189). Each
+    question's charge, from `charging`, opens just before it is sent
+    (ADR-0120)."""
 
     def __init__(self, library: _Library, answer: Answer | None = None) -> None:
         self.library = library
@@ -132,10 +138,9 @@ class _Client:
         self.items: list[str] = []
         self.check: Callable[[], None] = lambda: None
         self.unsent: BaseException | None = None
-        # Whether another question is the paused service's check (#2817), and
-        # how often this one was about to be sent.
-        self.taken = False
-        self.checks = 0
+        self.charging: Callable[[], QuestionCharge] = RecordingCharge
+        # How often a question was about to be sent.
+        self.opened = 0
         # Whether each question came with a count for the upgrade notice.
         self.counted: list[bool] = []
 
@@ -158,22 +163,22 @@ class _Client:
         self.counted.append(sent is not None)
         if self.unsent is not None:
             raise self.unsent
-        if sent is not None:
-            sent()
-        item = self.item(request)
-        self.items.append(item)
-        self.check()
-        answer = (
-            _verdict(request) if self.answer is None else self.answer(item, request)
-        )
-        if isinstance(answer, BaseException):
-            raise answer
-        return cast(TasteJudgeReply, answer)
 
-    def take_check(self) -> None:
-        self.checks += 1
-        if self.taken:
-            raise ReviewerAccessApplicationError("quota_exhausted")
+        def ask() -> TasteJudgeReply:
+            if sent is not None:
+                sent()
+            item = self.item(request)
+            self.items.append(item)
+            self.check()
+            answer = (
+                _verdict(request) if self.answer is None else self.answer(item, request)
+            )
+            if isinstance(answer, BaseException):
+                raise answer
+            return cast(TasteJudgeReply, answer)
+
+        self.opened += 1
+        return charged(self.charging(), ask)
 
     def close(self) -> None:
         pass
@@ -216,6 +221,9 @@ def _service(
 ) -> tuple[CoverTasteJudgeService, _Access]:
     store = library.repository.cover_taste_judge_store()
     access = _Access(client)
+    client.charging = lambda: LedgerCharge(
+        library.repository.reviewer_access_store(), "cover_taste_judge", clock, limit
+    )
     service = CoverTasteJudgeService(
         lambda: store,
         access,  # type: ignore[arg-type]  # reason: the two methods the service reads
@@ -401,7 +409,7 @@ def test_an_engine_that_cannot_open_pauses_without_recording(library) -> None:
     access.out = True
     service.wake(NOW)
     assert _rows(library) == [] and _count(library) == []
-    assert client.checks == 0
+    assert client.opened == 0
     access.out = False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS - 1) is False
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS)
@@ -409,17 +417,23 @@ def test_an_engine_that_cannot_open_pauses_without_recording(library) -> None:
 
 def test_a_check_another_question_took_pauses_without_recording(library) -> None:
     """While its service is out of credit, a judgement whose turn another
-    question took is not sent, counted or recorded, and is tried again
-    (#2817)."""
+    question took is refused unsent as its charge opens: not counted or
+    recorded, and tried again after the outage pause (#2817, ADR-0120)."""
     _version(library.repository)
     client = _Client(library)
     clock = _Clock()
     service, _access = _service(library, client, clock)
-    client.taken = True
+    ledger = client.charging
+    client.charging = lambda: RecordingCharge(
+        refuse=ReviewerAccessApplicationError("quota_exhausted")
+    )
     service.wake(NOW)
-    assert (client.checks, client.items) == (1, [])
-    assert _rows(library) == [] and _count(library) == []
-    client.taken = False
+    assert (client.opened, client.items) == (1, [])
+    # It waits as a credit refusal's judgement does, uncounted; which item is
+    # due first is not this test's.
+    assert [row[1:] for row in _rows(library)] == [(1, "requested", None)]
+    assert _count(library) == []
+    client.charging = ledger
     clock.now = NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
     assert service.wake(clock.now - 1) is False
     assert service.wake(clock.now)
@@ -453,7 +467,9 @@ def test_a_restart_ends_a_running_judgement_interrupted(library) -> None:
     rows = _rows(library)
     assert rows[0][2:] == ("failed", "interrupted")
     assert rows[0][0] not in client.items
-    assert _count(library) == [(2, None)]
+    # The interrupted claim was never sent, so only the wake's question counts
+    # toward the day (ADR-0120).
+    assert _count(library) == [(1, None)]
 
 
 def test_a_version_settles_before_it_is_judged(library) -> None:
@@ -1358,12 +1374,16 @@ def _kept_service(
     library: _Library, client: _Client, answers: SQLiteReviewerAnswerStore
 ) -> CoverTasteJudgeService:
     store = library.repository.cover_taste_judge_store()
+    clock = _Clock()
+    client.charging = lambda: LedgerCharge(
+        library.repository.reviewer_access_store(), "cover_taste_judge", clock, 50
+    )
     return CoverTasteJudgeService(
         lambda: store,
         _Access(client),  # type: ignore[arg-type]  # reason: the two methods the service reads
         library.artifacts.read_preview_digest,
         daily_limit=50,
-        clock=_Clock(),
+        clock=clock,
         answers=answers,
     )
 
@@ -1534,10 +1554,11 @@ def _reviewer_requests(library) -> list[tuple[str, int]]:
 def test_the_upgrade_notice_counts_a_first_question_once_it_is_sent(
     library,
 ) -> None:
-    """A claim says whether it is the pair's first question and counts it
-    only against the day's ceiling; the upgrade notice counts a first
-    question as it is sent, and not one a restart ended before it was, nor
-    the owner's Try again (#2189, #2155).
+    """A claim says whether it is the pair's first question and counts
+    nothing: its charge counts it against the day's ceiling as it is sent
+    (ADR-0120); the upgrade notice counts a first question as it is sent,
+    and not one a restart ended before it was, nor the owner's Try again
+    (#2189, #2155).
 
     Negative control: with the count made in the claim (main before
     #2189), the claim the restart interrupted is counted too."""
@@ -1548,7 +1569,7 @@ def test_the_upgrade_notice_counts_a_first_question_once_it_is_sent(
     claimed = store.claim(due.consideration_id, version, NOW, "example/vision", 50)
     assert claimed is not None and claimed[1] is True
     assert _reviewer_requests(library) == []
-    assert _count(library) == [(1, None)]
+    assert _count(library) == []
     client = _Client(library)
     service, access = _service(library, client, _Clock())
     # The restart ends that claim, never sent; the wake's own first question

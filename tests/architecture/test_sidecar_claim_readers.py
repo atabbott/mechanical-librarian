@@ -77,9 +77,13 @@ _READERS: dict[str, str] = {
         "asin_by_basis"
     ),
     "domain/proposal_set.py::_series_observations": "beside_target",
+    # Moved unchanged from rich_metadata_preview (#1311).
+    "domain/proven_record.py::item_language_values": "refusal",
+    # Whether an ASIN lane was asked with the item's own ASIN, never an
+    # asserted one (#1311), as `local_identifier_asins` reads it.
+    "domain/proven_record.py::_own_asin_lane": "asin_by_basis",
     "domain/provider_value_language.py::established_work_languages": ("beside_target"),
     "domain/reviewer_decision_summary.py::creator_role_evidence": "display",
-    "domain/rich_metadata_preview.py::_item_languages": "refusal",
     "domain/shadow_outcome.py::_withdrawn_audiobook_identity": "refusal",
     "application/metadata_report.py::audiobook_discovery_plan": "asin_by_basis",
     "application/metadata_report.py::_asserted_asin_references": "asin_by_basis",

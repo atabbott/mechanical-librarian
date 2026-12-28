@@ -145,20 +145,27 @@ _SOURCE_ISBN = "9780306406157"
 
 
 def sourced_language_report(
-    sources: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[str, ...], ...],
     current: str | None = None,
     *,
     local: tuple[str, ...] = (),
     state: TargetFieldState | None = None,
+    record: tuple[str | None, str | None] | None = None,
+    library: tuple[str, tuple[str, ...] | None] = ("Current title", ("Ada Writer",)),
+    local_state: FieldState = FieldState.VALID,
 ) -> MetadataReport:
     """An ebook whose sources, matched on its own ISBN, each state a language.
 
     `sources` pairs an upstream authority with the language it states; two
-    entries naming one authority repeat one upstream record. `local` is what
-    the file itself says, and `current` the library's value (#2251).
+    entries naming one authority repeat one upstream record, and a third part is
+    the record's ISBN when it is not the book's own. `local` is what
+    the file itself says, unreadable in another `local_state`, and `current`
+    the library's value (#2251). `record`
+    is the title and author each source gives the book, either left out as
+    `None`, and `library` the title and authors the library gives it (#2256).
     """
     providers = []
-    for index, (authority, value) in enumerate(sources):
+    for index, (authority, value, *isbn) in enumerate(sources):
         name = f"source{index}"
         edition = f"{name}-edition"
         providers.append(
@@ -170,7 +177,7 @@ def sourced_language_report(
                         name,
                         edition,
                         ClaimKind.ISBN,
-                        _SOURCE_ISBN,
+                        isbn[0] if isbn else _SOURCE_ISBN,
                         scope=ClaimScope.EDITION,
                         applicability="ebook",
                     ),
@@ -182,6 +189,35 @@ def sourced_language_report(
                         scope=ClaimScope.EDITION,
                         order=1,
                     ),
+                    *(
+                        ()
+                        if record is None or record[0] is None
+                        else (
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.TITLE,
+                                record[0],
+                                scope=ClaimScope.WORK,
+                                order=2,
+                            ),
+                        )
+                    ),
+                    *(
+                        ()
+                        if record is None or record[1] is None
+                        else (
+                            _claim(
+                                name,
+                                edition,
+                                ClaimKind.CREATOR,
+                                record[1],
+                                scope=ClaimScope.WORK,
+                                role="author",
+                                order=3,
+                            ),
+                        )
+                    ),
                 ),
                 authority=authority,
             )
@@ -190,7 +226,7 @@ def sourced_language_report(
         LocalClaim.create(
             kind=ClaimKind.LANGUAGE,
             observed=value,
-            canonical=value,
+            canonical=value if local_state is FieldState.VALID else None,
             excerpt=value,
             applicability="not_applicable",
             checksum="not_applicable",
@@ -198,6 +234,7 @@ def sourced_language_report(
             scope=ClaimScope.EDITION,
             basis="opening_matter",
             occurrence=index + 3,
+            state=local_state,
         )
         for index, value in enumerate(local)
     )
@@ -207,8 +244,24 @@ def sourced_language_report(
         or (TargetFieldState.MISSING if current is None else TargetFieldState.VALUE),
         current,
     )
+    overrides = {"language": field}
+    if record is not None:
+        overrides |= {
+            "title": TargetField(
+                TargetDestination.TITLE, TargetFieldState.VALUE, library[0]
+            ),
+            "authors": TargetField(
+                TargetDestination.AUTHORS,
+                TargetFieldState.MISSING
+                if library[1] is None
+                else TargetFieldState.VALUE,
+                library[1],
+            ),
+        }
     return _report(
-        fields=_fields(language=field), local_claims=claims, providers=tuple(providers)
+        fields=_fields("Current title", **overrides),
+        local_claims=claims,
+        providers=tuple(providers),
     )
 
 

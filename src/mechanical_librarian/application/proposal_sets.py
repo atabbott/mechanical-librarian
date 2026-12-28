@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol, cast
+from typing import Protocol
 
 from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.metadata_report import (
@@ -11,10 +11,10 @@ from mechanical_librarian.application.metadata_report import (
     ReportNotFoundError,
 )
 from mechanical_librarian.domain.genre_list import GenreList
+from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
-    human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -26,6 +26,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueError,
     evaluate_report,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 
 class ProposalSetError(RuntimeError):
@@ -68,6 +69,8 @@ class ProposalSetRepository(Protocol):
     def current_genre_list(self, library: str) -> tuple[int, GenreList]:
         """The library's genre list revision and its reader (#1347)."""
         ...
+
+    def book_matching_level(self) -> WorkIdentityLevel: ...
 
     def publish_proposal(self, proposal_set: ProposalSet) -> str: ...
 
@@ -133,22 +136,19 @@ class CreateProposalSet:
     def _evaluate(
         self, report: MetadataReport, policy: ResolvedMetadataPolicy | str
     ) -> ProposalSet:
-        # ``type(policy) is str`` is an exact-type test over the declared
-        # ``ResolvedMetadataPolicy | str`` union, so each arm is already
-        # proven; mypy simply does not narrow inside a conditional expression.
         try:
-            return evaluate_report(
+            epoch = self._repository.derived_epoch()
+            genre_list = self._repository.current_genre_list(report.target.library)[1]
+            if isinstance(policy, str):
+                return evaluate_report(
+                    report, policy, None, derived_epoch=epoch, genre_list=genre_list
+                )
+            return live_proposal_set(
                 report,
-                policy
-                if type(policy) is str
-                else cast("ResolvedMetadataPolicy", policy).resolved_id,
-                None
-                if type(policy) is str
-                else human_review_destinations(cast("ResolvedMetadataPolicy", policy)),
-                derived_epoch=self._repository.derived_epoch(),
-                genre_list=self._repository.current_genre_list(report.target.library)[
-                    1
-                ],
+                policy,
+                self._repository.book_matching_level(),
+                epoch,
+                genre_list,
             )
         except ProposalSetError:
             raise

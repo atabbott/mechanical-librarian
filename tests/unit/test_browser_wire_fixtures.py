@@ -60,7 +60,10 @@ from mechanical_librarian.application.owner_settings import (
 )
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    QuestionCharge,
+    openrouter_profile,
+)
 from mechanical_librarian.domain.cover_taste import TasteProfile
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
@@ -107,6 +110,7 @@ from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.name_variants import named_report
+from tests.support.question_charges import charged
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
 from tests.support.reviewer_access_doubles import _Lab, _OpenRouter
@@ -160,11 +164,15 @@ class _WireOpenRouter(_OpenRouter):
         packet: bytes,
         schema: bytes,
         *,
+        charge: QuestionCharge,
         sent: Callable[[], object] | None = None,
     ) -> str:
-        if sent is not None:
-            sent()
-        return _runner(profile, instruction, packet, schema, ())
+        def ask() -> str:
+            if sent is not None:
+                sent()
+            return _runner(profile, instruction, packet, schema, ())
+
+        return charged(charge, ask)
 
 
 @contextmanager

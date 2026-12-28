@@ -185,9 +185,10 @@ def test_tags_edit_compares_both_media_on_the_same_captured_inputs(
     def compile_after_read(*args, **kwargs):
         assert not reader._connection.in_transaction
         compilation_reads.append(args[0].report_id)
-        return evaluate_report(*args, **kwargs)
+        return compiled(*args, **kwargs)
 
-    monkeypatch.setattr(policy_application, "evaluate_report", compile_after_read)
+    compiled = policy_application.live_proposal_set
+    monkeypatch.setattr(policy_application, "live_proposal_set", compile_after_read)
     preview = preview_policy(draft, libraries, {}, reader)
     assert sorted(compilation_reads) == sorted(
         report.report_id for report in reports for _ in range(2)
@@ -224,7 +225,7 @@ def test_tags_edit_compares_both_media_on_the_same_captured_inputs(
         for case in impact.comparisons
         for field in case.fields
     )
-    monkeypatch.setattr(policy_application, "evaluate_report", evaluate_report)
+    monkeypatch.setattr(policy_application, "live_proposal_set", compiled)
     reader.close()
     assert database.read_bytes() == before
 

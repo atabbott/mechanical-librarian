@@ -30,6 +30,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     cover_aware_qualified_policy_options,
 )
 from mechanical_librarian.domain.genre_list import GenreList
+from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyError,
@@ -46,7 +47,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
-    evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.rich_metadata_preview import (
@@ -68,6 +68,7 @@ from mechanical_librarian.domain.shadow_outcome import (
     rich_fields_left_to_owner,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.configuration import ApplicationConfiguration
@@ -220,7 +221,7 @@ class CurrentPolicyResolutionRepository(Protocol):
 
     def active_metadata_policy(self) -> str: ...
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str: ...
+    def bind_metadata_policy_resolution(self, document: str) -> str: ...
 
 
 def current_resolved_policy(
@@ -249,7 +250,7 @@ def current_resolved_policy(
         if persisted != configured_resolution:
             raise ReviewCaseError("configuration")
         return persisted
-    bound_id = repository.bind_initial_metadata_policy_resolution(
+    bound_id = repository.bind_metadata_policy_resolution(
         configured_resolution.canonical_json
     )
     if bound_id != configured_resolution.resolved_id:
@@ -278,6 +279,8 @@ class PolicyPreviewLibraryCapture:
     resolution: ResolvedMetadataPolicy | None
     current_unapplied_count: int
     pairs: tuple[tuple[MetadataReport, ProposalSet], ...]
+    # The Book matching level both policies fill empty fields from (#2899).
+    level: WorkIdentityLevel
     # One per pair; none at all reads as no work having a comparison.
     covers: tuple[PolicyPreviewCover | None, ...] = ()
     # The library's current genre list, read in the preview's snapshot; both
@@ -465,14 +468,12 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
-# outcome's own words. A file-stated ISBN is held until its record exists
-# (#2253), and so is replacing an ISBN that is not valid (#2429).
+# outcome's own words. Replacing an ISBN that is not valid is held until its
+# record exists (#2429).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
     {
         "automatic_unqualified",
         "owner_link_unqualified",
-        "file_isbn_unqualified",
-        "file_page_isbn_unqualified",
         "malformed_isbn_unqualified",
     }
 )
@@ -901,19 +902,19 @@ def _library_impact(
     # outcome rows both read the same pair of pure proposal results.
     compiled_pairs = tuple(
         (
-            evaluate_report(
+            live_proposal_set(
                 report,
-                active.resolved_id,
-                active_destinations,
-                derived_epoch=proposal.derived_epoch,
-                genre_list=captured.genre_list,
+                active,
+                captured.level,
+                proposal.derived_epoch,
+                captured.genre_list,
             ),
-            evaluate_report(
+            live_proposal_set(
                 report,
-                resolved.resolved_id,
-                resolved_destinations,
-                derived_epoch=proposal.derived_epoch,
-                genre_list=captured.genre_list,
+                resolved,
+                captured.level,
+                proposal.derived_epoch,
+                captured.genre_list,
             ),
         )
         for report, proposal in pairs

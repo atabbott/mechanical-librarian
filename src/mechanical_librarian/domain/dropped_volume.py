@@ -152,6 +152,17 @@ def _volume_first(text: str) -> tuple[str, str] | None:
     return volume[0], rest if re.search(r"\w", rest) else ""
 
 
+def tail_numbers_a_volume(tail: str) -> bool:
+    """Whether text after a title's colon numbers a volume of that title:
+    "Book Eleven", "Part II of the Saga", "2" and "2: Return", but not the
+    subtitle "12 Rules for Life", where the number counts its own words."""
+    found = _volume_first(_comparable(tail))
+    if found is None:
+        return False
+    volume, rest = found
+    return re.fullmatch(r"\w+", volume) is None or re.match(r" \w", rest) is None
+
+
 def _is_first(volume: str) -> bool:
     number = _NUMBER.search(volume)
     return number is not None and number[0].lstrip("0") in _FIRST
@@ -260,4 +271,4 @@ def named_within(name: str, text: str) -> bool:
     return re.search(start + re.escape(inner) + end, _loose(text)) is not None
 
 
-__all__ = ["leaves_only_the_series"]
+__all__ = ["leaves_only_the_series", "tail_numbers_a_volume"]

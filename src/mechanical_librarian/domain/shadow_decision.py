@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
 from mechanical_librarian.domain.field_value_comparison import (
+    CATALOGUE_NOTE_LENGTH,
+    CATALOGUE_NOTE_OPENINGS,
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
     contributor_credit_prefixed,
@@ -23,6 +25,7 @@ from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
+    LANGUAGE_SOURCES_CONTRADICT_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     mark_stripped_letters,
     mark_stripped_title,
@@ -43,7 +46,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v39"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v41"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -74,8 +77,12 @@ _REASON_CODES = frozenset(
         "unsupported_destination",
     }
 )
-# Both media's synopsis rules refuse the same praise shape (#1283).
-_PRAISE_RULE = {
+# Both media's synopsis rules refuse the same praise shape (#1283) and the same
+# short catalogue note (#2899).
+_NOT_A_SYNOPSIS_RULE = {
+    "catalogue_note_refused": True,
+    "catalogue_note_openings": list(CATALOGUE_NOTE_OPENINGS),
+    "catalogue_note_shorter_than": CATALOGUE_NOTE_LENGTH,
     "mostly_quoted_praise_refused": True,
     "praise_quote_block": "balanced_double_quoted_span_and_dash_attribution",
     "praise_attribution_ends": ["line_end", "next_quote", "full_stop_after_word"],
@@ -118,7 +125,7 @@ _RULE_TABLE = {
         "source_record_tiebreak": ["provider", "candidate_identity"],
         "safety_identity_and_source_conflict_precede_fitness": True,
         "explicit_owner_choice_unchanged": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_synopsis": {
         "execution": "rich_metadata_preview",
@@ -171,7 +178,7 @@ _RULE_TABLE = {
         "language_gate": "stated_source_language_else_marketplace",
         "preserve_other_safe_plain_incumbents": True,
         "safety_and_identity_precede_comparison": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_genres": {
         "execution": "rich_metadata_preview",
@@ -221,6 +228,17 @@ _RULE_TABLE = {
             "million_copies",
             "number_one",
         ],
+    },
+    # A fill writes one series, so an ebook offered several is the owner's
+    # until a whole list is written (#2932, ADR-0119).
+    "ebook_several_series": {
+        "execution": "rich_metadata_preview",
+        "options": ["primary_narrative", "source_order", "all_qualified"],
+        "target": "empty",
+        "chosen_list_minimum": 2,
+        "refusal": "series_several_offered",
+        "whole_list_stays_choosable": True,
+        "audiobook_unchanged": True,
     },
     "subtitle_series_restatement": {
         "execution": "rich_metadata_preview",
@@ -289,6 +307,7 @@ _RULE_TABLE = {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
+        "language_replacement_without_local_evidence": "ebook_and_every_source_names_it_and_two_independent_providers_on_the_book_isbn",
         "proposal_evidence_sufficiency_required_for": ["authors", "title"],
         "same_candidate_provider_correlation_required_for": ["title"],
         "source_evidence_report_only_destinations": sorted(
@@ -1045,6 +1064,11 @@ def _candidate_is_eligible(
         and support["local_evidence"] == 0
         and support["independent_provider_correlations"] >= 2
     )
+    # The proposal already proved the sources: two, independent, on the book's
+    # own ISBN, with none naming the current language or a third (#2256).
+    source_language_replacement = destination == "language" and reasons == [
+        LANGUAGE_SOURCES_CONTRADICT_REASON
+    ]
     if (
         (
             not source_evidence_report_only
@@ -1066,6 +1090,7 @@ def _candidate_is_eligible(
             and not decoration_tidy_title
             and not independent_title
             and not source_language_fill
+            and not source_language_replacement
             and support["local_evidence"] != (0 if provider_consensus_title else 1)
         )
         or (

@@ -57,6 +57,9 @@ export const FinishTray = ({
     const reveal = (event: FocusEvent) => {
       const focused = event.target
       if (pressing || !element || !(focused instanceof Element) || element.contains(focused)) return
+      // A route that takes focus as it opens holds the tray and is shown from
+      // its top; bringing it clear would open the page already scrolled.
+      if (focused.contains(element)) return
       if (getComputedStyle(element).position !== 'sticky') return
       const control = focused.getBoundingClientRect()
       const bar = element.getBoundingClientRect()

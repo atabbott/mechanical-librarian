@@ -9,7 +9,9 @@
 - Superseded by: ADR-0109 for the Codex engine, its image artifacts, seccomp
   profile, Bubblewrap sandbox, reviewer memory ceilings and device sign-in
 - Amended by: [ADR-0095](0095-learned-cover-taste-profile.md) (accepted
-  2026-12-07: two new reviewer tasks)
+  2026-12-07: two new reviewer tasks);
+  [ADR-0120](0120-limit-what-the-reviewer-spends.md) (accepted 2026-12-27: what
+  an OpenRouter request says about price)
 
 ## Context
 
