@@ -102,7 +102,7 @@ def answering_reader(
     details: dict[str, dict[str, Any]],
     *,
     library: dict[str, Any] | None = None,
-    others: tuple[dict[str, Any], ...] = (),
+    others: tuple[object, ...] = (),
     container: str = "/media",
 ) -> AudiobookshelfCatalogueReader:
     """A reader over one library of these items. A row states its item's own

@@ -1143,7 +1143,8 @@ def _other_libraries(
     others: list[tuple[str, str]] = []
     for value in payload["libraries"]:
         stated = value if type(value) is dict else {}
-        known = stated.get("id") if _is_text(stated.get("id")) else ""
+        stated_id = stated.get("id")
+        known = stated_id if _is_text(stated_id) else ""
         if known != library_id:
             others.extend((known, folder) for folder in _library_folders(stated)[0])
     return tuple(others)
