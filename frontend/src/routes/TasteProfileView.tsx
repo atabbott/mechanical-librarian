@@ -278,10 +278,9 @@ function SuggestionsHeld({ view }: { view: TasteProfile }) {
   const line =
     resumes !== null && spending.reached?.at != null
       ? // The build line above says the limit already (`tasteAtLimit`).
-        (view.build?.failure === 'unavailable' ? suggestionsResume : suggestionsAtLimit)(
-          resumes,
-          new Date(),
-        )
+        (view.configured && view.build?.failure === 'unavailable'
+          ? suggestionsResume
+          : suggestionsAtLimit)(resumes, new Date())
       : spending.taste.suggestions_held
         ? suggestionsWaiting
         : null

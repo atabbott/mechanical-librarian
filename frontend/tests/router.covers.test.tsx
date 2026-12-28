@@ -2782,6 +2782,36 @@ describe('Covers → Taste profile (#1372)', () => {
     expect(screen.getAllByText(/reached your monthly limit/u)).toHaveLength(1)
   })
 
+  it('says the whole suggestions line when no build line says the limit', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        configured: false,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Mechanical Librarian reached your monthly limit. Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+  })
+
   it('says suggestions wait for the monthly limit and links Activity to ask for them', async () => {
     renderRoute(tasteRoute, {
       ...tasteHttp({ ...ready, judge: { ...ready.judge, configured: true } }),
