@@ -823,6 +823,99 @@ describe('Library → Genres route (#1347)', () => {
     expect(field).toHaveValue('Dread')
   })
 
+  it('reloads to the detail’s heading when the refused control is gone', async () => {
+    const user = userEvent.setup()
+    // Another window leaves the name out first: Leave out is gone after the reload.
+    const http = genresHttp()
+    const send = http.changeGenreList.getMockImplementation()
+    const elsewhere = (change: GenreChange) => async () => {
+      await send?.(change, 'elsewhere')
+      throw new ApiError(409, 'genre_list_changed')
+    }
+    http.changeGenreList.mockImplementationOnce(
+      elsewhere({
+        library: 'books',
+        revision: 0,
+        replace: false,
+        change: 'leave_out',
+        name_token: token('Dark Academia'),
+      }),
+    )
+    renderRoute(open(`name:${token('Dark Academia')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Leave out' }))
+    await user.click(
+      within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload genres' }),
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Leave out' })).toBeNull())
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 2, name: 'Dark Academia' })).toHaveFocus(),
+    )
+    cleanup()
+    // Another window takes the name off the genre: its row is gone after the reload.
+    const genre = genresHttp()
+    const sendGenre = genre.changeGenreList.getMockImplementation()
+    genre.changeGenreList.mockImplementationOnce(async () => {
+      await sendGenre?.(
+        {
+          library: 'books',
+          revision: 0,
+          replace: false,
+          change: 'make_unknown',
+          name_token: token('Ghosts'),
+        },
+        'elsewhere',
+      )
+      throw new ApiError(409, 'genre_list_changed')
+    })
+    renderRoute(open(`genre:${genreId('Horror')}`), genre)
+    await user.click(await screen.findByRole('button', { name: 'Remove Ghosts' }))
+    await user.click(
+      within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload genres' }),
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Ghosts' })).toBeNull())
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 2, name: /^Horror/u })).toHaveFocus(),
+    )
+  })
+
+  it('keeps focus on the library picker when a switch closes what was open', async () => {
+    const user = userEvent.setup()
+    const libraries = [
+      { library: 'books', label: 'Books' },
+      { library: 'audiobooks', label: 'Audiobooks' },
+    ]
+    const http = genresHttp({ ...startingList(), libraries })
+    const { router } = renderRoute(`${open(`genre:${genreId('Horror')}`)}&library=books`, http)
+    expect(await screen.findByRole('heading', { level: 2, name: /^Horror/u })).toBeVisible()
+    http.getGenreList.mockImplementation(async () => ({
+      ...startingList(),
+      library: 'audiobooks',
+      libraries,
+    }))
+    await pick(user, 'Library', 'Audiobooks')
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'genres',
+        library: 'audiobooks',
+      }),
+    )
+    const picker = screen.getByRole('combobox', { name: 'Library' })
+    await waitFor(() => expect(picker).toHaveTextContent('Audiobooks'))
+    // Two timer turns, as any later focus move would wait.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(picker).toHaveFocus()
+    cleanup()
+    // An open name too.
+    const named = genresHttp({ ...startingList(), libraries })
+    renderRoute(`${open(`name:${token('Dark Academia')}`)}&library=books`, named)
+    expect(await screen.findByRole('heading', { level: 2, name: 'Dark Academia' })).toBeVisible()
+    await pick(user, 'Library', 'Audiobooks')
+    const again = screen.getByRole('combobox', { name: 'Library' })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(again).toHaveFocus()
+  })
+
   it('clears a refusal left beside one control once a change starts from another', async () => {
     const user = userEvent.setup()
     const http = genresHttp()

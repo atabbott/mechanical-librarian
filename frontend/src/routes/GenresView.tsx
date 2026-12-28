@@ -262,9 +262,16 @@ const failureOf = (error: unknown): Failure => {
  * it: only that set shows a failure, so a refusal left from an earlier change
  * goes once another starts.
  */
-const ChangeOwner = createContext<{ active: string; claim: (id: string) => void }>({
+const ChangeOwner = createContext<{
+  active: string
+  claim: (id: string) => void
+  // Where Reload genres puts focus when the refused control is gone after
+  // the list is read again: the detail's heading, or the list's.
+  home: { current: () => HTMLElement | null }
+}>({
   active: '',
   claim: () => undefined,
+  home: { current: () => null },
 })
 
 /**
@@ -324,7 +331,7 @@ function useGenreChange(list: GenreListView) {
       last.current = null
       const back = sentFrom.current
       void invalidateForegroundQueries(client, { queryKey: ['genres'] }).then(() =>
-        focusSoon(() => (back?.isConnected ? back : null)),
+        focusSoon(() => (back?.isConnected ? back : owner.home.current())),
       )
     },
     clear: () => setFailure(undefined),
@@ -1185,8 +1192,9 @@ const heading = (
 /** The view, with the one change in progress shared by every control set. */
 export default function GenresView() {
   const [active, claim] = useState('')
+  const home = useRef<() => HTMLElement | null>(() => null)
   return (
-    <ChangeOwner.Provider value={{ active, claim }}>
+    <ChangeOwner.Provider value={{ active, claim, home }}>
       <GenresPage />
     </ChangeOwner.Provider>
   )
@@ -1238,11 +1246,19 @@ function GenresPage() {
   const titleRef = useRef<HTMLHeadingElement>(null)
   const listTitle = useRef<HTMLHeadingElement>(null)
   const rows = useRef(new Map<string, HTMLButtonElement>())
+  const { home: homeRef } = useContext(ChangeOwner)
+  useEffect(() => {
+    homeRef.current = () => titleRef.current ?? listTitle.current
+  }, [homeRef])
   const shown = useRef(search.open)
+  // A library switch closes what was open, but focus stays on the picker.
+  const switching = useRef(false)
   useEffect(() => {
     const before = shown.current
     shown.current = search.open
-    if (before === search.open) return
+    const switched = switching.current
+    switching.current = false
+    if (before === search.open || switched) return
     if (search.open !== undefined) titleRef.current?.focus()
     else if (before !== undefined) (rows.current.get(before) ?? listTitle.current)?.focus()
   }, [search.open])
@@ -1436,12 +1452,13 @@ function GenresPage() {
                     value: item.library,
                     label: item.label,
                   }))}
-                  onChange={(value) =>
+                  onChange={(value) => {
+                    switching.current = search.open !== undefined
                     void navigate({
                       search: { lens: search.lens, view: 'genres', library: value },
                       resetScroll: false,
                     })
-                  }
+                  }}
                 />
               </div>
             ) : null}
