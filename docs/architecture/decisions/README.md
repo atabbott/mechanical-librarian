@@ -88,7 +88,7 @@ status line that says who accepted it and when.
 | [0075](0075-independent-evidence-led-titles.md) | accepted; amended 2026-12-25 | Elect ISBN-linked ebook titles independently |
 | [0076](0076-dependency-build-provenance.md) | accepted; partly superseded by 0073 and 0087 | Separate dependency build provenance from qualification |
 | [0077](0077-owned-responsive-review-reads.md) | accepted; amended for #2117; amendment accepted 2026-12-24 | Own responsive review reads with compact currentness checks |
-| [0078](0078-preparation-claim-and-crash-recovery.md) | accepted; amendment 1 accepted 2026-11-26; amendment 2 accepted 2026-12-25; amendment 3 proposed 2026-12-28 | Keep preparation ownership and recover from crashes |
+| [0078](0078-preparation-claim-and-crash-recovery.md) | accepted; amendment 1 accepted 2026-11-26; amendment 2 accepted 2026-12-25; amendment 3 accepted 2026-12-28 | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
 | [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253 and #2898; #2429 amendment accepted 2026-12-25 | Verify ebook ISBNs without image retrieval |
 | [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |

@@ -147,7 +147,8 @@ A lone segment without records, or one followed by more, still refuses.
 
 ## Amendment 3: wait out a held database instead of stopping (2026-12-28)
 
-- Status: proposed. It narrows the uncommittable settlement in the body above.
+- Status: accepted (accepted by the owner on 2026-12-28). It narrows the
+  uncommittable settlement in the body above.
 
 Another connection can hold the database for longer than SQLite's five-second
 wait. The attempt that met it then changed nothing, so what is stored is known
