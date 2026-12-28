@@ -31,6 +31,7 @@ import {
 import { focusAfterRetry } from '../focusAfterRetry'
 import {
   suggestionsAtLimit,
+  suggestionsResume,
   suggestionsWaiting,
   tasteAtLimit,
   tasteLimitResumes,
@@ -276,7 +277,11 @@ function SuggestionsHeld({ view }: { view: TasteProfile }) {
   const resumes = tasteLimitResumes(spending)
   const line =
     resumes !== null && spending.reached?.at != null
-      ? suggestionsAtLimit(resumes, new Date())
+      ? // The build line above says the limit already (`tasteAtLimit`).
+        (view.build?.failure === 'unavailable' ? suggestionsResume : suggestionsAtLimit)(
+          resumes,
+          new Date(),
+        )
       : spending.taste.suggestions_held
         ? suggestionsWaiting
         : null

@@ -2752,6 +2752,36 @@ describe('Covers → Taste profile (#1372)', () => {
     },
   )
 
+  it('says the suggestions line without the limit sentence the build line says', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+    expect(screen.getAllByText(/reached your monthly limit/u)).toHaveLength(1)
+  })
+
   it('keeps Try again for a build that failed while the limit was not reached', async () => {
     const http = tasteHttp({
       ...ready,

@@ -308,8 +308,11 @@ export const dialogBody = (view: ReviewerSpendingView, row: SpendingEstimate, na
     : `${name} writes description suggestions for your ${works} works again, an estimated ${amount}. ${leftOfLimit(view)} At the limit, books are prepared without the remaining suggestions.`
 }
 
-// Covers → Taste profile, for the suggestions the limit holds.
+// Covers → Taste profile, for the suggestions the limit holds; beside a
+// build line that says the limit already, only when they resume.
+export const suggestionsResume = (resumes: number, now: Date) =>
+  `Suggestions resume on ${formatWhen(resumes, now)}, or sooner if you raise the limit.`
 export const suggestionsAtLimit = (resumes: number, now: Date) =>
-  `Mechanical Librarian reached your monthly limit. Suggestions resume on ${formatWhen(resumes, now)}, or sooner if you raise the limit.`
+  `Mechanical Librarian reached your monthly limit. ${suggestionsResume(resumes, now)}`
 export const suggestionsWaiting =
   'Suggestions wait until the new questions fit what is left of your monthly limit.'
