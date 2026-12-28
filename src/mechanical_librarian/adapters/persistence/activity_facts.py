@@ -587,13 +587,13 @@ def _bindings(
             candidate("cover_safeguard", row["selection_id"])
         else:
             document = json.loads(json.loads(row["document"])["decision_document"])
-            for name, field in (
+            for name, document_key in (
                 ("review_cases", "review_case_id"),
                 ("metadata_reports", "report_id"),
                 ("proposal_sets", "proposal_set_id"),
                 ("current_cover_considerations", "review_case_id"),
             ):
-                dependency(name, document[field])
+                dependency(name, document[document_key])
             dependency(
                 "resolution_identity",
                 document["resolved_policy_id"],

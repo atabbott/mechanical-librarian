@@ -679,7 +679,7 @@ def _load_bridge_data(connection: sqlite3.Connection) -> _BridgeData:
             report.file.identity,
         ):
             raise MetadataReportError("qualification-state source is incompatible")
-        current_files.append((*row[:4], report.report_id))
+        current_files.append((row[0], row[1], row[2], row[3], report.report_id))
     current_lineages = []
     for row in connection.execute(
         "SELECT connection_name,library_name,item_id,report_id "
@@ -695,7 +695,7 @@ def _load_bridge_data(connection: sqlite3.Connection) -> _BridgeData:
             report.target.item,
         ):
             raise MetadataReportError("qualification-state source is incompatible")
-        current_lineages.append((*row[:3], report.report_id))
+        current_lineages.append((row[0], row[1], row[2], report.report_id))
     return _BridgeData(
         tuple(unique_reports[key] for key in sorted(unique_reports)),
         tuple(current_files),
