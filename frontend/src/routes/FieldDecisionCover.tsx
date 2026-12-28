@@ -1017,6 +1017,20 @@ function LibraryCoverChoicesContent({
       ? null
       : `${reviewCaseId} ${field.coverTasteSuggestion.verdict_id}`,
   )
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320). A comparison refused while its service is
+  // paused is asked again once the service answers, and one refused at the
+  // daily limit once the limit resets, as their reasons say, so neither
+  // offers a retry of its own (#2279, #2773, ADR-0120).
+  const retryable =
+    consideration?.current === true &&
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
+    !pauseRefusal(consideration.reviewerFailureCode) &&
+    consideration.reviewerFailureCode !== 'daily_limit'
+  // Nor while the monthly limit would refuse it: reached, or a model with no
+  // price. An owner's retry of a held question goes out (ADR-0120 S11).
+  const spending = useReviewerSpending(http, retryable)
   if (consideration?.current !== true)
     return (
       <PrepareCoverComparison field={field} disabled={disabled} cover={cover} failure={failure} />
@@ -1077,19 +1091,6 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
-  // An audiobook's covers are never reviewed visually, so a retry could
-  // never run a review (#2320). A comparison refused while its service is
-  // paused is asked again once the service answers, and one refused at the
-  // daily limit once the limit resets, as their reasons say, so neither
-  // offers a retry of its own (#2279, #2773, ADR-0120).
-  const retryable =
-    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
-    !(audioFileFormat(mediaKind) || mediaKind === 'audio') &&
-    !pauseRefusal(consideration.reviewerFailureCode) &&
-    consideration.reviewerFailureCode !== 'daily_limit'
-  // Nor while the monthly limit would refuse it: reached, or a model with no
-  // price. An owner's retry of a held question goes out (ADR-0120 S11).
-  const spending = useReviewerSpending(http, retryable)
   const reviewerRetryable = retryable && !retryRefused(spending.data, 'cover_observation')
   return (
     <section
