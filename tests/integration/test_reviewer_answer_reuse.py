@@ -28,7 +28,10 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from tests.support.reviewer_answer_volume import (
     KEY,
     TASKS,
+    _access,
+    _limit,
     _report,
+    _spend,
     _Volume,
     prepared_volume,
 )
@@ -301,8 +304,6 @@ def test_under_a_monthly_limit_only_the_real_request_is_held_and_counted(
     nor counted, and neither is a kept description; a work that gained a
     picture holds one question, counted once, and once released it sends
     the one request holding that picture alone."""
-    from tests.integration.test_reviewer_spending_held import _access, _limit, _spend
-
     volume.prices = dict.fromkeys(TASKS, 450_000_000)
     _first_read_and_regeneration(volume)
     view = _limit(volume, 10)

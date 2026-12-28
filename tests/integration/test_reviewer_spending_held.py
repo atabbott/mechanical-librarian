@@ -14,19 +14,23 @@ from __future__ import annotations
 import calendar
 import sqlite3
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
     ReviewerAccessStoreError,
 )
-from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from tests.support.reviewer_answer_volume import _report, _Volume, prepared_volume
+from tests.support.reviewer_answer_volume import (
+    _access,
+    _limit,
+    _report,
+    _spend,
+    _Volume,
+    prepared_volume,
+)
 
 _DAY = 86_400
 _QUESTION = 450_000_000
@@ -46,14 +50,6 @@ def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
     value.now = 20_000 * _DAY + 1_000
     monkeypatch.setattr(time, "time", lambda: float(value.now))
     return value
-
-
-def _access(volume: _Volume, act: Callable[[ReviewerAccessOperations], Any]) -> Any:
-    repository = open_repository(volume.database, cross_thread=True)
-    try:
-        return act(volume.access(repository))
-    finally:
-        repository.close()
 
 
 def _read(volume: _Volume, *, steps: int | None = None) -> dict[str, int]:
@@ -91,36 +87,6 @@ def _attempts(volume: _Volume) -> list[tuple[object, ...]]:
             "SELECT consideration_id FROM cover_considerations UNION ALL "
             "SELECT attempt_id FROM description_advice_attempts ORDER BY 1"
         ).fetchall()
-
-
-def _limit(volume: _Volume, dollars: int | None) -> Any:
-    view = _access(volume, lambda access: access.spending())
-    return _access(
-        volume, lambda access: access.set_monthly_limit(dollars, view.revision)
-    )
-
-
-def _spend(volume: _Volume, amount: int) -> None:
-    """A question the month already paid for, settled at ``amount``."""
-    repository = open_repository(volume.database, cross_thread=True)
-    try:
-        store = repository.reviewer_access_store()
-        opened = store.open_question(
-            "description_rewrite",
-            "openrouter",
-            "synthetic/other",
-            store.read()[0].revision,
-            volume.now,
-            5_000,
-            amount,
-            early=True,
-            exempt=True,
-        )
-        assert not isinstance(opened, str)
-        store.settle_question(opened.charge_id, amount)
-        repository._connection.commit()
-    finally:
-        repository.close()
 
 
 _HELD = [("item-1", "spending_held", "spending_held")] + [

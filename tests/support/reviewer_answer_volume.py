@@ -527,3 +527,43 @@ def prepared_volume[V: _Volume](
         repository.close()
     value.counts.clear()
     return value
+
+
+# Under a monthly limit (ADR-0120): the operations over the volume's own
+# database, a limit in whole dollars, and a question already paid for.
+def _access(volume: _Volume, act: Callable[[ReviewerAccessOperations], Any]) -> Any:
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        return act(volume.access(repository))
+    finally:
+        repository.close()
+
+
+def _limit(volume: _Volume, dollars: int | None) -> Any:
+    view = _access(volume, lambda access: access.spending())
+    return _access(
+        volume, lambda access: access.set_monthly_limit(dollars, view.revision)
+    )
+
+
+def _spend(volume: _Volume, amount: int) -> None:
+    """A question the month already paid for, settled at ``amount``."""
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        store = repository.reviewer_access_store()
+        opened = store.open_question(
+            "description_rewrite",
+            "openrouter",
+            "synthetic/other",
+            store.read()[0].revision,
+            volume.now,
+            5_000,
+            amount,
+            early=True,
+            exempt=True,
+        )
+        assert not isinstance(opened, str)
+        store.settle_question(opened.charge_id, amount)
+        repository._connection.commit()
+    finally:
+        repository.close()
