@@ -881,6 +881,41 @@ class SpendingEstimateView(_Closed):
     estimate: _Amount | None
 
 
+def _bounded(amount: int | None) -> int | None:
+    """An amount a view can carry; above the wire's bound, no estimate."""
+    return None if amount is None or amount > 2**53 - 1 else amount
+
+
+def _estimate_row(
+    task: Literal["cover_observation", "description_rewrite"],
+    engine: ReviewerEngine,
+    model: str,
+    prices: ModelPrices | None,
+    group: SpendingGroup,
+) -> SpendingEstimateView:
+    """One model's estimate for every work, each asked once (decision 12)."""
+    each = _bounded(
+        per_question(
+            task, prices, group.settled.get((task, engine, model)), _evidence()
+        )
+    )
+    return SpendingEstimateView(
+        task=task,
+        engine=engine,
+        model=model,
+        works=group.works,
+        per_question=each,
+        estimate=None if each is None else _bounded(each * group.works),
+    )
+
+
+class TestedDescriptionModel(DescriptionModelMetadata):
+    """A tested description model's prices and capability, and its estimate
+    for every work, so choosing it asks first like any other (ADR-0120)."""
+
+    estimate: SpendingEstimateView | None = None
+
+
 class SpendingTasteView(_Closed):
     """One taste profile build's estimate, the suggestions due and theirs."""
 
@@ -1430,10 +1465,11 @@ class ReviewerAccessOperations:
 
     def test_description_model(
         self, api_key: str, model: str
-    ) -> DescriptionModelMetadata:
-        """Observe price and capability before selecting a description task."""
+    ) -> TestedDescriptionModel:
+        """Observe price and capability before selecting a description task,
+        with the model's estimate for every work."""
 
-        def test() -> DescriptionModelMetadata:
+        def test() -> TestedDescriptionModel:
             document, saved_key = self._snapshot()
             key = api_key or saved_key or ""
             if not credential(key):
@@ -1447,13 +1483,25 @@ class ReviewerAccessOperations:
                 ):
                     raise ReviewerAccessApplicationError("model_unavailable")
                 self._require_revision(document.revision)
-                return DescriptionModelMetadata.model_validate(
+                now = int(self._clock())
+                group = cast(
+                    "SpendingGroup",
+                    self._serialized(lambda: self._repository.spending_group(now)),
+                )
+                return TestedDescriptionModel.model_validate(
                     {
                         "model": model,
                         "observed_at": account.observed_at,
                         "prompt_price": account.prompt_price,
                         "completion_price": account.completion_price,
                         "request_price": account.request_price,
+                        "estimate": _estimate_row(
+                            "description_rewrite",
+                            "openrouter",
+                            model,
+                            catalogue(account.prompt_price, account.completion_price),
+                            group,
+                        ),
                     }
                 )
             except OpenRouterReviewerError as error:
@@ -2447,12 +2495,12 @@ class ReviewerAccessOperations:
                 description_rewrite=counts["description_rewrite"],
                 cover_taste_judge=due,
                 at_limit=not group.held,
-                estimate=estimate(waiting_questions),
+                estimate=_bounded(estimate(waiting_questions)),
                 fits=fits(waiting_questions, left),
                 answer="without" if group.answer == "without" else None,
             )
         )
-        rows = []
+        rows: list[SpendingEstimateView] = []
         for task in ("cover_observation", "description_rewrite"):
             chosen: list[tuple[ReviewerEngine, str, ModelPrices | None]] = [
                 (entry.engine, entry.model, lab_prices(entry.engine, entry.model))
@@ -2462,20 +2510,10 @@ class ReviewerAccessOperations:
             selection = _task_model(document, task)
             if selection is not None and selection[0] == "openrouter":
                 chosen.append(selection)
-            for service, model, prices in chosen:
-                each = per_question(
-                    task, prices, group.settled.get((task, service, model)), _evidence()
-                )
-                rows.append(
-                    SpendingEstimateView(
-                        task=task,
-                        engine=service,
-                        model=model,
-                        works=group.works,
-                        per_question=each,
-                        estimate=None if each is None else each * group.works,
-                    )
-                )
+            rows.extend(
+                _estimate_row(task, service, model, prices, group)
+                for service, model, prices in chosen
+            )
         build, judge = (
             _waiting(group, document, {task: 1})[0].per_question
             for task in ("cover_taste_build", "cover_taste_judge")
@@ -2484,9 +2522,9 @@ class ReviewerAccessOperations:
             waiting,
             rows,
             SpendingTasteView(
-                build=build,
+                build=_bounded(build),
                 suggestions_due=due,
-                suggestions=None if judge is None else judge * due,
+                suggestions=None if judge is None else _bounded(judge * due),
             ),
         )
 

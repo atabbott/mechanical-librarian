@@ -30,9 +30,17 @@ export const useSpendingAsk = () => {
     returnTo.current.focus()
     returnTo.current = null
   }, [asking])
-  const ask = (task: string, engine: string, model: string, name: string, save: Save) => {
+  const ask = (
+    task: string,
+    engine: string,
+    model: string,
+    name: string,
+    save: Save,
+    tested: SpendingEstimate | null = null,
+  ) => {
     if (task !== 'cover_observation' && task !== 'description_rewrite') return save()
-    const row = estimateFor(view, task, engine, model)
+    // A model tested but not yet chosen brings its own estimate.
+    const row = estimateFor(view, task, engine, model) ?? tested ?? undefined
     if (view?.limit == null || row?.estimate == null) return save()
     if (clickFits(view, row)) return save('ask')
     setAsking({ row, name, save, opener: document.activeElement })

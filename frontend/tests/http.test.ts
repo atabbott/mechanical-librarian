@@ -436,7 +436,7 @@ describe('reviewer access transport vocabulary', () => {
     ).toBeNull()
     const client = new ReviewApiClient({
       csrf,
-      fetch: vi.fn<typeof fetch>(async () => Response.json(metadata)),
+      fetch: vi.fn<typeof fetch>(async () => Response.json({ ...metadata, estimate: null })),
       buildIdentity: 'c'.repeat(64),
     })
     expect(
@@ -5911,7 +5911,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client) => client.testDescriptionModel(openRouter),
-      metadata,
+      { ...metadata, estimate: null },
     ],
   ]
 
@@ -5976,7 +5976,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client: ReviewApiClient) => client.testDescriptionModel(openRouter),
-      { ...metadata, request_price: '-1' },
+      { ...metadata, estimate: null, request_price: '-1' },
       'invalid_description_metadata',
     ],
   ] as const)(

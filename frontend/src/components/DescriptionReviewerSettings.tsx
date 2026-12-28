@@ -9,7 +9,7 @@ import { invalidateForegroundQueries } from '../queryWork'
 import { reviewerStateLabels } from '../labels'
 import { labsKey } from '../reviewerAccess'
 import type {
-  DescriptionModelMetadata,
+  TestedDescriptionModel,
   ReviewHttp,
   ReviewerAccessView,
   SpendingAnswer,
@@ -24,7 +24,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   const [model, setModel] = useState(
     view.description_mapping?.engine === 'openrouter' ? view.description_mapping.model : '',
   )
-  const [metadata, setMetadata] = useState<DescriptionModelMetadata | null>(null)
+  const [metadata, setMetadata] = useState<TestedDescriptionModel | null>(null)
   // A selection or refresh may have been saved although it answered a failure,
   // and one refused as stale needs the current revision before Try again can
   // succeed: reload reviewer access instead of leaving the earlier state.
@@ -191,15 +191,25 @@ function DescriptionOpenRouterRow({
         ) : (
           <p>Test this model to see its prices before you use it.</p>
         )}
-        <ReviewerEstimate task="description_rewrite" engine="openrouter" model={model} />
+        <ReviewerEstimate
+          task="description_rewrite"
+          engine="openrouter"
+          model={model}
+          tested={metadata?.model === model ? metadata.estimate : null}
+        />
         {spendingAsk.dialog}
         <button
           disabled={metadata?.model !== model}
           aria-disabled={busy || undefined}
           onClick={() => {
             if (!busy)
-              spendingAsk.ask('description_rewrite', 'openrouter', model, model, (spending) =>
-                selection.mutate(spending),
+              spendingAsk.ask(
+                'description_rewrite',
+                'openrouter',
+                model,
+                model,
+                (spending) => selection.mutate(spending),
+                metadata?.model === model ? metadata.estimate : null,
               )
           }}
         >

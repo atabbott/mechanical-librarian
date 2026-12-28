@@ -2683,7 +2683,7 @@ it('discloses description prices before activation and preserves the cover task 
   }
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -2743,7 +2743,7 @@ it('saves the description model on Try again after a stale refusal', async () =>
     .fn()
     .mockResolvedValueOnce(initial)
     .mockResolvedValue({ ...initial, revision: 7 })
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi
     .fn()
     .mockRejectedValueOnce(new ApiError(409, 'access_changed'))
@@ -2799,7 +2799,7 @@ it('discloses an unavailable description request price and still saves the model
   const prices = '0.000001 per input token, 0.000002 per output token, Unavailable per request.'
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -3040,7 +3040,7 @@ it('shows a failed OpenRouter description selection under its button, above Refr
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
-  http.testDescriptionModel = vi.fn(async () => descriptionModel)
+  http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => {
     throw new ApiError(400, 'invalid_key')
   })
@@ -3244,6 +3244,44 @@ describe('the model change dialog', () => {
   })
 })
 
+// R5: a description model tested on OpenRouter brings its own estimate, so
+// choosing one that does not fit asks first like any listed model.
+it('asks first for a tested OpenRouter description model whose estimate does not fit', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(null))
+  http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
+  http.testDescriptionModel = vi.fn(async () => ({
+    ...descriptionModel,
+    estimate: {
+      task: 'description_rewrite' as const,
+      engine: 'openrouter' as const,
+      model: descriptionModel.model,
+      works: 1722,
+      per_question: 17_421_000,
+      estimate: 30_000_000_000,
+    },
+  }))
+  http.configureOpenRouter = vi.fn(async () => describedOpenRouter)
+  renderRoute('/settings?group=reviewer', http)
+  const use = await screen.findByRole('button', {
+    name: 'Use this OpenRouter model for descriptions',
+  })
+  await user.click(screen.getByRole('button', { name: 'Test description model and prices' }))
+  const description = within(reviewerRow('Description adviser'))
+  expect(await description.findByText('Estimate for your 1,722 works: about $30')).toBeVisible()
+  await user.click(use)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Estimate is more than is left this month',
+  })
+  await user.click(within(dialog).getByRole('button', { name: 'Ask until the limit' }))
+  await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+    spending: 'ask',
+  })
+})
+
 // #1584: a pending reviewer command keeps its button focused. The button is
 // aria-disabled, not natively disabled, and a second press sends nothing.
 const configuredOpenRouter: ReviewerAccessView = {
@@ -3345,7 +3383,7 @@ it.each<
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => access)
-    http.testDescriptionModel = vi.fn(async () => descriptionModel)
+    http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)

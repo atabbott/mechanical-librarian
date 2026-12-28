@@ -2780,6 +2780,86 @@
         "title": "TargetSettings",
         "type": "object"
       },
+      "TestedDescriptionModel": {
+        "additionalProperties": false,
+        "description": "A tested description model's prices and capability, and its estimate\nfor every work, so choosing it asks first like any other (ADR-0120).",
+        "properties": {
+          "completion_price": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Completion Price",
+            "type": "string"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpendingEstimateView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "maxLength": 256,
+            "minLength": 3,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,190}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,31})?$",
+            "title": "Model",
+            "type": "string"
+          },
+          "observed_at": {
+            "minimum": 0.0,
+            "title": "Observed At",
+            "type": "integer"
+          },
+          "prompt_price": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Prompt Price",
+            "type": "string"
+          },
+          "request_price": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Price"
+          },
+          "structured_outputs": {
+            "const": true,
+            "default": true,
+            "title": "Structured Outputs",
+            "type": "boolean"
+          },
+          "text_input": {
+            "const": true,
+            "default": true,
+            "title": "Text Input",
+            "type": "boolean"
+          },
+          "text_output": {
+            "const": true,
+            "default": true,
+            "title": "Text Output",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model",
+          "observed_at",
+          "prompt_price",
+          "completion_price",
+          "request_price"
+        ],
+        "title": "TestedDescriptionModel",
+        "type": "object"
+      },
       "TileImageTokens": {
         "additionalProperties": false,
         "description": "Tokens per image: one per `tile_px` square, after scaling the long\nedge to at most `max_long_edge_px`, at most `max_tokens`.",
@@ -28757,7 +28837,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DescriptionModelMetadata"
+                  "$ref": "#/components/schemas/TestedDescriptionModel"
                 }
               }
             },

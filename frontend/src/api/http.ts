@@ -148,6 +148,7 @@ export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
 export type ReviewerState = ReviewerEngineStatus['state']
 export type ReviewerReason = NonNullable<ReviewerEngineStatus['reason']>
 export type DescriptionModelMetadata = ResponseSchema<'DescriptionModelMetadata'>
+export type TestedDescriptionModel = ResponseSchema<'TestedDescriptionModel'>
 export type CoverModelMetadata = ResponseSchema<'CoverModelMetadata'>
 export type ReviewerTask =
   'cover_observation' | 'description_rewrite' | 'cover_taste_build' | 'cover_taste_judge'
@@ -1662,7 +1663,7 @@ export interface ReviewHttp {
   testDescriptionModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
-  ): Promise<DescriptionModelMetadata>
+  ): Promise<TestedDescriptionModel>
   testTasteModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
@@ -3244,7 +3245,7 @@ const boundedPrice = (price: string) =>
   Number(price) >= 0 &&
   Number(price) <= 1000000
 
-const mapDescriptionMetadata = (value: DescriptionModelMetadata): DescriptionModelMetadata => {
+const mapDescriptionMetadata = <T extends DescriptionModelMetadata>(value: T): T => {
   if (
     ![value.prompt_price, value.completion_price, value.request_price].every(
       (price) => price === null || boundedPrice(price),

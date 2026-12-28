@@ -136,6 +136,7 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessView,
     ReviewerLabAccessView,
     ReviewerSpendingView,
+    TestedDescriptionModel,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterPublicFailure,
@@ -188,7 +189,6 @@ from mechanical_librarian.domain.review_field_classification import (
 from mechanical_librarian.domain.reviewer_access import (
     AnthropicFamily,
     CoverModelMetadata,
-    DescriptionModelMetadata,
     LabEngine,
     OpenAIFamily,
     OpenRouterModelId,
@@ -5064,7 +5064,7 @@ def _register_reviewer_access_routes(
 
     @app.post(
         "/api/v1/reviewer-access/description-model/test",
-        response_model=DescriptionModelMetadata,
+        response_model=TestedDescriptionModel,
         responses={
             status: {"model": _ErrorResponse}
             for status in (401, 403, 409, 413, 422, 503)
@@ -5074,7 +5074,7 @@ def _register_reviewer_access_routes(
         request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
-    ) -> DescriptionModelMetadata:
+    ) -> TestedDescriptionModel:
         _require_session(application, ml_session, x_csrf_token)
         try:
             return authority().test_description_model(

@@ -25,6 +25,7 @@ from mechanical_librarian.application.reviewer_contracts import (
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
     AnthropicTaskSelection,
+    DescriptionModelMetadata,
     OpenAITaskSelection,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
@@ -1013,7 +1014,10 @@ def test_description_model_without_request_fee_validates_saves_refreshes_and_dis
         model="example/b",
         task="description_rewrite",
     )
-    assert saved.description_metadata == disclosed
+    kept = DescriptionModelMetadata.model_validate(
+        disclosed.model_dump(exclude={"estimate"})
+    )
+    assert saved.description_metadata == kept
     assert saved.description is not None
     assert saved.description.state == "usable"
     assert saved.mapping == cover.mapping
@@ -1021,7 +1025,7 @@ def test_description_model_without_request_fee_validates_saves_refreshes_and_dis
     refreshed = operations.refresh_openrouter("description_rewrite")
     assert refreshed.description is not None
     assert refreshed.description.state == "usable"
-    assert refreshed.description_metadata == disclosed
+    assert refreshed.description_metadata == kept
     assert refreshed.mapping == cover.mapping
     assert refreshed.cover_metadata == cover.cover_metadata
     dispatch = operations.dispatch_description_rewrite()
@@ -3078,3 +3082,73 @@ def test_a_read_that_ends_after_a_limit_is_set_or_lowered_releases_what_fits() -
     for earlier in (("2024-10", 1, None), ("2024-10", 1, 40)):
         assert _weigh(group(earlier, True), document) == "fitting"
         assert _weigh(group(earlier, False), document) == "none"
+
+
+def _scanned(operations: ReviewerAccessOperations, works: int) -> None:
+    """One library's latest scan, read to its end with ``works`` works."""
+    cast("Any", operations._repository)._connection.execute(
+        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
+        "library_id,producer_fingerprint,state,requested_at,updated_at,total) "
+        "VALUES(?,'primary','ebooks','lib',?,'completed',1,1,?)",
+        ("review_scan_" + "0" * 64, "0" * 64, works),
+    )
+
+
+def test_a_tested_openrouter_description_model_comes_with_its_estimate() -> None:
+    """R5: a description model tested on OpenRouter, its prices known, has
+    an estimate for every work as any listed model has, so choosing it asks
+    first when it does not fit (ADR-0120 decision 12)."""
+    operations, _calls = _operations()
+    _scanned(operations, 40)
+    tested = operations.test_description_model("secret-key", "example/new")
+    assert tested.estimate is not None
+    assert (tested.estimate.task, tested.estimate.engine, tested.estimate.model) == (
+        "description_rewrite",
+        "openrouter",
+        "example/new",
+    )
+    assert tested.estimate.works == 40
+    assert tested.estimate.per_question is not None
+    assert tested.estimate.estimate == tested.estimate.per_question * 40
+
+
+def test_a_price_too_large_to_count_leaves_no_estimate_and_the_page_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-obs2: an OpenRouter price at the bound a saved selection allows
+    makes estimates no wire amount can hold; there is then no estimate, and
+    the spending page still reads."""
+    from dataclasses import replace
+
+    from tests.support import reviewer_access_doubles
+
+    def absurd(self: Any) -> Any:
+        return replace(
+            self.probe(),
+            observed_at=1,
+            prompt_price="1000000",
+            completion_price="1000000",
+            request_price="0",
+        )
+
+    monkeypatch.setattr(
+        reviewer_access_doubles._OpenRouter, "probe_description", absurd
+    )
+    operations, _calls = _operations()
+    _scanned(operations, 1_722)
+    revision = operations.configure_openrouter(
+        expected_revision=1,
+        api_key="secret-key",
+        model="example/dear",
+        task="description_rewrite",
+    ).revision
+    operations.set_monthly_limit(30, 0)
+    assert operations.revision_is_current(revision)
+    view = operations.spending()
+    row = next(
+        row
+        for row in view.estimates
+        if (row.engine, row.model) == ("openrouter", "example/dear")
+    )
+    assert (row.per_question, row.estimate) == (None, None)
+    assert operations.test_description_model("", "example/dear").estimate is not None

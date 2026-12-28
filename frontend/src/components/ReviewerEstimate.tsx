@@ -1,7 +1,8 @@
 // Beside a cover or description model while a monthly limit is set: what its
-// questions for every work would cost, from the spending view (ADR-0120
-// decision 15). It replaces the packaged example cost, which the estimate
-// would contradict.
+// questions for every work would cost, from the spending view, or from the
+// test of a model not yet chosen (ADR-0120 decision 15). It replaces the
+// packaged example cost, which the estimate would contradict.
+import type { SpendingEstimate } from '../reviewerSpending'
 import {
   estimateFor,
   modelEstimateLine,
@@ -14,15 +15,21 @@ export const ReviewerEstimate = ({
   task,
   engine,
   model,
+  tested = null,
 }: {
   task: 'cover_observation' | 'description_rewrite'
   engine: string
   model: string
+  tested?: SpendingEstimate | null
 }) => {
   const { http } = useReviewContext()
   const view = useReviewerSpending(http).data
   if (view?.limit == null) return null
-  return <p aria-live="polite">{modelEstimateLine(estimateFor(view, task, engine, model))}</p>
+  return (
+    <p className="settings-reviewer-note">
+      {modelEstimateLine(estimateFor(view, task, engine, model) ?? tested ?? undefined)}
+    </p>
+  )
 }
 
 // Beside the taste models: one profile, and the suggestions due.
