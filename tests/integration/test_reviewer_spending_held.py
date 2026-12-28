@@ -583,3 +583,63 @@ def test_a_limit_set_while_its_removal_releases_holds_what_that_read_finds(
         assert not store.spending_held("cover_observation")
         operations.set_monthly_limit(2, store.spending_limit().revision)
         assert not store.spending_held("cover_observation")
+
+
+def test_a_press_that_saw_another_limit_is_refused_and_releases_nothing(
+    volume: _Volume,
+) -> None:
+    """The page's press names the limit it showed: once that moved, nothing
+    is answered or sent (ADR-0120 decision 13)."""
+    seen = _limit(volume, 1)
+    assert _read(volume) == {}
+    _limit(volume, 2)
+    with pytest.raises(ReviewerAccessStoreError, match="stale"):
+        _access(volume, lambda access: access.ask_until_the_limit(seen.revision))
+    view = _access(volume, lambda access: access.spending())
+    assert view.waiting is not None
+    assert view.waiting.answer is None
+    assert _codes(volume) == _HELD
+
+
+@pytest.mark.parametrize("answer", ["without", "press"])
+def test_last_months_answer_does_not_count_this_month(
+    volume: _Volume, answer: str
+) -> None:
+    """An answer holds for its month and limit only: in a new month last
+    month's 'without' no longer holds the questions, and last month's press
+    no longer sends them past what the owner is asked about."""
+    limit = _limit(volume, 30 if answer == "without" else 1)
+    if answer == "without":
+        _access(volume, lambda access: access.answer_spending("without"))
+    else:
+        _access(volume, lambda access: access.ask_until_the_limit(limit.revision))
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        store = ReviewerAccessStore(connection)
+        now = store.spending_group(volume.now)
+        assert (now.answer, now.pressed) == (
+            "without" if answer == "without" else "ask",
+            answer == "press",
+        )
+        later = store.spending_group(_NEXT_MONTH)
+        assert (later.answer, later.pressed) == (None, False)
+
+
+def test_a_group_that_moved_after_it_was_weighed_is_not_released(
+    volume: _Volume,
+) -> None:
+    """A release re-reads the group in its own transaction: a limit changed
+    between the weighing and it releases nothing."""
+    _limit(volume, 30)
+    _access(volume, lambda access: access.answer_spending("without"))
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        store = ReviewerAccessStore(connection)
+        queued = "SELECT count(*) FROM review_preparation_work WHERE state='queued'"
+        weighed = store.spending_group(volume.now)
+        store.set_spending_limit(1, store.spending_limit().revision, volume.now)
+        assert store.settle_spending_group(volume.now, weighed.token, "all") is None
+        assert connection.execute(queued).fetchone() == (0,)
+        weighed = store.spending_group(volume.now)
+        assert store.settle_spending_group(volume.now, weighed.token, "all")
+        assert connection.execute(queued).fetchone() != (0,)
