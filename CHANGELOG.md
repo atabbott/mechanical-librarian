@@ -404,14 +404,15 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
-- **Ledger migration.** The app records what each reviewer question costs, at
-  the cost the service reports or its listed prices, or at the most it could
-  cost. Settings → Reviewer takes a monthly limit in US dollars, off until set
-  (#2278).
-- **Derived regeneration required.** At the monthly limit, books are prepared
-  without new reviewer questions until the month ends or you raise the limit.
-  A service that does not confirm what 3 questions in a row cost is paused
-  while a limit is set (#2278).
+- **Ledger migration.** Settings → Reviewer takes a monthly limit in US
+  dollars, off until set. Each reviewer question is counted before it is sent,
+  at the cost the service reports, its listed prices or the most it could cost,
+  and each model shows what its questions for your works would cost (#2278).
+- **Derived regeneration required.** With a limit, books are prepared without
+  new reviewer questions once the next does not fit, until the month ends or
+  you raise the limit. Questions a scan finds wait for its end and go out if
+  they fit, or Activity offers Ask until the limit. A service that does not
+  confirm what 3 questions in a row cost is paused (#2278).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up
