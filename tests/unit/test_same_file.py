@@ -1047,6 +1047,31 @@ def test_an_audiobook_with_a_track_elsewhere_proves_nothing(size: int | None) ->
     assert (dict(found.items), found.copies) == ({}, ())
 
 
+def test_an_audiobook_with_a_file_left_out_of_the_recording_is_not_the_whole_set() -> (
+    None
+):
+    """Audiobookshelf plays X alone in A, whose list also holds Z; B is both."""
+    paths = ("A/X.mp3", "A/Z.mp3", "B/X.mp3", "B/Z.mp3")
+    held = _Held(
+        [_held(path, path[2] * 64, inode) for inode, path in enumerate(paths, 1)],
+        [],
+        {},
+    )
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these.
+        [
+            _library(
+                [
+                    _entry("A", audio=True, size=10),
+                    _entry("B", audio=True, size=20),
+                ],
+                [(path[0], ItemFile(path, 10, False)) for path in paths],
+            )
+        ],
+    )
+    assert set(found.items) == {("primary", "ebooks", "B")}
+
+
 def test_a_file_two_libraries_of_a_mount_list_is_one_copy_and_never_a_work_s_own() -> (
     None
 ):

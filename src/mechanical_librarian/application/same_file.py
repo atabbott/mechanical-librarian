@@ -577,10 +577,10 @@ def _item_content(
         return None, own
     known = [content for content in found if content is not None]
     # The catalogue states an audiobook's size only when it placed every track
-    # on this mount, so a set with a track elsewhere is never taken for whole.
-    if entry.has_audio and (
-        entry.size is None or sum(content.size for content in known) < entry.size
-    ):
+    # Audiobookshelf plays on this mount, and as the sum of those. So a set with
+    # a track elsewhere, or with a file Audiobookshelf leaves out of the
+    # recording, is never taken for it.
+    if entry.has_audio and sum(content.size for content in known) != entry.size:
         return None, own
     key = set_key(c.key for c in known) if entry.has_audio else known[0].key
     return ItemContent(key, frozenset(c.storage for c in known)), own

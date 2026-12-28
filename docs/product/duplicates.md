@@ -122,7 +122,8 @@ that file, when it states one, is the size that was read. Audiobookshelf's
 paths and the folder's paths are paired as File health pairs them, so a name
 written in another Unicode form is still the same file, as long as only one
 file on disk and one in Audiobookshelf can be meant. An audiobook counts only
-when every one of its files is in this library folder.
+when every one of its files is in this library folder, and not when it holds an
+audio file Audiobookshelf leaves out of the recording.
 
 A file that holds a work's bytes but is not a work of its own is listed in that
 work's group, after the works:

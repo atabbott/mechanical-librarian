@@ -985,3 +985,47 @@ def test_a_loose_copy_is_shown_under_the_library_whose_folder_holds_it(
         (b"Audio/Loose.epub", ("primary", "audio")),
         (b"E/Loose.epub", ("primary", "ebooks")),
     ]
+
+
+def test_a_loose_copy_in_the_folder_of_a_library_on_another_mount_is_that_library_s(
+    tmp_path: Path,
+) -> None:
+    """One Audiobookshelf names every library's folders alike, so a folder lies
+    inside another's whichever mount its library is set up on."""
+    hashing = _Hashing(
+        tmp_path, {b"A/A.epub": 5, b"Loose.epub": 5, b"Audio/Loose.epub": 5}
+    )
+    lane = hashing.lane
+
+    def walk(container_path: str, **options: Any) -> WalkOutcome | None:
+        if container_path == "/away":
+            return WalkOutcome("complete", None, 0)
+        return lane.walk(container_path, **options)
+
+    census = FileCensus(
+        _configuration(
+            ("audio", "away"),
+            ("ebooks", "books"),
+            others=(MediaMountConfiguration("away", "/away", "/away", True),),
+        ),
+        open_store=lambda create: open_mount_census(lane.path, create=create),
+        open_catalogue=lane.catalogue,
+        walk=walk,
+        still_there=lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: lane.now,
+    )
+    lane.catalogue.entries = [
+        _entry("ebooks", "A", "A", service_path="A/A.epub", mount="books")
+    ]
+    lane.catalogue.lists["ebooks"] = [("A", ItemFile("A/A.epub", 5, False))]
+    for _ in range(2):
+        lane.catalogue.read("audio", lane.now, folders=("/away", "/books/Audio"))
+        lane.catalogue.read("ebooks", lane.now)
+        census.check()
+        lane.now += _HOUR
+    assert [(copy.path, copy.library) for copy in census.same_files().copies] == [
+        (b"Audio/Loose.epub", ("primary", "audio")),
+        (b"Loose.epub", ("primary", "ebooks")),
+    ]
