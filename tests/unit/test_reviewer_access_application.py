@@ -3035,3 +3035,46 @@ def test_a_model_change_is_estimated_at_one_question_a_work_after_any_read(
         assert row.works == 40
         assert row.per_question is not None
         assert row.estimate == row.per_question * 40
+
+
+def test_a_read_that_ends_after_a_limit_is_set_or_lowered_releases_what_fits() -> None:
+    """S9, R4: a limit first set or lowered releases nothing by itself, but
+    the end of a read during which it was set still weighs the read's held
+    questions, and releases them when they fit."""
+    from mechanical_librarian.application.reviewer_access import (
+        SpendingGroup,
+        SpendingLimit,
+        _weigh,
+    )
+
+    document = ReviewerAccessDocument(
+        schema_version=REVIEWER_ACCESS_SCHEMA,
+        revision=1,
+        description_rewrite=OpenAITaskSelection(engine="openai", family="gpt_luna"),
+    )
+
+    def group(evaluated: tuple[str, int, int | None], ended: bool) -> SpendingGroup:
+        return SpendingGroup(
+            SpendingLimit(30, 2),
+            "2024-10",
+            0,
+            evaluated,
+            ended,
+            False,
+            False,
+            (0, 1),
+            (0, 0),
+            1,
+            False,
+            None,
+            False,
+            2,
+            {},
+            {},
+            (),
+        )
+
+    assert _weigh(group(("2024-10", 2, 30), True), document) == "fitting"
+    for earlier in (("2024-10", 1, None), ("2024-10", 1, 40)):
+        assert _weigh(group(earlier, True), document) == "fitting"
+        assert _weigh(group(earlier, False), document) == "none"

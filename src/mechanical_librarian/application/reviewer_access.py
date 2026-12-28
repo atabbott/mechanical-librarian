@@ -1040,12 +1040,14 @@ def _weigh(
         # Only questions refused since the last release wait: not that way.
         return wait
     if (
-        group.evaluated is not None
+        not group.ended
+        and group.evaluated is not None
         and group.evaluated[0] == group.month
         and group.evaluated[1] != group.limit.revision
         and (group.evaluated[2] is None or group.limit.limit <= group.evaluated[2])
     ):
-        # A lowered, repeated or newly set limit releases nothing.
+        # A lowered, repeated or newly set limit releases nothing by itself;
+        # a read that ends under it is weighed as any read's end.
         return wait
     left = group.limit.limit * 1_000_000_000 - group.used
     # The limit is reached, or used up, this month (decision 2): no churn.
