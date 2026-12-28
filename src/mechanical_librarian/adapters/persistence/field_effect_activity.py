@@ -4904,7 +4904,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     ):
                         raise FieldEffectError("persistence")
                     current_resolved_id = resolved.resolved_id
-                elif generation == 1:
+                elif generation == 1 or (
+                    consent.connection,
+                    consent.library,
+                ) in (self._consent_library_ids() or {}):
+                    # A library added since the policy was saved resolves from
+                    # it, as a write to it does (#2941); a removed one is
+                    # covered by no later policy.
                     if profile is None:
                         profile = MetadataPolicyProfile.from_data(
                             json.loads(draft_document)

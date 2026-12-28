@@ -4711,9 +4711,7 @@ def _written_form_contributor_election(
         turned = spoken.pop()
     if (
         destination is TargetDestination.AUTHORS
-        and audiobookshelf_author_order(
-            target.value, cast("tuple[str, ...]", turned)
-        )
+        and audiobookshelf_author_order(target.value, cast("tuple[str, ...]", turned))
         != turned
     ):
         # Audiobookshelf would store another order or other capitals.

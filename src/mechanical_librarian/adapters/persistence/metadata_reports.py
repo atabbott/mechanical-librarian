@@ -3055,11 +3055,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> ResolvedMetadataPolicy | None:
         return self._metadata_policy.current_resolved_metadata_policy(library)
 
-    def metadata_policy_resolution_for_preview(
-        self, library: str
-    ) -> ResolvedMetadataPolicy | None:
-        return self._metadata_policy.metadata_policy_resolution_for_preview(library)
-
     def capture_policy_preview(
         self,
         libraries: tuple[str, ...],
@@ -3073,8 +3068,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> tuple[str, tuple[tuple[str, ResolvedMetadataPolicy | None], ...]]:
         return self._metadata_policy.metadata_policy_preview_baseline(libraries)
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str:
-        return self._metadata_policy.bind_initial_metadata_policy_resolution(document)
+    def bind_metadata_policy_resolution(self, document: str) -> str:
+        return self._metadata_policy.bind_metadata_policy_resolution(document)
 
     def _restart_metadata_policy_work(
         self,
@@ -3944,14 +3939,6 @@ class SQLiteShadowPreviewRepository:
     def active_metadata_policy(self) -> str:
         self._require_current()
         value = self._reader.active_metadata_policy()
-        self._require_current()
-        return value
-
-    def metadata_policy_resolution_for_preview(
-        self, library: str
-    ) -> ResolvedMetadataPolicy | None:
-        self._require_current()
-        value = self._reader.metadata_policy_resolution_for_preview(library)
         self._require_current()
         return value
 

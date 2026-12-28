@@ -363,7 +363,8 @@ def test_a_withdrawal_that_restores_an_earlier_hold_still_refuses_automatic(
     # Leaving Automatic re-admits the case in Preview; Automatic's decision is
     # then of an earlier generation, so the answer can be withdrawn, which
     # gives the field back to the earlier hold.
-    assert store.repository.enter_shadow_preview(store.clock(), ()) == "preview"
+    libraries = (successor.target.library,)
+    assert store.repository.enter_shadow_preview(store.clock(), libraries) == "preview"
     store.publish(successor)
     assert store.case.review_case_id == decided.review_case_id
     store.decide("withdraw", destination="title")

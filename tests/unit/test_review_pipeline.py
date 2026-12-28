@@ -2315,7 +2315,6 @@ def test_terminal_run_cannot_be_forged_while_two_works_remain_queued(
         "row_kind",
         "deferred_target",
         "deferred_enrollment_overlap",
-        "deferred_active_scan_overlap",
         "work_display_name",
         "enrollment_cycle_state",
         "work_stage",
@@ -2386,12 +2385,6 @@ def test_presentation_corruption_is_value_free_and_refused_without_repair(
             "UPDATE review_preparation_presentation SET connection_name='primary',"
             "library_name='fiction',row_id=? WHERE row_kind='deferred_enrollment'",
             (deferred_preparation_enrollment_id("primary", "fiction"),),
-        )
-    elif corruption == "deferred_active_scan_overlap":
-        connection.execute(
-            "UPDATE review_preparation_presentation SET connection_name='primary',"
-            "library_name='poetry',row_id=? WHERE row_kind='deferred_enrollment'",
-            (deferred_preparation_enrollment_id("primary", "poetry"),),
         )
     elif corruption == "work_display_name":
         private_value += "界" * 683
@@ -9150,7 +9143,7 @@ def test_presentation_validation_is_constant_query_and_bounded_memory(
     small = measured(1)
     medium = measured(200)
     large = measured(2_000)
-    assert small[0] == medium[0] == large[0] == 27
+    assert small[0] == medium[0] == large[0] == 26
     assert small[3] == medium[3] == large[3]
     assert any(
         "PRIMARY KEY" in row or "sqlite_autoindex_review_preparation_work_1" in row

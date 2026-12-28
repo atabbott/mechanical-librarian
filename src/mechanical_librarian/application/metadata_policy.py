@@ -220,7 +220,7 @@ class CurrentPolicyResolutionRepository(Protocol):
 
     def active_metadata_policy(self) -> str: ...
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str: ...
+    def bind_metadata_policy_resolution(self, document: str) -> str: ...
 
 
 def current_resolved_policy(
@@ -249,7 +249,7 @@ def current_resolved_policy(
         if persisted != configured_resolution:
             raise ReviewCaseError("configuration")
         return persisted
-    bound_id = repository.bind_initial_metadata_policy_resolution(
+    bound_id = repository.bind_metadata_policy_resolution(
         configured_resolution.canonical_json
     )
     if bound_id != configured_resolution.resolved_id:
