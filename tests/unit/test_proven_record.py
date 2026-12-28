@@ -1824,6 +1824,44 @@ def test_a_linked_editions_record_proves_a_title_its_other_source_decorates(
         assert field.outcome == "projected", (name, field.reason)
 
 
+def test_a_linked_record_of_two_editions_is_not_the_books_own_lookup() -> None:
+    """A record stating another edition's ISBN too keeps the ordinary proof,
+    as the file's own ISBN lookup does (ADR-0070, amendment 1)."""
+    single = _candidate("linked-copy", title="Linked Title", author=LINKED_AUTHOR)
+    double = replace(
+        single,
+        claims=(
+            *single.claims,
+            _claim(
+                "linked-copy",
+                single.identity,
+                ClaimKind.ISBN,
+                "9781861972712",
+                scope=ClaimScope.EDITION,
+                applicability="ebook",
+                order=40,
+            ),
+        ),
+    )
+    own = {}
+    for name, copy in (("single", single), ("double", double)):
+        report = _linked(
+            found=_candidate("catalogue", series=None, genres=()),
+            copy=copy,
+            linked_title=LINKED_NOVEL,
+            linked_isbn="9780441172719",
+        )
+        record = next(
+            value for value in _records(report) if value[0].provider == "linked-copy"
+        )
+        own[name] = (
+            own_identifier_lookup(report, *record),
+            record_proves_book(report, *record),
+        )
+
+    assert own == {"single": (True, True), "double": (False, False)}
+
+
 @pytest.mark.parametrize(
     "unlinked",
     (

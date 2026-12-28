@@ -484,13 +484,34 @@ def _link_stands(report: MetadataReport) -> bool:
 def _linked_by_identifier(
     report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
 ) -> bool:
-    """Whether the owner's edition or recording link was read as this record."""
+    """Whether the owner's edition or recording link was read as this record.
+
+    As for the file's own lookup, the record must state that identifier for
+    its edition, and no other edition's ISBN.
+    """
     link = report.owner_link
-    return (
-        link is not None
-        and link.stands
-        and link.scope != "work"
-        and owner_link_holds(report, provider.provider, candidate)
+    if (
+        link is None
+        or not link.stands
+        or not owner_link_holds(report, provider.provider, candidate)
+    ):
+        return False
+    if link.scope == "edition":
+        return set(_edition_isbn_families(candidate)) == {isbn_family(link.identity)}
+    return link.scope == "recording" and canonical_asin(
+        link.identity
+    ) in provider_claim_edition_asins(candidate.claims)
+
+
+def _edition_isbn_families(candidate: ProviderCandidate) -> tuple[str | None, ...]:
+    """The family of every ISBN a record states for its edition."""
+    return tuple(
+        isbn_family(claim.value)
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.scope is ClaimScope.EDITION
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
     )
 
 
@@ -526,14 +547,7 @@ def _own_isbn_lane(
         and claim.canonical is not None
         and isbn_family(claim.canonical) == family
     )
-    families = tuple(
-        isbn_family(claim.value)
-        for claim in candidate.claims
-        if claim.kind is ClaimKind.ISBN
-        and claim.scope is ClaimScope.EDITION
-        and claim.state is FieldState.VALID
-        and type(claim.value) is str
-    )
+    families = _edition_isbn_families(candidate)
     return (
         bool(local)
         and lane.input_references == tuple(sorted(claim.reference for claim in local))

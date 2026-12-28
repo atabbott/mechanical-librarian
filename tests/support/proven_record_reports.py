@@ -556,7 +556,7 @@ def _link_observation(
                         *(
                             value
                             for value in kept.claims
-                            if value.kind is not ClaimKind.ISBN
+                            if value.value != "9780306406157"
                         ),
                         _claim(
                             provider,
