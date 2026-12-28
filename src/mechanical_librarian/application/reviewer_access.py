@@ -421,7 +421,9 @@ class ReviewerAccessRepository(Protocol):
         self, now: int, token: tuple[object, ...], release: SpendingRelease
     ) -> tuple[object, ...] | None: ...
 
-    def press_spending(self, expected_revision: int, now: int) -> SpendingMonth: ...
+    def press_spending(
+        self, expected_revision: int, now: int
+    ) -> tuple[SpendingMonth, tuple[object, ...]]: ...
 
     def answer_spending(self, answer: Literal["ask", "without"], now: int) -> None: ...
 
@@ -2551,8 +2553,10 @@ class ReviewerAccessOperations:
         """The owner's press: every waiting question goes out, until the
         limit, refused on a moved limit revision (ADR-0120 decision 13)."""
         now = int(self._clock())
-        pressed = cast(
-            "SpendingMonth",
+        # The press weighs and releases the group: the wake after it
+        # weighs it again only once something it rests on moves.
+        pressed, self._weighed = cast(
+            "tuple[SpendingMonth, tuple[object, ...]]",
             self._serialized(
                 lambda: self._repository.press_spending(expected_revision, now)
             ),

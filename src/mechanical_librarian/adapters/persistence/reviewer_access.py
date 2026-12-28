@@ -977,8 +977,9 @@ class ReviewerAccessStore(ReviewerRequestCounting):
         preparation turns busy, and starts its count again; it ends when
         preparation turns idle, which closes the window. An idle wake also
         closes a window opened while idle. The group as an idle wake finds
-        it; None while a read goes on, or when nothing it is weighed on
-        moved since ``weighed``, the marker of the group last weighed. Only
+        it; None while a read goes on, or when no read ended and nothing it
+        is weighed on moved since ``weighed``, the marker of the group last
+        weighed, as after a release that queued nothing. Only
         a wake that writes takes the write lock; one that finds nothing
         changed reads a few rows, whatever the library's size."""
 
@@ -1001,7 +1002,11 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                         "asking_since=NULL",
                         (),
                     )
-                group = None if busy else self._group(now, ended)
+                group = (
+                    self._group(now, ended)
+                    if not busy and (ended or self._marker(now) != weighed)
+                    else None
+                )
                 transaction.commit()
                 return group
             except BaseException:
@@ -1078,12 +1083,15 @@ class ReviewerAccessStore(ReviewerRequestCounting):
 
         return self._serialized(settle)
 
-    def press_spending(self, expected_revision: int, now: int) -> SpendingMonth:
+    def press_spending(
+        self, expected_revision: int, now: int
+    ) -> tuple[SpendingMonth, tuple[object, ...]]:
         """The owner's press, Ask until the limit: answer 'ask' for this
         month and limit, and release the whole group under it, refused when
-        ``expected_revision`` is no longer the limit's (ADR-0120 S9)."""
+        ``expected_revision`` is no longer the limit's (ADR-0120 S9). The
+        month, and the marker the released group then rests on."""
 
-        def press() -> SpendingMonth:
+        def press() -> tuple[SpendingMonth, tuple[object, ...]]:
             transaction = self._transaction("press_spending")
             try:
                 transaction.begin()
@@ -1094,7 +1102,7 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                 group = self._group(now, False)
                 self._release(now, group, everything=True, pressed=True)
                 self._evaluated(group)
-                month = self._spending_month(now)
+                month = self._spending_month(now), self._marker(now)
                 transaction.commit()
                 return month
             except BaseException:

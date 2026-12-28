@@ -412,3 +412,58 @@ def test_a_press_on_a_large_group_releases_in_bounded_steps(
         finally:
             connection.close()
     assert counts[0] == counts[1]
+
+
+def _operations(connection: sqlite3.Connection, now: int) -> Any:
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+
+    return ReviewerAccessOperations(
+        ReviewerAccessStore(connection),
+        openrouter_factory=lambda *_args: None,  # type: ignore[arg-type]
+        clock=lambda: now,
+    )
+
+
+def _writes(statements: list[str]) -> list[str]:
+    return [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith(("BEGIN", "INSERT", "UPDATE"))
+    ]
+
+
+@pytest.mark.parametrize("released_by", ["a raised limit", "the press"])
+def test_a_release_that_queues_nothing_is_not_repeated_at_each_wake(
+    volume: _Volume, released_by: str
+) -> None:
+    """B1: with preparation paused, a release queues nothing and leaves its
+    window open; the wake that closes that window does not weigh the
+    unchanged group again, so it writes and releases once."""
+    _limit(volume, 1)
+    assert _read(volume) == {}
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        _idle(connection)
+        connection.execute("UPDATE review_preparation_work SET refresh_requested=1")
+        connection.execute("UPDATE review_preparation_owner_control SET paused=1")
+        store = ReviewerAccessStore(connection)
+        operations = _operations(connection, volume.now)
+        assert store.spending_group(volume.now).members == (0, 2)
+        limit = store.spending_limit()
+        if released_by == "the press":
+            operations.ask_until_the_limit(limit.revision)
+        else:
+            store.set_spending_limit(30, limit.revision, volume.now)
+            assert operations.resume_after_spending() is True
+        assert connection.execute(
+            "SELECT asking FROM reviewer_spending_state"
+        ).fetchone() == (1,)
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        assert operations.resume_after_spending() is False
+        closed = len(_writes(statements))
+        statements.clear()
+        assert [operations.resume_after_spending() for _ in range(3)] == [False] * 3
+        assert closed <= 2
+        assert _writes(statements) == []
