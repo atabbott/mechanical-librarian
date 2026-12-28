@@ -8215,10 +8215,13 @@ def _language_sources_contradict(
             and language_equivalence_class(claim.value) == named
             for claim in candidate.claims
         )
-        and _accepted_provider_manifestation_anchor(
-            report, provider.provider, candidate
+        and (
+            owner_link_holds(report, provider.provider, candidate)
+            if linked
+            else _accepted_provider_manifestation_anchor(
+                report, provider.provider, candidate
+            )
         )
-        and (not linked or owner_link_holds(report, provider.provider, candidate))
         and provider_candidate_work_identity_contradiction(candidate, *context)
         is WorkIdentityContradiction.NOT_CONTRADICTED
     }
@@ -9457,14 +9460,21 @@ def _file_stated_isbn_reason(
             )
             if not claims:
                 continue
-            if context is None or any(
+            # The edition the owner linked by this ISBN is the book, even where
+            # the record names no authors to compare.
+            linked = _edition_link_stands(report) and owner_link_holds(
+                report, provider.provider, candidate
+            )
+            if (context is None and not linked) or any(
                 (bound := evidence.get(claim.reference)) is not None
                 and bound.relation is IdentifierRelation.UNRELATED
                 for claim in claims
             ):
                 return None
-            verdict = provider_candidate_work_identity_contradiction(
-                candidate, *context
+            verdict = (
+                WorkIdentityContradiction.NOT_CONTRADICTED
+                if linked or context is None
+                else provider_candidate_work_identity_contradiction(candidate, *context)
             )
             if verdict is WorkIdentityContradiction.EXPLICIT:
                 return None

@@ -1217,6 +1217,23 @@ _ISBN_WRITTEN = "file_stated_isbn"
 _ISBN_ASKS = "manifestation_verification_required"
 
 
+def _file_isbn_claims(isbn: str) -> tuple[LocalClaim, ...]:
+    """One ISBN the package and the copyright page both state, unlabelled."""
+    return tuple(
+        LocalClaim.create(
+            kind=ClaimKind.ISBN,
+            observed=isbn,
+            canonical=isbn,
+            excerpt=isbn,
+            applicability="unknown",
+            checksum="valid_isbn_13",
+            applicability_basis="unlabelled",
+            basis=basis,
+        )
+        for basis in ("package_metadata", "opening_matter")
+    )
+
+
 @pytest.mark.parametrize(
     ("record", "alone", "linked"),
     [
@@ -1238,19 +1255,6 @@ def test_only_the_linked_books_record_confirms_the_isbn_its_file_states(
 ) -> None:
     """The package and the copyright page of one file agree on its ISBN, which
     fills an empty one by itself only while no link stands (#2253, #2893)."""
-    claims = tuple(
-        LocalClaim.create(
-            kind=ClaimKind.ISBN,
-            observed=_FILE_ISBN,
-            canonical=_FILE_ISBN,
-            excerpt=_FILE_ISBN,
-            applicability="unknown",
-            checksum="valid_isbn_13",
-            applicability_basis="unlabelled",
-            basis=basis,
-        )
-        for basis in ("package_metadata", "opening_matter")
-    )
     path = prep._store(tmp_path)
 
     def reasons() -> tuple[str, ...]:
@@ -1267,7 +1271,7 @@ def test_only_the_linked_books_record_confirms_the_isbn_its_file_states(
                 ),
                 _google_volumes(*(((_FILE_ISBN, *record),) if record else ())),
             ),
-            claims,
+            _file_isbn_claims(_FILE_ISBN),
         )
         (isbn,) = (
             result
@@ -1282,11 +1286,49 @@ def test_only_the_linked_books_record_confirms_the_isbn_its_file_states(
 
 
 @pytest.mark.parametrize("linked", [False, True])
-def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
+def test_an_edition_linked_by_the_files_own_isbn_fills_it(
     tmp_path: Path, linked: bool
 ) -> None:
-    """Two sources name another language on the file's ISBN (#2256). Beside a
-    link to another edition, which names none, that ISBN is not the book's."""
+    """Open Library's ISBN lookup states no authors, so there is no anchor to
+    compare with; the linked record still states the file's ISBN (#2893)."""
+    path = prep._store(tmp_path)
+    if linked:
+        prep._link(path, "ebooks", "ebook", EDITION_LINK)
+    report = prep._prepare_ebook(
+        path,
+        (
+            ProviderBinding(
+                "open_library",
+                True,
+                lambda: _open_library([], "eBook", title=prep.LOCAL_TITLE),
+                authority="open_library",
+            ),
+        ),
+        _file_isbn_claims(prep.ISBN),
+    )
+    assert report.owner_link is None or report.owner_link.anchor is None
+    (isbn,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.ISBN
+    )
+    assert isbn.reasons == (_ISBN_WRITTEN if linked else "file_page_isbn",)
+
+
+@pytest.mark.parametrize(
+    ("linked", "isbn", "replaced"),
+    [
+        pytest.param(False, _FILE_ISBN, True, id="no-link"),
+        # The linked edition names no language, and the file's ISBN is not its.
+        pytest.param(True, _FILE_ISBN, False, id="files-isbn"),
+        pytest.param(True, prep.ISBN, True, id="linked-isbn"),
+    ],
+)
+def test_a_language_is_contradicted_only_on_the_books_own_isbn(
+    tmp_path: Path, linked: bool, isbn: str, replaced: bool
+) -> None:
+    """Two sources name another language on one ISBN (#2256). The book's own is
+    the linked edition's while a link to one stands, and otherwise the file's."""
     work = {
         "id": 77,
         "title": LINKED_TITLE,
@@ -1301,7 +1343,7 @@ def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
     row = {
         "id": 901,
         "book_id": 77,
-        "isbn_13": _FILE_ISBN,
+        "isbn_13": isbn,
         "title": LINKED_TITLE,
         "language": {"code2": "en", "code3": "eng", "language": "English"},
     }
@@ -1309,7 +1351,7 @@ def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
     def hardcover(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         found = (
-            _FILE_ISBN in json.dumps(body.get("variables"))
+            isbn in json.dumps(body.get("variables"))
             and body["operationName"] == "MetadataEvidenceByIsbn"
         )
         return prep._json(
@@ -1341,7 +1383,7 @@ def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
             _google_volumes(
                 (_FILE_ISBN, LINKED_TITLE, LINKED_AUTHOR),
                 (prep.ISBN, LINKED_TITLE, LINKED_AUTHOR),
-                silent=prep.ISBN,
+                silent=None if isbn == prep.ISBN else prep.ISBN,
             ),
         ),
         (_FILE_ISBN_CLAIM,),
@@ -1365,7 +1407,7 @@ def test_a_language_is_contradicted_only_on_the_linked_editions_own_record(
         if result.destination is TargetDestination.LANGUAGE
     )
     assert language.reasons == (
-        ("field_policy_conflict",)
-        if linked
-        else ("language_sources_contradict_current",)
+        ("language_sources_contradict_current",)
+        if replaced
+        else ("field_policy_conflict",)
     )

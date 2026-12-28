@@ -345,14 +345,16 @@ decision. What follows from it:
 - **Counting sources never outvotes the link.** Where the linked record states
   another title, another volume of the series included, or other authors than
   the ones ADR-0067's written-form rules would keep or write, the field asks
-  and the linked value stays a choice.
+  and the linked value stays a choice. The older title and author rules, and an
+  audiobook's exact recording, are not limited this way yet (#2936).
 - **An edition link names the book's own ISBN; the file's ISBN does not.** So
   a rule that relies on a record the book's own ISBN reached reads the linked
   record there: a name turned round (ADR-0067) and a language the sources
   contradict (ADR-0065).
 - **The file alone never confirms its own ISBN while a link stands.** An empty
   ISBN takes the one the file states (ADR-0080) only when a record of the
-  linked book states it too.
+  linked book states it too. The edition linked by that ISBN is such a record,
+  with or without authors.
 - **What the file says never contradicts the linked record itself.** Its cover
   is compared with the anchor, and an ISBN in the file that names another book
   does not refuse it. Every other record is held to both as before.
