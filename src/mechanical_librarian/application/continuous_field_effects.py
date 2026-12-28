@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, Protocol, cast
 
+from mechanical_librarian.application.failure_diagnostics import sqlite_error_code
 from mechanical_librarian.application.field_effects import (
     AuthorityCurrentness,
     AuthoritySnapshot,
@@ -131,11 +132,11 @@ def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
         pass
 
 
-def _pass_failed_event(error: str) -> None:
+def _pass_failed_event(error: str, cause: Exception) -> None:
     """Write one value-free line for a write pass that failed unexpectedly.
 
-    It carries only the exception's type name, never its message, so it needs
-    no redaction; a failing sink is ignored (#2623).
+    It carries only the exception's type name and SQLite's error code, never
+    its message, so it needs no redaction; a failing sink is ignored (#2623).
     """
     try:
         sys.stderr.write(
@@ -147,6 +148,7 @@ def _pass_failed_event(error: str) -> None:
                     else None,
                     "event": "field_application_pass_failed",
                     "level": "warning",
+                    "sqlite_error_code": sqlite_error_code(cause),
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -2992,7 +2994,7 @@ class ContinuousGuardedApplication:
                     unexpected = _unexpected(error)
                     if unexpected is not None and unexpected != reported:
                         reported = unexpected
-                        _pass_failed_event(reported)
+                        _pass_failed_event(reported, error)
                     self._count_pass(unexpected is not None)
                 except Exception as error:
                     # Anything else, a busy or failing database included, is
@@ -3003,7 +3005,7 @@ class ContinuousGuardedApplication:
                     recovery_owed = True
                     if type(error).__name__ != reported:
                         reported = type(error).__name__
-                        _pass_failed_event(reported)
+                        _pass_failed_event(reported, error)
                     self._count_pass(_unexpected(error) is not None)
                 else:
                     reported = None

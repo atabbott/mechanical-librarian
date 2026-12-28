@@ -814,8 +814,8 @@ def test_recovery_and_scan_start_retry_the_question_check(
                 cast(
                     "Any",
                     SimpleNamespace(
-                        retry_question_checks=lambda _library, _at, *, settled: settled(
-                            case, True
+                        retry_question_checks=lambda _library, _at, *, settled, **_: (
+                            settled(case, True)
                         )
                     ),
                 ),
