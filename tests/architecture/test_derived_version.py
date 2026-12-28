@@ -252,10 +252,16 @@ PINNED: dict[int, tuple[str, int]] = {
     # unaccepted recording's format-only genres take the one offered list
     # (#2898). An ebook offered several series is left to the owner (#2932).
     73: ("4f5ea74561ee63c4e462e15df7cbc58d2be54989a1da8b50e39b9761a0de6a99", 2256),
+    # An empty description or genre list the Book matching level fills is decided
+    # by the live set, and a short catalogue note is never the description chosen
+    # (#2899; shadow decision policy v41). Authors are offered in the order and
+    # capitals Audiobookshelf keeps: the names a book has stay as they are and
+    # new names follow (#2880, #2884; fixed-conservative-v67).
+    74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
     # Where the monthly limit stands, each question's largest worst case, the
     # unconfirmed run that pauses a service, and the codes of a question left
     # out at the limit (#2278).
-    74: ("1ca2a14371f3a376a750a7aad0faaaac791600f2f3288b239036070847bc4d4c", 2278),
+    75: ("4018f2b2adb57a899f67088da513f3f8f7fb4f0a50c59686a0346a3d73eacd27", 2278),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

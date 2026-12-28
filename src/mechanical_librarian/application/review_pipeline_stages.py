@@ -567,7 +567,11 @@ class ReviewPipelineStages:
             # from stored data only, whatever the posture (#1355, S10); a
             # failure fails the projection, so the case stays gated.
             if type(action) is str:
-                pipeline_repository.reconcile_case_level(action, self._clock())
+                if (
+                    pipeline_repository.reconcile_case_level(action, self._clock())
+                    == "refill"
+                ):
+                    return "stale"
                 outcome = pipeline_repository.persist_shadow_outcome(
                     action, self._clock()
                 )
@@ -578,9 +582,13 @@ class ReviewPipelineStages:
             staged = cast("PipelineAction", action)
             if staged.review_case_id is None:
                 raise ReviewPipelineError("state")
-            pipeline_repository.reconcile_case_level(
-                staged.review_case_id, self._clock()
-            )
+            if (
+                pipeline_repository.reconcile_case_level(
+                    staged.review_case_id, self._clock()
+                )
+                == "refill"
+            ):
+                return "stale"
             outcome = pipeline_repository.persist_shadow_outcome(
                 staged.review_case_id, self._clock(), staged_action=staged
             )

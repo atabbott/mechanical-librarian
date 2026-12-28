@@ -33,6 +33,7 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
+from mechanical_librarian.application.file_census import FileCensus
 from mechanical_librarian.application.file_health import (
     FileHealthStore,
     read_file_health,
@@ -786,6 +787,7 @@ class ReviewApplication:
         restore_point_lapse: RestorePointLapse | None = None,
         name_variants: NameVariants | None = None,
         file_health: FileHealthStore | None = None,
+        file_census: FileCensus | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -838,6 +840,7 @@ class ReviewApplication:
         self._restore_point_lapse = restore_point_lapse
         self._name_variants = name_variants
         self._file_health = file_health
+        self._file_census = file_census
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1463,6 +1466,8 @@ class ReviewApplication:
             self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
+        if self._file_census is not None:
+            self._file_census.start()
 
     def start_dormant(self) -> None:
         """Perform fallible startup while every scheduler latch stays closed."""
@@ -1496,6 +1501,8 @@ class ReviewApplication:
             self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
+        if self._file_census is not None:
+            self._file_census.start()
 
     def stop_admission(self) -> None:
         """Suspend only scheduler claims while captured HTTP may finish."""
@@ -1515,6 +1522,8 @@ class ReviewApplication:
         """Stop admitting successor work while captured requests finish."""
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
+        if self._file_census is not None:
+            self._file_census.stop()
         with self._browse_lifetime:
             self._browse_draining = True
         self._updates.close()
@@ -1533,6 +1542,8 @@ class ReviewApplication:
         deadline = time.monotonic() + self._graceful_shutdown_seconds
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.stop()
+        if self._file_census is not None:
+            self._file_census.stop()
         with self._browse_lifetime:
             self._browse_draining = self._browse_closed = True
         # Every shutdown step below must be attempted even after an earlier one
@@ -1604,6 +1615,11 @@ class ReviewApplication:
         ):
             # So does a refresh of the owner word under way (#2619).
             failures.append(ReviewApplicationError("unavailable"))
+        if self._file_census is not None:
+            # A mount that does not answer is no failure to stop: the thread
+            # holds no store's lock while it asks one, and ends with the
+            # process.
+            self._file_census.join(min(2.0, max(0.0, deadline - time.monotonic())))
         if failures:
             first, *later = failures
             for failure in later:
@@ -1924,6 +1940,18 @@ class ReviewApplication:
                 page,
             ),
             check_active,
+        )
+
+    def file_census(
+        self, page: int, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """The book files on each mount beside those Audiobookshelf has added,
+        read-only (#1344)."""
+        census = self._file_census
+        if census is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: census.read(self._library_labels(), page), check_active
         )
 
     def _require_name_variants(self) -> NameVariants:
@@ -3090,6 +3118,7 @@ def compose_review_application(
     owner_search: OwnerSearchService | None = None,
     mount_paths: Mapping[str, str] | None = None,
     restore_point_lapse: bool = False,
+    file_census: FileCensus | None = None,
 ) -> ReviewApplication:
     """Compose every operation before the HTTP adapter is created. Only a
     served generation passes `restore_point_lapse`, which deletes the
@@ -3103,6 +3132,8 @@ def compose_review_application(
 
     timing = operational_timer or StageTimer(operational_timings, clock=clock)
     updates = LiveUpdateChannel()
+    if file_census is not None:
+        file_census.attach_updates(updates.publish)
     if field_application is not None:
         field_application.attach_timing(timing)
     if isinstance(field_application, ContinuousGuardedApplication):
@@ -3225,6 +3256,7 @@ def compose_review_application(
         duplicates=DuplicateWorks(library_store, mount_paths or {}),
         name_variants=NameVariants(library_store),
         file_health=library_store,
+        file_census=file_census,
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(

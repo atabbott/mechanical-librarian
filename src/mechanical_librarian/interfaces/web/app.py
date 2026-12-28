@@ -203,6 +203,7 @@ from mechanical_librarian.domain.upgrade_notice import (
 from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import (
+    file_census,
     find_this_book,
     identifier_import,
     live_stream,
@@ -2632,6 +2633,7 @@ _ExcludedFileKind: TypeAlias = Literal[
     "format_not_prepared",
     "files_not_located",
     "ebook_shape_not_prepared",
+    "several_ebook_files",
     "title_unreadable",
 ]
 _FileHealthKind: TypeAlias = Literal[
@@ -4859,6 +4861,9 @@ def _register_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
     _register_name_routes(app, application, session_cookie)
+    file_census.register_routes(
+        app, application, session_cookie, _require_session, _ErrorResponse
+    )
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )

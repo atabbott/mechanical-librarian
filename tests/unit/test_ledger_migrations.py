@@ -817,6 +817,38 @@ def _grant_at_the_first_generation(
         repository.close()
 
 
+def test_an_upgrade_carries_the_consent_of_a_library_added_after_a_policy_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library added since the policy was saved stores no resolution until
+    its first book is proposed. Consent given to it before that is carried
+    like any other, and `gone`'s, which the save lapsed, is not (#2941)."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    repository = open_repository(path, create=False)
+    try:
+        with monkeypatch.context() as earlier:
+            earlier.setattr(
+                field_effect_activity, "SUPPORTED_DESTINATIONS", consent_upgrade.EARLIER
+            )
+            repository.grant_field_effect_consents("primary", ("added",), ("title",), 6)
+    finally:
+        repository.close()
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert [
+        (destination, basis["kind"])
+        for library, destination, basis in _current_rows(path)
+        if library == "added"
+    ] == [("explicit", "upgrade_added"), ("title", "upgrade")]
+    assert not any(
+        basis["kind"] == "upgrade"
+        for library, _, basis in _current_rows(path)
+        if library == "gone"
+    )
+    assert opens(path)
+
+
 @pytest.mark.parametrize(
     "resolved",
     [lambda identity: identity, lambda identity: identity[:-1] + "0"],
@@ -867,7 +899,7 @@ def test_a_bound_first_generation_carries_only_what_its_resolution_holds(
         _, document = _rewritten(
             metadata_policy.resolve_policy(profile, "books").canonical_json
         )
-        repository.bind_initial_metadata_policy_resolution(document)
+        repository.bind_metadata_policy_resolution(document)
     finally:
         repository.close()
     rows = _consents(path)

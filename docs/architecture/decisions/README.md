@@ -41,10 +41,10 @@ status line that says who accepted it and when.
 | [0028](0028-normalize-transient-reviewer-json-and-partition-combinations.md) | accepted | Normalise reviewer JSON and partition actions by combination |
 | [0029](0029-provider-independent-shadow-decision-preview.md) | accepted; amended by 0092 | Preview decisions deterministically without a provider |
 | [0030](0030-authenticated-review-web-boundary.md) | accepted; partly superseded by 0072; amended by 0085 | Use one authenticated review web boundary |
-| [0031](0031-persisted-review-preparation.md) | accepted; partly superseded by 0032; amended by 0105; #2013 amendment accepted 2026-12-07; #2198 amendment accepted 2026-12-14; #1953 amendment accepted 2026-12-24 | Persist progressive review preparation |
+| [0031](0031-persisted-review-preparation.md) | accepted; partly superseded by 0032; amended by 0105; #2013 amendment accepted 2026-12-07; #2198 amendment accepted 2026-12-14; #1953 amendment accepted 2026-12-24; #1344 amendment accepted 2026-12-27 | Persist progressive review preparation |
 | [0032](0032-continuous-review-reconciliation.md) | accepted; amendment accepted 2026-12-24 | Reconcile reviews continuously |
 | [0033](0033-versioned-policy-draft-preview.md) | accepted | Persist immutable policy drafts before activation |
-| [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24; amendment 3 accepted 2026-12-25 | Cut over metadata policy in one atomic generation |
+| [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24; amendment 3 accepted 2026-12-25; amendment 4 accepted 2026-12-27 | Cut over metadata policy in one atomic generation |
 | [0035](0035-persist-non-authoritative-policy-preview-outcomes.md) | accepted; #2722 amendment accepted 2026-12-25 | Persist non-authoritative policy Preview outcomes |
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
@@ -106,7 +106,7 @@ status line that says who accepted it and when.
 | [0093](0093-measured-cover-rules-and-current-cover-protection.md) | accepted; amended by 0096; two amendments accepted 2026-12-24; #2385 omnibus and #2329 unwritten cover amendments accepted 2026-12-25 | Choose covers by measured rules, protect fault-free current covers, and keep replaced covers for revert |
 | [0094](0094-unconfirmed-current-covers-take-part.md) | accepted | Let an unconfirmed current cover take part in cover election |
 | [0095](0095-learned-cover-taste-profile.md) | accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers |
-| [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07; amendment accepted 2026-12-24 | Let the owner choose how strictly title and creator agreement establishes work identity |
+| [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07; amendment accepted 2026-12-24; amended for #2899 | Let the owner choose how strictly title and creator agreement establishes work identity |
 | [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted; #2252 amendment accepted 2026-12-24 | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
@@ -130,3 +130,4 @@ status line that says who accepted it and when.
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
 | [0119](0119-one-identity-for-each-series.md) | accepted | Give each series one identity and keep every series a source gives |
 | [0120](0120-limit-what-the-reviewer-spends.md) | accepted | Limit what the reviewer spends in a month |
+| [0121](0121-count-the-files-on-a-mount.md) | accepted 2026-12-27 | Count the book files on a mount beside Audiobookshelf's lists |

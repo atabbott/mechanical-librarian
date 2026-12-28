@@ -6,11 +6,12 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from multiprocessing import Event, Process
 from multiprocessing.synchronize import Event as EventType
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -28,6 +29,9 @@ from mechanical_librarian.application.catalogue import (
     CatalogueError,
     CatalogueRepository,
     CatalogueStaleError,
+    ItemFile,
+    LibraryListing,
+    LibraryRead,
     RefreshCurrentCatalogue,
     catalogue_fingerprint,
 )
@@ -74,10 +78,10 @@ class _BlockingReader:
 
     def read_library(
         self, connection: str, library: LibraryConfiguration, remaining: int
-    ) -> tuple[CatalogueEntry, ...]:
+    ) -> LibraryRead:
         self._ready.set()
         self._release.wait(10)
-        return (_entry(),)
+        return LibraryRead((_entry(),))
 
 
 def _configuration() -> ApplicationConfiguration:
@@ -126,23 +130,25 @@ def test_first_library_refresh_builds_a_progressive_isolated_baseline() -> None:
 
         def read_library(self, connection, library, remaining):
             self.libraries.append(library.name)
-            return (
-                CatalogueEntry(
-                    connection,
-                    library.name,
-                    library.library_id,
-                    f"{library.name}-item",
-                    1,
-                    library.name,
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    "a" * 64,
-                    f"/{library.name}.epub",
-                    "epub",
-                    "books",
-                ),
+            return LibraryRead(
+                (
+                    CatalogueEntry(
+                        connection,
+                        library.name,
+                        library.library_id,
+                        f"{library.name}-item",
+                        1,
+                        library.name,
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        "a" * 64,
+                        f"/{library.name}.epub",
+                        "epub",
+                        "books",
+                    ),
+                )
             )
 
     with tempfile.TemporaryDirectory() as directory:
@@ -203,23 +209,25 @@ def test_unavailable_first_library_does_not_block_healthy_baseline() -> None:
         def read_library(self, connection, library, remaining):
             if library.name == "audio":
                 raise CatalogueError("unavailable")
-            return (
-                CatalogueEntry(
-                    connection,
-                    library.name,
-                    library.library_id,
-                    "book",
-                    1,
-                    "Book",
-                    (),
-                    True,
-                    False,
-                    "singular-supported",
-                    "a" * 64,
-                    "/book.epub",
-                    "epub",
-                    "books",
-                ),
+            return LibraryRead(
+                (
+                    CatalogueEntry(
+                        connection,
+                        library.name,
+                        library.library_id,
+                        "book",
+                        1,
+                        "Book",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        "a" * 64,
+                        "/book.epub",
+                        "epub",
+                        "books",
+                    ),
+                )
             )
 
     with tempfile.TemporaryDirectory() as directory:
@@ -924,6 +932,25 @@ _V7_COLUMNS = (
 )
 
 
+_V8_COLUMNS = (
+    _V7_COLUMNS.replace(
+        "'title_unreadable'", "'title_unreadable','several_ebook_files'"
+    )
+    + " files_known INTEGER NOT NULL CHECK(files_known IN (0,1)),"
+)
+
+
+def _statements_before_v8() -> list[str]:
+    """The catalogue-v7 shape: no file lists, and no reason or column for
+    them (#1344)."""
+    entries = catalogue_module._SQL[3]
+    assert _V8_COLUMNS in entries
+    return [
+        *catalogue_module._SQL[:3],
+        entries.replace(_V8_COLUMNS, _V7_COLUMNS),
+    ]
+
+
 def _excluded(item: str, code: str) -> CatalogueEntry:
     return CatalogueEntry(
         "primary",
@@ -996,19 +1023,16 @@ def test_a_catalogue_v3_main_without_unread_reasons_is_refused_unchanged(
     """The catalogue-v3 shape, rebuilt here from the current DDL without its
     `unread` and `excluded` columns, fails schema validation and is left as it
     was (#2013)."""
-    from mechanical_librarian.adapters.persistence import catalogue as module
-
     unread = (
         " unread TEXT CHECK(unread IS NULL OR (classification='needs-attention' "
         "AND unread IN ('no_media','unreadable','oversized','changed'))),"
     )
-    assert unread in module._SQL[3]
-    assert _V7_COLUMNS in module._SQL[3]
+    assert unread in catalogue_module._SQL[3]
     statements = [
-        sql.replace(module.CATALOGUE_SCHEMA, "catalogue-v3")
+        sql.replace(catalogue_module.CATALOGUE_SCHEMA, "catalogue-v3")
         .replace(unread, "")
         .replace(_V7_COLUMNS, "")
-        for sql in module._SQL
+        for sql in _statements_before_v8()
     ]
     path = tmp_path / "catalogue.sqlite"
     connection = sqlite3.connect(path)
@@ -1071,11 +1095,13 @@ _V5_COLUMNS = (
 @pytest.mark.parametrize(
     ("version", "removed"),
     [
+        ("catalogue-v7", ()),
         ("catalogue-v6", (_V7_COLUMNS,)),
         ("catalogue-v5", (_V7_COLUMNS, _V6_COLUMNS)),
         ("catalogue-v4", (_V7_COLUMNS, _V6_COLUMNS, _V5_COLUMNS)),
     ],
     ids=[
+        "v7_without_file_lists",
         "v6_without_excluded_reasons",
         "v5_without_read_bookkeeping",
         "v4_without_sizes",
@@ -1084,11 +1110,11 @@ _V5_COLUMNS = (
 def test_an_earlier_catalogue_main_is_refused_unchanged(
     tmp_path: Path, version: str, removed: tuple[str, ...]
 ) -> None:
-    """The catalogue-v6 shape, rebuilt from the current DDL without `excluded`
-    (#1343), the catalogue-v5 shape, without `listing_digest` and `read_at`
+    """The catalogue-v7 shape, rebuilt from the current DDL without the file
+    lists (#1344), the catalogue-v6 shape, without `excluded` too (#1343), the catalogue-v5 shape, without `listing_digest` and `read_at`
     too (#2373), and the catalogue-v4 shape, without `size` and `added_at`
     either (#1342), each fail schema validation and are left as they were."""
-    statements = list(catalogue_module._SQL)
+    statements = _statements_before_v8()
     for columns in removed:
         assert columns in statements[3]
         statements[3] = statements[3].replace(columns, "")
@@ -1226,3 +1252,138 @@ def test_a_catalogue_damaged_after_start_is_refused_when_attached(
         ]
         admission.close()
     connection.close()
+
+
+_MOUNTED = LibraryConfiguration("books", "primary", "library-id", "book", "books", ())
+_FILES = (ItemFile("Work/A.epub", 7, False), ItemFile("Work/B.epub", None, True))
+
+
+def _read(
+    *entries: CatalogueEntry,
+    files: dict[str, tuple[ItemFile, ...] | None],
+    folders: tuple[str, ...] = ("/books",),
+    others: tuple[tuple[str, str], ...] = (),
+) -> LibraryRead:
+    return LibraryRead(entries, folders, False, files, others)
+
+
+def _known(item: str = "item-1", path: str = "Work") -> CatalogueEntry:
+    return replace(_entry(item), item_path=path, files_known=True)
+
+
+@pytest.fixture
+def catalogue(tmp_path: Path) -> Iterator[SQLiteCatalogueRepository]:
+    repository = open_catalogue(tmp_path / "catalogue.sqlite", create=True)
+    yield repository
+    repository.close()
+
+
+def _publish(
+    repository: SQLiteCatalogueRepository,
+    read: LibraryRead,
+    read_at: int = 5,
+    fingerprint: str = "a" * 64,
+) -> None:
+    repository.acquire_refresh()
+    repository.publish(fingerprint, read.entries, ((_MOUNTED, read),), read_at)
+
+
+def _held(repository: SQLiteCatalogueRepository) -> list[tuple[str, ItemFile]]:
+    return list(repository.item_files("primary", "books"))
+
+
+def test_a_read_keeps_its_libraries_folders_and_item_files(
+    catalogue: SQLiteCatalogueRepository,
+) -> None:
+    others = (("library-2", "/books/Podcasts"),)
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}, others=others))
+    assert _held(catalogue) == [("item-1", file) for file in _FILES]
+    assert catalogue.library_reads("a" * 64) == (
+        LibraryListing("primary", "books", 5, ("/books",), False, 1, others),
+    )
+    assert catalogue.library_reads("b" * 64) == ()
+    (entry,) = catalogue.inspect("a" * 64)
+    assert entry.files_known is True
+
+
+def test_a_reused_entry_keeps_its_stored_files_and_the_revision(
+    catalogue: SQLiteCatalogueRepository,
+) -> None:
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}))
+    _publish(catalogue, _read(_known(), files={}), read_at=9)
+    assert _held(catalogue) == [("item-1", file) for file in _FILES]
+    (listing,) = catalogue.library_reads("a" * 64)
+    assert (listing.read_at, listing.files_revision) == (9, 1)
+    # Read again and found the same.
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}))
+    assert catalogue.library_reads("a" * 64)[0].files_revision == 1
+
+
+@pytest.mark.parametrize(
+    ("second", "left"),
+    [
+        pytest.param(
+            _read(_known(), files={"item-1": _FILES[:1]}), 1, id="file_removed"
+        ),
+        pytest.param(
+            _read(
+                replace(_known(), files_known=False),
+                files={"item-1": None},
+            ),
+            0,
+            id="list_now_unknown",
+        ),
+        pytest.param(_read(files={}), 0, id="item_gone"),
+        pytest.param(_read(_known(path="Moved"), files={}), 2, id="item_moved"),
+        pytest.param(
+            _read(_known(), files={}, folders=("/other",)), 2, id="folder_changed"
+        ),
+    ],
+)
+def test_each_change_to_what_files_are_compared_with_moves_the_revision(
+    catalogue: SQLiteCatalogueRepository, second: LibraryRead, left: int
+) -> None:
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}))
+    _publish(catalogue, second)
+    assert len(_held(catalogue)) == left
+    assert catalogue.library_reads("a" * 64)[0].files_revision == 2
+
+
+def test_another_configuration_forgets_the_libraries_it_did_not_read(
+    catalogue: SQLiteCatalogueRepository,
+) -> None:
+    """Their paths are relative to the mounts of the earlier configuration."""
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}))
+    catalogue.acquire_refresh()
+    catalogue.publish("b" * 64, ())
+    assert _held(catalogue) == []
+    assert catalogue.library_reads("b" * 64) == ()
+    # The revision never repeats one a reader may still hold.
+    _publish(catalogue, _read(_known(), files={"item-1": _FILES}), fingerprint="b" * 64)
+    assert catalogue.library_reads("b" * 64)[0].files_revision == 3
+
+
+def test_a_refresh_hands_each_librarys_files_and_read_time_to_the_catalogue(
+    catalogue: SQLiteCatalogueRepository,
+) -> None:
+    class Reader:
+        def read_library(
+            self, connection: str, library: LibraryConfiguration, *_: object, **__: Any
+        ) -> LibraryRead:
+            entry = replace(_known(f"{library.name}-1"), library=library.name)
+            return _read(
+                replace(entry, library_id=library.library_id),
+                files={f"{library.name}-1": _FILES},
+            )
+
+    configuration = _two_library_configuration()
+    service = RefreshCurrentCatalogue(Reader(), catalogue)
+    service.refresh(configuration)
+    service.refresh_library(configuration, "primary", "books", now=40, valid_from=0)
+    listings = catalogue.library_reads(catalogue_fingerprint(configuration).digest)
+    assert [(value.library, value.read_at) for value in listings] == [
+        ("audio", None),
+        ("books", 40),
+    ]
+    for library in ("audio", "books"):
+        assert len(list(catalogue.item_files("primary", library))) == 2

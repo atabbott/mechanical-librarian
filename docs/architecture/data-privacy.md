@@ -105,6 +105,17 @@ created owner-only, no report, diagnostic or support bundle reads it, and it
 needs no backup: a restored copy is checked like any other, or discarded and
 built again from the application database.
 
+**Mount census.** `/data/private/mount-census.sqlite` keeps, for each book file
+on a media mount, its path, size and modification time, the device and inode
+numbers that let it know the file again, and when a walk first saw it; for each
+file listed to check, the title of the item that holds it
+([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)). No file is opened.
+Paths name the owner's books, so the file is private like the reports. A path
+leaves it only in the answer to a signed-in request: no log line, error,
+diagnostic or support bundle holds one. A new walk replaces the last, and a
+copy a schema change set aside is deleted at a later start once 30 days old.
+The catalogue keeps the same kind of paths, as Audiobookshelf lists them.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already
@@ -160,18 +171,14 @@ No store, log, diagnostic, support bundle or API response contains:
 - raw Audiobookshelf or model responses, provider responses outside the
   provider-answer store above, request URLs or bodies;
 - provider cover URLs, endpoint paths or arbitrary upstream properties;
-- private filesystem paths (only the catalogue database keeps each supported
-  item's service and mount path and its folder path in the library; the one
-  response that shows a path is the signed-in Duplicates read, which names
-  each copy's folder as Audiobookshelf sees it so the owner can move it, and
-  no report, log or other list or response shows one), audio content, or EPUB
+- private filesystem paths, except [as below](#paths), audio content, or EPUB
   text beyond the bounded excerpt a value was read from, which the signed-in
   evidence reads show beside that value, and the word or phrase, such as
   "Copyright", that marked a page at the back of the book as worth reading;
 - an identifiers file, its paths or its rows (its preview, held in memory for
   15 minutes, keeps each row's number and reason and the work it would link;
   an import keeps its counts and the links it made);
-- an inventory beyond the bounded current catalogue;
+- an inventory beyond the bounded current catalogue and the mount census;
 - prior cover bytes, except in the recovery and retained directories below;
 - secrets outside the settings stores above;
 - the Open Library contact email anywhere except the settings and that
@@ -188,6 +195,19 @@ No store, log, diagnostic, support bundle or API response contains:
 Fixed stderr lines contain no rejected value
 ([observability](../operations/observability.md)). Diagnostic timings are off
 by default and keep only stage codes and durations.
+
+### Paths
+
+Two stores hold paths in the owner's library, and two signed-in responses show
+them, so that the owner can move a file; no report, log, support bundle or
+other response does.
+
+- The catalogue keeps each supported item's service and mount path, its folder
+  path in the library, the path and size of each book file Audiobookshelf lists
+  under it, and the folders of Audiobookshelf's libraries. Duplicates names
+  each copy's folder as Audiobookshelf sees it.
+- The mount census keeps the path of each book file on a mount. File health
+  names the folder and file of each one to check.
 
 ### Prior cover bytes
 

@@ -19,3 +19,26 @@ export const nameKey = (name: string) =>
   Array.from(nameText(name.replace(spellingMarks, '')).normalize('NFC'), foldCharacter)
     .join('')
     .normalize('NFC')
+// Audiobookshelf keeps the authors a work has in their order and spelling and
+// adds new names after them, matching names by lower case, so authors are
+// recorded that way: any other never reads back as sent (#2880, #2884).
+export const storedAuthors = (current: unknown, names: readonly string[]) => {
+  const held = new Map<string, string>()
+  for (const name of Array.isArray(current) ? current : []) {
+    if (typeof name !== 'string') continue
+    const key = name.toLowerCase()
+    if (!held.has(key)) held.set(key, name)
+  }
+  const wanted = new Set(names.map((name) => name.toLowerCase()))
+  const position = new Map(
+    [...held.keys()].filter((key) => wanted.has(key)).map((key, index) => [key, index]),
+  )
+  const at = (name: string) => position.get(name.toLowerCase()) ?? 0
+  return [
+    ...names
+      .filter((name) => position.has(name.toLowerCase()))
+      .map((name) => held.get(name.toLowerCase()) ?? name)
+      .sort((a, b) => at(a) - at(b)),
+    ...names.filter((name) => !position.has(name.toLowerCase())),
+  ]
+}

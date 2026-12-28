@@ -725,7 +725,7 @@ def test_initial_resolution_binding_rejects_an_unqualified_automatic_override(
         {"options": {"publisher_preference": "imprint"}, "destinations": {}},
     )
     with pytest.raises(MetadataReportError, match="unqualified"):
-        repository.bind_initial_metadata_policy_resolution(resolved.canonical_json)
+        repository.bind_metadata_policy_resolution(resolved.canonical_json)
     assert (0,) == repository._connection.execute(
         "SELECT COUNT(*) FROM metadata_policy_resolutions"
     ).fetchone()
@@ -739,7 +739,7 @@ def test_initial_resolution_binding_joins_an_existing_transaction(
     resolved = resolve_policy(MetadataPolicyProfile.builtin(), "ebooks")
     repository._connection.execute("BEGIN IMMEDIATE")
 
-    assert resolved.resolved_id == repository.bind_initial_metadata_policy_resolution(
+    assert resolved.resolved_id == repository.bind_metadata_policy_resolution(
         resolved.canonical_json
     )
     assert repository._connection.in_transaction
@@ -2532,11 +2532,11 @@ def test_entering_preview_keeps_consent_for_a_configured_library_without_work(
     library, connection = report.target.library, report.target.connection
     libraries = tuple(sorted((library, "audio")))
 
-    # The notebook passes the configured libraries; the second store has
-    # none configured beyond the one holding work.
+    # The notebook passes the configured libraries; the second store has only
+    # the one holding work.
     notebook = PolicyNotebook(repository, libraries, {})
     assert notebook.enter_preview(5)["posture"] == "preview"
-    assert "preview" == alone.enter_shadow_preview(5, ())
+    assert "preview" == alone.enter_shadow_preview(5, (library,))
 
     assert _preview_cohort(repository) == _preview_cohort(alone)
     assert repository._connection.execute(
@@ -2612,8 +2612,28 @@ def test_new_library_preview_can_establish_next_generation_resolution(
     configuration = SimpleNamespace(
         libraries=(SimpleNamespace(name="second", policy_override=None),)
     )
+    # Added after the policy was saved, it is prepared under it, and its
+    # resolution is stored with that generation (#2941).
+    assert repository.current_resolved_metadata_policy("second") is None
+    added = composition._current_resolved_policy(configuration, repository, "second")
+    assert added == resolve_policy(first, "second")
+    assert repository._connection.execute(
+        "SELECT generation,library_name,resolved_policy_id "
+        "FROM metadata_policy_resolutions ORDER BY library_name"
+    ).fetchall() == [
+        (2, "first", first_resolution.resolved_id),
+        (2, "second", added.resolved_id),
+    ]
     with pytest.raises(MetadataReportError):
-        composition._current_resolved_policy(configuration, repository, "second")
+        repository.bind_metadata_policy_resolution(
+            resolve_policy(second, "second").canonical_json
+        )
+    with pytest.raises(MetadataReportError):
+        repository.bind_metadata_policy_resolution(
+            resolve_policy(
+                first, "second", {"options": {}, "destinations": {"series": "ignore"}}
+            ).canonical_json
+        )
     activation = notebook.activate(
         second.policy_id, first.policy_id, 11, expected_active_generation=2
     )
@@ -3151,7 +3171,7 @@ def test_audio_only_series_options_complete_mixed_media_transition_without_ebook
             MetadataPolicyProfile.builtin(), report.target.library
         )
         assert (
-            repository.bind_initial_metadata_policy_resolution(baseline.canonical_json)
+            repository.bind_metadata_policy_resolution(baseline.canonical_json)
             == baseline.resolved_id
         )
         assert (

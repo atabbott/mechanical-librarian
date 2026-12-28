@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** With Book matching set wider than
+  "Confirmed matches only", Automatic fills an empty description or empty
+  genres from a record with the book's title and author. A short note such as
+  "Originally published in 1937" is never the description it chooses, at any
+  setting (#2899).
 - **Derived regeneration required.** An ebook's language that no source names
   is replaced automatically when at least two independent sources, matched by
   the book's ISBN, name one other language and no source disagrees. A record
@@ -443,13 +448,45 @@ brackets are GitHub issues.
 - iTunes covers download again. Every one was reported unavailable, because
   Apple's image servers repeat a header of their own. A book gets them the next
   time its sources are searched (#2923).
+- The books of a library added after you saved a Metadata policy could not be
+  prepared until you saved another. They are now prepared under the active
+  policy (#2941).
+- Saving a Metadata policy was refused after you removed a library that had
+  books in review. It is now saved, and a library you add back is prepared
+  under the policy active then (#2942).
+- Saving a Metadata policy could be refused while a changed book was being
+  prepared again, or stop preparation until a restart while a book's covers
+  were being compared. Neither happens now, and a book in progress is prepared
+  under the new policy (#2942).
+- Preparation could stop, and stay stopped after a restart, when a book left
+  its library just after you saved a Metadata policy (#2942).
+- A database could be refused at the next start after you removed a library,
+  added it back during a pause, and then saved a policy, ticked a source or
+  confirmed Automatic (#2938).
+- Scan now and Resume could fail after a change in Settings while a library's
+  finished books were being worked through again, as after a policy save
+  (#2939).
 
 ## 0.39.0 — Owner trust (in progress)
 
+- **Derived regeneration required.** Audiobookshelf keeps the capitals it
+  already has for an author, so a write that changed only capitals was never
+  confirmed. Your names entry now records an author the work already has in
+  Audiobookshelf's capitals, and automatic suggestions no longer offer a
+  change of capitals alone, which you can still make in Audiobookshelf itself.
+  On a work whose authors Mechanical Librarian has already written, the value
+  before your change and suggested authors are offered only when
+  Audiobookshelf would store them as shown, and your names entry remains the
+  way back (#2884).
 - You can now pin an advised description after its choice has been asked
   again. When a later change to the cleanup options or the description
   adviser asked your choice again, nothing was waiting to be written, but
   Pin was still refused as if it were (#2873).
+- **Derived regeneration required.** Audiobookshelf keeps the authors a work
+  already has in their order and adds new names after them, so a write of
+  authors in another order was never confirmed. Your names entry and automatic
+  suggestions now arrange authors in that order. For ebooks, the same authors
+  in another order are no longer suggested (#2880).
 - The review page now shows the newer answer when a choice you made on a work
   has since been changed elsewhere. Before, it kept showing your recorded
   choice while you worked on other works, so coming back could still mark
@@ -916,6 +953,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- File health lists the book files in a library folder that Audiobookshelf has
+  not added, and extra files it holds inside another work, reading only names,
+  sizes and modification times. A work with more than one ebook file of a format
+  has the new finding "Several ebook files in one work": nothing is decided or
+  written for it until each book has a folder of its own and the library is
+  scanned again. The first scan after the upgrade reads every work again (#1344).
 - **Derived regeneration required.** File health lists a one-file audiobook of
   an hour or more with one chapter or none, and an audiobook whose chapter
   titles say no more than their position. A work's Media health leaves both out

@@ -123,7 +123,7 @@ describe('Library → File health route (#1343)', () => {
         .getAllByRole('button')
         .map((button) => button.textContent),
     ).toEqual([
-      'All 6 works',
+      'All 7 works',
       'A track is missing from the sequence 1 work',
       'Tracks are out of order 1 work',
       'Unexpected file container 1 work',
@@ -131,6 +131,7 @@ describe('Library → File health route (#1343)', () => {
       'Unsupported media 1 work',
       'Audiobook too large to read 1 work',
       'Format not read 2 works',
+      'Several ebook files in one work 1 work',
     ])
     expect(within(list).getByRole('button', { name: /^All/ })).toHaveAttribute(
       'aria-pressed',
@@ -161,6 +162,8 @@ describe('Library → File health route (#1343)', () => {
       'Split its files into smaller works, then scan this library again.',
       'This ebook is in PDF format, which Mechanical Librarian does not read.',
       'At least one of this audiobook’s audio files is in a format Mechanical Librarian does not read.',
+      'Audiobookshelf holds more than one EPUB file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one EPUB file.',
+      'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again.',
     ])
       expect(within(all).getAllByText(text)[0]).toBeInTheDocument()
     expect(within(all).queryByText('The track numbers run without a gap.')).toBeNull()
@@ -198,6 +201,9 @@ describe('Library → File health route (#1343)', () => {
       excludedGuidance({ reason: 'ebook_shape_not_prepared', format: null, audiobook: false })
         .reason,
     ).toBe('Audiobookshelf does not name one ebook file for this work.')
+    expect(
+      excludedGuidance({ reason: 'several_ebook_files', format: null, audiobook: false }).reason,
+    ).toContain('more than one ebook file of the same format in this work')
     expect(
       excludedGuidance({ reason: 'title_unreadable', format: null, audiobook: true }).recovery,
     ).toBe('Correct the title in Audiobookshelf, then scan this library again.')
@@ -286,6 +292,79 @@ describe('Library → File health route (#1343)', () => {
     fail = false
     await user.click(screen.getByRole('button', { name: 'Reload' }))
     expect(await screen.findByText('Work 1')).toBeInTheDocument()
+  })
+
+  it('lists the files in the library folder under the works, on a read of their own', async () => {
+    const user = userEvent.setup()
+    let fail = true
+    const http = {
+      ...fileHealthHttp(paged(1)),
+      getFileCensus: vi.fn<ReviewHttp['getFileCensus']>(async () => {
+        if (fail) throw new Error('synthetic')
+        return {
+          schema_version: 'review-file-census-v1',
+          page: 1,
+          total: 0,
+          listed: 0,
+          mounts: [],
+          files: [],
+        }
+      }),
+    }
+    renderRoute(entry, http)
+    const files = await screen.findByRole('region', { name: 'Files in the library folder' })
+    expect(await within(files).findByRole('alert')).toBeInTheDocument()
+    // Its failure leaves the works as they are.
+    const all = await works('All')
+    expect(within(all).getByText('Work 1')).toBeInTheDocument()
+    expect(all.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fail = false
+    await user.click(within(files).getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(within(files).queryByRole('alert')).toBeNull())
+    expect(http.getFileHealth).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[number, string | null, ReviewHttp['getFileHealth']]>([
+    [1_234, '1,234 files to check in the library folder', paged(1)],
+    [1, '1 file to check in the library folder', paged(0)],
+    [0, null, paged(1)],
+  ])('links %i files to check from the top of the page', async (total, name, read) => {
+    const user = userEvent.setup()
+    const getFileCensus = vi.fn<ReviewHttp['getFileCensus']>(async () => ({
+      schema_version: 'review-file-census-v1',
+      page: 1,
+      total,
+      listed: total,
+      mounts: [],
+      files: [],
+    }))
+    renderRoute(entry, { ...fileHealthHttp(read), getFileCensus })
+    const heading = await screen.findByRole('heading', { name: 'Files in the library folder' })
+    await waitFor(() =>
+      expect(screen.queryByText('Loading files in the library folder…')).toBeNull(),
+    )
+    const side = screen.getByRole('region', { name: 'File health' })
+    const link = within(side).queryByRole('link')
+    expect(link?.textContent ?? null).toBe(name)
+    expect(getFileCensus).toHaveBeenCalledTimes(1)
+    if (!link) return
+    await user.click(link)
+    expect(heading).toHaveFocus()
+  })
+
+  it.each<[string, ReviewHttp['getFileHealth']]>([
+    ['no work has a finding', paged(0)],
+    [
+      'the works do not read',
+      async () => {
+        throw new Error('synthetic')
+      },
+    ],
+  ])('shows the files in the library folder though %s', async (_, read) => {
+    renderRoute(entry, fileHealthHttp(read))
+    expect(
+      await screen.findByRole('region', { name: 'Files in the library folder' }),
+    ).toBeInTheDocument()
   })
 
   it('is read again when the library changes', () => {

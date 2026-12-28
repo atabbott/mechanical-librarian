@@ -60,6 +60,7 @@ EXCLUDED_CODES = frozenset(
         "files_not_located",
         "ebook_shape_not_prepared",
         "title_unreadable",
+        "several_ebook_files",
     )
 )
 # The title a listed item is catalogued under when the service gives none
@@ -143,6 +144,9 @@ class CatalogueEntry:
     # the scan reads has exactly one of this and `unread`. It restates a
     # disposition the source fingerprint already carries, so it does not join it.
     excluded: str | None = None
+    # Whether the service's list of this item's files was read whole (#1344).
+    # Like the read's own time it says how the entry was read.
+    files_known: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         if not all(
@@ -200,6 +204,51 @@ class CatalogueEntry:
         return self.classification == "singular-supported" and self.mount is not None
 
 
+@dataclass(frozen=True, slots=True)
+class ItemFile:
+    """One book file the service lists under an item (#1344)."""
+
+    # Relative to the mount, as an entry's `service_path` is.
+    path: str
+    size: int | None
+    # Another book than the item's main ebook, in the same format.
+    extra: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryRead:
+    """What one read of a library gave."""
+
+    entries: tuple[CatalogueEntry, ...]
+    # The service's own folders for the library, and its "audiobooks only"
+    # setting.
+    folders: tuple[str, ...] = ()
+    audiobooks_only: bool = False
+    # The book files of each item whose detail was read this time, None for a
+    # list that could not be read whole. A reused entry has none here, and its
+    # stored files stay.
+    files: Mapping[str, tuple[ItemFile, ...] | None] = field(default_factory=dict)
+    # Each folder of the service's other libraries, with its library's id.
+    others: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryListing:
+    """One library as the catalogue last read it, without its files."""
+
+    connection: str
+    library: str
+    # When the read began; None for a read that kept no time.
+    read_at: int | None
+    folders: tuple[str, ...]
+    audiobooks_only: bool
+    # Moves whenever the library's folders, its items' folders or files, or the
+    # folders of the service's other libraries do.
+    files_revision: int
+    # Each folder of the service's other libraries, with its library's id.
+    others: tuple[tuple[str, str], ...]
+
+
 class CatalogueReader(Protocol):
     def read_library(
         self,
@@ -209,10 +258,13 @@ class CatalogueReader(Protocol):
         *,
         reusable: Mapping[str, CatalogueEntry] | None = None,
         read_at: int | None = None,
-    ) -> tuple[CatalogueEntry, ...]:
+        kept_path_bytes: Mapping[str, int] | None = None,
+    ) -> LibraryRead:
         """Read one library. An entry in ``reusable`` (by item id) whose list
         digest still matches its row is returned as it is, without reading
-        the item's detail; every entry read now carries ``read_at``."""
+        the item's detail; every entry read now carries ``read_at``. The files
+        already kept for a reused entry count towards what the library's may
+        hold: ``kept_path_bytes`` says how much each item's do."""
         ...
 
 
@@ -247,8 +299,15 @@ def reusable_entries(
 
 class CatalogueRepository(Protocol):
     def acquire_refresh(self) -> None: ...
-    def publish(self, fingerprint: str, entries: tuple[CatalogueEntry, ...]) -> int: ...
+    def publish(
+        self,
+        fingerprint: str,
+        entries: tuple[CatalogueEntry, ...],
+        reads: tuple[tuple[LibraryConfiguration, LibraryRead], ...] = (),
+        read_at: int | None = None,
+    ) -> int: ...
     def abort_refresh(self) -> None: ...
+    def item_path_bytes(self, connection: str, library: str) -> dict[str, int]: ...
     def inspect(self, fingerprint: str) -> tuple[CatalogueEntry, ...]: ...
     def snapshot(self, fingerprint: str) -> CatalogueSnapshot: ...
     def current_entry(
@@ -332,15 +391,16 @@ class RefreshCurrentCatalogue:
     def refresh(self, configuration: ApplicationConfiguration) -> int:
         fingerprint = catalogue_fingerprint(configuration).digest
         entries: list[CatalogueEntry] = []
+        reads: list[tuple[LibraryConfiguration, LibraryRead]] = []
         self._repository.acquire_refresh()
         try:
             for library in configuration.libraries:
-                entries.extend(
-                    self._reader.read_library(
-                        library.connection, library, 10_000 - len(entries)
-                    )
+                read = self._reader.read_library(
+                    library.connection, library, 10_000 - len(entries)
                 )
-            return self._repository.publish(fingerprint, tuple(entries))
+                entries.extend(read.entries)
+                reads.append((library, read))
+            return self._repository.publish(fingerprint, tuple(entries), tuple(reads))
         except BaseException as error:
             # Cleanup only. The refresh lock is held across the reader and the
             # publish, neither of which declares an error type, and any failure
@@ -414,8 +474,16 @@ class RefreshCurrentCatalogue:
                         read_again=read_again,
                     ),
                     read_at=now,
+                    kept_path_bytes=self._repository.item_path_bytes(
+                        library.connection, library.name
+                    ),
                 )
-            return self._repository.publish(fingerprint, retained + discovered)
+            return self._repository.publish(
+                fingerprint,
+                retained + discovered.entries,
+                ((library, discovered),),
+                now,
+            )
         except BaseException as error:
             # Same held refresh lock and the same cleanup-only contract as
             # ``refresh``: release it on every failure, note a release that
@@ -475,6 +543,9 @@ __all__ = [
     "CatalogueRepository",
     "CatalogueStaleError",
     "EXCLUDED_CODES",
+    "ItemFile",
+    "LibraryListing",
+    "LibraryRead",
     "RefreshCurrentCatalogue",
     "UNREAD_CODES",
     "catalogue_fingerprint",

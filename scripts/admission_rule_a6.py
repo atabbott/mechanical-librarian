@@ -520,10 +520,11 @@ def table_for(version: str) -> Table | None:
     v38 lets two independent sources fill an empty language with no local
     evidence (#2251), which is its own table. v39 widens only
     the title reason sets the clauses read (#2250), which the replay takes
-    from the engine itself, so it keeps that table. The checkout's v40 lets
+    from the engine itself, so it keeps that table. v40 lets
     the two sources replace an ebook's language that no source names (#2256),
     which is its own table, and leaves an ebook's several series to the
-    owner (#2932).
+    owner (#2932). The checkout's v41 refuses a chosen description only
+    (#2899), so it keeps the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -537,7 +538,7 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
-    if number == 40:
+    if 40 <= number <= 41:
         return "v40"
     return None
 

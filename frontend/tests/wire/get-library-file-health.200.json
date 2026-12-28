@@ -28,6 +28,10 @@
       {
         "kind": "format_not_prepared",
         "works": 2
+      },
+      {
+        "kind": "several_ebook_files",
+        "works": 1
       }
     ],
     "items": [
@@ -41,7 +45,7 @@
         "library_display_name": "audiobooks",
         "link": {
           "key": "preview",
-          "value": "review_case_1c63dc78ec60ddc3c32168a8966126af4f3b54093cbddafd914611aaa236ecd7"
+          "value": "review_case_4a6ab0a9a63f20c1d50b3f34c72b0a49ef3f5975ad4cb670f0a7d8972892c672"
         },
         "media_health": [
           {
@@ -109,6 +113,23 @@
         "authors": ["Ada Example"],
         "connection": "primary",
         "ebook_encrypted": false,
+        "excluded": {
+          "audiobook": false,
+          "format": "epub",
+          "reason": "several_ebook_files"
+        },
+        "item": "folder",
+        "library": "ebooks",
+        "library_display_name": "Synthetic Shelf",
+        "link": null,
+        "media_health": [],
+        "preparation": null,
+        "title": "Synthetic folder work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "connection": "primary",
+        "ebook_encrypted": false,
         "excluded": null,
         "item": "locked",
         "library": "ebooks",
@@ -165,8 +186,8 @@
     ],
     "page": 1,
     "schema_version": "review-file-health-v2",
-    "total": 6,
-    "works": 6
+    "total": 7,
+    "works": 7
   },
   "method": "GET",
   "path": "/api/v1/library/file-health",

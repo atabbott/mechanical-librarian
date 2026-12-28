@@ -235,15 +235,15 @@ Spoken credits join once the planned
 [opening-audio evidence](opening-audio-evidence.md) exists. Evidence also
 includes the library's current values, catalogue records for the same work or
 edition, and another format of the same owned item. An embedded value is not
-automatically true, and a catalogue value does not automatically apply to this
-edition.
+automatically true, and a catalogue value does not always apply to this edition.
 
 Book matching in Policy, set wider than "Confirmed matches only", also counts a
 source record with the book's title and author as the same work for the title,
-subtitle, authors, description, genres, tags, series and cover. Its values are
-offered only in fields Automatic does not decide, and they never take part in
-an automatic choice until the owner-run qualification in #1418 passes. Edition
-details always need a confirmed match
+subtitle, authors, description, genres, tags, series and cover. Automatic fills
+an empty description or genre list from such a record when confirmed matches
+cannot. Its other values are offered only in fields Automatic does not decide,
+and take no part in an automatic choice until the qualification in #1418
+passes. Edition details need a confirmed match
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 A work you linked to a source record is read through that link, and the
@@ -375,9 +375,10 @@ series merge.
 
 ## Authors and narrators
 
-Authors may be filled, normalised, reordered (ebooks only) or corrected when
-identity evidence supports the people and roles. On a recording, the same
-authors in another order are a preservation, never an Add. A package creator
+Authors may be filled, normalised or corrected when identity evidence supports
+the people and roles. Order and capitals are kept, new names last: the same
+authors in another order or in other capitals are a preservation, never an
+Add. A package creator
 placeholder cannot qualify an authors proposal on its own. Authorship
 conflicts, unmappable roles and ambiguous collective or pseudonym choices go to
 you.
@@ -534,10 +535,9 @@ to this exact work. A local or embedded description can be inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even the only one. When several remain, the fixed order
-Hardcover, Google Books, Open Library chooses. If one comes from a source
-outside that order, Automatic abstains. Text is never combined, and no minimum
-length or word count applies. An unavailable source does not change the order.
+dropped, even the only one. Of several, the fixed order Hardcover, Google
+Books, Open Library chooses, even when a source is unavailable. If one comes
+from a source outside that order, Automatic abstains. Text is never combined.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
@@ -550,16 +550,17 @@ format word, a chapter or track marker, an encoder watermark, empty markup or
 
 On both media, a description that opens with "Praise for", or that is mostly
 attributed praise, is never automatic or recommended. Mostly means quoted,
-attributed passages cover at least half its non-space characters. A current
-description of praise is kept.
+attributed passages cover at least half its non-space characters. Nor is a
+note under 200 characters opening with "Originally published" or "Includes an
+excerpt". A current description of praise is kept.
 
 ## Genres and tags
 
 Genres and tags copy one complete, ordered list from a source tied to this
 work, with nothing added or renamed. For an automatic genre fill, creator names
-that differ only in a fixed set of display forms count as no contradiction.
-They do not prove the same work. When real alternatives compete, Automatic
-abstains. Under `fill_empty`, genres already set are kept.
+that differ only in display form count as no contradiction. They do not prove
+the same work. When real alternatives compete, Automatic abstains. Under
+`fill_empty`, genres already set are kept.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed
@@ -693,11 +694,10 @@ again; if the profile changes first, it is withdrawn and the work is checked
 again under the new version. Switched names the profile version behind each
 switch.
 
-Book matching in Policy, set wider than "Confirmed matches only", lets a cover
-from a source record with the book's title and author be labelled "Same title
-and author" for you to choose. Such a cover never takes part in an automatic
-choice under any option, including the deterministic switches and fills and
-automatic mode, until the owner-run qualification in #1418 passes
+With wider Book matching, a cover from a source record with the book's title
+and author is labelled "Same title and author" for you to choose. Such a cover
+never takes part in an automatic choice, including the deterministic switches
+and fills, until #1418's owner-run qualification passes
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.

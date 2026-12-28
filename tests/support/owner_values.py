@@ -223,7 +223,8 @@ class OwnerStore:
             if outcome == "owner_entered"
             else None,
             written=(written[destination],)
-            if outcome == "owner_entered" and destination in written
+            if destination in written
+            and (outcome == "owner_entered" or destination == "authors")
             else None,
         )
         # The stored decision, as the web command returns it: a keep carries

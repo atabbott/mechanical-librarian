@@ -4534,6 +4534,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library/cover"),
         ("get", "/api/v1/library/duplicates"),
         ("get", "/api/v1/library/file-health"),
+        ("get", "/api/v1/library/file-census"),
         ("get", "/api/v1/library/names"),
         ("get", "/api/v1/library/names/groups"),
         ("get", "/api/v1/library/names/works"),

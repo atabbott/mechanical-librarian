@@ -24,6 +24,10 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_epub import (
 from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     IsolatedKindleInspector,
 )
+from mechanical_librarian.adapters.evidence_extractors.mount_walk import (
+    still_there,
+    walk_mount,
+)
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
@@ -76,6 +80,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
     open_shadow_preview_repository,
 )
+from mechanical_librarian.adapters.persistence.mount_census import open_mount_census
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -189,6 +194,7 @@ from mechanical_librarian.application.description_advice import (
     prepare_staged_description,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.file_census import FileCensus
 from mechanical_librarian.application.metadata_policy import (
     PolicyPreviewApplication,
 )
@@ -2661,6 +2667,20 @@ def _compose_review_generation(
                 cover_downloads,
             ),
             mount_paths={m.name: m.service_path for m in configuration.mounts},
+            file_census=FileCensus(
+                configuration,
+                open_store=partial(
+                    open_mount_census, private_root / "mount-census.sqlite"
+                ),
+                open_catalogue=partial(
+                    open_catalogue,
+                    catalogue_path,
+                    admission=CatalogueSchemaAdmission(),
+                ),
+                walk=walk_mount,
+                still_there=still_there,
+                works=repository.read_work_counts,
+            ),
         )
         review_app = create_review_app(review_application, review)
     except BaseException:

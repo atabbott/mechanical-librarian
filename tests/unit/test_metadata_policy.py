@@ -18,6 +18,7 @@ from mechanical_librarian.domain.metadata_policy import (
     human_review_destinations,
     resolve_policy,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 
 class _PreviewRepository:
@@ -41,7 +42,9 @@ class _PreviewRepository:
                 else (self.current_unapplied_count(library), ())
             )
             captured.append(
-                PolicyPreviewLibraryCapture(library, resolution, total, pairs)
+                PolicyPreviewLibraryCapture(
+                    library, resolution, total, pairs, WorkIdentityLevel.IDENTIFIER
+                )
             )
             limit -= len(pairs)
         return PolicyPreviewCapture(

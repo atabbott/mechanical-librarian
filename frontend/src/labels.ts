@@ -464,6 +464,7 @@ export const excludedLabels = {
   format_not_prepared: 'Format not read',
   files_not_located: 'File paths disagree',
   ebook_shape_not_prepared: 'No single ebook file',
+  several_ebook_files: 'Several ebook files in one work',
   title_unreadable: 'Title unreadable',
 } satisfies Record<Excluded['reason'], string>
 export const fileHealthLabels = {
@@ -515,6 +516,16 @@ export const excludedGuidance = ({
         reason: 'Audiobookshelf does not name one ebook file for this work.',
         recovery: 'Check this work in Audiobookshelf, then scan this library again.',
       }
+    case 'several_ebook_files': {
+      const kind = format?.toUpperCase()
+      return {
+        reason: kind
+          ? `Audiobookshelf holds more than one ${kind} file in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one ${kind} file.`
+          : 'Audiobookshelf holds more than one ebook file of the same format in this work, so Mechanical Librarian can’t tell whether it is one book. The work is not in Works, and nothing is decided or written for it, until it has one.',
+        recovery:
+          'Give each book a folder of its own and leave no book file beside those folders. Then rescan the library in Audiobookshelf, and scan this library again.',
+      }
+    }
     case 'title_unreadable':
       return {
         reason:

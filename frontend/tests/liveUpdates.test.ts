@@ -1625,6 +1625,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
@@ -1690,6 +1691,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1742,6 +1744,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
       ['restore-point'],
       ['activity'],
@@ -1801,6 +1804,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
@@ -1873,6 +1877,7 @@ describe('live invalidation', () => {
       ['duplicates'],
       ['name-variants'],
       ['file-health'],
+      ['file-census'],
       ['upgrade-notice'],
     ])
     stop()
