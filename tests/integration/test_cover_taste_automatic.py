@@ -163,6 +163,9 @@ class _Access:
     def suggestions_cleared(self, due: int) -> bool:
         return True
 
+    def no_suggestions_due(self) -> None:
+        return None
+
     def open_taste_judge(
         self, *, cleared: bool = False
     ) -> tuple[str, str, bytes, _Client]:

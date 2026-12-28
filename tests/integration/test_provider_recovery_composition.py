@@ -133,6 +133,9 @@ class _ReviewerAccess:
     def current_taste_judge_model(self):
         return None
 
+    def no_suggestions_due(self) -> None:
+        return None
+
     def revision_is_current(self, _revision: int) -> bool:
         return True
 
