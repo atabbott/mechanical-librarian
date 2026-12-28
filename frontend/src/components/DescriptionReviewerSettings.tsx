@@ -1,3 +1,4 @@
+import { ReviewerCost } from './ReviewerCost'
 import { ReviewerEstimate } from './ReviewerEstimate'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -15,6 +16,7 @@ import type {
   SpendingAnswer,
 } from '../api/http'
 import { useSpendingAsk } from '../spendingAsk'
+import { useReviewerSpending } from '../reviewerSpending'
 
 // The description adviser's draft, its three commands and the latest failure,
 // placed under the command that met it. Split out of the section under the function-size rule, as
@@ -60,6 +62,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
     onError: reloadAfterFailedWrite,
   })
   const spendingAsk = useSpendingAsk()
+  const noLimit = useReviewerSpending(http).data?.limit === null
   const refresh = useMutation({
     mutationFn: () => http.refreshOpenRouter(undefined, 'description_rewrite'),
     retry: false,
@@ -93,6 +96,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
     selection,
     refresh,
     spendingAsk,
+    noLimit,
   }
 }
 
@@ -124,7 +128,7 @@ function DescriptionOpenRouterRow({
   view: ReviewerAccessView
 }) {
   const { model, setModel, metadata, setMetadata } = adviser
-  const { failureUnder, busy, test, selection, refresh, spendingAsk } = adviser
+  const { failureUnder, busy, test, selection, refresh, spendingAsk, noLimit } = adviser
   const selected = view.description_mapping
   const disclosure =
     metadata?.model === model
@@ -191,6 +195,11 @@ function DescriptionOpenRouterRow({
         ) : (
           <p>Test this model to see its prices before you use it.</p>
         )}
+        {noLimit ? (
+          <dl className="settings-reviewer-facts" aria-live="polite">
+            <ReviewerCost view={view} model={model} task="description" />
+          </dl>
+        ) : null}
         <ReviewerEstimate
           task="description_rewrite"
           engine="openrouter"

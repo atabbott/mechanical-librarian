@@ -1,7 +1,8 @@
 // Beside a cover or description model while a monthly limit is set: what its
 // questions for every work would cost, from the spending view, or from the
 // test of a model not yet chosen (ADR-0120 decision 15). It replaces the
-// packaged example cost, which the estimate would contradict.
+// packaged example cost, which it would contradict and which shows without a
+// limit.
 import type { SpendingEstimate } from '../reviewerSpending'
 import {
   estimateFor,

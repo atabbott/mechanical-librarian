@@ -1,3 +1,4 @@
+import { ReviewerCost } from './ReviewerCost'
 import { ReviewerEstimate, TasteEstimate } from './ReviewerEstimate'
 import { DescriptionOpenRouterSettings } from './DescriptionReviewerSettings'
 import { TasteOpenRouterSettings } from './TasteReviewerSettings'
@@ -352,6 +353,7 @@ function CoverOpenRouter({
     onError: () => cache.invalidateQueries({ queryKey: ['reviewer-access'] }),
   })
   const spendingAsk = useSpendingAsk()
+  const noLimit = useReviewerSpending(http).data?.limit === null
   const effectiveModel = model || (view.mapping?.model ?? '')
   // The disclosure follows the field the owner is editing, then the saved
   // selection, so it never describes a model the page is no longer offering.
@@ -439,6 +441,7 @@ function CoverOpenRouter({
               : 'Test this model to see its prices.'}
           </dd>
         </div>
+        {noLimit ? <ReviewerCost view={view} model={effectiveModel} task="cover" /> : null}
       </dl>
       <ReviewerEstimate task="cover_observation" engine="openrouter" model={effectiveModel} />
     </div>
