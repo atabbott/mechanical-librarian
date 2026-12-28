@@ -149,7 +149,9 @@ unknown charge at its worst case; the daily limits unchanged underneath.
     Amendment (proposed 2026-12-27): only a model change asks at the click.
     Preparation starts before a limit can exist, a new library's works are
     not counted until it is read, and a cover preference asks almost nothing
-    again since #2277, so those reads follow decision 13.
+    again since #2277, so those reads follow decision 13. A clock set back
+    to an earlier month counts questions against that month, as one set
+    forward does.
 13. **A read nobody confirmed that way** (after an upgrade, an automatic
     scan, Scan now) never asks a new question as it goes while a limit is
     set. It prepares every book, uses the kept answers, and leaves out each
