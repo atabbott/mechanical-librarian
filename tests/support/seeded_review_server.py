@@ -572,6 +572,9 @@ def _server(
     # The generation's clock, with the served lapse of the restore point
     # composed (#2187); by default the clock reads 1,000 and no lapse runs.
     restore_point_lapse_at: int | None = None,
+    # A reviewer authority of the test's own, given the composed unconfigured
+    # double, for states only a whole view can show (#2278).
+    reviewer_double: Callable[[Mock], Any] | None = None,
 ):
     repository = open_repository(database, create=True, cross_thread=True)
     if (
@@ -1513,6 +1516,8 @@ def _server(
     )
     if reviewer_access is None:
         reviewer_access = unconfigured_reviewer
+        if reviewer_double is not None:
+            reviewer_access = reviewer_double(unconfigured_reviewer)
     if description_fixture is not None:
         from types import SimpleNamespace
 
