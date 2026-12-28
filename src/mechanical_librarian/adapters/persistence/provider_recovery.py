@@ -1395,7 +1395,11 @@ class SQLiteProviderRecoveryStore:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
-            self._claim_snapshots[(*row[:4], token)] = (row[4:], None, None)
+            self._claim_snapshots[(*cast(_HealthIdentity, row[:4]), token)] = (
+                row[4:],
+                None,
+                None,
+            )
             return ProviderRecovery(
                 *cast(_HealthIdentity, row[:4]), "checking", row[5], None
             )
@@ -1552,7 +1556,11 @@ class SQLiteProviderRecoveryStore:
                 self._connection.execute("COMMIT")
                 if changed != 1:
                     return None
-                self._claim_snapshots[(*row[:4], token)] = (row[4:], None, None)
+                self._claim_snapshots[(*cast(_HealthIdentity, row[:4]), token)] = (
+                    row[4:],
+                    None,
+                    None,
+                )
                 return ProviderRecovery(*row[:7])
             except (sqlite3.Error, ProviderRecoveryError) as error:
                 if self._connection.in_transaction:
