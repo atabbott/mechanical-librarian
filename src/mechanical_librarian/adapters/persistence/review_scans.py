@@ -36,6 +36,7 @@ from mechanical_librarian.adapters.persistence.preparation_presentation import (
     refresh_preparation_presentation,
     refresh_preparation_run_state,
     refresh_preparation_work,
+    waiting_preparation_additions,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     FAILURE_BACKOFF,
@@ -191,10 +192,15 @@ def request_source_scans(
     the new producer is not known here, so the next start, or Resume while
     preparation is paused, requests the scan (`_request_marked_scans`). A
     library with no scan needs no request: its waiting addition or the first
-    poll scans it (#1495).
+    poll scans it (#1495). Nor does one added back during a pause, whose last
+    scan can be open: its waiting addition scans it at Resume, under the
+    producer it has then (#2938).
     """
     repository = SQLiteReviewScanRepository(connection)
+    waiting = waiting_preparation_additions(connection)
     for target, library in libraries:
+        if (target, library) in waiting:
+            continue
         row = connection.execute(
             "SELECT scan_id,state,library_id,producer_fingerprint "
             "FROM review_preparation_scans "
