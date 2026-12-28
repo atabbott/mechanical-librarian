@@ -84,6 +84,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     canonical_target_fields,
+    level_fill_evidence,
     malformed_identifier,
     narrator_candidate_set_agrees,
     provider_candidate_represents_target_recording,
@@ -187,6 +188,7 @@ def _unaccepted_recording_genres(
             if value.destination is TargetDestination.GENRES
         ),
         decision.policy_option.split(":", 1)[0],
+        level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
     )
     return fill is not None and fill.alternative_id == decision.candidate_id
 
@@ -586,7 +588,11 @@ def _automatic_decision_value(
             for item in proposal_set.results
             if item.destination is TargetDestination.DESCRIPTION
         )
-        synopsis = automatic_description_candidate(report, result)
+        synopsis = automatic_description_candidate(
+            report,
+            result,
+            level_fill_evidence(report, proposal_set, TargetDestination.DESCRIPTION),
+        )
         if (
             synopsis is None
             or synopsis[0].alternative_id != decision.candidate_id

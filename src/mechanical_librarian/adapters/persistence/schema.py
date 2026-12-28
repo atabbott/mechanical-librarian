@@ -56,7 +56,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import steps_from
 from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
-    _unreconciled_case_sql,
+    _unchecked_effect_case_sql,
 )
 from mechanical_librarian.adapters.persistence.library_edits import (
     FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
@@ -1848,17 +1848,21 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 
 
 # An owner's field choice on a case still reconciled at another Book matching
-# level waits for the check, which may ask the field again (#1355, S10). Cover
-# and automatic or consent-pending effects never wait on it.
+# level waits for the check, which may ask the field again (#1355, S10). So does
+# an automatic description or genre list, which the level may have filled
+# (#2899). Covers and every other automatic effect never wait on it.
 _LEVEL_CHECKED_DESTINATIONS_SQL = (
     "('title','subtitle','authors','description','genres','tags','series')"
 )
-_UNRECONCILED_OWNER_EFFECT_SQL = (
-    "(json_extract(effect.document,'$.plan.authority.origin')='human' "
-    "AND effect.destination IN "
+_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres')"
+_UNRECONCILED_EFFECT_SQL = (
+    "(CASE json_extract(effect.document,'$.plan.authority.origin') "
+    "WHEN 'human' THEN effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
-    + " AND "
-    + _unreconciled_case_sql(
+    + " WHEN 'automatic_policy' THEN effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " ELSE 0 END AND "
+    + _unchecked_effect_case_sql(
         "json_extract(effect.document,'$.plan.authority.review_case_id')"
     )
     + ")"
@@ -1986,7 +1990,7 @@ _FIELD_EFFECT_AUTHORITY_WAITS_SQL = (
     + "='human' AND "
     + _case_retired_sql(_EFFECT_CASE_SQL)
     + ") OR "
-    + _UNRECONCILED_OWNER_EFFECT_SQL
+    + _UNRECONCILED_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
     + " OR "
@@ -2011,7 +2015,11 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _EFFECT_ORIGIN_SQL
     + " WHEN 'automatic_policy' THEN ("
     + _AUTOMATIC_EFFECT_WAITS_SQL
-    + " OR "
+    + " OR (effect.destination IN "
+    + _LEVEL_FILLED_DESTINATIONS_SQL
+    + " AND "
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
+    + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + " OR "
     + _reading_replaced_case_sql(_EFFECT_CASE_SQL)
@@ -2020,7 +2028,7 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + " OR (effect.destination IN "
     + _LEVEL_CHECKED_DESTINATIONS_SQL
     + " AND "
-    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + _unchecked_effect_case_sql(_EFFECT_CASE_SQL)
     + ") OR "
     + _link_unread_case_sql(_EFFECT_CASE_SQL)
     + ") ELSE ("
@@ -2803,7 +2811,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 13
-DERIVED_VERSION = 74
+DERIVED_VERSION = 75
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -5397,6 +5405,7 @@ def _validate_review_browse_row(
                 proposal.resolved_policy_id,
                 policy_destinations,
                 derived_epoch=proposal.derived_epoch,
+                level_fills=proposal.level_fills,
             ).results
         )
         != case.results

@@ -42,7 +42,8 @@ aggregate moves, as long as its delegating stub stays on the repository.
   (#1658).
 - `_current_resolved_metadata_policy` reads the library's bound policy, under
   which a scheduled search's report is evaluated to tell whether its proposals
-  equal the current ones. Policy owns that read.
+  equal the current ones, and which tells a proposal made under a replaced
+  policy. Policy owns that read.
 - `_restart_metadata_policy_work` is not injected: it writes
   `review_preparation_work`, so under the ownership rule it belongs here, and
   the metadata-policy aggregate has always received it as an injected callable
@@ -62,6 +63,10 @@ from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    level_fills_changed,
+    live_proposal_now,
+)
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
@@ -106,7 +111,6 @@ from mechanical_librarian.domain.audiobook_corroboration import recording_unmatc
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
-    human_review_destinations,
 )
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
@@ -2086,6 +2090,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 completed_at,
                 ((action.connection, action.library),),
             )
+            added_back = self._added_back_since_policy_save(action.library)
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
@@ -2102,6 +2107,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                         cover_ready_reviewer,
                         check,
                     ),
+                    added_back,
                 )
             # This scan takes over every work of its library (#2023): each
             # one is now on it or goes.
@@ -2266,6 +2272,21 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         for transition_id in transitions:
             self._refresh_metadata_policy_transition(transition_id, released_at)
 
+    def _added_back_since_policy_save(self, library: str) -> bool:
+        """Whether a policy was saved while this library was not configured.
+
+        A save resolves its policy for every library configured then, and a
+        library added since has no resolution until its first book is proposed.
+        Whatever such a library had prepared is from before the save (#2942).
+        """
+        return (
+            self._connection.execute(
+                "SELECT generation FROM metadata_policy_state WHERE singleton=1"
+            ).fetchone()[0]
+            > 1
+            and self._current_resolved_metadata_policy(library) is None
+        )
+
     def _reconcile_discovered_work(
         self,
         action: PipelineAction,
@@ -2277,6 +2298,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         cover_authority: tuple[
             str | None, str | None, tuple[int, str] | None, str | None
         ],
+        added_back: bool,
     ) -> None:
         """Carry one eligible item's work forward, or queue it afresh.
 
@@ -2288,7 +2310,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         which compares it again. ``cover_authority`` is that policy
         reference, replay reference and ready reviewer's revision and
         service, and the paused cover service's check
-        (`paused_service_check`).
+        (`paused_service_check`). A library ``added_back`` across a policy
+        save has every proposed work proposed again from its report.
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """
@@ -2338,10 +2361,23 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                         entry.file_identity,
                     ),
                 ).fetchone() == (report_id,)
-            if not report_current or previous_state == "stale":
+            if (
+                not report_current
+                or previous_state == "stale"
+                or (
+                    added_back
+                    and proposal_set_id is not None
+                    and self._predates_verified_write(
+                        action.connection, action.library, entry.item_id, report_id
+                    )
+                )
+            ):
                 stage = "extraction"
                 report_id = proposal_set_id = review_case_id = None
                 research_not_before = None
+            elif added_back and proposal_set_id is not None:
+                stage = "proposal"
+                proposal_set_id = review_case_id = None
             elif previous_state == "failed" and (
                 failed_retry_at is None or failed_retry_at > completed_at
             ):
@@ -3389,11 +3425,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         """
         try:
             policy = self._current_resolved_metadata_policy(report.target.library)
-            evaluated = evaluate_report(
-                report,
-                None if policy is None else policy.resolved_id,
-                None if policy is None else human_review_destinations(policy),
-                derived_epoch=derived_epoch(self._connection),
+            evaluated = (
+                evaluate_report(report, derived_epoch=derived_epoch(self._connection))
+                if policy is None
+                else live_proposal_now(self._connection, report, policy)
             )
         except Exception:
             # As the proposal stage does, any failure to read the policy or
@@ -3405,6 +3440,37 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             "target_fingerprint": evaluated.target_fingerprint,
         }
         return proposal_set_content_address(data) == proposal_set_id
+
+    def _restart_under_current_policy(
+        self, action: PipelineAction, restarted_at: int
+    ) -> bool:
+        """Restart a failed action's work when its policy was replaced since.
+
+        A policy save restarts the works that have a current case. One between
+        its proposal and its first projection has none yet, and one being
+        projected cannot be reset under its action. Whatever such an action
+        failed with, its proposal is under a policy no longer active, so the
+        work goes back to proposal from its report (ADR-0034).
+        """
+        if action.stage not in {"admission", "projection"}:
+            return False
+        row = self._connection.execute(
+            "SELECT work.report_id,json_extract(proposal.document,'$.resolved_policy_id') "
+            "FROM review_preparation_work work JOIN proposal_sets proposal "
+            "ON proposal.proposal_set_id=work.proposal_set_id "
+            "WHERE work.work_id=? AND work.stage=? AND work.state='running' "
+            "AND work.attempt=?",
+            (action.action_id, action.stage, action.attempt),
+        ).fetchone()
+        if row is None:
+            return False
+        policy = self._current_resolved_metadata_policy(action.library)
+        if policy is None or policy.resolved_id == row[1]:
+            return False
+        self._restart_metadata_policy_work(
+            action.action_id, action.stage, row[0], restarted_at
+        )
+        return True
 
     @local_operation
     def fail_review_pipeline_action(
@@ -3489,6 +3555,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         try:
             transaction.begin()
+            if self._restart_under_current_policy(action, completed_at):
+                refresh_preparation_work(
+                    self._connection, action.action_id, completed_at
+                )
+                self._pending_claim = (None,)
+                transaction.commit(after_commit=self.commit_review_pipeline_claim)
+                return
             if code == "transient" and retryable:
                 updated = self._connection.execute(
                     "UPDATE review_preparation_work SET stage='extraction',"
@@ -3528,6 +3601,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 ).rowcount
             if updated != 1:
                 raise MetadataReportError("review preparation state changed")
+            if code == "stale" and (report_id := self._level_refill(action)):
+                # Book matching changed what fills the work's empty fields, so
+                # trying the stage again would only refuse again (#2899).
+                self._restart_metadata_policy_work(
+                    action.action_id, action.stage, report_id, completed_at
+                )
+                state = "queued"
             if state == "failed":
                 self._connection.execute(
                     "UPDATE review_preparation_work SET "
@@ -3716,6 +3796,35 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         trigger: PreparationTrigger,
     ) -> None:
         requeue_projection_work(self._connection, rows, updated_at, trigger)
+
+    def _level_refill(self, action: PipelineAction) -> str | None:
+        """The report to propose from again, when the level refills its fields.
+
+        When the policy in force or a stored document cannot be read, the
+        stage is retried as any stale one is, and meets the fault itself.
+        """
+        if (
+            action.stage not in {"admission", "projection"}
+            or action.proposal_set_id is None
+        ):
+            return None
+        row = self._connection.execute(
+            "SELECT document,report_id FROM proposal_sets WHERE proposal_set_id=?",
+            (action.proposal_set_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            report = self._stored_report(row[1])
+            changed = level_fills_changed(
+                self._connection,
+                report,
+                self._current_resolved_metadata_policy(report.target.library),
+                ProposalSet.from_json(row[0]),
+            )
+        except (MetadataReportError, ValueError):
+            return None
+        return report.report_id if changed else None
 
     def _restart_metadata_policy_work(
         self,

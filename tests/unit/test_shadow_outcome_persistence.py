@@ -7284,8 +7284,10 @@ def test_old_claim_cannot_project_same_ids_at_newer_lineage_checkpoint() -> None
             "SELECT COUNT(*) FROM current_review_packages"
         ).fetchone()
         repository.fail_review_pipeline_action(action, "stale", True, 5)
-        assert ("queued", "stale") == repository._connection.execute(
-            "SELECT state,failure_code FROM review_preparation_work WHERE work_id=?",
+        # Its proposal is under the replaced policy, so it is proposed again.
+        assert ("proposal", "queued", None, None) == repository._connection.execute(
+            "SELECT stage,state,proposal_set_id,failure_code "
+            "FROM review_preparation_work WHERE work_id=?",
             (work_id,),
         ).fetchone()
         assert (0,) == repository._connection.execute(

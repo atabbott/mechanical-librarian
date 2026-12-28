@@ -128,13 +128,17 @@ class AnthropicReviewer(LabReviewer):
             token_count(usage.get("output_tokens")),
         )
         creation = usage.get("cache_creation")
-        hour = (
-            creation.get("ephemeral_1h_input_tokens") if type(creation) is dict else 0
-        )
+        hour: int | None = 0
+        if creation is not None:
+            hour = (
+                token_count(creation.get("ephemeral_1h_input_tokens"), optional=True)
+                if type(creation) is dict
+                else None
+            )
         geo = usage.get("inference_geo")
         if (
             None in counts
-            or (type(hour) is int and hour > 0)
+            or hour != 0
             or usage.get("service_tier") not in _STANDARD
             or usage.get("speed") not in _STANDARD
             or (geo not in _GLOBAL and geo != "us")

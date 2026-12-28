@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
 from mechanical_librarian.domain.field_value_comparison import (
+    CATALOGUE_NOTE_LENGTH,
+    CATALOGUE_NOTE_OPENINGS,
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
     contributor_credit_prefixed,
@@ -44,7 +46,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v41"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v42"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -74,8 +76,12 @@ _REASON_CODES = frozenset(
         "unsupported_destination",
     }
 )
-# Both media's synopsis rules refuse the same praise shape (#1283).
-_PRAISE_RULE = {
+# Both media's synopsis rules refuse the same praise shape (#1283) and the same
+# short catalogue note (#2899).
+_NOT_A_SYNOPSIS_RULE = {
+    "catalogue_note_refused": True,
+    "catalogue_note_openings": list(CATALOGUE_NOTE_OPENINGS),
+    "catalogue_note_shorter_than": CATALOGUE_NOTE_LENGTH,
     "mostly_quoted_praise_refused": True,
     "praise_quote_block": "balanced_double_quoted_span_and_dash_attribution",
     "praise_attribution_ends": ["line_end", "next_quote", "full_stop_after_word"],
@@ -106,7 +112,7 @@ _RULE_TABLE = {
         "source_record_tiebreak": ["provider", "candidate_identity"],
         "safety_identity_and_source_conflict_precede_fitness": True,
         "explicit_owner_choice_unchanged": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_synopsis": {
         "execution": "rich_metadata_preview",
@@ -159,7 +165,7 @@ _RULE_TABLE = {
         "language_gate": "stated_source_language_else_marketplace",
         "preserve_other_safe_plain_incumbents": True,
         "safety_and_identity_precede_comparison": True,
-        **_PRAISE_RULE,
+        **_NOT_A_SYNOPSIS_RULE,
     },
     "audiobook_genres": {
         "execution": "rich_metadata_preview",

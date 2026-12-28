@@ -513,8 +513,8 @@ class ShadowReviewPacket:
     ) -> Self:
         """Project one case's packet; a wider level projects its level set.
 
-        The live packet never indexes a retained refused WORK answer, so its
-        citations stay exactly as they were before answers were retained. A
+        The live packet indexes a retained refused WORK answer only where the
+        set's level fills cite it (#2899). A
         level packet indexes the refused answers its level admits as the
         observation's candidates (#1355, R2).
         """
@@ -675,11 +675,23 @@ class ShadowReviewPacket:
             )
         level = level_evidence(report, work_identity_level)
         evidence = _evidence_index(_packet_report_data(report, level))
-        references.update(
+        dated = {
             reference
             for reference, fact in evidence.items()
             if _contains_provider_date(fact)
-        )
+        }
+        fills = proposal_set.level_fills
+        if fills is not None:
+            # A live packet indexes a refused answer only for the empty field
+            # the level filled from it, never for a date it also states (#2899).
+            evidence |= {
+                reference: fact
+                for reference, fact in _evidence_index(
+                    _packet_report_data(report, level_evidence(report, fills.level))
+                ).items()
+                if reference in references
+            }
+        references.update(dated)
         references.update(_date_link_local_references(report, level))
         if not references.issubset(evidence):
             raise ShadowReviewValueError("shadow-review evidence binding is invalid")
@@ -809,6 +821,7 @@ class ShadowReviewPacket:
                 policy_destinations,
                 work_identity_level=work_identity_level,
                 derived_epoch=source_proposal.derived_epoch,
+                level_fills=source_proposal.level_fills,
             ).to_json()
         ):
             raise ShadowReviewValueError(
@@ -832,8 +845,8 @@ def _packet_report_data(
 ) -> dict[str, object]:
     """The report data a packet indexes (#1355, R2).
 
-    Retained refused WORK answers are never indexed on the live path, so no
-    provider date of theirs joins a live packet's citations. A level packet
+    Without a level no retained refused WORK answer is indexed, so no provider
+    date of theirs joins a live packet's citations. A level packet
     reads the refused answers its level admits as their observation's
     candidates, and no other refused answer.
     """

@@ -981,7 +981,7 @@ _FILE_ISBN_CLAIM = LocalClaim.create(
 
 
 def _google_volumes(
-    *rows: tuple[str, str, str], silent: str | None = None
+    *rows: tuple[str, str, str | tuple[str, ...]], silent: str | None = None
 ) -> ProviderBinding:
     """Google Books holding one volume for each ISBN, title and author. The
     `silent` ISBN's volume names no language."""
@@ -989,8 +989,10 @@ def _google_volumes(
     def answer(query: str) -> object:
         for isbn, title, author in rows:
             if isbn in query:
-                found: Any = _volume(title, author)
+                names = (author,) if type(author) is str else author
+                found: Any = _volume(title, names[0])
                 volume = found["items"][0]
+                volume["volumeInfo"]["authors"] = list(names)
                 volume["id"] = f"volume_{isbn}"
                 volume["volumeInfo"]["industryIdentifiers"][0]["identifier"] = isbn
                 if isbn == silent:
@@ -1106,26 +1108,68 @@ def test_two_sources_agreeing_with_the_file_never_outvote_the_linked_book(
 
 
 @pytest.mark.parametrize(
-    ("isbn", "outcome", "written"),
+    ("isbn", "stored", "named", "outcome", "offered"),
     [
         pytest.param(
-            prep.ISBN, "propose_change", (prep.LOCAL_AUTHOR,), id="linked-record"
+            prep.ISBN,
+            ("Author, Local",),
+            (prep.LOCAL_AUTHOR,),
+            "propose_change",
+            {(prep.LOCAL_AUTHOR,)},
+            id="linked-record",
         ),
-        pytest.param(_FILE_ISBN, "unresolved_choice", None, id="file-isbn-record"),
+        pytest.param(
+            _FILE_ISBN,
+            ("Author, Local",),
+            (prep.LOCAL_AUTHOR,),
+            "unresolved_choice",
+            {("Author, Local",), (prep.LOCAL_AUTHOR,)},
+            id="file-isbn-record",
+        ),
+        # Audiobookshelf keeps the authors a book has, in their order and
+        # capitals, and adds new names after them (#2880, #2884).
+        pytest.param(
+            prep.ISBN,
+            ("Author, Local", "Second Person"),
+            (prep.LOCAL_AUTHOR, "Second Person"),
+            "unresolved_choice",
+            {("Author, Local", "Second Person"), ("Second Person", prep.LOCAL_AUTHOR)},
+            id="linked-record-would-be-stored-reordered",
+        ),
+        pytest.param(
+            prep.ISBN,
+            ("Second Person", prep.LOCAL_AUTHOR),
+            (prep.LOCAL_AUTHOR, "Second Person"),
+            "keep",
+            {("Second Person", prep.LOCAL_AUTHOR)},
+            id="linked-record-in-another-order",
+        ),
+        pytest.param(
+            prep.ISBN,
+            (prep.LOCAL_AUTHOR.upper(),),
+            (prep.LOCAL_AUTHOR,),
+            "keep",
+            {(prep.LOCAL_AUTHOR.upper(),)},
+            id="linked-record-in-other-capitals",
+        ),
     ],
 )
 def test_one_record_turns_a_name_round_only_when_the_link_found_it(
-    tmp_path: Path, isbn: str, outcome: str, written: tuple[str, ...] | None
+    tmp_path: Path,
+    isbn: str,
+    stored: tuple[str, ...],
+    named: tuple[str, ...],
+    outcome: str,
+    offered: set[tuple[str, ...]],
 ) -> None:
     """The book's own ISBN record may turn a name round alone (#2901). While
     an edition link stands that is the linked record, not the file's ISBN's."""
-    stored = ("Author, Local",)
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", EDITION_LINK)
     report = prep._prepare_ebook(
         path,
         (
-            _google_volumes((isbn, prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)),
+            _google_volumes((isbn, prep.LOCAL_TITLE, named)),
             ProviderBinding(
                 "open_library",
                 True,
@@ -1135,17 +1179,20 @@ def test_one_record_turns_a_name_round_only_when_the_link_found_it(
         ),
         (
             _FILE_ISBN_CLAIM,
-            LocalClaim.create(
-                kind=ClaimKind.CREATOR,
-                observed=stored[0],
-                canonical=stored[0],
-                excerpt=stored[0],
-                applicability="not_applicable",
-                scope=ClaimScope.WORK,
-                role="author",
-                basis="package_metadata",
-                checksum="not_applicable",
-                applicability_basis="not_applicable",
+            *(
+                LocalClaim.create(
+                    kind=ClaimKind.CREATOR,
+                    observed=name,
+                    canonical=name,
+                    excerpt=name,
+                    applicability="not_applicable",
+                    scope=ClaimScope.WORK,
+                    role="author",
+                    basis="package_metadata",
+                    checksum="not_applicable",
+                    applicability_basis="not_applicable",
+                )
+                for name in stored
             ),
         ),
         fields=tuple(
@@ -1163,8 +1210,7 @@ def test_one_record_turns_a_name_round_only_when_the_link_found_it(
         if result.destination is TargetDestination.AUTHORS
     )
     assert authors.outcome.value == outcome
-    offered = {value.value.value for value in authors.alternatives}
-    assert offered == ({stored, (prep.LOCAL_AUTHOR,)} if written is None else {written})
+    assert {value.value.value for value in authors.alternatives} == offered
 
 
 _ISBN_WRITTEN = "file_stated_isbn"

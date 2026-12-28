@@ -77,7 +77,7 @@ class _Repository:
     def active_metadata_policy(self) -> str:
         return json.dumps(MetadataPolicyProfile.builtin().to_data())
 
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str:
+    def bind_metadata_policy_resolution(self, document: str) -> str:
         self.bindings.append(document)
         if self._bound is not None:
             return self._bound
