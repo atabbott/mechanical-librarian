@@ -1691,7 +1691,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert "Subtitle" in automatic_context
         assert "Series" not in automatic_context
         genres.click()
-        expect(page.get_by_role("button", name=re.compile(r"^Genres"))).to_be_focused()
+        # Within the filmstrip: Library's view switch has a Genres button too.
+        expect(
+            page.locator(".field-filmstrip").get_by_role(
+                "button", name=re.compile(r"^Genres")
+            )
+        ).to_be_focused()
         assert [
             label.splitlines()[0]
             for label in page.locator(".field-filmstrip button").all_inner_texts()
@@ -1945,7 +1950,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("Catalogue-only work", exact=True).wait_for()
         page.evaluate("() => { document.body.tabIndex = -1; document.body.focus(); }")
         assert page.evaluate("() => document.activeElement === document.body")
-        for _ in range(21):
+        for _ in range(22):
             page.keyboard.press("Tab")
             if page.evaluate("() => document.activeElement.matches('.lenses a')"):
                 break
@@ -2188,7 +2193,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             )
             assert fit == {"lines": 1, "overflow": 0, "inside": True}, (more_width, fit)
         compact_genres.click()
-        revealed_genres = page.get_by_role("button", name=re.compile(r"^Genres"))
+        revealed_genres = page.locator(".field-filmstrip").get_by_role(
+            "button", name=re.compile(r"^Genres")
+        )
         expect(revealed_genres).to_be_focused()
         page.wait_for_timeout(500)
         rail_box = page.locator(".field-filmstrip").bounding_box()
@@ -2209,10 +2216,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
         # One toolbar in both states, the Library title's Works, Covers,
-        # Duplicates, Names and File health switch (#1337, #1342, #1522, #1343)
-        # beside the Attention toggle and Keys; Back to works leads the workspace
-        # (#1284). The closed key list's button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(7)
+        # Duplicates, Names, Genres and File health switch (#1337, #1342, #1522,
+        # #1347, #1343) beside the Attention toggle and Keys; Back to works leads
+        # the workspace (#1284). The closed key list's button is not shown.
+        expect(page.locator(".library-header button:visible")).to_have_count(8)
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True

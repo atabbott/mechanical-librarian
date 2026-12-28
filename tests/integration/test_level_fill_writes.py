@@ -19,11 +19,13 @@ from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.metadata_report import ClaimKind
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.book_matching_rechecks import _save, _work
 from tests.support.level_answers import (
     SYNOPSIS,
+    _claim,
     _refused,
     _report,
     _synopsis,
@@ -131,6 +133,38 @@ def test_the_chosen_level_writes_an_empty_description(
     target.seed(operation.plan)
     assert service.apply(operation.plan.plan_id).state == "verified"
     assert target.read(operation.plan).value == SYNOPSIS
+
+
+def test_the_chosen_level_writes_genres_as_the_source_names_them(
+    tmp_path: Path,
+) -> None:
+    """The check before a write reads the level's records as named (#1347)."""
+    genres = tuple(
+        _claim("refused-1", ClaimKind.GENRE, value, raw_order=3 + index)
+        for index, value in enumerate(("Hard Sci-Fi", "Fantasy & Magic"))
+    )
+    with prepared(
+        tmp_path,
+        automatic=True,
+        also_automatic=("genres",),
+        amend=lambda _prepared: _report(_refused(*genres)),
+    ) as library:
+        _choose(library, _WIDE, 40)
+        (document,) = library.root._connection.execute(
+            "SELECT document FROM automatic_decisions WHERE destination='genres' "
+            "AND review_case_id=?",
+            (library.case_id(),),
+        ).fetchone()
+        scheduler, service, target = applier(library, tmp_path)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("genres",), 50
+        )
+        library.now[0] = 51
+        scheduler.schedule()
+        operation = _plan(library, AutomaticDecision.from_json(document))
+        assert operation.plan.desired_value == ["Hard Sci-Fi", "Fantasy & Magic"]
+        target.seed(operation.plan)
+        assert service.apply(operation.plan.plan_id).state == "verified"
 
 
 def test_a_narrower_level_withdraws_a_description_not_yet_written(

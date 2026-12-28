@@ -38,6 +38,10 @@ from mechanical_librarian.application.file_health import (
     FileHealthStore,
     read_file_health,
 )
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreLists,
+)
 from mechanical_librarian.application.identifier_import import (
     IMPORT_SCHEMA,
     WITHDRAWAL_SCHEMA,
@@ -787,6 +791,7 @@ class ReviewApplication:
         restore_point_lapse: RestorePointLapse | None = None,
         name_variants: NameVariants | None = None,
         file_health: FileHealthStore | None = None,
+        genre_lists: GenreLists | None = None,
         file_census: FileCensus | None = None,
     ) -> None:
         self._updates = updates
@@ -840,6 +845,7 @@ class ReviewApplication:
         self._restore_point_lapse = restore_point_lapse
         self._name_variants = name_variants
         self._file_health = file_health
+        self._genre_lists = genre_lists
         self._file_census = file_census
 
     @property
@@ -2002,6 +2008,71 @@ class ReviewApplication:
             ),
             check_active,
         )
+
+    def _require_genre_lists(self) -> GenreLists:
+        if self._genre_lists is None:
+            raise ReviewApplicationError("unavailable")
+        return self._genre_lists
+
+    def genre_list(
+        self, library: str | None, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """One library's genre list, its names and its unknown names (#1347)."""
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.summary(self._library_labels(), library), check_active
+        )
+
+    def genre_unknown(
+        self,
+        library: str,
+        cursor: str | None,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.unknown(self._library_labels(), library, cursor),
+            check_active,
+        )
+
+    def genre_search(
+        self,
+        library: str,
+        query: str,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.search(self._library_labels(), library, query),
+            check_active,
+        )
+
+    def genre_works(
+        self,
+        library: str,
+        token: str,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        genres = self._require_genre_lists()
+        return self._browse_serialized(
+            lambda: genres.works(self._library_labels(), library, token),
+            check_active,
+        )
+
+    def change_genre_list(
+        self, request: GenreListChangeRequest, idempotency_key: str
+    ) -> dict[str, object]:
+        """Keep one change to a library's genre list; no work is written."""
+        genres = self._require_genre_lists()
+        result = self.serialized(
+            lambda: genres.change(self._library_labels(), request, idempotency_key)
+        )
+        if not result["replayed"]:
+            self._updates.publish("library")
+        return result
 
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None
@@ -3255,6 +3326,7 @@ def compose_review_application(
         # names it (#1342).
         duplicates=DuplicateWorks(library_store, mount_paths or {}),
         name_variants=NameVariants(library_store),
+        genre_lists=GenreLists(library_store, clock),
         file_health=library_store,
         file_census=file_census,
         identifier_import=None

@@ -8138,97 +8138,6 @@ describe('the book link wire (#1477)', () => {
   })
 })
 
-describe('a cover from the linked book (#1477)', () => {
-  const read = (candidate: unknown) =>
-    mapCoverConsideration(
-      coverConsideration({
-        candidates: [candidate],
-        choice_contexts: [
-          choiceContext(),
-          choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
-        ],
-        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
-        ready: true,
-      }) as Parameters<typeof mapCoverConsideration>[0],
-    )
-  const fromLink = (overrides: Record<string, unknown> = {}) =>
-    coverCandidate({
-      identity: coverIdentity({ outcome: 'owner_link_match' }),
-      match_reason: 'linked_book',
-      match_state: 'same_book',
-      selectable: false,
-      deterministic_rank: null,
-      deterministic_rank_key: null,
-      state: 'excluded',
-      ...overrides,
-    })
-
-  it('reads as the same book, never selectable or ranked', () => {
-    const [mapped] = read(fromLink()).candidates
-    expect(mapped).toMatchObject({
-      matchState: 'same_book',
-      matchReason: 'linked_book',
-      selectable: false,
-      deterministicRank: null,
-      deterministicRankKey: null,
-    })
-  })
-
-  it('reads a title-and-author match through the link as unconfirmed', () => {
-    const [mapped] = read(
-      fromLink({
-        identity: coverIdentity({ outcome: 'owner_link_anchor_match' }),
-        match_reason: 'linked_title_and_author',
-        match_state: 'match_not_confirmed',
-        state: 'excluded',
-      }),
-    ).candidates
-    expect(mapped).toMatchObject({
-      matchState: 'match_not_confirmed',
-      matchReason: 'linked_title_and_author',
-    })
-  })
-
-  it.each([
-    ['selectable', { selectable: true }, 'contradictory_cover_identity'],
-    ['ranked', { deterministic_rank: 1 }, 'contradictory_cover_identity'],
-    [
-      'with a rank key',
-      { deterministic_rank_key: [1, 0, -10000, -100, -100, 1, 'candidate-1'] },
-      'contradictory_cover_identity',
-    ],
-    ['with another reason', { match_reason: null }, 'contradictory_cover_match_reason'],
-  ])('refuses one %s', (_name, overrides, code) => {
-    expect(() => read(fromLink(overrides))).toThrow(expect.objectContaining({ code }))
-  })
-
-  it('reads the current cover from the linked book, unranked and with no reason', () => {
-    const current = fromLink({ incumbent: true, manual_eligible: false, match_reason: null })
-    const view = mapCoverConsideration(
-      coverConsideration({
-        candidates: [current],
-        choice_contexts: [choiceContext()],
-        incumbent: { state: 'available', reference: 'candidate-1' },
-        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
-        ready: true,
-      }) as Parameters<typeof mapCoverConsideration>[0],
-    )
-    expect(view.candidates[0]).toMatchObject({
-      incumbent: true,
-      matchState: 'same_book',
-      selectable: false,
-      deterministicRankKey: null,
-    })
-    expect(view.candidates[0]).not.toHaveProperty('matchReason')
-  })
-
-  it('refuses the linked-book reason on any other cover', () => {
-    expect(() => read(coverCandidate({ match_reason: 'linked_book' }))).toThrow(
-      expect.objectContaining({ code: 'contradictory_cover_match_reason' }),
-    )
-  })
-})
-
 // An owner's clear and names entry on the wire (#1523, ADR-0105): each member
 // is decoded closed, and the empty kind only where an owner decision stands.
 describe('owner clear and names on the wire', () => {
@@ -8823,10 +8732,15 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      ['excluded', 'excluded', 'recommended'],
+      ['acceptable', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
-  ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
+    [
+      'a healthy kept cover',
+      closeLinkKeptCapture,
+      'keep',
+      ['acceptable', 'acceptable', 'excluded'],
+    ],
+  ] as const)('opens the book with %s', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
       fetch: vi.fn(async () => Response.json(wire.body)),

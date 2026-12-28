@@ -174,6 +174,9 @@ def test_only_target_applicable_series_survives_without_changing_ask(option, ide
     if applicable:
         assert preview == ask
     else:
+        # #1311: the book's own ISBN lookup returned this record, so even
+        # under another author it never contradicts the book; it still proves
+        # nothing, so the outcome is unchanged.
         assert (preview.outcome, preview.reason, preview.desired_value) == (
             "abstain",
             "target_work_applicability_unproved",
@@ -272,6 +275,15 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
             },
             id="complete-ordered-authors",
         ),
+        # The same people in another order (ADR-0070 amendment, #2900).
+        pytest.param(
+            {
+                "target_title": "Synthetic work (Reading Order)",
+                "target_author": ("Second Author", "Target Author"),
+                "provider_author": ("Target Author", "Second Author"),
+            },
+            id="reordered-complete-author-set",
+        ),
     ),
 )
 def test_isbn_series_accepts_source_attested_identity_formatting(
@@ -349,14 +361,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
         pytest.param(
             {
                 "target_title": "Synthetic work (Reading Order)",
-                "target_author": ("Second Author", "Target Author"),
-                "provider_author": ("Target Author", "Second Author"),
-            },
-            id="reordered-complete-author-set",
-        ),
-        pytest.param(
-            {
-                "target_title": "Synthetic work (Reading Order)",
                 "target_author": ("Author, Target", "Second Author"),
                 "provider_author": ("Target Author", "Second Author"),
             },
@@ -372,9 +376,30 @@ def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
     field = _automatic_series_preview(report, option)
     assert (field.outcome, field.reason, field.desired_value) == (
         "abstain",
-        "target_work_applicability_unproved",
+        _UNRELATED_WORK_REASON.get(
+            _identity_key(identity_fields), "target_work_applicability_unproved"
+        ),
         None,
     )
+
+
+# #1311 names the decisive refusal for these cases; each still abstains. A
+# collection title offered one book's position reports that before the
+# missing proof. Each record here came from the book's own ISBN lookup, so it
+# never contradicts the book, however its title or author is written.
+def _identity_key(fields):
+    return tuple(sorted(fields.items()))
+
+
+_UNRELATED_WORK_REASON = {
+    _identity_key(fields): reason
+    for fields, reason in (
+        (
+            {"target_title": "Synthetic work: An anthology"},
+            "series_position_in_collection",
+        ),
+    )
+}
 
 
 @pytest.mark.parametrize(

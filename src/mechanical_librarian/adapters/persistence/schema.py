@@ -53,6 +53,14 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_field_effect_state,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    GENRE_LIST_CHANGE_TRIGGERS,
+    GENRE_LIST_CHANGES_SQL,
+    PROPOSAL_SET_GENRE_LISTS_SQL,
+    REPORT_GENRE_NAMES_DIGEST_INDEX_SQL,
+    REPORT_GENRE_NAMES_SQL,
+    report_genre_name_values_sql,
+)
 from mechanical_librarian.adapters.persistence.ledger_migrations import steps_from
 from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
@@ -132,6 +140,12 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     COVER_TASTE_VERDICT_SCHEMA,
+)
+from mechanical_librarian.domain.genre_list import (
+    GenreList,
+    genre_name_digest,
+    genre_name_key,
+    report_genre_names,
 )
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
@@ -446,6 +460,9 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
     + "; INSERT INTO metadata_report_media_health(report_id,kind) "
     "SELECT NEW.report_id,"
     + _report_media_health_values_sql("", "NEW.document")
+    + "; INSERT INTO metadata_report_genre_names(report_id,origin,name,name_key,"
+    "name_digest) SELECT NEW.report_id,"
+    + report_genre_name_values_sql("", "NEW.document")
     + "; END"
 )
 
@@ -456,7 +473,8 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
 # list they were derived by (#1334). The name form keys read the same Unicode
-# database, so the same version binds them (#1522).
+# database, so the same version binds them (#1522), as it binds the genre name
+# keys (#1347).
 _BROWSE_FACT_IDENTITY_SQL = (
     "CREATE TABLE browse_fact_identity (singleton INTEGER PRIMARY KEY NOT NULL "
     "CHECK(singleton=1), unicode_version TEXT NOT NULL "
@@ -514,6 +532,35 @@ def _name_form_digest(form: object) -> str:
     if type(form) is not str:
         raise ValueError("name form is invalid")
     return name_form_digest(form)
+
+
+def _report_genre_names(fields: object, providers: object, claims: object) -> str:
+    """A report's held and offered genre names as a JSON list of pairs."""
+    texts: list[str | None] = []
+    for value in (fields, providers, claims):
+        if value is not None and not isinstance(value, str):
+            raise ValueError("review genre name input is invalid")
+        texts.append(value)
+    return json.dumps(
+        [
+            list(pair)
+            for pair in report_genre_names(
+                *(None if text is None else json.loads(text) for text in texts)
+            )
+        ]
+    )
+
+
+def _genre_name_key(name: object) -> str:
+    if type(name) is not str:
+        raise ValueError("genre name is invalid")
+    return genre_name_key(name)
+
+
+def _genre_name_digest(name: object) -> str:
+    if type(name) is not str:
+        raise ValueError("genre name is invalid")
+    return genre_name_digest(genre_name_key(name))
 
 
 def _pin_fingerprint(destination: object, field: object) -> str | None:
@@ -587,6 +634,15 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     )
     connection.create_function(
         "ml_name_form_digest", 1, _name_form_digest, deterministic=True
+    )
+    connection.create_function(
+        "ml_report_genre_names", 3, _report_genre_names, deterministic=True
+    )
+    connection.create_function(
+        "ml_genre_name_key", 1, _genre_name_key, deterministic=True
+    )
+    connection.create_function(
+        "ml_genre_name_digest", 1, _genre_name_digest, deterministic=True
     )
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
@@ -1849,12 +1905,12 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 
 # An owner's field choice on a case still reconciled at another Book matching
 # level waits for the check, which may ask the field again (#1355, S10). So does
-# an automatic description or genre list, which the level may have filled
+# an automatic description, genre list or series, which the level may have filled
 # (#2899). Covers and every other automatic effect never wait on it.
 _LEVEL_CHECKED_DESTINATIONS_SQL = (
     "('title','subtitle','authors','description','genres','tags','series')"
 )
-_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres')"
+_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres','series')"
 _UNRECONCILED_EFFECT_SQL = (
     "(CASE json_extract(effect.document,'$.plan.authority.origin') "
     "WHEN 'human' THEN effect.destination IN "
@@ -2812,8 +2868,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 14
-DERIVED_VERSION = 75
+LEDGER_FORMAT_VERSION = 15
+DERIVED_VERSION = 78
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -3110,6 +3166,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_REPORT_VALUE_FLAGS_SQL)
     connection.execute(_REPORT_NAME_FORMS_SQL)
     connection.execute(_REPORT_MEDIA_HEALTH_SQL)
+    connection.execute(REPORT_GENRE_NAMES_SQL)
+    connection.execute(REPORT_GENRE_NAMES_DIGEST_INDEX_SQL)
     connection.execute(_REPORT_BROWSE_FACTS_INSERT_SQL)
     connection.execute(_CURRENT_SQL)
     connection.execute(_CURRENT_LINEAGE_SQL)
@@ -3119,6 +3177,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_PROPOSAL_SETS_SQL)
     connection.execute(_PROPOSAL_BROWSE_FACTS_SQL)
     connection.execute(_PROPOSAL_BROWSE_FACTS_INSERT_SQL)
+    connection.execute(PROPOSAL_SET_GENRE_LISTS_SQL)
     connection.execute(_BROWSE_FACT_IDENTITY_SQL)
     connection.execute(
         "INSERT INTO browse_fact_identity(singleton,unicode_version,"
@@ -3205,6 +3264,9 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(OWNER_LIBRARY_EDITS_SQL)
     connection.execute(OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
     for statement in OWNER_LIBRARY_EDIT_TRIGGERS.values():
+        connection.execute(statement)
+    connection.execute(GENRE_LIST_CHANGES_SQL)
+    for statement in GENRE_LIST_CHANGE_TRIGGERS.values():
         connection.execute(statement)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
@@ -3579,6 +3641,9 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
             FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
         ),
         *_named_objects("trigger", OWNER_LIBRARY_EDIT_TRIGGERS),
+        ("table", "genre_list_changes", GENRE_LIST_CHANGES_SQL),
+        ("index", "sqlite_autoindex_genre_list_changes_1", None),
+        *_named_objects("trigger", GENRE_LIST_CHANGE_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),
         ("table", "field_effect_control", _FIELD_EFFECT_CONTROL_SQL),
@@ -3713,6 +3778,12 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "metadata_report_value_flags", _REPORT_VALUE_FLAGS_SQL),
         ("table", "metadata_report_name_forms", _REPORT_NAME_FORMS_SQL),
         ("table", "metadata_report_media_health", _REPORT_MEDIA_HEALTH_SQL),
+        ("table", "metadata_report_genre_names", REPORT_GENRE_NAMES_SQL),
+        (
+            "index",
+            "metadata_report_genre_names_digest",
+            REPORT_GENRE_NAMES_DIGEST_INDEX_SQL,
+        ),
         ("table", "metadata_policy_drafts", _METADATA_POLICY_DRAFTS_SQL),
         ("table", "metadata_policy_resolutions", _METADATA_POLICY_RESOLUTIONS_SQL),
         ("table", "metadata_policy_state", _METADATA_POLICY_STATE_SQL),
@@ -3776,6 +3847,7 @@ def _review_objects() -> tuple[tuple[str, str, str | None], ...]:
     return (
         ("table", "proposal_sets", _PROPOSAL_SETS_SQL),
         ("table", "proposal_set_browse_facts", _PROPOSAL_BROWSE_FACTS_SQL),
+        ("table", "proposal_set_genre_lists", PROPOSAL_SET_GENRE_LISTS_SQL),
         ("table", "browse_fact_identity", _BROWSE_FACT_IDENTITY_SQL),
         ("table", "review_case_transitions", _REVIEW_TRANSITIONS_SQL),
         ("table", "review_cases", _REVIEW_CASES_SQL),
@@ -3976,6 +4048,7 @@ LEDGER_TABLES = frozenset(
         "field_effect_hold_steps",
         "field_effect_suspensions",
         "field_effects",
+        "genre_list_changes",
         "human_decision_events",
         "human_decisions",
         "identifier_import_events",
@@ -5345,6 +5418,14 @@ def _report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
         ),
         (
             "SELECT mr.report_id,"
+            + report_genre_name_values_sql("metadata_reports mr,", "mr.document")
+            + " WHERE mr.report_id"
+            + key,
+            "SELECT report_id,origin,name,name_key,name_digest FROM "
+            "metadata_report_genre_names WHERE report_id" + key,
+        ),
+        (
+            "SELECT mr.report_id,"
             + _report_media_health_values_sql("metadata_reports mr,", "mr.document")
             + " WHERE mr.report_id"
             + key,
@@ -5498,8 +5579,12 @@ def _validated_report_row(
 
 
 def _validate_review_browse_row(
-    row: object, policy_destinations: dict[str, str] | None = None
+    row: object,
+    policy_destinations: dict[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> tuple[str, str]:
+    """A current case and its report, proved alike; ``genre_list`` is the
+    list the case's set was read under, the shipped one when None (#1347)."""
     if (
         type(row) not in {tuple, sqlite3.Row}
         or len(row) != 2  # type: ignore[arg-type]
@@ -5523,6 +5608,7 @@ def _validate_review_browse_row(
                 proposal.resolved_policy_id,
                 policy_destinations,
                 derived_epoch=proposal.derived_epoch,
+                genre_list=genre_list,
                 level_fills=proposal.level_fills,
             ).results
         )

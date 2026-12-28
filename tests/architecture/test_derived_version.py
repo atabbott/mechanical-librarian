@@ -258,14 +258,28 @@ PINNED: dict[int, tuple[str, int]] = {
     # capitals Audiobookshelf keeps: the names a book has stay as they are and
     # new names follow (#2880, #2884; fixed-conservative-v67).
     74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
+    # The genres offered to the owner are read through the shipped starter
+    # list, whose version joins the digest (#1347; fixed-conservative-v68). One
+    # proven record fills an empty series, description or genres field, and the
+    # refusals it adds decide those fields again (#1311). An empty series takes
+    # the one the evidence agrees on (#1746, #1748).
+    75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
+    # A record an owner's link keeps decides like any other match, so the
+    # link's own outcomes, reason and note are gone (#2893).
+    76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
+    # The genre names each report holds or is sent, and the list revision a
+    # set read under an owner's changes was read under (#1347).
+    77: ("2b7389b5dfcc62b79a0c8312902d180e532de909d27b272fad27fad4aa276a7a", 1347),
     # Where the monthly limit stands, each question's largest worst case, the
     # unconfirmed run that pauses a service, and the codes of a question left
     # out at the limit (#2278).
-    75: ("4018f2b2adb57a899f67088da513f3f8f7fb4f0a50c59686a0346a3d73eacd27", 2278),
+    78: ("5fcdf614079898762387826c1043bec90ff49d51046336c046e7e559c5c04fa3", 2278),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
     1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
+    # The genre names' token index (#1347).
+    2: ("d4c844ec640244dc7a1c17863001f0d09ec7356c35384312c5eb6bceaa8344a1", 1347),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -284,6 +298,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
         (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
         (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "starter_genres", "STARTER_GENRE_LIST_VERSION"),
         (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
         (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
         (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),
@@ -349,6 +364,11 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ),
         (_APPLICATION + "review_web", "REVIEW_ATTENTION_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_LIBRARY_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_LIST_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_UNKNOWN_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_SEARCH_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_WORKS_SCHEMA"),
+        (_APPLICATION + "genre_lists", "GENRE_LIST_CHANGE_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
         (
             _APPLICATION + "continuous_field_effects",
@@ -677,7 +697,7 @@ def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
     finally:
         connection.close()
     assert plain == build.plain_indexes
-    assert len(plain) == 27
+    assert len(plain) == 28
     assert derived - plain == {
         "cover_taste_judgements_pair",
         "review_preparation_presentation_recent",

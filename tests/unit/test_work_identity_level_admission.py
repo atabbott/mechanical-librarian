@@ -648,7 +648,7 @@ def test_the_classifier_reads_the_fold_only_when_asked() -> None:
     )
 
 
-def _classifier_callers() -> list[tuple[str, int, bool]]:
+def _classifier_callers() -> list[tuple[str, int, frozenset[str]]]:
     root = Path(__file__).parents[2] / "src" / "mechanical_librarian"
     calls = []
     for path in sorted(root.rglob("*.py")):
@@ -662,11 +662,12 @@ def _classifier_callers() -> list[tuple[str, int, bool]]:
                 )
                 == "provider_candidate_work_identity_contradiction"
             ):
-                folds = any(
-                    keyword.arg in {"fold_initials", "partial_authors"}
-                    for keyword in node.keywords
+                options = {"fold_initials", "partial_authors"} & {
+                    keyword.arg for keyword in node.keywords if keyword.arg
+                }
+                calls.append(
+                    (str(path.relative_to(root)), node.lineno, frozenset(options))
                 )
-                calls.append((str(path.relative_to(root)), node.lineno, folds))
     return calls
 
 
@@ -680,11 +681,15 @@ def _classifier_callers() -> list[tuple[str, int, bool]]:
     ids=lambda caller: f"{caller[0]}:{caller[1]}",
 )
 def test_every_live_classifier_caller_keeps_the_explicit_default(
-    caller: tuple[str, int, bool],
+    caller: tuple[str, int, frozenset[str]],
 ) -> None:
     """Guard: only the level path reads the fold (#1780 S9) or partial author
-    lists (#1355)."""
-    assert caller[2] is False
+    lists (#1355), and the one-proven-record check for an empty field, whose
+    dotted initials the owner accepted as one name (#1311)."""
+    allowed = (
+        {"fold_initials"} if caller[0] == "domain/proven_record.py" else frozenset()
+    )
+    assert caller[2] <= allowed
 
 
 # --- 6. Partial author lists at `title_and_creator` (#1355) -----------------

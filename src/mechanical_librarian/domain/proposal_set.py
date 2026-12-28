@@ -27,10 +27,8 @@ from typing import (
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
-    asin_lane_admission_basis_replays,
     candidate_edition_asin,
     carried_asin_precedence,
-    owner_band_recordings,
     recording_runtime_refused,
     target_current_asin,
     unconfirmed_audio_editions,
@@ -81,6 +79,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     with_library_spelling,
     without_format_characters,
 )
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.letter_case import single_case, title_single_case
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -98,7 +97,6 @@ from mechanical_librarian.domain.metadata_report import (
     IdentifierRelation,
     LocalClaim,
     MetadataReport,
-    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidenceKind,
@@ -114,7 +112,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkIdentityContradiction,
-    _provider_candidate_has_work_identity_veto,
     canonical_asin,
     canonical_json,
     carried_record_identity,
@@ -133,8 +130,9 @@ from mechanical_librarian.domain.metadata_report import (
     manifestation_publication_contradicted,
     normalize_date_value,
     normalize_title,
-    owner_link_admission,
+    owner_link_lanes,
     provider_candidate_exact_work_identity_admission,
+    provider_candidate_has_work_identity_veto,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
     provider_candidate_set_work_identity_admission,
@@ -146,7 +144,6 @@ from mechanical_librarian.domain.metadata_report import (
     recording_variant_conflict,
     report_work_identity_context,
     searched_name,
-    target_work_identity_context,
     title_key,
     work_discovery_lane_payloads,
 )
@@ -197,9 +194,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v67"
-# The identifier destinations S25 keeps off owner-link evidence (#1477).
-_IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
+POLICY_VERSION = "fixed-conservative-v69"
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
 # either case.
 _STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
@@ -225,6 +220,9 @@ BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
 MAX_BIBLIOGRAPHIC_COMBINATIONS = 256
 MAX_PROPOSAL_BYTES = 2_097_152
 HARDCOVER_AUTHORITY = "hardcover"
+_AUDNEXUS_AUTHORITY: Final = "audnexus"
+# A list proposal holds at most this many members, a genre list's reading too.
+_MOST_GENRES: Final = 32
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _REPORT_ID = re.compile(r"^report_[0-9a-f]{64}$")
 _PROPOSAL_SET_ID = re.compile(r"^proposal_set_[0-9a-f]{64}$")
@@ -1100,6 +1098,10 @@ class ProposalSet:
     # The empty fields taken from the owner's wider Book matching level, named
     # only when there are some (ADR-0096, #2899).
     level_fills: LevelFills | None = None
+    # What the library's genre list reads the report's genre names as, named
+    # only where that differs from the shipped list, so a set and the level
+    # offers derived from it are never shared by two readings (#1347).
+    genre_reading: str | None = None
     # The set's canonical text, when `create` has just written it to name it.
     written: InitVar[str | None] = None
 
@@ -1122,6 +1124,13 @@ class ProposalSet:
             or (
                 self.level_fills is not None
                 and type(self.level_fills) is not LevelFills
+            )
+            or (
+                self.genre_reading is not None
+                and (
+                    type(self.genre_reading) is not str
+                    or _DIGEST.fullmatch(self.genre_reading) is None
+                )
             )
             or type(self.bibliographic_combinations) is not tuple
             or len(self.bibliographic_combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS
@@ -1224,6 +1233,7 @@ class ProposalSet:
         derived_epoch: int = 0,
         policy_withheld: tuple[ProposalResult, ...] = (),
         level_fills: LevelFills | None = None,
+        genre_reading: str | None = None,
     ) -> Self:
         if type(derived_epoch) is not int or derived_epoch < 0:
             raise ProposalValueError("proposal set is invalid")
@@ -1244,6 +1254,7 @@ class ProposalSet:
                 derived_epoch,
                 policy_withheld,
                 level_fills,
+                genre_reading,
             )
         )
         return cls(
@@ -1257,6 +1268,7 @@ class ProposalSet:
             derived_epoch=derived_epoch,
             policy_withheld=policy_withheld,
             level_fills=level_fills,
+            genre_reading=genre_reading,
             written=written,
         )
 
@@ -1273,6 +1285,7 @@ class ProposalSet:
             not self.bibliographic_combinations
             and not self.policy_withheld
             and self.level_fills is None
+            and self.genre_reading is None
         ):
             # It is these results alone, and its id was checked against them.
             return self.proposal_set_id
@@ -1303,6 +1316,7 @@ class ProposalSet:
             self.derived_epoch,
             self.policy_withheld,
             self.level_fills,
+            self.genre_reading,
         )
 
     def to_json(self) -> str:
@@ -1344,8 +1358,9 @@ class ProposalSet:
 class LevelFills:
     """The empty fields a live set takes from a wider Book matching level.
 
-    The owner chose the level, so an empty description or genre list that only
-    the level's admissions fill is decided from them (ADR-0096, #2899). Every
+    The owner chose the level, so an empty description, genre list or series
+    that only the level's admissions fill is decided from them (ADR-0096,
+    #2899; ADR-0097, #1748). Every
     other result of the set is the ``identifier`` one.
     """
 
@@ -1431,10 +1446,12 @@ def ignored_policy_targets(
 # are formed, so the title is decided as with that field on Ask me (#2722).
 _WITHHELD_DESTINATIONS: Final = (TargetDestination.SUBTITLE, TargetDestination.SERIES)
 # The only fields a live set may take from a wider Book matching level, and only
-# while they are empty (ADR-0096, #2899).
+# while they are empty (ADR-0096, #2899). A series only when the evidence agrees
+# on it (ADR-0097, #1748).
 LEVEL_FILL_DESTINATIONS: Final = (
     TargetDestination.DESCRIPTION,
     TargetDestination.GENRES,
+    TargetDestination.SERIES,
 )
 
 
@@ -2049,6 +2066,44 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
     )
 
 
+def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str | None:
+    """The digest of what `genre_list` reads each genre name the report's
+    sources send as, and of the order it gives those genres in, or None where
+    the shipped list reads them all alike and in the same order."""
+    starter = starter_genre_list()
+    if genre_list is None or genre_list is starter:
+        return None
+    names = {
+        claim.value
+        for provider in report.providers
+        for candidate in (
+            *provider.candidates,
+            *provider.identity_refused_candidates,
+        )
+        for claim in candidate.claims
+        if (
+            claim.kind is ClaimKind.GENRE
+            or (claim.kind is ClaimKind.TAG and provider.authority == "audnexus")
+        )
+        and type(claim.value) is str
+    } | {
+        claim.canonical
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.GENRE and type(claim.canonical) is str
+    }
+    read = [(name, list(genre_list.read(name) or ())) for name in sorted(names)]
+    # A genre removed and added again moves to the end: each name reads as
+    # before, and an offer that joins several names does not.
+    order = list(genre_list.genres_of(names))
+    if order == list(starter.genres_of(names)) and all(
+        genres == list(starter.read(name) or ()) for name, genres in read
+    ):
+        return None
+    return hashlib.sha256(
+        canonical_json({"order": order, "read": read}).encode("utf-8")
+    ).hexdigest()
+
+
 def evaluate_report(
     report: MetadataReport,
     resolved_policy_id: str | None = None,
@@ -2056,12 +2111,15 @@ def evaluate_report(
     *,
     work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
     derived_epoch: int = 0,
+    genre_list: GenreList | None = None,
     level_fills: LevelFills | None = None,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
     ``derived_epoch`` is the ledger's epoch the set is addressed over
-    (ADR-0108); every caller in ``src`` names it.
+    (ADR-0108); every caller in ``src`` names it. ``genre_list`` is the
+    library's list the genres are read through, the shipped one when None;
+    every caller in ``src`` but the title-only cover check names it (#1347).
 
     At ``identifier`` this is the live derivation, whatever level is
     configured. A wider ``work_identity_level`` derives the level set (#1355,
@@ -2079,6 +2137,7 @@ def evaluate_report(
                 policy_destinations,
                 work_identity_level=value,
                 derived_epoch=derived_epoch,
+                genre_list=genre_list,
             )
             for value in (work_identity_level, level_fills.level)
         )
@@ -2102,6 +2161,18 @@ def evaluate_report(
             TargetDestination.PUBLISHED_DATE,
             TargetDestination.COVER,
         }:
+            continue
+        if destination is TargetDestination.GENRES:
+            results[destination] = _apply_policy_destination(
+                _genre_result(
+                    report,
+                    targets,
+                    level,
+                    work_only,
+                    starter_genre_list() if genre_list is None else genre_list,
+                ),
+                ignored,
+            )
             continue
         observations = _observations(report, destination, level)
         if work_only and destination is TargetDestination.TITLE:
@@ -2212,10 +2283,10 @@ def evaluate_report(
         else:
             observed_by_destination = {}
             title_associations = {}
-        for destination in (TargetDestination.DESCRIPTION, TargetDestination.GENRES):
-            results[destination] = _bound_immaterial_work_alternatives(
-                results[destination], targets[destination]
-            )
+        results[TargetDestination.DESCRIPTION] = _bound_immaterial_work_alternatives(
+            results[TargetDestination.DESCRIPTION],
+            targets[TargetDestination.DESCRIPTION],
+        )
     combinations, unresolved = _bibliographic_combinations(
         targets,
         results,
@@ -2245,10 +2316,9 @@ def evaluate_report(
     combinations = _withhold_unoffered_title(
         report, targets, results, combinations, level
     )
-    for destination in (TargetDestination.DESCRIPTION, TargetDestination.GENRES):
-        results[destination] = _populated_value_meets_floor(
-            results[destination], targets[destination]
-        )
+    results[TargetDestination.DESCRIPTION] = _populated_value_meets_floor(
+        results[TargetDestination.DESCRIPTION], targets[TargetDestination.DESCRIPTION]
+    )
     # Only now is an ignored subtitle or series cut down: the title above was
     # decided as with it on Ask me, and that result is kept for the decision
     # alone (#2722, #2729).
@@ -2282,7 +2352,72 @@ def evaluate_report(
         ),
         derived_epoch=derived_epoch,
         policy_withheld=policy_withheld,
+        genre_reading=_genre_reading(report, genre_list),
     )
+
+
+def source_named_genre_result(
+    report: MetadataReport, level: LevelEvidence | None = None
+) -> ProposalResult:
+    """The genres result read without the genre list (ADR-0118, decision 10).
+
+    Automatic reads genres as each source names them until the owner-run
+    check passes, so its projection, candidate ids and writes stay what they
+    were. The owner is offered the list's reading in `evaluate_report`.
+    """
+    if type(report) is not MetadataReport:
+        raise ProposalValueError("proposal report is invalid")
+    work_only = report.audio is not None and not admitted_audiobook_identity(report)
+    return _genre_result(
+        report, canonical_target_fields(report.target.fields), level, work_only, None
+    )
+
+
+def _genre_result(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    level: LevelEvidence | None,
+    work_only: bool,
+    genre_list: GenreList | None,
+) -> ProposalResult:
+    """One genres result, read through `genre_list` or, without one, as named."""
+    destination = TargetDestination.GENRES
+    target = targets[destination]
+    # Read as named, a source whose name cannot be a value offers nothing,
+    # and the result chooses nothing (#1347): the list's reading had already
+    # dropped that name and published the case, so the reading Automatic
+    # previews and binds must be total over every report.
+    unrepresentable: set[str] | None = set() if genre_list is None else None
+    observations = _list_observations(
+        report, destination, level, genre_list, unrepresentable
+    )
+    result = _evaluate(
+        destination, target, observations, report, _dependencies(destination), level
+    )
+    unoffered = _unoffered_references(report, destination, level)
+    if unoffered:
+        result = _withhold_unoffered(result, unoffered, target)
+    if work_only:
+        result = _bound_immaterial_work_alternatives(result, target)
+    result = _populated_value_meets_floor(result, target)
+    if unrepresentable:
+        # Automatic abstains rather than decide from the other sources as if
+        # that one had said nothing: no alternative is left to elect, so the
+        # current value stays, as when no source is supported.
+        defer = target.state is TargetFieldState.VALUE
+        result = ProposalResult(
+            result.destination,
+            ProposalOutcome.DEFER if defer else ProposalOutcome.INELIGIBLE,
+            (),
+            None,
+            (
+                "no_positive_preservation_evidence"
+                if defer
+                else "no_supported_evidence",
+            ),
+            result.dependencies,
+        )
+    return result
 
 
 def _title_result(
@@ -2361,6 +2496,28 @@ def with_level_fills(
         derived_epoch=live.derived_epoch,
         policy_withheld=live.policy_withheld,
         level_fills=fills,
+        genre_reading=live.genre_reading,
+    )
+
+
+def keeps_combinations(live: ProposalSet, results: tuple[ProposalResult, ...]) -> bool:
+    """Whether these results still hold every value the live combinations name.
+
+    Taking a series from the level must not undo the title combinations the
+    ``identifier`` set formed (#1748).
+    """
+    held = {
+        value.destination: {
+            alternative.alternative_id for alternative in value.alternatives
+        }
+        for value in results
+    }
+    return all(
+        selection.alternative_id is None
+        or selection.destination not in held
+        or selection.alternative_id in held[selection.destination]
+        for combination in live.bibliographic_combinations
+        for selection in combination.selections
     )
 
 
@@ -2931,13 +3088,6 @@ def _observations(
             ):
                 continue
             if (provider.provider, candidate.identity) in withheld:
-                continue
-            # An identifier is never proposed from a record only the owner's
-            # link or its anchor kept (#1477, S25): the link names the work,
-            # and identifiers keep their own rules.
-            if destination in _IDENTIFIER_DESTINATIONS and (
-                owner_link_reached(report, provider, candidate) is not None
-            ):
                 continue
             # Sibling ASINs of one recording are one edition (#1316).
             edition_asin = (
@@ -4399,6 +4549,36 @@ def _opening_titles_agree(
     return True
 
 
+def _linked_title_dissents(
+    report: MetadataReport, decided: str, names_series: Callable[[str], bool]
+) -> bool:
+    """Whether the book the owner linked goes by another title than this one.
+
+    Counting sources never outvotes the owner's link: a file that carries
+    another book's ISBN brings in records that agree with the file (#2893). A
+    title written alike, or one decoration away, is the same title unless that
+    decoration names an edition or tells one volume of a series from another.
+    """
+    if report.owner_link is None or not report.owner_link.stands:
+        return False
+
+    series = _stated_series_names(report)
+
+    def reads_as(title: str, key: str) -> bool:
+        return written_title_key(title) == key or any(
+            written_title_key(decoration.clean_title) == key
+            and not edition_named(decoration.removed)
+            and not leaves_only_the_series(title, decoration.clean_title, series)
+            for decoration in _closed_decorations(title, names_series)
+        )
+
+    return any(
+        not reads_as(title, written_title_key(decided))
+        and not reads_as(decided, written_title_key(title))
+        for title in _linked_work_titles(report)
+    )
+
+
 def _written_form_title_election(
     report: MetadataReport,
     targets: Mapping[TargetDestination, TargetField],
@@ -4486,6 +4666,8 @@ def _written_form_title_election(
             return result, {}
         kept, keys = elected, {key, current_key}
         outcome = ProposalOutcome.PROPOSE_CHANGE
+    if _linked_title_dissents(report, cast("str", kept.value.value), names_series):
+        return result, {}
     # Like the decoration class: every observation of a title written alike
     # belongs to the decided alternative's combinations.
     associations = {
@@ -4712,6 +4894,12 @@ def _written_form_contributor_election(
     ):
         # Audiobookshelf would store another order or other capitals.
         return result
+    # Nor does counting outvote the authors of the book the owner linked.
+    if any(
+        not people_written_alike(authors, turned)
+        for authors in _linked_work_authors(report)
+    ):
+        return result
     if turned == current or others:
         preserving = tuple(
             alternative
@@ -4812,14 +5000,30 @@ def _joined_narrators_kept(
     )
 
 
+def _edition_link_stands(report: MetadataReport) -> bool:
+    """Whether the owner's link names the book's edition, and so its ISBN."""
+    link = report.owner_link
+    return link is not None and link.stands and link.scope == "edition"
+
+
 def _isbn_record_states(
     report: MetadataReport,
     provider: ProviderObservation,
     claims: tuple[ProviderClaim, ...],
 ) -> bool:
     """Whether the record stating these claims is one the book's own ISBN
-    found, through a lane `_target_backed_lookup_contains` accepts."""
+    found, through a lane `_target_backed_lookup_contains` accepts.
+
+    The owner's edition link names the book's ISBN, so only the linked record
+    counts while it stands: the file's ISBN may be another book's (#2893).
+    """
     references = {claim.reference for claim in claims}
+    if _edition_link_stands(report):
+        return any(
+            references <= {claim.reference for claim in candidate.claims}
+            and owner_link_holds(report, provider.provider, candidate)
+            for candidate in provider.candidates
+        )
     return any(
         references <= {claim.reference for claim in candidate.claims}
         and any(
@@ -5218,6 +5422,8 @@ def _list_observations(
     report: MetadataReport,
     destination: TargetDestination,
     level: LevelEvidence | None = None,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> tuple[_Observed, ...]:
     if destination is TargetDestination.AUTHORS:
         kind, role, scope = ClaimKind.CREATOR, "author", ClaimScope.WORK
@@ -5237,15 +5443,34 @@ def _list_observations(
     )
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
     values = _local_list_observations(
-        report, destination, kind, role, scope, observed_scope, work_only
+        report,
+        destination,
+        kind,
+        role,
+        scope,
+        observed_scope,
+        work_only,
+        genre_list,
+        unrepresentable,
     )
     if work_only and destination is TargetDestination.NARRATORS:
         return _unconfirmed_edition_narrators(report)
     values.extend(
         _provider_list_observations(
-            report, destination, kind, role, scope, observed_scope, work_only, level
+            report,
+            destination,
+            kind,
+            role,
+            scope,
+            observed_scope,
+            work_only,
+            level,
+            genre_list,
+            unrepresentable,
         )
     )
+    if genre_list is not None:
+        return _combined_genres(values, genre_list)
     if destination is TargetDestination.AUTHORS:
         # Neutral package metadata is not an author assertion. Admit its complete
         # set only when an already-admitted explicit set supplies the role.
@@ -5303,6 +5528,8 @@ def _local_list_observations(
     scope: ClaimScope,
     observed_scope: ProposalScope,
     work_only: bool,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per local basis."""
     values: list[_Observed] = []
@@ -5369,13 +5596,36 @@ def _local_list_observations(
             {creator_comparison_key(cast("str", claim.canonical)) for claim in claims}
         ) != len(claims):
             continue
+        if genre_list is not None:
+            listed = _listed_genres(
+                tuple(
+                    (cast("str", claim.canonical), claim.reference) for claim in claims
+                ),
+                genre_list,
+            )
+            if listed is not None:
+                values.append(
+                    _Observed(
+                        _value(destination, listed[0]),
+                        listed[1],
+                        _local_correlation(report),
+                        observed_scope,
+                        _local_representation(basis),
+                    )
+                )
+            continue
         if claims:
+            named = _named_list_value(
+                destination,
+                tuple(cast("str", claim.canonical) for claim in claims),
+                tuple(claim.reference for claim in claims),
+                unrepresentable,
+            )
+            if named is None:
+                continue
             values.append(
                 _Observed(
-                    _value(
-                        destination,
-                        tuple(cast("str", claim.canonical) for claim in claims),
-                    ),
+                    named,
                     tuple(claim.reference for claim in claims),
                     _local_correlation(report),
                     observed_scope,
@@ -5394,8 +5644,14 @@ def _provider_list_observations(
     observed_scope: ProposalScope,
     work_only: bool,
     level: LevelEvidence | None,
+    genre_list: GenreList | None = None,
+    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
-    """One list observation per provider candidate."""
+    """One list observation per provider candidate.
+
+    Read through a genre list, an Audnexus candidate's tags count as genre
+    names beside its genres (ADR-0118, decision 5).
+    """
     values: list[_Observed] = []
     level = level if destination in LEVEL_READ_DESTINATIONS else None
     for provider in field_evidence_providers(report):
@@ -5452,7 +5708,14 @@ def _provider_list_observations(
             members = tuple(
                 claim
                 for claim in candidate.claims
-                if claim.kind is kind and claim.scope is scope and claim.role == role
+                if (
+                    claim.kind is kind
+                    or genre_list is not None
+                    and claim.kind is ClaimKind.TAG
+                    and provider.authority == _AUDNEXUS_AUTHORITY
+                )
+                and claim.scope is scope
+                and claim.role == role
             )
             if any(
                 claim.state is not FieldState.VALID or claim.value is None
@@ -5475,13 +5738,36 @@ def _provider_list_observations(
                 {creator_comparison_key(cast("str", claim.value)) for claim in claims}
             ) != len(claims):
                 continue
+            if genre_list is not None:
+                listed = _listed_genres(
+                    tuple(
+                        (cast("str", claim.value), claim.reference) for claim in claims
+                    ),
+                    genre_list,
+                )
+                if listed is not None:
+                    values.append(
+                        _Observed(
+                            _value(destination, listed[0]),
+                            listed[1],
+                            _provider_correlation(provider),
+                            observed_scope,
+                            _provider_representation(provider, candidate),
+                        )
+                    )
+                continue
             if claims:
+                named = _named_list_value(
+                    destination,
+                    tuple(cast("str", claim.value) for claim in claims),
+                    tuple(claim.reference for claim in claims),
+                    unrepresentable,
+                )
+                if named is None:
+                    continue
                 values.append(
                     _Observed(
-                        _value(
-                            destination,
-                            tuple(cast("str", claim.value) for claim in claims),
-                        ),
+                        named,
                         tuple(claim.reference for claim in claims),
                         _provider_correlation(provider),
                         observed_scope,
@@ -5489,6 +5775,83 @@ def _provider_list_observations(
                     )
                 )
     return values
+
+
+def _named_list_value(
+    destination: TargetDestination,
+    names: tuple[str, ...],
+    references: tuple[str, ...],
+    unrepresentable: set[str] | None,
+) -> ProposalValue | None:
+    """One source's list as it names it.
+
+    Without `unrepresentable` a name that cannot be a value raises, as it
+    always has. With it (the source-named genres reading) the source offers
+    nothing at all, never a partial list, and its claims are recorded there.
+    """
+    if unrepresentable is None:
+        return _value(destination, names)
+    try:
+        return _value(destination, names)
+    except ValueError:
+        unrepresentable.update(references)
+        return None
+
+
+def _listed_genres(
+    named: tuple[tuple[str, str], ...], genre_list: GenreList
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """One source's genres in list order and the claims that gave them.
+
+    A source whose names give no genre, or more than a list holds, offers
+    nothing (ADR-0118, decisions 5 and 12).
+    """
+    readings = tuple(
+        (genre_list.read(value) or (), reference) for value, reference in named
+    )
+    genres = genre_list.genres_of(genre for read, _ in readings for genre in read)
+    if not genres or len(genres) > _MOST_GENRES:
+        return None
+    return genres, tuple(reference for read, reference in readings if read)
+
+
+def _combined_genres(
+    values: list[_Observed], genre_list: GenreList
+) -> tuple[_Observed, ...]:
+    """Give sources that share a genre, directly or through another, one list.
+
+    Each observation states every genre of its group in list order, so the
+    group becomes one alternative carrying each source's evidence. Sources
+    that share none stay apart (ADR-0118, decision 6). A group whose genres
+    would overrun a list stays apart too.
+    """
+    group = list(range(len(values)))
+
+    def root(index: int) -> int:
+        while group[index] != index:
+            index = group[index]
+        return index
+
+    for index, value in enumerate(values):
+        for other in range(index):
+            if set(cast("tuple[str, ...]", value.value.value)) & set(
+                cast("tuple[str, ...]", values[other].value.value)
+            ):
+                group[root(index)] = root(other)
+    members: dict[int, set[str]] = {}
+    for index, value in enumerate(values):
+        members.setdefault(root(index), set()).update(
+            cast("tuple[str, ...]", value.value.value)
+        )
+    combined: list[_Observed] = []
+    for index, value in enumerate(values):
+        genres = genre_list.genres_of(members[root(index)])
+        combined.append(
+            value
+            if len(genres) > _MOST_GENRES
+            else replace(value, value=_value(TargetDestination.GENRES, genres))
+        )
+    return tuple(combined)
 
 
 def _corroborated_untyped_author_observations(
@@ -5791,6 +6154,109 @@ def _target_backed_lookup_contains(
     )
 
 
+def _link_backed_lookup_contains(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether the owner's link, or a search for the linked book, found a record.
+
+    The link's own lookup and the search its anchor asked back a record as a
+    lookup by the file's own title and authors does (ADR-0104, #2893). The
+    report admits no other WORK lane while a link anchors it.
+    """
+    link = report.owner_link
+    return (
+        link is not None
+        and link.stands
+        and link.anchor is not None
+        and (
+            owner_link_holds(report, provider.provider, candidate)
+            or any(
+                lane.kind is ProviderQueryKind.WORK
+                and any(
+                    member.edition_identity == candidate.identity
+                    for member in lane.candidates
+                )
+                for lane in provider.lanes
+            )
+        )
+    )
+
+
+def _linked_records(report: MetadataReport) -> tuple[ProviderCandidate, ...]:
+    """The records the owner's link was read as."""
+    return tuple(
+        candidate
+        for observation, lane in owner_link_lanes(report)
+        for candidate in observation.candidates
+        if candidate.identity in {value.edition_identity for value in lane.candidates}
+    )
+
+
+def _linked_work_titles(report: MetadataReport) -> tuple[str, ...]:
+    """The anchor's title, or every title the link's own records state."""
+    link = report.owner_link
+    if link is not None and link.anchor is not None:
+        return (link.anchor[0],)
+    return tuple(
+        title
+        for candidate in _linked_records(report)
+        for title in _level_work_claims(candidate, ClaimKind.TITLE)
+    )
+
+
+def _linked_work_authors(report: MetadataReport) -> tuple[tuple[str, ...], ...]:
+    """The standing link's authors: the anchor's, or each list its records
+    state. A record that states no authors adds none."""
+    link = report.owner_link
+    if link is None or not link.stands:
+        return ()
+    if link.anchor is not None:
+        return (link.anchor[1],)
+    return tuple(
+        authors
+        for candidate in _linked_records(report)
+        if (authors := tuple(_level_work_claims(candidate, ClaimKind.CREATOR)))
+    )
+
+
+def _authorless_linked_edition(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether a record is the ebook edition the owner linked, with no author.
+
+    Open Library's ISBN lookup states no authors, so the linked edition fails
+    an exact title and author match that nothing in it contradicts. The
+    owner's choice stands for the authors (#2893). The title must still be the
+    anchor's or, with none read, the one every source holding the linked ISBN
+    states, and the lookup must have kept one record.
+    """
+    link = report.owner_link
+    titles = _level_work_claims(candidate, ClaimKind.TITLE)
+    return (
+        link is not None
+        and report.audio is None
+        and owner_link_holds(report, provider.provider, candidate)
+        and all(
+            claim.state in {FieldState.ABSENT, FieldState.UNSUPPORTED}
+            for claim in candidate.claims
+            if claim.kind is ClaimKind.CREATOR
+        )
+        and len(titles) == 1
+        and {title_key(title) for title in _linked_work_titles(report)}
+        == {title_key(titles[0])}
+        and not provider_candidate_has_work_identity_veto(candidate)
+        and all(
+            len(lane.candidates) == 1
+            for observation, lane in owner_link_lanes(report)
+            if observation is provider and lane.candidates
+        )
+        and not any(
+            item.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
+            for item in candidate.evidence
+        )
+    )
+
+
 def _isbn_family_claims(
     report: MetadataReport,
     family: str | None,
@@ -5911,22 +6377,16 @@ def _asserted_lane_narrators(
     )
 
 
-_REPORT_CONTEXT: Final = object()
-
-
 def provider_candidate_represents_target_work(
     report: MetadataReport,
     provider: ProviderObservation,
     candidate: ProviderCandidate,
-    *,
-    context: object = _REPORT_CONTEXT,
 ) -> bool:
     """Prove one retained candidate describes the target work through its lane.
 
     The title and creators compared with are the report's own
-    (`report_work_identity_context`) unless `context` names others, which
-    `owner_link_reached` uses to ask whether the target's own values would
-    also have held (#1477).
+    (`report_work_identity_context`), the linked record's where the owner's
+    link gives an anchor (#1477).
     """
     if not provider_supplies_field_evidence(report, provider):
         return False
@@ -5937,6 +6397,7 @@ def provider_candidate_represents_target_work(
         and provider in report.providers
         and provider.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
         and candidate in provider.candidates
+        and not _names_another_book_than_the_link(report, provider, candidate)
         and any(
             claim.kind is ClaimKind.ASIN
             and claim.state is FieldState.VALID
@@ -5952,11 +6413,9 @@ def provider_candidate_represents_target_work(
         )
     ):
         return True
-    work = (
-        report_work_identity_context(report)
-        if context is _REPORT_CONTEXT
-        else cast("tuple[str, tuple[str, ...]] | None", context)
-    )
+    work = report_work_identity_context(report)
+    if _authorless_linked_edition(report, provider, candidate):
+        return True
     if (
         work is not None
         and report.audio is not None
@@ -5997,7 +6456,10 @@ def provider_candidate_represents_target_work(
             ).admitted
         ):
             return True
-    if work is None or not _target_backed_lookup_contains(report, provider, candidate):
+    if work is None or not (
+        _target_backed_lookup_contains(report, provider, candidate)
+        or _link_backed_lookup_contains(report, provider, candidate)
+    ):
         return False
     expected_title, expected_authors = work
     candidates_by_identity = {value.identity: value for value in provider.candidates}
@@ -6018,7 +6480,7 @@ def provider_candidate_represents_target_work(
         lane_candidates = tuple(
             candidates_by_identity[value.edition_identity] for value in lane.candidates
         )
-        if lane.kind is ProviderQueryKind.RECORD:
+        if lane.kind in {ProviderQueryKind.RECORD, ProviderQueryKind.LINK}:
             admission = provider_candidate_set_exact_work_identity_admission(
                 lane_candidates,
                 expected_title,
@@ -6177,6 +6639,90 @@ def candidate_title_and_creator_evidence(
     return title_agreement, agreement, disagreement
 
 
+def owner_link_holds(
+    report: MetadataReport, provider: str, candidate: ProviderCandidate
+) -> bool:
+    """Whether the record is the one the owner's link was read as."""
+    link = getattr(report, "owner_link", None)
+    return (
+        link is not None
+        and link.outcome == "admitted"
+        and any(
+            observation.provider == provider
+            and any(
+                member.edition_identity == candidate.identity
+                for member in lane.candidates
+            )
+            for observation, lane in owner_link_lanes(report)
+        )
+    )
+
+
+def unrelated_identifiers(
+    report: MetadataReport,
+    provider: str,
+    candidate: ProviderCandidate,
+    bound: tuple[IdentifierEvidence, ...],
+) -> list[str]:
+    """The bound identifiers that say a record is another book.
+
+    The file's ISBN never says that of the linked record itself: a file that
+    names another book is often why the owner linked it (ADR-0104 decision 5).
+    """
+    if owner_link_holds(report, provider, candidate):
+        return []
+    return [
+        item.reference
+        for item in bound
+        if item.relation is IdentifierRelation.UNRELATED
+    ]
+
+
+def report_title_and_creator_evidence(
+    report: MetadataReport,
+    provider: str,
+    candidate: ProviderCandidate,
+    *,
+    fold_initials: bool = False,
+) -> tuple[bool, bool, bool]:
+    """`candidate_title_and_creator_evidence` against what the report compares with.
+
+    While the owner's link stands that is its anchor, never the file's own
+    values, which are often why the owner linked the book (ADR-0104 decision
+    5). With no anchor read, the linked record has nothing to agree or
+    disagree with, and every other record is still held to the file's values,
+    so an unread link never clears a contradiction.
+    """
+    link = getattr(report, "owner_link", None)
+    anchor = link.anchor if link is not None and link.stands else None
+    if anchor is None:
+        if owner_link_holds(report, provider, candidate):
+            return False, False, False
+        return candidate_title_and_creator_evidence(
+            candidate,
+            getattr(report, "local_claims", ()),
+            fold_initials=fold_initials,
+        )
+    title, authors = anchor
+
+    def keys(values: Iterable[str]) -> set[str]:
+        found = {creator_comparison_key(value) for value in values}
+        if fold_initials:
+            return {initials_folded_name(key) or key for key in found}
+        return found
+
+    creators = keys(_level_work_claims(candidate, ClaimKind.CREATOR))
+    anchored = keys(authors)
+    return (
+        title_key(title)
+        in {
+            title_key(value) for value in _level_work_claims(candidate, ClaimKind.TITLE)
+        },
+        bool(creators & anchored),
+        bool(creators - anchored),
+    )
+
+
 def provider_candidate_bound_identifiers(
     report: MetadataReport, provider: str, candidate: ProviderCandidate
 ) -> tuple[IdentifierEvidence, ...]:
@@ -6320,7 +6866,8 @@ def level_contradiction(
     in them, is compared against its own list); at ``title_and_creator``
     only, author lists that overlap while each names a creator the other
     lacks, whatever claim set the record states (#1355); an unrelated
-    identifier bound to the record or an edition-work contradiction; an
+    identifier bound to a record other than the linked one, or an
+    edition-work contradiction; an
     accepted manifestation whose publication is contradicted (an ISBN that
     merely differs is not a contradiction); an audiobook recording variant
     conflict; or a creator disagreement with no agreement, the fold counting
@@ -6357,7 +6904,7 @@ def level_contradiction(
     ):
         return True
     bound = _level_bound_identifiers(report, provider, candidate)
-    if any(item.relation is IdentifierRelation.UNRELATED for item in bound) or any(
+    if unrelated_identifiers(report, provider.provider, candidate, bound) or any(
         item.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
         for item in candidate.evidence
     ):
@@ -6378,8 +6925,8 @@ def level_contradiction(
         is not None
     ):
         return True
-    _title, agreement, disagreement = candidate_title_and_creator_evidence(
-        candidate, report.local_claims, fold_initials=True
+    _title, agreement, disagreement = report_title_and_creator_evidence(
+        report, provider.provider, candidate, fold_initials=True
     )
     return disagreement and not agreement
 
@@ -6496,9 +7043,9 @@ def provider_candidate_level_admission(
         vetoed = {
             _level_work_key(value)
             for value in members
-            if _provider_candidate_has_work_identity_veto(value, lifted=lifted)
+            if provider_candidate_has_work_identity_veto(value, lifted=lifted)
         }
-        if key in vetoed or _provider_candidate_has_work_identity_veto(
+        if key in vetoed or provider_candidate_has_work_identity_veto(
             candidate, lifted=lifted
         ):
             return LevelAdmissionRecord(None, "refused")
@@ -6687,6 +7234,25 @@ def _level_candidates(
     return level.candidates(provider)
 
 
+def _names_another_book_than_the_link(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> bool:
+    """Whether a record's title or authors contradict the book the owner linked.
+
+    A file that carries another book's ASIN is often why the owner linked it
+    (ADR-0104), so that ASIN's own recording decides nothing beside the link.
+    """
+    link = report.owner_link
+    return (
+        link is not None
+        and link.stands
+        and link.anchor is not None
+        and not owner_link_holds(report, provider.provider, candidate)
+        and provider_candidate_work_identity_contradiction(candidate, *link.anchor)
+        is WorkIdentityContradiction.EXPLICIT
+    )
+
+
 def provider_candidate_represents_target_recording(
     report: MetadataReport,
     provider: ProviderObservation,
@@ -6701,6 +7267,7 @@ def provider_candidate_represents_target_recording(
     return (
         report.audio is not None
         and provider_supplies_field_evidence(report, provider)
+        and not _names_another_book_than_the_link(report, provider, candidate)
         and recording_variant_conflict(
             candidate,
             report.local_claims,
@@ -6750,13 +7317,23 @@ def provider_candidate_represents_target_series_work(
     provider: ProviderObservation,
     candidate: ProviderCandidate,
 ) -> bool:
-    """Keep strict WORK admission first, with a series-only ISBN fallback."""
+    """Keep strict WORK admission first, with a series-only ISBN fallback.
+
+    The fallback compares a record with the book's title and authors: the
+    linked work's while the owner's link stands, since the file's own may name
+    another book, as its ISBN may (#2893).
+    """
     if provider_candidate_represents_target_work(report, provider, candidate):
         return True
     targets = {field.destination: field for field in report.target.fields}
     title = targets[TargetDestination.TITLE]
     authors = targets[TargetDestination.AUTHORS]
-    if (
+    link = report.owner_link
+    if link is not None and link.stands:
+        if link.anchor is None:
+            return False
+        work_title, work_authors = link.anchor
+    elif (
         title.state is not TargetFieldState.VALUE
         or type(title.value) is not str
         or not title.value
@@ -6766,6 +7343,9 @@ def provider_candidate_represents_target_series_work(
         or not all(type(value) is str and value for value in authors.value)
     ):
         return False
+    else:
+        work_title = report.target.work_title
+        work_authors = cast("tuple[str, ...]", authors.value)
     by_identity = {value.identity: value for value in provider.candidates}
     for lane in provider.lanes:
         if (
@@ -6807,11 +7387,8 @@ def provider_candidate_represents_target_series_work(
             and all(family == lane.matched_family for family in families)
             and provider_candidate_series_identity_matches(
                 source,
-                report.target.work_title,
-                tuple(
-                    searched_name(value)
-                    for value in cast("tuple[str, ...]", authors.value)
-                ),
+                work_title,
+                tuple(searched_name(value) for value in work_authors),
             )
             for source in sources
         ):
@@ -6966,7 +7543,7 @@ def _series_observations(
             and claim.scope is ClaimScope.WORK
             and claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
         )
-        observed = _series_from_claims(source_claims)
+        observed = series_from_claims(source_claims)
         if observed is not None:
             values.append(
                 _Observed(
@@ -6989,7 +7566,7 @@ def _series_observations(
                 if claim.scope is ClaimScope.WORK
                 and claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
             )
-            observed = _series_from_claims(source_claims)
+            observed = series_from_claims(source_claims)
             if observed is not None:
                 values.append(
                     _Observed(
@@ -7003,7 +7580,7 @@ def _series_observations(
     return tuple(values)
 
 
-def _series_from_claims(
+def series_from_claims(
     claims: tuple[LocalClaim | ProviderClaim, ...],
 ) -> tuple[TargetSeries, ...] | None:
     series_count = sum(claim.kind is ClaimKind.SERIES for claim in claims)
@@ -7976,6 +8553,8 @@ def _language_sources_contradict(
     )
     if context is None or unreadable:
         return None
+    # An edition link names the book's own ISBN; the file's may be another's.
+    linked = _edition_link_stands(report)
     witnesses = {
         _provider_correlation(provider)
         for provider in field_evidence_providers(report)
@@ -7989,8 +8568,12 @@ def _language_sources_contradict(
             and language_equivalence_class(claim.value) == named
             for claim in candidate.claims
         )
-        and _accepted_provider_manifestation_anchor(
-            report, provider.provider, candidate
+        and (
+            owner_link_holds(report, provider.provider, candidate)
+            if linked
+            else _accepted_provider_manifestation_anchor(
+                report, provider.provider, candidate
+            )
         )
         and provider_candidate_work_identity_contradiction(candidate, *context)
         is WorkIdentityContradiction.NOT_CONTRADICTED
@@ -9123,6 +9706,7 @@ def _verified_manifestation_isbn_election(
             continue
         if any(
             isbn_family(claim.value) == family
+            and not _names_another_book_than_the_link(report, provider, candidate)
             and _accepted_provider_manifestation_isbn_anchor(
                 report, provider, candidate, claim
             )
@@ -9181,8 +9765,12 @@ def _file_stated_isbn_reason(
     file's own accepted claim of the family, no print or ambiguous label of
     it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
-    witness. Owner-link-reached records may refuse but never witness. The
-    caller checks that the ISBN is the only family on offer for an ebook.
+    witness. The caller checks that the ISBN is the only family on offer for
+    an ebook.
+
+    A file that carries another book's ISBN is often why the owner linked the
+    work (ADR-0104). So while the link stands its records are compared with the
+    linked book, and the file alone is no witness.
     """
     family = isbn_family(
         alternative.value.value
@@ -9213,7 +9801,7 @@ def _file_stated_isbn_reason(
         for claim in local
     ) or any(claim.applicability in {"print", "ambiguous"} for claim in local):
         return None
-    context = target_work_identity_context(report.target)
+    context = report_work_identity_context(report)
     witnessed = False
     for provider in field_evidence_providers(report):
         for candidate in provider.candidates:
@@ -9226,33 +9814,38 @@ def _file_stated_isbn_reason(
             )
             if not claims:
                 continue
-            if context is None or any(
+            # The edition the owner linked by this ISBN is the book, even where
+            # the record names no authors to compare.
+            linked = _edition_link_stands(report) and owner_link_holds(
+                report, provider.provider, candidate
+            )
+            if (context is None and not linked) or any(
                 (bound := evidence.get(claim.reference)) is not None
                 and bound.relation is IdentifierRelation.UNRELATED
                 for claim in claims
             ):
                 return None
-            verdict = provider_candidate_work_identity_contradiction(
-                candidate, *context
+            verdict = (
+                WorkIdentityContradiction.NOT_CONTRADICTED
+                if linked or context is None
+                else provider_candidate_work_identity_contradiction(candidate, *context)
             )
             if verdict is WorkIdentityContradiction.EXPLICIT:
                 return None
-            if (
-                verdict is WorkIdentityContradiction.NOT_CONTRADICTED
-                and owner_link_reached(report, provider, candidate) is None
-                and any(
-                    claim.scope is ClaimScope.EDITION
-                    and (bound := evidence.get(claim.reference)) is not None
-                    and bound.relation
-                    in {IdentifierRelation.ACCEPTED, IdentifierRelation.ASSOCIATED}
-                    and bound.provider == provider.provider
-                    and bound.candidate_identity == candidate.identity
-                    for claim in claims
-                )
+            if verdict is WorkIdentityContradiction.NOT_CONTRADICTED and any(
+                claim.scope is ClaimScope.EDITION
+                and (bound := evidence.get(claim.reference)) is not None
+                and bound.relation
+                in {IdentifierRelation.ACCEPTED, IdentifierRelation.ASSOCIATED}
+                and bound.provider == provider.provider
+                and bound.candidate_identity == candidate.identity
+                for claim in claims
             ):
                 witnessed = True
     if witnessed:
         return FILE_STATED_ISBN_REASON
+    if report.owner_link is not None and report.owner_link.stands:
+        return None
     if any(claim.basis == "package_metadata" for claim in local) and any(
         claim.basis == "opening_matter" and claim.rear_provenance is None
         for claim in local
@@ -9731,7 +10324,7 @@ def _duplicates_bibliographic_component(
     )
     if type(title_value) is not str:
         return False
-    title_tokens = _bibliographic_tokens(title_value)
+    title_tokens = bibliographic_tokens(title_value)
     if not title_tokens:
         return False
     for destination in (
@@ -9770,7 +10363,7 @@ def _duplicates_bibliographic_component(
                                 TargetFieldState.NULL,
                                 TargetFieldState.EMPTY,
                             }
-                            and _bibliographic_tokens(value.name) == title_tokens
+                            and bibliographic_tokens(value.name) == title_tokens
                         )
                         else (value.name,)
                     ),
@@ -9790,7 +10383,7 @@ def _duplicates_bibliographic_component(
         if any(
             _contains_exact_component(
                 title_tokens,
-                _bibliographic_tokens(value),
+                bibliographic_tokens(value),
             )
             for value in component_values
         ):
@@ -9814,7 +10407,7 @@ def _selected_bibliographic_value(
     return None if alternative is None else alternative.value.value
 
 
-def _bibliographic_tokens(value: str) -> tuple[str, ...]:
+def bibliographic_tokens(value: str) -> tuple[str, ...]:
     return tuple(
         token.casefold()
         for token in re.findall(
@@ -9948,8 +10541,10 @@ def _proposal_data(
     derived_epoch: int,
     policy_withheld: tuple[ProposalResult, ...] = (),
     level_fills: LevelFills | None = None,
+    genre_reading: str | None = None,
 ) -> dict[str, object]:
     return {
+        **({} if genre_reading is None else {"genre_reading": genre_reading}),
         **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
         **({} if level_fills is None else {"level_fills": level_fills.to_data()}),
         "media_kind": media_kind,
@@ -9995,6 +10590,10 @@ def _proposal_from_data(raw: object) -> ProposalSet:
     if type(raw) is dict and "level_fills" in raw:
         keys.add("level_fills")
         fills = LevelFills.from_data(raw["level_fills"])
+    if type(raw) is dict and "genre_reading" in raw:
+        keys.add("genre_reading")
+        if type(raw["genre_reading"]) is not str:
+            raise ProposalValueError("proposal document is invalid")
     root = _object(raw, keys)
     report = _object(
         root["report"],
@@ -10023,6 +10622,7 @@ def _proposal_from_data(raw: object) -> ProposalSet:
             _result_from_data(value) for value in _list(root.get("policy_withheld", []))
         ),
         level_fills=fills,
+        genre_reading=root.get("genre_reading"),
     )
     if (
         root["schema_version"] != proposal_set.schema_version
@@ -10201,12 +10801,14 @@ __all__ = [
     "LevelFills",
     "LevelAdmissionRecord",
     "LevelIdentityInputs",
-    "candidate_title_and_creator_evidence",
+    "report_title_and_creator_evidence",
+    "unrelated_identifiers",
     "level_contradiction",
     "level_identity_inputs",
     "provider_candidate_bound_identifiers",
     "provider_candidate_level_admission",
     "level_evidence",
+    "keeps_combinations",
     "level_fill_evidence",
     "with_level_fills",
     "proposal_alternative_from_data",
@@ -10242,8 +10844,10 @@ __all__ = [
     "ProposalValue",
     "ProposalValueError",
     "ProposalValueKind",
+    "bibliographic_tokens",
     "case_series_names",
     "evaluate_report",
+    "source_named_genre_result",
     "ignored_policy_targets",
     "mark_stripped_letters",
     "mark_stripped_member",
@@ -10259,91 +10863,3 @@ __all__ = [
     "work_route_cover_offered",
     "work_route_cover_sources",
 ]
-
-
-def owner_link_reached(
-    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
-) -> str | None:
-    """Whether a record reached the report only through the owner's link.
-
-    `owner_link_admission` names the records only the link's lanes kept: the
-    link lane, the anchored WORK lane and the ASIN lanes it fed. A record
-    another lane kept is reached through the link too when that lane's own
-    admission, or the record's work representation, holds against the
-    anchor but not against the target's own title and creators (#1477, S26),
-    and so is one only the owner's running-time band keeps (#2220).
-    Such evidence is shadow-first: it reaches review, never an automatic
-    decision or an identifier proposal.
-    """
-    if (provider.provider, candidate.identity) in owner_band_recordings(report):
-        return "owner_link"
-    admission = owner_link_admission(report, provider.provider, candidate.identity)
-    if admission is not None:
-        return admission
-    facts = report.owner_link
-    if facts is None or not facts.stands or facts.anchor is None:
-        return None
-    target = target_work_identity_context(report.target)
-    if target == facts.anchor:
-        return None
-    if _asin_admission_needs_anchor(report, provider, candidate, target):
-        return "owner_link_anchor"
-    if provider_candidate_represents_target_work(
-        report, provider, candidate
-    ) and not provider_candidate_represents_target_work(
-        report, provider, candidate, context=target
-    ):
-        return "owner_link_anchor"
-    return None
-
-
-def _asin_admission_needs_anchor(
-    report: MetadataReport,
-    provider: ProviderObservation,
-    candidate: ProviderCandidate,
-    target: tuple[str, tuple[str, ...]] | None,
-) -> bool:
-    """Whether every lane that kept a recording kept it only on the anchor."""
-    holders = tuple(
-        (lane, member)
-        for lane in provider.lanes
-        for member in lane.candidates
-        if member.edition_identity == candidate.identity
-    )
-    if not holders or any(
-        lane.kind is not ProviderQueryKind.ASIN or member.admission_basis is None
-        for lane, member in holders
-    ):
-        return False
-    link_claim = cast("OwnerLinkFacts", report.owner_link).lookup.claim
-    return not any(
-        asin_lane_admission_basis_replays(
-            cast("str", member.admission_basis),
-            lane,
-            candidate,
-            target=report.target,
-            local_claims=report.local_claims,
-            audio=report.audio,
-            providers=report.providers,
-            companion=report.companion,
-            library_languages=report.library_languages,
-            work=target,
-            owner_link_asin=(
-                link_claim.canonical
-                if link_claim is not None
-                and link_claim.kind is ClaimKind.ASIN
-                and link_claim.reference in lane.input_references
-                else None
-            ),
-        )
-        for lane, member in holders
-    )
-
-
-def owner_link_records(report: MetadataReport) -> bool:
-    """Whether any record the report holds reached it only through its link."""
-    return report.owner_link is not None and any(
-        owner_link_reached(report, provider, candidate) is not None
-        for provider in report.providers
-        for candidate in provider.candidates
-    )

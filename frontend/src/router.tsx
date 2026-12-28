@@ -80,6 +80,7 @@ const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
 const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
 const NamesView = recoverableLazy(() => import('./routes/NamesView'))
+const GenresView = recoverableLazy(() => import('./routes/GenresView'))
 const FileHealthView = recoverableLazy(() => import('./routes/FileHealthView'))
 const DetailPage = recoverableLazy(() => import('./routes/DetailPage'))
 const PolicyPage = recoverableLazy(() => import('./routes/PolicyPage'))
@@ -157,6 +158,26 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(group && form ? { form } : {}),
       ...(cursor ? { cursor } : {}),
       ...(cursor && Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
+    }
+  }
+  // Genres keeps the library's name and the open row: a name by its token, a
+  // genre by its id, a left-out reason, or a new genre; never a name's text.
+  if (search.view === 'genres') {
+    const library = bounded(search.library)
+    const open =
+      typeof search.open === 'string' &&
+      (/^(name|genre):[0-9a-f]{64}$/.test(search.open) ||
+        /^left:(yours|format|too_broad|says_nothing|different_things|subject|place_language)$/.test(
+          search.open,
+        ) ||
+        search.open === 'new')
+        ? search.open
+        : undefined
+    return {
+      lens,
+      view: 'genres',
+      ...(library ? { library } : {}),
+      ...(open ? { open } : {}),
     }
   }
   // File health keeps the chosen kind of finding and its page after the first.
@@ -1081,8 +1102,8 @@ const indexRoute = createRoute({
   path: '/',
   component: () => <Navigate to="/library" search={{ lens: 'all' }} replace />,
 })
-// Library shows Works, Covers, Duplicates, Names or File health; each view owns
-// its own reads (#1633, #1342, #1522, #1343). The visit spans them all, so time spent on
+// Library shows Works, Covers, Duplicates, Names, Genres or File health; each
+// view owns its own reads (#1633, #1342, #1522, #1347, #1343). The visit spans them all, so time spent on
 // covers keeps it going (#1351).
 const LibraryRouteComponent = () => {
   const { http } = rootRoute.useRouteContext()
@@ -1096,6 +1117,8 @@ const LibraryRouteComponent = () => {
         <DuplicatesView />
       ) : view === 'names' ? (
         <NamesView />
+      ) : view === 'genres' ? (
+        <GenresView />
       ) : (
         <FileHealthView />
       )}
@@ -1193,6 +1216,7 @@ export const libraryRoute = createRoute({
       CoversView.preload?.(),
       DuplicatesView.preload?.(),
       NamesView.preload?.(),
+      GenresView.preload?.(),
       FileHealthView.preload?.()
     ),
   }),

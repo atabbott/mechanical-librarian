@@ -8644,15 +8644,19 @@ def test_audiobook_pair_recomputed_plan_tamper_still_refuses_persist(
     assert not audiobook_pair.patches()
 
 
+@pytest.mark.parametrize("genre", ("Fantasy", "Hard Sci-Fi"))
 def test_an_unaccepted_recording_writes_its_one_genre_list(
-    effects: _EffectEnvironment,
+    effects: _EffectEnvironment, genre: str
 ) -> None:
-    """Every other field routed to Automatic beside it still asks (#2898)."""
+    """Every other field routed to Automatic beside it still asks (#2898).
+
+    A genre the list reads as another is written as its source names it.
+    """
     from tests.support.genre_reports import audiobook_genre_report
 
     report = audiobook_genre_report(
         ("Audiobook",),
-        ("Fantasy",),
+        (genre,),
         recording_runtime="40000.000",
         language="English",
     )
@@ -8666,7 +8670,7 @@ def test_an_unaccepted_recording_writes_its_one_genre_list(
     authority = PersistedFieldEffectAuthority(effects.repository)
     snapshot = authority.resolve(decision)
     assert snapshot.pre_value == ["Audiobook"]
-    assert snapshot.decision_value == {"kind": "list", "value": ["Fantasy"]}
+    assert snapshot.decision_value == {"kind": "list", "value": [genre]}
     effects.repository.grant_field_effect_consents(
         "primary", ("audio",), ("genres",), 5
     )

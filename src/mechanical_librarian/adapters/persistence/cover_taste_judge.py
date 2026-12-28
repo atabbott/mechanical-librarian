@@ -41,7 +41,7 @@ from mechanical_librarian.application.cover_taste_switching import (
     TastePreviewWalk,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
-    recording_identity_decides,
+    admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
@@ -454,13 +454,13 @@ def _preview_answer(
 
 
 def _recording_decides(report_document: str) -> bool:
-    """Whether a switch could be Automatic's: never beside a recording only the
-    owner's link keeps (#2220), nor on an AZW3 or MOBI work (#751), as
-    `_cover_admission_basis` refuses them."""
+    """Whether a switch could be Automatic's: never without an admitted
+    recording, nor on an AZW3 or MOBI work (#751), as `_cover_admission_basis`
+    refuses them."""
     report = MetadataReport.from_json(report_document)
     if automatic_excluded_format(report.file.format):
         return False
-    return report.audio is None or recording_identity_decides(report)
+    return report.audio is None or admitted_audiobook_identity(report)
 
 
 def taste_preview_walk(

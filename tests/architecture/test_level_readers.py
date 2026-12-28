@@ -10,7 +10,8 @@ and the provider adapters, which only copy their lanes' records into the lane
 result, are allowed whole. The review API and the write plan read them only to
 name the evidence of a choice the owner made from a level offer, and the
 description copy lookup reads only the formatted copy of claims an
-alternative already cites, never to make an offer (#1995).
+alternative already cites, never to make an offer (#1995). The genre list
+reads only their genre names, to know which works a change touches (#1347).
 
 The level storage tables are read and written only by the level
 reconciliation module, and created only by the schema (S10, amendment 2).
@@ -60,6 +61,10 @@ _READERS: dict[str, str] = {
     "domain/description_formatting.py::alternative_formatted": (
         "cited_description_copy"
     ),
+    # A set names how the library's genre list reads every genre name its
+    # report holds, a refused product's included, so two readings never share
+    # a set or its level offers (#1347): a digest only, never an offer.
+    "domain/proposal_set.py::_genre_reading": "genre_reading",
     # A retry successor keeps each carried lane's own records (AC6); since
     # #1477 it and preparation's link phase merge lanes through one producer.
     "application/metadata_report.py::persisted_lane_result": "producer",

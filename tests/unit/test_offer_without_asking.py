@@ -432,29 +432,23 @@ def test_a_single_source_value_does_not_ask_through_automatics_abstention(
 def test_an_abstention_no_rule_answers_keeps_the_field_asking(
     tmp_path: Path,
 ) -> None:
-    """A one-source subtitle that only the owner's link supports: Automatic
-    abstains because it cannot qualify the link, a reason the subtitle's rule
-    does not answer, so the rule is void and the field asks as before."""
-    from tests.support.close_recordings import (
-        _LINK_ALONE,
-        _NAMED,
-        CLOSE,
-        _case,
-        _report,
-    )
-
-    report = _report(tmp_path / "report", CLOSE, current=_NAMED)
-    _, outcomes, fields = _case(tmp_path / "case", report)
-    assert outcomes["subtitle"] == ("abstention", "owner_link_unqualified")
-    assert fields["subtitle"]["automatic_withheld_reason"] == _LINK_ALONE
-    database = tmp_path / "case" / "state.sqlite3"
-    with closing(open_repository(database, create=False)) as repository:
-        (case_id,) = repository._connection.execute(
-            "SELECT review_case_id FROM review_cases"
+    """Authors only one source proposes: Automatic abstains because authors
+    need stronger evidence, a reason the one-source rule does not answer, so
+    the rule is void and the field asks as before."""
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, _single_source_report())
+        (document,) = repository._connection.execute(
+            "SELECT document FROM shadow_decision_outcomes"
         ).fetchone()
-    read = _read_field(database, case_id, "subtitle")
+    assert [
+        (value["disposition"], value["reason_code"])
+        for value in json.loads(document)["outcomes"]
+        if value["destination"] == "authors"
+    ] == [("abstention", "evidence_sufficiency_manual")]
+    read = _read_field(database, case_id, "authors")
     # The shape is the rule's; the abstention's reason is not.
-    assert read["offer_rule"] == "subtitle_single_source"
+    assert read["offer_rule"] == "single_source"
     assert read["queued"] is True
     assert read["field"]["classification"] == "manual_fallback"
 

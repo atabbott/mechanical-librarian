@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -137,6 +138,11 @@ def _valid_proposal(value: object) -> bool:
     if type(value) is dict and "level_fills" in value:
         LevelFills.from_data(value["level_fills"])
         value = {key: item for key, item in value.items() if key != "level_fills"}
+    # The reading of a changed genre list is named only where it differs (#1347).
+    if type(value) is dict and "genre_reading" in value:
+        if re.fullmatch(r"[0-9a-f]{64}", str(value["genre_reading"])) is None:
+            return False
+        value = {key: item for key, item in value.items() if key != "genre_reading"}
     return _PROPOSAL_AT_EPOCH_0(value) or _PROPOSAL_AT_LATER_EPOCH(value)
 
 

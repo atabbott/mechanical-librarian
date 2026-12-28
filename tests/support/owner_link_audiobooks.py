@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
-from unittest import mock
 
 import httpx
 
@@ -22,7 +20,6 @@ from mechanical_librarian.adapters.providers.audnexus_metadata import (
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
-from mechanical_librarian.application import cover_identity
 from mechanical_librarian.application.configuration import (
     LibraryConfiguration,
     MediaMountConfiguration,
@@ -39,7 +36,6 @@ from mechanical_librarian.application.metadata_report import (
     TargetFile,
     TargetSnapshot,
 )
-from mechanical_librarian.domain import proposal_set, reviewer_decision_summary
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
 )
@@ -93,16 +89,6 @@ _LEAD_EDITION = {
         },
     ],
 }
-
-
-def _ungated() -> ExitStack:
-    """Every shadow-first gate opened: the link's records count as any other."""
-    stack = ExitStack()
-    for module in (proposal_set, reviewer_decision_summary, cover_identity):
-        stack.enter_context(
-            mock.patch.object(module, "owner_link_reached", return_value=None)
-        )
-    return stack
 
 
 def _audible(request: httpx.Request, *, search: bool) -> httpx.Response:

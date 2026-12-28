@@ -16,8 +16,8 @@ from collections.abc import Mapping, Sequence
 from typing import Final, Literal, get_args
 
 from mechanical_librarian.domain.proposal_set import (
-    _bibliographic_tokens,
     _contains_exact_component,
+    bibliographic_tokens,
 )
 
 OfferRule = Literal[
@@ -30,9 +30,8 @@ OfferRule = Literal[
 ]
 OFFER_RULES: Final[tuple[OfferRule, ...]] = get_args(OfferRule)
 # The reasons Automatic abstains for that each rule answers. Automatic
-# abstaining on a rule's field for any other reason, such as a link it cannot
-# qualify or a value in another language, voids the rule, and the field asks
-# as it did before.
+# abstaining on a rule's field for any other reason, such as a value in
+# another language, voids the rule, and the field asks as it did before.
 OFFER_RULE_ABSTENTIONS: Final[dict[OfferRule, tuple[str, ...]]] = {
     "isbn_editions": ("manifestation_verification_required",),
     "asin_confirmed": (),
@@ -169,12 +168,12 @@ def _subtitle_rule(
     value = material[0]["value"]
     text = value.get("value") if isinstance(value, Mapping) else None
     title_tokens = (
-        _bibliographic_tokens(current_title) if type(current_title) is str else ()
+        bibliographic_tokens(current_title) if type(current_title) is str else ()
     )
     repeats = (
         type(text) is str
         and bool(title_tokens)
-        and _contains_exact_component(title_tokens, _bibliographic_tokens(text))
+        and _contains_exact_component(title_tokens, bibliographic_tokens(text))
     )
     if outcome == "unresolved_choice" and reasons == [
         "no_safe_bibliographic_combination"

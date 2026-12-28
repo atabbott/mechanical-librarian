@@ -64,7 +64,7 @@ describe('Library → Duplicates route (#1342)', () => {
       within(switcher)
         .getAllByRole('button')
         .map((button) => button.textContent),
-    ).toEqual(['Works', 'Covers', 'Duplicates', 'Names', 'File health'])
+    ).toEqual(['Works', 'Covers', 'Duplicates', 'Names', 'Genres', 'File health'])
     await user.click(within(switcher).getByRole('button', { name: 'Duplicates' }))
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),

@@ -11582,9 +11582,9 @@ def test_an_ebook_tags_fill_under_ask_is_an_optional_choice():
 def test_owner_chooses_a_genre_subset_then_withdraws_it():
     """B2 and B3: a union-order subset records; withdrawing returns the field
     to Attention with focus on its heading."""
-    # Drama is both current and proposed, so its option carries two tags.
+    # Horror is both current and proposed, so its option carries two tags.
     with _owner_page(
-        genre_fixture=("Drama", "Fantasy", "Mystery"), genre_current=("Drama",)
+        genre_fixture=("Fantasy", "Horror", "Mystery"), genre_current=("Horror",)
     ) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         panel = page.get_by_role("region", name="Your value for Genres")
@@ -11594,10 +11594,10 @@ def test_owner_chooses_a_genre_subset_then_withdraws_it():
         # Opening the subset puts focus on its first genre, never on body (D1).
         expect(group.get_by_role("checkbox").first).to_be_focused()
         expect(group.locator(".owner-option").first).to_contain_text(
-            "DramaCurrentProposed"
+            "HorrorCurrentProposed"
         )
         group.get_by_role("checkbox", name=re.compile("^Mystery")).check()
-        group.get_by_role("checkbox", name=re.compile("^Drama")).uncheck()
+        group.get_by_role("checkbox", name=re.compile("^Horror")).uncheck()
         group.get_by_role("checkbox", name=re.compile("^Fantasy")).check()
         _owner_layout_holds(page)
         page.set_viewport_size({"width": 1440, "height": 900})
@@ -11744,7 +11744,7 @@ def test_keyboard_only_triage_journey(width):
     control a pointer would press, and an off-screen control is shown first."""
     height = 844
     with _owner_page(
-        genre_fixture=("Drama", "Fantasy", "Mystery"), genre_current=("Drama",)
+        genre_fixture=("Fantasy", "Horror", "Mystery"), genre_current=("Horror",)
     ) as (page, origin, case_id):
         decisions: list[dict] = []
         page.on(
@@ -11826,7 +11826,7 @@ def test_keyboard_only_triage_journey(width):
 
         # 2 chooses the second card, once.
         proposed = page.get_by_role(
-            "radio", name="Choose proposed value: Drama · Fantasy · Mystery"
+            "radio", name="Choose proposed value: Fantasy · Horror · Mystery"
         )
         if width == 390:
             # Back at the top of the page, the cards are below the window.
@@ -11845,7 +11845,7 @@ def test_keyboard_only_triage_journey(width):
             (
                 "genres",
                 "accept",
-                {"kind": "list", "value": ["Drama", "Fantasy", "Mystery"]},
+                {"kind": "list", "value": ["Fantasy", "Horror", "Mystery"]},
             )
         ]
         # The next field needing a decision opens with focus on its first card.
@@ -11887,7 +11887,7 @@ def test_keyboard_only_triage_journey(width):
             # card at the very top of a short window is in view.
             page.set_viewport_size({"width": width, "height": 480})
             expect(page.locator("html")).to_have_attribute("data-masthead", "static")
-            current = page.get_by_role("radio", name="Choose current value: Drama")
+            current = page.get_by_role("radio", name="Choose current value: Horror")
 
             def place(control, top: int) -> None:
                 """Scroll the page so the control's top edge is there."""
@@ -12046,8 +12046,8 @@ def test_review_keys_show_nothing_on_a_phone_or_tablet(size):
     for a keyboard attached to the device."""
     with _owner_page(
         touch=size,
-        genre_fixture=("Drama", "Fantasy", "Mystery"),
-        genre_current=("Drama",),
+        genre_fixture=("Fantasy", "Horror", "Mystery"),
+        genre_current=("Horror",),
     ) as (page, origin, case_id):
         assert page.evaluate(
             "matchMedia('(hover: none) and (pointer: coarse)').matches"
@@ -12055,8 +12055,8 @@ def test_review_keys_show_nothing_on_a_phone_or_tablet(size):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         cards = page.locator('.decision-canvas [role="radio"]')
         names = (
-            "Choose current value: Drama",
-            "Choose proposed value: Drama · Fantasy · Mystery",
+            "Choose current value: Horror",
+            "Choose proposed value: Fantasy · Horror · Mystery",
         )
 
         def named() -> None:
@@ -13118,9 +13118,8 @@ def test_audiobook_work_series_title_owner_journey():
             expect(title).to_have_attribute("aria-checked", "true")
             # Only the book's own fields are offered; the subtitle, cover and
             # recording rows stay out.
-            rail_fields = page.get_by_role("navigation", name="Review fields").locator(
-                "button:not(.field-more)"
-            )
+            rail = page.get_by_role("navigation", name="Review fields")
+            rail_fields = rail.locator("button:not(.field-more)")
             expect(rail_fields).to_have_count(4)
             expect(rail_fields.nth(1)).to_have_attribute("aria-current", "true")
             expect(rail_fields.nth(1)).to_contain_text("Title")
@@ -13135,7 +13134,7 @@ def test_audiobook_work_series_title_owner_journey():
                 ("ASIN", 0),
             ):
                 expect(
-                    page.get_by_role("button", name=re.compile(rf"^{field}\b"))
+                    rail.get_by_role("button", name=re.compile(rf"^{field}\b"))
                 ).to_have_count(count)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
             expect(series).to_have_attribute("aria-checked", "true")

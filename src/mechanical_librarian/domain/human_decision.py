@@ -190,9 +190,7 @@ def manual_cover_eligible(candidate: Mapping[str, object]) -> bool:
     its projection still offers it, which requires its binding to be live
     (#1363, D2). A title-and-author match at a chosen Book matching level is
     eligible as any unconfirmed cover is: it carries no creator disagreement
-    once the initials fold resolves one (#1355). So is a cover only the
-    owner's link or its anchor reached (#1477, S26): owner choice is the one
-    way it is ever used.
+    once the initials fold resolves one (#1355).
     """
     if candidate.get("candidate_kind") == "retained":
         return (
@@ -207,8 +205,6 @@ def manual_cover_eligible(candidate: Mapping[str, object]) -> bool:
             "verified_manifestation_match",
             "verified_work_match",
             "title_creator_work_match",
-            "owner_link_match",
-            "owner_link_anchor_match",
             "plausible_match",
             "unknown",
         }
@@ -1697,6 +1693,9 @@ class HumanDecision:
             applications=admitted_applications(case.media_kind),
         )
         _require_pinnable_value(case, self.outcome, self.destination)
+        _require_authors_read_back(
+            case, self.outcome, self.destination, self.selected_value, written
+        )
         if self.outcome == "owner_entered":
             validate_owner_value(
                 case,

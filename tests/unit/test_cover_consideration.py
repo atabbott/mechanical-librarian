@@ -1428,7 +1428,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
         clock=lambda: case.now + 1,
     )
     assert model_free.replay_reference == (
-        "cover_replay_0d4f427089e11885dff301150650c7620a22dea3f6a1b410313ebe21155c864d"
+        "cover_replay_513fa6b3fff3067583e430cb570799231307c5921da9aabfc05d75f3e34721e3"
     )
     assert (
         model_free.ensure(case_id, case.report.to_json(), case.proposal)[
@@ -1471,7 +1471,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
     assert len(dispatches) == 1
     replayed_qualified = qualified()
     assert replayed_qualified.replay_reference == (
-        "cover_replay_0039ba60c4bab2d9ac50b2c05774023d946e59f50a13e3a19d8edaa59d91074a"
+        "cover_replay_deab125cf85a3501c6321c4669053f7d70a2f23e14080ab4ee114016ca212a0e"
     )
     assert (
         replayed_qualified.ensure(

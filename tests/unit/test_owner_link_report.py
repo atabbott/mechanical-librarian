@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest import mock
 
 import pytest
 
-from mechanical_librarian.application import cover_identity
 from mechanical_librarian.application.cover_identity import _classify_sources
 from mechanical_librarian.application.description_advice import (
     admit_staged_description,
@@ -37,12 +35,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
-    owner_link_admission,
     owner_link_anchor_values,
     report_work_identity_context,
     work_discovery_lane_payloads,
 )
-from mechanical_librarian.domain.proposal_set import owner_link_records
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_producers import _preview
 from tests.support.description_advice import _DescriptionRepository
@@ -52,6 +48,7 @@ from tests.support.owner_links import (
     LINKED_TITLE,
     link_lane,
     linked_candidate,
+    owner_link_admission,
 )
 
 TITLE = "Local Title"
@@ -348,35 +345,15 @@ def _linked_cover() -> CoverSource:
     )
 
 
-def test_a_report_holding_a_link_kept_record_says_so() -> None:
-    assert owner_link_records(_report(_facts()))
-    assert not owner_link_records(_report(None, lane_status=None))
+def test_a_cover_only_the_link_kept_reads_as_a_title_match() -> None:
+    assert _classify_sources(
+        _report(_facts()), (_linked_cover(),), WorkIdentityLevel.TITLE_AND_CREATOR
+    )[0] == ("title_creator_work_match")
 
 
-def test_a_cover_only_the_link_kept_is_never_verified() -> None:
-    report = _report(_facts())
-    level = WorkIdentityLevel.TITLE_AND_CREATOR
-    # The linked record's own cover: never verified (#1477, increment 2).
-    assert _classify_sources(report, (_linked_cover(),), level) == (
-        "owner_link_match",
-        ["owner_link_unqualified"],
-        [],
-    )
-    # Control: without the gate the same record reaches the ordinary rules.
-    with mock.patch.object(cover_identity, "owner_link_reached", return_value=None):
-        ungated = _classify_sources(report, (_linked_cover(),), level)
-    assert "owner_link_unqualified" not in ungated[1]
-
-
-@pytest.mark.parametrize(
-    ("linked", "store_reads"),
-    [
-        pytest.param(True, 0, id="link-kept-record-abstains"),
-        pytest.param(False, 1, id="unlinked-report-reads-advice"),
-    ],
-)
-def test_automatic_description_admission_abstains_beside_a_link_kept_record(
-    linked: bool, store_reads: int
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "unlinked"])
+def test_adviser_text_is_read_for_automatic_with_or_without_a_link(
+    linked: bool,
 ) -> None:
     report = _report(_facts()) if linked else _report(None, lane_status=None)
     repository = _DescriptionRepository(report)
@@ -384,4 +361,4 @@ def test_automatic_description_admission_abstains_beside_a_link_kept_record(
         review_case_id="review_case_" + "0" * 64, report_id=report.report_id
     )
     admit_staged_description(cast("Any", repository), cast("Any", action))
-    assert repository.store_reads == store_reads
+    assert repository.store_reads == 1

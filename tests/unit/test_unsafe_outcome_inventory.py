@@ -527,6 +527,27 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (422, "scope_not_offered"): "pre-commit",
     },
     ("POST", "/api/v1/library/link/withdraw"): _OWNER_LINK_WRITE,
+    # One genre list change (#1347): `GenreLists.change` checks the request's
+    # shape, name and library before the store, and `record_genre_list_change`
+    # refuses every other code inside its BEGIN IMMEDIATE transaction, which
+    # rolls back; a code `_genre_call` does not map is 503 `persistence`. After
+    # the commit only the owner event, the live topic and the answer's own
+    # validation run; a store fault is `serialized`'s 503.
+    ("POST", "/api/v1/library/genres/changes"): {
+        (404, "library_unknown"): "pre-commit",
+        (409, "idempotency_conflict"): "pre-commit",
+        (409, "genre_list_changed"): "pre-commit",
+        (409, "owner_rows_full"): "pre-commit",
+        (409, "changes_full"): "pre-commit",
+        (422, "invalid"): "pre-commit",
+        (422, "name_too_long"): "pre-commit",
+        (422, "name_unsafe"): "pre-commit",
+        (422, "genre_exists"): "pre-commit",
+        (422, "name_has_meaning"): "pre-commit",
+        (503, "persistence"): "pre-commit",
+        (503, "*"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
     ("POST", "/api/v1/libraries/{connection}/{library}/identifier-previews"): (
         _IDENTIFIER_PREVIEW
     ),

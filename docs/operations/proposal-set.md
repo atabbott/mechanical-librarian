@@ -148,11 +148,12 @@ AI.
   combination's manual review still queues it. Only `subtitle_repeats_title`
   lifts the combination's manual review, and only from the subtitle row. A
   safety pause still queues, and so does Automatic abstaining for a reason the
-  rule does not answer, such as a link it cannot qualify. A new case whose
+  rule does not answer, such as a value in another language. A new case whose
   evidence no longer fits the rule queues as any other.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped
   contributor evidence never becomes a partial narrator list.
+- **Genres** are read through the library's genre list ([ADR-0118](../architecture/decisions/0118-a-genre-list-for-each-library.md)): the shipped list with the owner's changes, which are ledger rows. A set read under an owner's changes has a derived row naming the list revision it was read under; every recomputation of a stored set reads that revision, and a set the current revision reads differently is out of date. Each source's names become the genres they mean, in the list's order, and a left-out or unknown name is dropped. Audnexus `genre` and `tag` claims are read together, Hardcover's `Genre` names alone. Sources whose lists share a genre form one alternative. Automatic's genre projection reads the same sources without the list.
 - **Description, genres and tags** are never merged, replaced or cleaned when
   populated; candidates may only fill an empty field. Grouped description
   evidence uses an eligible provider's exact text when one exists. A populated
@@ -207,14 +208,14 @@ AI.
   (a repeated digit or the counting sequence), or when
   a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
-  lacks a title or a complete author list. A record reached only through the
-  owner's link can stop the election but is never a witness. A valid
+  lacks a title or a complete author list. A valid
   populated ISBN, an audiobook and an ASIN are left alone. A current ISBN or
   ASIN whose stored text is not a valid one is decided as an empty field is,
   so a valid alternative is proposed in its place. Automatic holds that ISBN
   replacement until its qualification record exists, and is never offered the
   ASIN replacement. Automatic fills an empty ISBN elected for either reason,
-  as it does any other
+  as it does any other. While an owner's link stands, only a record of the
+  linked book can confirm the file's ISBN, never the file alone
   ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
   On an audiobook, exactly one ISBN family with its own `recording_associated`
   relationship can be proposed, for an empty or a populated ISBN.
@@ -279,9 +280,10 @@ A title may be elected by any of these, each with its own reason:
   `provider_consensus_title_series_unpreserved` or
   `decoration_tidy_series_unpreserved`, a title only the book states, a title
   the opening pages state that the new one is not written alike with, an
-  opening-page author no record carries, and sources that differ in more than
-  how the title is written. A title it decides that no safe bibliographic
-  combination carries goes back to the earlier result
+  opening-page author no record carries, sources that differ in more than how
+  the title is written, and a title the book the owner linked does not go by.
+  A title it decides that no safe bibliographic combination carries goes back
+  to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 A record counts as a source only when it names the book's authors. Authors
@@ -301,7 +303,7 @@ into the list a source states letter for letter, accents included
 (`contributor_name_turned_round`). That needs two independent sources, or
 the book's own ISBN record alone. A narrator list is kept the same way when
 every other value offered is that list joined into one string by commas or
-semicolons.
+semicolons. None decides against the authors of the book the owner linked.
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.

@@ -120,15 +120,13 @@ the same identity and policy modules
 
 - **`cover-identity-report`** classifies every retained candidate locally as
   `verified_manifestation_match`, `verified_work_match`,
-  `title_creator_work_match`, `owner_link_match`, `owner_link_anchor_match`,
-  `plausible_match`, `unknown` or `conflict`. It sends no provider request and
+  `title_creator_work_match`, `plausible_match`, `unknown` or `conflict`. It
+  sends no provider request and
   never treats image content as identity evidence. Only the two `verified_`
   outcomes are verified identity. The rules are in
   [ADR-0045](../architecture/decisions/0045-bind-report-cover-packets.md),
   with the title-and-creator outcome in
-  [ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)
-  and the owner-link outcomes in
-  [ADR-0104](../architecture/decisions/0104-owner-identity-links.md).
+  [ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md).
 - **`cover-policy-report`** reopens the retained report and packet,
   recomputes the identity report from that evidence, and ranks only
   `verified_manifestation_match` and `verified_work_match` candidates

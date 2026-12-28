@@ -108,9 +108,11 @@ beforeAll(async () => {
     fetch: vi.fn<typeof fetch>(async () => Response.json(body)),
   }).getCaseDetail(body.review_case_id)
 })
-const linkLine = 'Only the book you linked supports this value, so it is left to you.'
-const runningTimeLine =
-  'The recording you linked has a different running time from your files, so this is left to you.'
+const leftLine = 'This change is not made for you on this book, so it is left to you.'
+const leftToTheOwner = (view: CaseDetailView): CaseDetailView => ({
+  ...view,
+  fields: view.fields.map((field) => ({ ...field, automaticWithheldReason: leftLine })),
+})
 
 const waiting = (pending: Pending | null = dune): CaseDetailView => ({
   ...detail,
@@ -326,16 +328,12 @@ describe('while the link is unread', () => {
 
   // What the old link's options said of it is no answer about the new one.
   it('says nothing of why the old link’s options were left to the owner (#2220)', async () => {
-    const said = closeLink.fields.map((field) => field.automaticWithheldReason ?? '')
-    expect(said).toContain(runningTimeLine)
-    const fields = closeLink.fields.map((field) =>
-      field.destination === 'publisher' ? { ...field, automaticWithheldReason: linkLine } : field,
-    )
+    const { fields } = leftToTheOwner(closeLink)
     const { server, announce } = await open(
       { ...closeLink, id: 'case-1', fields },
       '/library?lens=all&preview=case-1&field=publisher',
     )
-    expect(canvas()).toHaveTextContent(linkLine)
+    expect(canvas()).toHaveTextContent(leftLine)
     server.cases['case-1'] = { ...closeLink, id: 'case-1', fields, linkPending: dune }
     await announce({ topic: 'case', subject: 'case-1' })
     await screen.findByText(finding)
@@ -350,10 +348,10 @@ describe('while the link is unread', () => {
   })
 
   it('says none of it on the Evidence page either (#2220)', async () => {
-    const opened = { ...closeLink, id: 'case-1' }
+    const opened = { ...leftToTheOwner(closeLink), id: 'case-1' }
     const evidence = '/review/case-1?subview=evidence'
     renderRoute(evidence, serve(opened).http, createLiveStream())
-    expect((await screen.findAllByText(runningTimeLine)).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(leftLine)).length).toBeGreaterThan(0)
     cleanup()
     renderRoute(evidence, serve({ ...opened, linkPending: dune }).http, createLiveStream())
     await screen.findByRole('region', { name: 'Evidence' })
@@ -1578,9 +1576,7 @@ describe('when a work opened with no case is linked', () => {
     expect(within(canvas()).getByRole('radio', { name: /English/u })).toBeEnabled()
     await user.click(tab(/^Cover/u))
     expect(canvas()).toHaveTextContent('Switch suggested')
-    expect(canvas()).toHaveTextContent('You can keep the current cover or choose another one.')
     expect(within(canvas()).getAllByRole('radio')).toHaveLength(3)
-    expect(canvas()).toHaveTextContent(runningTimeLine)
   })
 
   it('finds its first case past a first page of works whose item ids contain its own', async () => {

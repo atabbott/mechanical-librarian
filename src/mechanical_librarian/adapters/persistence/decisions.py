@@ -479,6 +479,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         get_review_case: Callable[[str], str],
         requeue_title_projections: Callable[[int], None],
         review_case_accepts_authority: Callable[[str], bool],
+        review_case_genre_list_current: Callable[[str], bool],
         record_cover_decision_outcome: Callable[..., None],
         revoke_field_effect_authority_in_transaction: Callable[..., int],
         validate_shadow_outcome_row: Callable[
@@ -497,6 +498,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
         self._requeue_title_projections = requeue_title_projections
         self.get_review_case = get_review_case
         self._review_case_accepts_authority = review_case_accepts_authority
+        self._review_case_genre_list_current = review_case_genre_list_current
         self._record_cover_decision_outcome = record_cover_decision_outcome
         self._revoke_field_effect_authority_in_transaction = (
             revoke_field_effect_authority_in_transaction
@@ -922,6 +924,14 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 or not self._review_case_accepts_authority(decision.review_case_id)
             ):
                 raise HumanDecisionError("stale")
+            # A genres question read under a list the owner has changed since
+            # is not answered until it is prepared again (#1347, ADR-0118):
+            # told apart from `stale`, since the case itself still stands.
+            if (
+                decision.destination == "genres"
+                and not self._review_case_genre_list_current(decision.review_case_id)
+            ):
+                raise HumanDecisionError("genre_list_changed")
             case = ReviewCase.create_from_data(case_envelope["case"])
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.
@@ -931,8 +941,11 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 raise _UnreconciledCase
             offer = self._require_current_offer(case)
             entered = decision.outcome == "owner_entered"
+            # A write of the authors may have finished since the page read them.
             written = (
-                dict(self._written_field_values(case.review_case_id)) if entered else {}
+                dict(self._written_field_values(case.review_case_id))
+                if entered or decision.destination == "authors"
+                else {}
             )
             decision.validate_new_for(
                 case,
