@@ -1186,7 +1186,10 @@ def test_an_audiobook_author_grouping_series_refuses() -> None:
 
 
 def test_several_series_keep_the_every_record_proven_rule() -> None:
-    """A list of several series is not widened; it waits for #987."""
+    """A list of several series is not widened; it waits for #987.
+
+    An ebook's proven list is then left to the owner (ADR-0119).
+    """
 
     def two(provider: str) -> ProviderCandidate:
         candidate = _candidate(provider)
@@ -1213,7 +1216,7 @@ def test_several_series_keep_the_every_record_proven_rule() -> None:
     alone = _preview(_ebook(two("catalogue")))["series"]
     beside = _preview(_ebook(two("catalogue"), two("other-0")))["series"]
 
-    assert alone[0] == "projected"
+    assert alone[:2] == ("abstain", "series_several_offered")
     assert beside[:2] == ("abstain", "target_work_applicability_unproved")
 
 
@@ -1367,7 +1370,10 @@ def test_a_record_proven_by_itself_settles_beside_one_the_link_reached(
 def test_a_proven_record_beside_one_the_link_reached_still_fills(
     monkeypatch: pytest.MonkeyPatch, several: bool
 ) -> None:
-    """The fill cites both records, so the link gate does not withhold it."""
+    """The fill cites both records, so the link gate does not withhold it.
+
+    Several series are proven the same way, and an ebook then asks (ADR-0119).
+    """
     report = _two_proven(several=several)
     _reached_through_link(monkeypatch, "hardcover-b")
     cited = {
@@ -1378,9 +1384,10 @@ def test_a_proven_record_beside_one_the_link_reached_still_fills(
 
     fields = _rich_fields(report)
 
-    names = ("series",) if several else tuple(fields)
-    for name in names:
-        field = fields[name]
+    if several:
+        assert fields["series"].reason == "series_several_offered"
+        return
+    for name, field in fields.items():
         assert field.outcome == "projected", name
         references = set(field.source_evidence_references)
         assert references & cited["catalogue"], name

@@ -275,6 +275,15 @@ def test_unselected_inapplicable_subset_does_not_veto_selected_bundle(option):
             },
             id="complete-ordered-authors",
         ),
+        # The same people in another order (ADR-0070 amendment, #2900).
+        pytest.param(
+            {
+                "target_title": "Synthetic work (Reading Order)",
+                "target_author": ("Second Author", "Target Author"),
+                "provider_author": ("Target Author", "Second Author"),
+            },
+            id="reordered-complete-author-set",
+        ),
     ),
 )
 def test_isbn_series_accepts_source_attested_identity_formatting(
@@ -348,14 +357,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
                 "provider_author": ("Target Author", "Second Author"),
             },
             id="duplicate-complete-target-author-set",
-        ),
-        pytest.param(
-            {
-                "target_title": "Synthetic work (Reading Order)",
-                "target_author": ("Second Author", "Target Author"),
-                "provider_author": ("Target Author", "Second Author"),
-            },
-            id="reordered-complete-author-set",
         ),
         pytest.param(
             {

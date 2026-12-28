@@ -19,7 +19,7 @@ The proof is `record_proves_book`. The title and creator comparison it rests
 on is the one place a later comparison rule (#2250) changes. It also accepts
 an ebook record the book's own ISBN lookup returned whose title the book's
 title adds one ADR-0067 decoration to, by the same authors
-(`decorated_isbn_proof`, #2900, proposed); a list of several series keeps
+(`decorated_isbn_proof`, #2900); a list of several series keeps
 the strict proof. A record that
 reached the report only through the owner's link or its anchor
 (`owner_link_reached`, #1477) proves nothing by itself: a value only such
