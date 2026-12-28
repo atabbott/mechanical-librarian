@@ -372,13 +372,17 @@ class DuplicateWorks:
             identity: CopyIdentity, links: dict[CopyIdentity, str]
         ) -> dict[str, object]:
             file = files[identity]
+            # Empty for a file that lies in no one library's folder.
+            library = "" if file.library is None else file.library[1]
             return {
                 "key": member_key(identity),
                 # A file has no title or authors of its own.
                 "title": None,
                 "authors": [],
-                "library": file.library[1],
-                "library_display_name": labels.get(file.library, file.library[1]),
+                "library": library,
+                "library_display_name": library
+                if file.library is None
+                else labels.get(file.library, library),
                 "format": _format(file.format),
                 "tracks": file.tracks,
                 "size_bytes": file.size,

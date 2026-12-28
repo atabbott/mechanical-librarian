@@ -136,7 +136,9 @@ work's group, after the works:
 Each also says which copy it is the same file as, for example "Not added to
 Audiobookshelf. Same file as Copy 1.", when that copy is in the answer. A work
 with such a copy and no other copy is a Same file group of its own. A copy that is not a work has no Keep choice;
-it shows its library, format and size, and its other rows are empty. Its path
+it shows its library, format and size, and its other rows are empty. The library
+of a file not added is the one whose folder it lies in; the row is empty when it
+lies in no library's folder, or in one that two libraries share. Its path
 is the file, or the audiobook's folder, to move. A group shows at most 50 such
 copies; a line under it says how many more are not shown, for example "3 more
 copies are not shown, and their paths are not copied." Links among them are

@@ -2516,6 +2516,7 @@ class _DuplicateMember(_ClosedModel):
     isbn: _DuplicateText | None
     key: _DuplicateKey
     language: _DuplicateText | None
+    # Both empty for a file not added that lies in no one library's folder.
     library: str = Field(max_length=512)
     library_display_name: str = Field(max_length=512)
     # One stored file with another member, which this names: removing one

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, cast
 
@@ -361,6 +361,24 @@ def test_a_work_with_copies_that_are_no_work_is_a_group_of_its_own() -> None:
     # A copy that is no work states nothing to compare.
     stray = group["members"][1]
     assert (stray["read"], stray["isbn"], stray["narrators"]) == (False, None, [])
+
+
+def test_a_copy_in_no_one_library_s_folder_names_no_library() -> None:
+    store = _Evidence([], [_candidate("a")])
+    placed = _stray("a", b"Loose/a.epub")
+    evidence = SameFiles({}, (placed, replace(placed, path=b"b.epub", library=None)))
+    works = DuplicateWorks(store, {"books": "/library"}, lambda: evidence)
+    body = works.read(
+        WorkIdentityLevel.TITLE_AND_CREATOR, {("primary", "ebooks"): "Ebooks"}
+    )
+    (group,) = cast("list[dict[str, Any]]", body["groups"])
+    assert [
+        (m["path"], m["library"], m["library_display_name"])
+        for m in group["members"][1:]
+    ] == [
+        ("/library/Loose/a.epub", "ebooks", "Ebooks"),
+        ("/library/b.epub", "", ""),
+    ]
 
 
 def test_copies_join_the_group_their_work_is_in_and_move_its_key() -> None:

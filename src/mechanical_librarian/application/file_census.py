@@ -390,6 +390,7 @@ class FileCensus:
                 entries: dict[Library, list[CatalogueEntry]] = defaultdict(list)
                 for entry in catalogue.inspect(self._fingerprint, wanted):
                     entries[entry.connection, entry.library].append(entry)
+                reads = catalogue.library_reads(self._fingerprint)
             return same_files(
                 store,
                 [
@@ -404,6 +405,15 @@ class FileCensus:
                 ],
                 held,
                 mounts,
+                {
+                    mount.key: [
+                        ((read.connection, read.library), folder)
+                        for read in reads
+                        if read.connection in {name for name, _ in mount.libraries}
+                        for folder in read.folders
+                    ]
+                    for mount in self._mounts
+                },
             )
 
     def _check(self, mount: CensusMount) -> int:

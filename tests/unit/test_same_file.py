@@ -1175,3 +1175,47 @@ def test_how_far_the_comparison_is_and_how_many_files_were_not_read(
     assert store.last_hash_run().mounts == {_MOUNT}  # type: ignore[union-attr]  # reason: a run was made above.
     assert same_file.progress(store.last_hash_run(), {_MOUNT, "spare"}) == "in_progress"
     assert same_file.progress(store.last_hash_run(), {_MOUNT}) == "finished"
+
+
+def test_a_file_not_added_belongs_to_the_library_whose_folder_it_lies_in() -> None:
+    """Two libraries on one mount: the first set up is not every file's."""
+    paths = ["E/A.epub", "Audio/A.epub", "Audio/Kids/A.epub", "Both/A.epub", "A.epub"]
+    decomposed = "Cafe\u0301/A.epub"
+    held = _Held(
+        [
+            _held("E/A/A.epub", "1" * 64, 1),
+            *(_held(p, "1" * 64, i) for i, p in enumerate([*paths, decomposed], 2)),
+        ],
+        [Gap(p.encode(), 10, "not_added") for p in [*paths, decomposed]],
+        {},
+    )
+    ebooks, audio = ("primary", "ebooks"), ("primary", "audio")
+    kids, cafe = ("primary", "kids"), ("primary", "cafe")
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these three.
+        [
+            _library(
+                [_entry("A", main="E/A/A.epub")],
+                [("A", ItemFile("E/A/A.epub", 10, False))],
+            )
+        ],
+        folders={
+            _MOUNT: [
+                (ebooks, "/books/E/"),
+                (audio, "/books/Audio"),
+                (kids, "/books/Audio/Kids"),
+                (ebooks, "/books/Both"),
+                (audio, "/books/Both"),
+                (cafe, "/books/Caf\u00e9"),
+            ]
+        },
+    )
+    assert {copy.path.decode(): copy.library for copy in found.copies} == {
+        "E/A.epub": ebooks,
+        "Audio/A.epub": audio,
+        "Audio/Kids/A.epub": kids,
+        # Two libraries share the folder, and none holds the mount's own.
+        "Both/A.epub": None,
+        "A.epub": None,
+        decomposed: cafe,
+    }

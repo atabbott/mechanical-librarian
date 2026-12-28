@@ -18,6 +18,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Final, Literal, Protocol
 
 from mechanical_librarian.application.catalogue import CatalogueEntry, ItemFile
@@ -337,8 +338,9 @@ class FileCopy:
     # Relative to the mount.
     path: bytes
     placement: Placement
-    # The library whose folder holds it, and the mount's path in the service.
-    library: tuple[str, str]
+    # The library whose folder holds it, None when no one library's does, and
+    # the mount's path in the service.
+    library: tuple[str, str] | None
     service_path: str
     format: str
     size: int
@@ -374,6 +376,10 @@ def progress(last: HashRun | None, mounts: Collection[str] = ()) -> Progress:
     return "in_progress"
 
 
+# A library, by connection and name, and one folder of it as the service names it.
+LibraryFolder = tuple[tuple[str, str], str]
+
+
 @dataclass(frozen=True, slots=True)
 class MountedLibrary:
     """One library on a mount the census walks, with its items and their
@@ -397,10 +403,12 @@ def same_files(
     libraries: Iterable[MountedLibrary],
     held: Held | None = None,
     set_up: Collection[str] = (),
+    folders: Mapping[str, Collection[LibraryFolder]] = MappingProxyType({}),
 ) -> SameFiles:
     """Map what the census proved to the works that hold it. `libraries` need
     hold only the entries whose listed files `held` holds; `set_up` are the
-    mounts set up, which the comparison has finished only once it read."""
+    mounts set up, which the comparison has finished only once it read, and
+    `folders` the library folders a file of each mount can lie in."""
     state = progress(store.last_hash_run(), set_up)
     unread = store.unread_files()
     if held is None:
@@ -416,10 +424,9 @@ def same_files(
     works: set[tuple[str, bytes]] = set()
     # Each work's other files with a content, as copies it might hold.
     inside: list[tuple[str, FileCopy]] = []
-    # Each mount's first library, which a file not added is shown under.
-    mounts: dict[str, MountedLibrary] = {}
+    mounts: dict[str, str] = {}
     for library in libraries:
-        mounts.setdefault(library.mount, library)
+        mounts[library.mount] = library.service_path
         listed: dict[str, list[ItemFile]] = defaultdict(list)
         for item_id, file in library.files:
             listed[item_id].append(file)
@@ -439,7 +446,9 @@ def same_files(
                         found.key,
                         _copy(
                             identity,
-                            library,
+                            library.mount,
+                            library.service_path,
+                            (library.connection, library.library),
                             file.path.encode(),
                             "inside_item",
                             [(file.path.encode(), _size(file), found)],
@@ -448,8 +457,8 @@ def same_files(
                 )
     loose = [
         copy
-        for mount in sorted(mounts)
-        for copy in _not_added(store, mounts[mount], held)
+        for mount, service_path in sorted(mounts.items())
+        for copy in _not_added(store, mount, service_path, folders.get(mount, ()), held)
     ]
     by_key: dict[str, ItemIdentity] = {}
     for identity in sorted(items):
@@ -585,7 +594,9 @@ def main_file(entry: CatalogueEntry, files: Iterable[ItemFile]) -> str | None:
 
 def _copy(
     of: ItemIdentity,
-    library: MountedLibrary,
+    mount: str,
+    service_path: str,
+    library: tuple[str, str] | None,
     path: bytes,
     placement: Placement,
     files: list[tuple[bytes, int, Content]],
@@ -593,11 +604,11 @@ def _copy(
     names = [name for name, _, _ in files]
     return FileCopy(
         of,
-        library.mount,
+        mount,
         path,
         placement,
-        (library.connection, library.library),
-        library.service_path,
+        library,
+        service_path,
         posixpath.splitext(names[0].decode(errors="replace"))[1][1:].lower(),
         sum(size for _, size, _ in files),
         len(files),
@@ -609,13 +620,31 @@ def _attached(copy: FileCopy, of: ItemIdentity) -> FileCopy:
     return replace(copy, of=of)
 
 
+def _library_around(
+    service_path: str, path: bytes, folders: Iterable[LibraryFolder]
+) -> tuple[str, str] | None:
+    """The library whose folder is the nearest around a file of the mount; None
+    when it lies in no library's folder, or two libraries share that folder."""
+    whole = _composed(service_path.rstrip("/").encode() + b"/" + path)
+    around: dict[int, set[tuple[str, str]]] = defaultdict(set)
+    for library, folder in folders:
+        root = _composed(folder.rstrip("/").encode()) + b"/"
+        if whole.startswith(root):
+            around[len(root)].add(library)
+    nearest = around[max(around)] if around else set()
+    return next(iter(nearest)) if len(nearest) == 1 else None
+
+
 def _not_added(
-    store: HashStore, library: MountedLibrary, held: Held
+    store: HashStore,
+    mount: str,
+    service_path: str,
+    libraries: Collection[LibraryFolder],
+    held: Held,
 ) -> list[tuple[str, FileCopy]]:
     """The files of a mount that Audiobookshelf has not added and whose bytes
     are known: an ebook file alone, and a folder of audio files only as a
     whole, when nothing else is in it."""
-    mount = library.mount
     found: list[tuple[str, FileCopy]] = []
     folders: dict[bytes, list[tuple[bytes, int, Content]]] = defaultdict(list)
     for gap in store.all_gaps(mount):
@@ -633,7 +662,9 @@ def _not_added(
                 content.key,
                 _copy(
                     ("", "", ""),
-                    library,
+                    mount,
+                    service_path,
+                    _library_around(service_path, gap.path, libraries),
                     gap.path,
                     "not_added",
                     [(gap.path, size, content)],
@@ -647,7 +678,15 @@ def _not_added(
         found.append(
             (
                 set_key(content.key for _, _, content in files),
-                _copy(("", "", ""), library, folder, "not_added", files),
+                _copy(
+                    ("", "", ""),
+                    mount,
+                    service_path,
+                    _library_around(service_path, files[0][0], libraries),
+                    folder,
+                    "not_added",
+                    files,
+                ),
             )
         )
     return found

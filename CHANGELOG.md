@@ -956,19 +956,12 @@ brackets are GitHub issues.
   has the new finding "Several ebook files in one work": nothing is decided or
   written for it until each book has a folder of its own and the library is
   scanned again. The first scan after the upgrade reads every work again (#1344).
-- Duplicates proves which copies are the same file. Once a day, after the
-  library folders are counted, Mechanical Librarian reads the book files whose
-  size another file shares, sharing 20 GiB and 30 minutes a day, and compares
-  their SHA-256. Works proven to hold one file are one group whatever their
-  titles. A work whose bytes are also in a file Audiobookshelf has not added,
-  or in a second file inside a work, is listed with that file under "Not added
-  to Audiobookshelf" or "Extra file in a work", with the copy it is the same
-  file as. A link to the same file is named and counted apart, never as an
-  extra copy. Works of other titles that hold one file show a Title and an
-  Authors row where they differ, and the search finds them by either. The page
-  says while the comparison has not finished, and counts the files that could
-  not be read and the items of several books with no main file. Only these files are opened, read-only, and the digests are never
-  shown. The files counted are counted again after the upgrade (#1344).
+- Duplicates proves which copies are the same file, by comparing the content of
+  book files of equal size once a day, read-only. Works that hold one file are
+  one group whatever their titles, and a copy Audiobookshelf has not added, or a
+  second file inside a work, is listed beside the work it matches. A link is
+  never counted as an extra copy, and the page says while comparing has not
+  finished. The library folders are counted again after the upgrade (#1344).
 - **Derived regeneration required.** File health lists a one-file audiobook of
   an hour or more with one chapter or none, and an audiobook whose chapter
   titles say no more than their position. A work's Media health leaves both out

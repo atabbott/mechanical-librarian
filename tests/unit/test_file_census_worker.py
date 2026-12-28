@@ -952,3 +952,36 @@ def test_a_mount_whose_walk_never_ended_holds_back_no_other_s_files(
     census.check()
     assert hashing.reads == [b"A/A.epub", b"B/B.epub"]
     assert census.same_files().progress == "in_progress"
+
+
+def test_a_loose_copy_is_shown_under_the_library_whose_folder_holds_it(
+    tmp_path: Path,
+) -> None:
+    """Two libraries on one mount, one in a folder inside the other's."""
+    hashing = _Hashing(
+        tmp_path, {b"E/A/A.epub": 5, b"E/Loose.epub": 5, b"Audio/Loose.epub": 5}
+    )
+    lane = hashing.lane
+    census = FileCensus(
+        _configuration(("audio", "books"), ("ebooks", "books")),
+        open_store=lambda create: open_mount_census(lane.path, create=create),
+        open_catalogue=lane.catalogue,
+        walk=lane.walk,
+        still_there=lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: lane.now,
+    )
+    lane.catalogue.entries = [
+        _entry("ebooks", "A", "E/A", service_path="E/A/A.epub", mount="books")
+    ]
+    lane.catalogue.lists["ebooks"] = [("A", ItemFile("E/A/A.epub", 5, False))]
+    for _ in range(2):
+        lane.catalogue.read("audio", lane.now, folders=("/books/Audio",))
+        lane.catalogue.read("ebooks", lane.now, folders=("/books",))
+        census.check()
+        lane.now += _HOUR
+    assert [(copy.path, copy.library) for copy in census.same_files().copies] == [
+        (b"Audio/Loose.epub", ("primary", "audio")),
+        (b"E/Loose.epub", ("primary", "ebooks")),
+    ]
