@@ -355,6 +355,12 @@ decision. What follows from it:
   ISBN takes the one the file states (ADR-0080) only when a record of the
   linked book states it too. The edition linked by that ISBN is such a record,
   with or without authors.
+- **An empty series, description or genre list is filled from a linked record**
+  under ADR-0070's amendment 1, which reads the linked work's title and authors
+  while the link stands. A record that only the file's own title and ISBN tie to
+  the book neither proves nor excuses anything there. The series the evidence
+  agrees on (ADR-0097) is read the same way: a number in the file's title counts
+  for it and never against it.
 - **What the file says never contradicts the linked record itself.** Its cover
   is compared with the anchor, and an ISBN in the file that names another book
   does not refuse it. Every other record is held to both as before.
@@ -378,7 +384,7 @@ decision. What follows from it:
 
 Works linked before the upgrade are decided again from their links, because the
 start regenerates every document that held the old outcome. The ledger does not
-change. The versions are `fixed-conservative-v68`,
+change. The versions are `fixed-conservative-v69`,
 `deterministic-shadow-decision-policy-v42`, `shadow-review-packet-v11`,
 `shadow-outcome-set-v13`, `cover-identity-report-v5`,
 `cover-policy-report-v7`, `cover-consideration-v13` and

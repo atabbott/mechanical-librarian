@@ -204,7 +204,7 @@ original_unresolved = P._bibliographic_unresolved
 same_name = "title_kept" in inspect.signature(original_veto).parameters
 tried = []
 def tokens(value):
-    return list(P._bibliographic_tokens(value))
+    return list(P.bibliographic_tokens(value))
 def component(selection, targets, alternatives):
     value = P._selected_bibliographic_value(selection, targets, alternatives)
     texts, items = [], []
@@ -774,7 +774,7 @@ def _admitted_values(alternative: Mapping[str, object], destination: str) -> set
 def _stated_series(claims: Sequence[Mapping[str, object]]) -> Value | None:
     """A record's complete series value, paired as main pairs it.
 
-    Mirrors `_series_from_claims`: each name takes the sequence claim beside
+    Mirrors `series_from_claims`: each name takes the sequence claim beside
     it, and None means the record states no usable series value.
     """
     items = [

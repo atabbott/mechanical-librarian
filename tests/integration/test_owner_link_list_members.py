@@ -219,7 +219,7 @@ def test_genre_lists_that_disagree_stay_the_owners(
 ) -> None:
     """Genres choose one source's list, and the link's longer list disagrees
     with the item's own, so a link settles nothing here."""
-    terms = ((_FANTASY, ()), ((*_FANTASY, "Linked Genre"), ()))
+    terms = ((_FANTASY, ()), ((*_FANTASY, "Horror"), ()))
     outcome, decided, field = _automatic(
         tmp_path / "report", terms, "genres", option, current
     )
@@ -228,7 +228,7 @@ def test_genre_lists_that_disagree_stay_the_owners(
     assert outcome["reason_code"] == "ambiguous_evidence"
     assert "genres" not in decided
     assert _written(field) is None
-    assert ["Fantasy", "Linked Genre"] in [
+    assert ["Fantasy", "Horror"] in [
         value["value"] for value in field["proposed_values"]
     ]
 

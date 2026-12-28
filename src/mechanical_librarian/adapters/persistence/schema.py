@@ -1849,12 +1849,12 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 
 # An owner's field choice on a case still reconciled at another Book matching
 # level waits for the check, which may ask the field again (#1355, S10). So does
-# an automatic description or genre list, which the level may have filled
+# an automatic description, genre list or series, which the level may have filled
 # (#2899). Covers and every other automatic effect never wait on it.
 _LEVEL_CHECKED_DESTINATIONS_SQL = (
     "('title','subtitle','authors','description','genres','tags','series')"
 )
-_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres')"
+_LEVEL_FILLED_DESTINATIONS_SQL = "('description','genres','series')"
 _UNRECONCILED_EFFECT_SQL = (
     "(CASE json_extract(effect.document,'$.plan.authority.origin') "
     "WHEN 'human' THEN effect.destination IN "
@@ -2811,7 +2811,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 13
-DERIVED_VERSION = 75
+DERIVED_VERSION = 76
 
 
 def _whole(column: str, minimum: int) -> str:

@@ -90,6 +90,7 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
     select_language_representation,
+    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.reviewer_decision_summary import creator_role_evidence
@@ -182,11 +183,6 @@ def _unaccepted_recording_genres(
         return False
     fill = unaccepted_recording_genre_fill(
         report,
-        next(
-            value
-            for value in proposal_set.results
-            if value.destination is TargetDestination.GENRES
-        ),
         decision.policy_option.split(":", 1)[0],
         level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
     )
@@ -574,6 +570,20 @@ def _automatic_decision_value(
             and not source.combination_ids
         ):
             selected = union.to_data()
+    if selected is None and decision.policy_category == "genres":
+        # Automatic decides genres as their sources name them, which the
+        # case's list-read alternatives need not hold (ADR-0118, decision 10).
+        selected = next(
+            (
+                item.to_data()
+                for item in source_named_genre_result(
+                    report,
+                    level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
+                ).alternatives
+                if item.alternative_id == decision.candidate_id
+            ),
+            None,
+        )
     if selected is None:
         raise FieldEffectError("authority_binding")
     if audiobook_title_candidate_bundle(
@@ -1164,16 +1174,13 @@ def _validate_automatic_no_change(
             raise FieldEffectError("persistence")
         desired = pre_value
     else:
-        selected = next(
-            (
-                value
-                for value in alternatives or ()
-                if type(value) is dict
-                and value.get("alternative_id") == decision.candidate_id
-            ),
-            None,
-        )
-        if type(selected) is not dict:
+        # `_automatic_decision_value` already bound any other candidate, which
+        # need not be one of the case's alternatives: a genre list as its
+        # source names it, or an audiobook's tag union.
+        if type(decision) is CoverAutomaticDecision and not any(
+            type(item) is dict and item.get("alternative_id") == decision.candidate_id
+            for item in alternatives or ()
+        ):
             raise FieldEffectError("persistence")
         desired = project_decision_value(record.destination, value)
     explicit_absence_preservation = (

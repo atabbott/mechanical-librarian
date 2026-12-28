@@ -158,6 +158,19 @@ _ISBN_ELECTION_REASONS = frozenset(
         "source_value_absent",
     }
 )
+# What `proven_record` refuses for an empty series, description or genres
+# field (#1311), beside each field's own reasons.
+_PROVEN_RECORD_REFUSALS = (
+    "target_work_contradicted",
+    "candidate_language_differs",
+    "source_translation_or_adaptation",
+    "book_part_or_excerpt",
+)
+_PROVIDER_FAILURES = (
+    "provider_failure_isbn",
+    "provider_failure_work",
+    "provider_failure_asin",
+)
 _RICH_REFUSAL_REASONS = {
     "subtitle": frozenset(
         {
@@ -184,6 +197,9 @@ _RICH_REFUSAL_REASONS = {
             "series_provider_failure_asin",
             "target_work_applicability_unproved",
             "atomic_bundle_unavailable",
+            *_PROVEN_RECORD_REFUSALS,
+            "series_position_in_collection",
+            "series_author_grouping",
         }
     ),
     "genres": frozenset(
@@ -194,6 +210,9 @@ _RICH_REFUSAL_REASONS = {
             "target_work_contradicted",
             "policy_option_unavailable",
             "target_projection_oversized",
+            "target_work_applicability_unproved",
+            *_PROVEN_RECORD_REFUSALS,
+            *_PROVIDER_FAILURES,
         }
     ),
     "tags": frozenset(
@@ -215,6 +234,8 @@ _RICH_REFUSAL_REASONS = {
             "description_quality_floor_not_met",
             "policy_option_unavailable",
             "option_evidence_unavailable",
+            *_PROVEN_RECORD_REFUSALS,
+            *_PROVIDER_FAILURES,
         }
     ),
     "isbn": _ISBN_ELECTION_REASONS
@@ -752,18 +773,12 @@ def _current_values(report: MetadataReport) -> dict[str, object]:
 
 def _unaccepted_recording_genres(
     report: MetadataReport,
-    proposal: ProposalSet,
     option: str,
     preview: RichFieldPreview,
     level: LevelEvidence | None,
 ) -> bool:
     """Whether the genre fill beside an unaccepted recording is this value's."""
-    result = next(
-        value
-        for value in proposal.results
-        if value.destination is TargetDestination.GENRES
-    )
-    fill = unaccepted_recording_genre_fill(report, result, option, level)
+    fill = unaccepted_recording_genre_fill(report, option, level)
     return fill is not None and fill.alternative_id == preview.source_candidate_id
 
 
@@ -822,7 +837,6 @@ def _rich_routing(
                     rich_category == "genres"
                     and _unaccepted_recording_genres(
                         report,
-                        proposal,
                         options["genres"],
                         rich["genres"],
                         level

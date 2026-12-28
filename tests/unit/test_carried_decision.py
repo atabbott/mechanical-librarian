@@ -403,7 +403,7 @@ def test_existing_decision_ids_do_not_move() -> None:
     T7): an owner request's decision keeps the id it had at human-decision-v8
     (values measured at 881a92c, restated under metadata-report-v94, #2819,
     metadata-report-v95, #1343, and fixed-conservative-v64, #2250, v65,
-    #2901, v66, #2256, v67, #2880, and v68, #2893)."""
+    #2901, v66, #2256, v67, #2880, v68, #1347, and v69, #2893)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(
@@ -434,12 +434,12 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_5d3425436b6e3760c4ec49752188badc85c00bcbb3e751373fda0371739dcbd8",
-            "2d4c65b54baccdfe7ddc473af3cd558196a50f1723b45fb56280c2514397c29a",
+            "human_decision_9666d1c03247c04d4d99dbc380c9ae643b8217404abbc93094886d54ccf485b4",
+            "f5818f67cab8feb42fdc6df12bf54521f481ea05056a5e9a924d99708a0e72a4",
         ),
         "keep_current": (
-            "human_decision_820af68ab8672fe7976f69d352f872087115777e20ff71d7a7c9f011e5cf884a",
-            "14eb1a5106685082739c897d8d2402c901f3ca25f9dda30854774edd3a136bd4",
+            "human_decision_84255527df73db6c31278d6a15ac0ed73f30a11fdef27c147d386115d94a9c11",
+            "b1ec9a6bbe7db75b37b6706f3f55f0eb19affd16152f896998fd4d0603895a27",
         ),
     }
 

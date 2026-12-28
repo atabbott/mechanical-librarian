@@ -588,7 +588,7 @@ boundary is in [security](../architecture/security.md#parsers-and-hostile-input)
 
 At a wider Book matching level a review case keeps its live proposals, its
 live decision set and every automatic decision as at `identifier`, except an
-empty automatic description or genre list the level fills (`level_fills`). Beside them, a level set
+empty automatic description, genre list or agreed series the level fills (`level_fills`). Beside them, a level set
 is derived from the same stored report, in which the level's admissions count as
 describing the work for the title, subtitle, authors, description, genres,
 tags, series and cover.
@@ -609,9 +609,9 @@ decision, consent, planning or write path.
 A saved level change re-derives every current case from its stored report,
 proposing it again when its filled fields change (after a new reading if since
 written to). Until then its owner choices are refused, and
-its owner work-scope and automatic description and genre effects wait. A
+its owner work-scope and automatic description, genre and series effects wait. A
 choice whose field offer changed no longer counts. A case whose check fails is
-counted on Policy; saving again, or restarting in file mode, retries it
+counted on Policy; saving again, or a file-mode restart, retries it
 ([configuration](../reference/configuration.md#book-matching)).
 
 ## After the report

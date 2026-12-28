@@ -292,7 +292,8 @@ The origin ADRs are
   ADR-0092), A2
   ([#1747](https://github.com/atabbott/mechanical-librarian/issues/1747)) and
   A3 ([#1746](https://github.com/atabbott/mechanical-librarian/issues/1746),
-  ADR-0097) were measured and kept. #1746, #1747 and #1748 stay open.
+  ADR-0097) were measured and kept. ADR-0097's agreed series
+  loosens neither A3 nor W9.
 - W9 was re-scoped under
   [#1748](https://github.com/atabbott/mechanical-librarian/issues/1748) to the
   series identity match, and kept. Its earlier count was series fields the

@@ -828,7 +828,8 @@ def _provider_evidence(reason: str) -> bool:
 
 
 def _identity(reason: str) -> bool:
-    return reason == "target_work_applicability_unproved"
+    # From #1311 the series check names a contradicting record first.
+    return reason in {"target_work_applicability_unproved", "target_work_contradicted"}
 
 
 # Each replay row's own reasons, for the stored outcome's agreement (#1748).

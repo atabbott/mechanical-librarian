@@ -102,11 +102,11 @@ from mechanical_librarian.domain.metadata_report import (
     recording_variant_conflict,
 )
 from mechanical_librarian.domain.proposal_set import (
-    _series_from_claims,
     _supported_work_source,
     _target_explicitly_empty,
     _work_route_offers,
     canonical_target_fields,
+    series_from_claims,
     work_route_cover_sources,
 )
 from mechanical_librarian.domain.reviewer_decision_summary import correlation_identity
@@ -343,7 +343,7 @@ def _source_series(
 ) -> set[tuple[tuple[str, str | None], ...]]:
     values: set[tuple[tuple[str, str | None], ...]] = set()
     for candidate in sources:
-        observed = _series_from_claims(
+        observed = series_from_claims(
             tuple(
                 claim
                 for claim in candidate.claims

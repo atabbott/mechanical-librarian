@@ -258,9 +258,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # capitals Audiobookshelf keeps: the names a book has stay as they are and
     # new names follow (#2880, #2884; fixed-conservative-v67).
     74: ("2feea6669d26188bce20277614a0fc43e21ace43d16f1c032f6a4f3e988e1191", 2899),
+    # The genres offered to the owner are read through the shipped starter
+    # list, whose version joins the digest (#1347; fixed-conservative-v68). One
+    # proven record fills an empty series, description or genres field, and the
+    # refusals it adds decide those fields again (#1311). An empty series takes
+    # the one the evidence agrees on (#1746, #1748).
+    75: ("803ffd1a3b5313ce555bb260fc79d66ba8a8f1ba3f9a14b8aab823f7d606504a", 1347),
     # A record an owner's link keeps decides like any other match, so the
     # link's own outcomes, reason and note are gone (#2893).
-    75: ("bf4764afc8b4e5d1f69a6f884235ab6b215cb36b8e320bdf43efd012211324c7", 2893),
+    76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -283,6 +289,7 @@ DERIVED: frozenset[tuple[str, str]] = frozenset(
     {
         (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
         (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "starter_genres", "STARTER_GENRE_LIST_VERSION"),
         (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
         (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
         (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),

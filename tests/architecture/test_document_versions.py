@@ -22,7 +22,8 @@ there too.
 
 `PINS` covers every document whose current version is v2 or later. A v1
 document joins when it first changes version, or earlier where its label is
-hashed into stored ids (`owner-field-event-v1`, #2038).
+hashed into stored ids (`owner-field-event-v1`, #2038), or where its label
+names reviewed data the derived digest reads (`starter-genre-list-v1`, #1347).
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v68",
+        "fixed-conservative-v69",
+    ),
+    (
+        "mechanical_librarian.domain.starter_genres",
+        "STARTER_GENRE_LIST_VERSION",
+        "starter-genre-list-v1",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",

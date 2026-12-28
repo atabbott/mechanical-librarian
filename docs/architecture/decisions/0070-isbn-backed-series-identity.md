@@ -68,3 +68,122 @@ negatives. Ask, non-series, populated-target, decision and effect regressions
 remain required. Owner-approved exposed regression uses the existing works and
 unchanged truth/scorers, compares complete surviving previews, and retains old
 holdout results as historical rather than claiming another fresh holdout pass.
+
+## Amendment 1: one proven record fills an empty field (#1311)
+
+Status: accepted (2026-12-25, the owner's own answer), as drafted. The change
+that builds it merges only after the sample under Validation below.
+
+The decision above requires every proposal from the book's own ISBN lookup to
+qualify. So an agreeing record the comparison cannot tie to the book, such as
+a catalogue record with an inverted author name and no ISBN lane, withholds a
+series that another record proves. Descriptions and genres had their own
+checks: a description needed a record tied by the strict work match, and a
+genre list needed only that no record named another work.
+
+For a series, description or genre list whose current value is missing, null
+or empty, one function (`domain/proven_record.py`) decides whether the records
+a value cites may fill it automatically.
+
+1. At least one cited record proves the book, and no cited record contradicts
+   it (`WorkIdentityContradiction.EXPLICIT`). A record that agrees but proves
+   nothing neither proves nor blocks. A record the book's own ISBN or ASIN
+   lookup returned never counts as contradicting the book, whatever its title
+   or authors say (`own_identifier_lookup`), and it still proves nothing on
+   its own. For any other record, initials written with or without full stops
+   are one name ("George R R Martin", "George R. R. Martin"), and a library
+   title that is only a series and a position ("Culture Book 8", "Culture,
+   Book 8", "Culture #8") agrees with a record by the same authors whose own
+   series names that series at that position (`record_contradicts_book`). The
+   lookup must be the book's own: an ISBN lane asked with the book's ISBNs of
+   one family, whose record states only ISBNs of that family, or an ASIN lane
+   asked with an ASIN read off the recording. A title search, a lookup fed by
+   one, the target's asserted ASIN and the owner's link do not count.
+2. A record proves the book by the strict target-work match or, when it came
+   from a lookup by the book's own ISBN, by this ADR's series identity rule.
+   Descriptions, genres and the description adviser's input use this proof
+   too. Rule 2 of #1311 (#2250) widens the title and creator comparison inside
+   this one predicate (`record_proves_book`) and changes nothing else here.
+   A record kept through the owner's link proves the book as any other record
+   does. [ADR-0104](0104-owner-identity-links.md)'s amendment of 2026-12-27
+   (#2893) replaced the gate this item first kept for such records. While the
+   link stands, the book is the one it names: a record is compared with the
+   linked work's title and authors, in the series identity rule too, and the
+   file's own title and subtitle refuse nothing. The file's ISBN or ASIN is the
+   book's own, for items 1 and 2, only where the link names it.
+3. A failed lookup the value depends on abstains, as it did for series.
+4. Whatever the records prove, these refuse, in this order:
+   - an adaptation, or a translation unless the book's language is known and
+     the record states only languages among it;
+   - a record in a language other than the book's known one (an audiobook
+     description or genre list keeps #1317's gate, which leaves such a record
+     out). For a series, a language the record states decides, so a record
+     from Audible's French store that states English is not refused; genres
+     still read the store;
+   - a prologue, excerpt, sample or part, except that a record's own "Part N"
+     is not a part when that record places the book at position N of a series
+     ("Sand Part 2" at position 2 of Sand);
+   - for a series, a title naming several books that is offered one book's
+     position;
+   - for a series, a single series whose name holds one of the book's or the
+     record's authors.
+5. A list of several series keeps this ADR's every-record rule, with the
+   strict proof and never a Book matching level's admission, until #987
+   decides how several series are written. A field that holds a value keeps the rules above
+   unchanged, and so do tags.
+
+The refusals in item 4 are read from closed word lists and roles. A translator
+or adapter role counts at any scope, and so does a translation statement. That
+is wider than the work-identity veto, which reads WORK-scope roles only. An
+English edition of a translated novel that names its translator fills an empty
+field when the book is known to be English and the record says it is English.
+When either language is unknown it still refuses, since that fails closed.
+The book's own title is read for "Part" as before. "Part" heading a hyphenated
+word ("Part-Time") is not a part, unless that word is a number word or a
+roman numeral ("Part-Two", "Part-II"). A case none of the lists names is not
+detected, and the PR says so.
+
+Accepted 2026-12-27 by the owner (#2900): item 2's proof also holds
+for an ebook record the book's own ISBN lookup returned (as item 1 reads that
+lookup) when the book's title is the record's title plus one decoration of
+ADR-0067's closed grammar, such as a series in brackets, "A Novel" or a blurb
+after a colon, and the authors are the same people (ADR-0070's ordered creator
+comparison, or equal creator sets with dotted initials folded). It adds no
+grammar (`decorated_isbn_proof`). It never proves an omnibus or box set
+against one volume; a decoration naming a part, volume, collection or preview
+("(Volume 2)", "(2)", ": Part One", "(Preview)") or a count of novels or
+stories (": Two Novels"); a bracketed series the record's own series does not
+state; or a record any other lookup found. It applies only to empty fields,
+and item 5's list of several series keeps the strict proof.
+
+This is not a would-admit relaxation of the scalar engine's abstention gate
+(ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
+scalar field and are recorded beside an unchanged decision, and the would-admit
+note is not used here. This amendment changes the rich-preview engine's
+eligibility directly, so it acts at once wherever a series, description or
+genre option is already qualified. For that reason it needs the owner's
+acceptance and the sample before it merges, and derived state is regenerated
+(DERIVED_VERSION, a manual revision).
+
+More empty fields fill where one good record exists. Empty genres now need a
+proven record, which they did not before, and an unprovable record with a
+different genre list still makes the field ambiguous. A record the book's own
+ISBN or ASIN lookup returned that would otherwise contradict the book competes
+for an empty genre list only when it proves the book; otherwise its list
+neither fills nor competes, as before. A contradicting record
+is reported as `target_work_contradicted` before the missing proof.
+
+The owner's replay of this rule on his library (2026-12-27) found every one of
+the 12 series it stopped filling correct. The four narrowings above (a
+record's own lookup, "Part N" at position N, a translation in the book's
+language and a series record's stated language) answer those refusals. The new
+reasons are `source_translation_or_adaptation`, `book_part_or_excerpt`,
+`series_position_in_collection` and `series_author_grouping`, and
+`provider_failure_isbn|work|asin` for descriptions and genres.
+
+Synthetic tests cover each rule and refusal for ebooks and
+audiobooks (`tests/unit/test_proven_record.py`). Before merge, the owner
+reviews a sample of about 40 series and 20 descriptions this rule fills, and
+the F46 audiobook qualification is run again, since it covers the series,
+genre and description options. This build cannot replay the retained
+snapshots.
