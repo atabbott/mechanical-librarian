@@ -863,6 +863,25 @@ describe('how far the comparison is, and what it leaves out (#1344)', () => {
     ).toBeVisible()
     expect(within(region).getByText('15 copies, 1 link')).toBeVisible()
   })
+
+  it.each([
+    [1, 1, '1 more link is not shown, and its path is not copied.', '3 copies, 2 links'],
+    [
+      3,
+      2,
+      '3 more copies and links are not shown, and their paths are not copied.',
+      '4 copies, 3 links',
+    ],
+  ])(
+    'counts %i files not shown, %i of them links, apart from the copies',
+    async (files_not_shown, links_not_shown, note, heading) => {
+      const more = { ...strays, files_not_shown, links_not_shown }
+      open(duplicatesHttp(duplicatesRead({ groups: [more] })))
+      const region = await detail('The Glass Orchard')
+      expect(within(region).getByText(note)).toBeVisible()
+      expect(within(region).getByText(heading)).toBeVisible()
+    },
+  )
 })
 
 describe('works of one file, links alone, and copies not in the answer (#1344)', () => {

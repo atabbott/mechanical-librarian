@@ -524,8 +524,9 @@ class SQLiteMountCensusStore:
             rows = self._connection.execute(
                 "SELECT w.mount,f.path,f.size,f.mtime_ns,f.device,f.inode,"  # noqa: S608 - fixed joins
                 "h.ends,h.digest,CASE WHEN h.failure IN ('unreadable','changed','cut') "
-                f"AND h.failed_day<>? THEN NULL ELSE h.failure END {_READ_FILES}"
-                "WHERE f.size=? ORDER BY w.mount,f.path",
+                "AND h.failed_day<>?1 THEN NULL ELSE h.failure END,"
+                f"h.failure IS 'cut' AND h.failed_day<>?1 {_READ_FILES}"
+                "WHERE f.size=?2 ORDER BY w.mount,f.path",
                 (day, size),
             ).fetchall()
         return tuple(
@@ -535,8 +536,9 @@ class SQLiteMountCensusStore:
                 ends,
                 digest,
                 failure,
+                bool(cut),
             )
-            for mount, path, size, mtime_ns, device, inode, ends, digest, failure in rows
+            for mount, path, size, mtime_ns, device, inode, ends, digest, failure, cut in rows
         )
 
     def keep_hash(
@@ -551,8 +553,8 @@ class SQLiteMountCensusStore:
         day: int,
         seconds: int,
     ) -> None:
-        """Keep what one read of a file found, and count its bytes and the
-        run's own time so far to the run."""
+        """Keep what one read of a file found, and the run's own bytes and
+        time so far."""
         with self._write():
             self._connection.execute(
                 _KEEP_HASH,
@@ -570,17 +572,16 @@ class SQLiteMountCensusStore:
                 ),
             )
             self._connection.execute(
-                "UPDATE census_hash_runs SET bytes_read=bytes_read+?,seconds=? "
-                "WHERE run_id=?",
+                "UPDATE census_hash_runs SET bytes_read=?,seconds=? WHERE run_id=?",
                 (bytes_read, max(seconds, 0), run_id),
             )
 
-    def note_seconds(self, run_id: int, seconds: int) -> None:
-        """Count a read's time so far to its run, so a crash loses little."""
+    def note_progress(self, run_id: int, bytes_read: int, seconds: int) -> None:
+        """Keep the run's own bytes and time so far, so a crash loses little."""
         with self._write():
             self._connection.execute(
-                "UPDATE census_hash_runs SET seconds=? WHERE run_id=?",
-                (max(seconds, 0), run_id),
+                "UPDATE census_hash_runs SET bytes_read=?,seconds=? WHERE run_id=?",
+                (bytes_read, max(seconds, 0), run_id),
             )
 
     def cut_sizes(self, day: int) -> tuple[int, ...]:
@@ -594,13 +595,18 @@ class SQLiteMountCensusStore:
         return tuple(int(row[0]) for row in rows)
 
     def finish_hash_run(
-        self, run_id: int, finished_at: int, stopped_by: HashStop, seconds: int
+        self,
+        run_id: int,
+        finished_at: int,
+        stopped_by: HashStop,
+        bytes_read: int,
+        seconds: int,
     ) -> None:
         with self._write():
             self._connection.execute(
-                "UPDATE census_hash_runs SET finished_at=?,stopped_by=?,seconds=? "
-                "WHERE run_id=? AND finished_at IS NULL",
-                (finished_at, stopped_by, max(seconds, 0), run_id),
+                "UPDATE census_hash_runs SET finished_at=?,stopped_by=?,bytes_read=?,"
+                "seconds=? WHERE run_id=? AND finished_at IS NULL",
+                (finished_at, stopped_by, bytes_read, max(seconds, 0), run_id),
             )
 
     def unread_files(self) -> int:
@@ -618,15 +624,25 @@ class SQLiteMountCensusStore:
         digest when one is held for it as it is."""
         with _refusing():
             rows = self._connection.execute(
-                "SELECT w.mount,f.path,f.size,f.device,f.inode,h.digest "  # noqa: S608 - fixed joins
+                "SELECT w.mount,f.path,f.size,f.device,f.inode,h.digest,f.mtime_ns "  # noqa: S608 - fixed joins
                 f"{_READ_FILES}"
                 "WHERE f.size>0 AND f.size IN (SELECT t.size FROM census_files t "
                 "JOIN census_walks tw ON tw.walk_id=t.walk_id "
                 "AND tw.state IN ('complete','partial') "
                 "GROUP BY t.size HAVING count(*)>1) ORDER BY w.mount,f.path"
             ).fetchall()
-        for mount, path, size, device, inode, digest in rows:
-            yield StoredFile(mount, path, size, int(device), int(inode), digest)
+        for mount, path, size, device, inode, digest, mtime_ns in rows:
+            yield StoredFile(
+                mount, path, size, int(device), int(inode), digest, mtime_ns
+            )
+
+    def walked_paths(self) -> Iterator[tuple[str, bytes]]:
+        """The mount and path of every read file."""
+        with _refusing():
+            yield from self._connection.execute(
+                "SELECT w.mount,f.path FROM census_files f JOIN census_walks w "
+                "ON w.walk_id=f.walk_id AND w.state IN ('complete','partial')"
+            )
 
     def all_gaps(self, mount: str) -> tuple[Gap, ...]:
         """Every file to check that is held for the mount, in path order."""

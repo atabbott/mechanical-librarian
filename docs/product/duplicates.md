@@ -103,8 +103,9 @@ look: a file moved, changed or added since then is compared at the next one.
 
 The reads of a day share 20 GiB and 30 minutes. A run that was interrupted, by
 a restart, a stop or a settings save, goes on at the next check with what is
-left of that day; a read in progress counts its time about once a minute, so a
-crash loses at most that. A file larger than what is left waits for the next day
+left of that day. A read in progress counts its bytes and time about once a
+minute, so a crash loses only what came since, and more time when the disk had
+stopped answering. A file larger than what is left waits for the next day
 while smaller files are read. A file larger than 20 GiB has only its ends read,
 never the whole file. A read that began with the whole of a day's 30 minutes and
 still ran out of them is not tried again until the file changes; a read that
@@ -118,7 +119,9 @@ no run has read it yet, the comparison has not finished.
 A digest counts for a work's file only while the size Audiobookshelf states for
 that file, when it states one, is the size that was read. Audiobookshelf's
 paths and the folder's paths are paired as File health pairs them, so a name
-written in another Unicode form is still the same file.
+written in another Unicode form is still the same file, as long as only one
+file on disk and one in Audiobookshelf can be meant. An audiobook counts only
+when every one of its files is in this library folder.
 
 A file that holds a work's bytes but is not a work of its own is listed in that
 work's group, after the works:
@@ -136,7 +139,8 @@ with such a copy and no other copy is a Same file group of its own. A copy that 
 it shows its library, format and size, and its other rows are empty. Its path
 is the file, or the audiobook's folder, to move. A group shows at most 50 such
 copies; a line under it says how many more are not shown, for example "3 more
-copies are not shown, and their paths are not copied."
+copies are not shown, and their paths are not copied." Links among them are
+named as links.
 
 Two paths of one stored file, a hard link, are never read twice. The second
 path is a link, never an extra copy: its column is headed "Copy 4, a link", and

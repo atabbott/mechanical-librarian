@@ -2552,6 +2552,9 @@ class _DuplicateGroup(_ClosedModel):
     format_reason: _DuplicateFormat | None
     key: _DuplicateKey
     kind: Literal["ebook", "audiobook"]
+    # How many of `files_not_shown` are one stored file with a member or with
+    # another file not shown (#1344).
+    links_not_shown: int = Field(ge=0)
     members: list[_DuplicateMember] = Field(min_length=2, max_length=5_050)
     reason: Literal[
         "added_first",

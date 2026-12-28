@@ -439,7 +439,24 @@ def test_a_group_lists_at_most_fifty_files_and_counts_the_rest() -> None:
         "groups"
     ]
     assert len(group["members"]) == 51
-    assert group["files_not_shown"] == 10
+    assert (group["files_not_shown"], group["links_not_shown"]) == (10, 0)
+
+
+def test_links_past_the_fifty_files_shown_are_counted_as_links() -> None:
+    store = _Evidence([], [_candidate("a")])
+    # 51 links to the work's own file, then two paths of one more stored file.
+    inodes = [*[1] * 51, 2, 2]
+    evidence = SameFiles(
+        {("primary", "ebooks", "a"): _content("sha256:x", 1)},
+        tuple(
+            _stray("a", f"Loose/{index:03d}.epub".encode(), "not_added", inode)
+            for index, inode in enumerate(inodes)
+        ),
+    )
+    (group,) = _read(DuplicateWorks(store, {"books": "/library"}, lambda: evidence))[
+        "groups"
+    ]
+    assert (group["files_not_shown"], group["links_not_shown"]) == (3, 2)
 
 
 def test_nothing_is_resolved_while_the_evidence_cannot_be_read() -> None:

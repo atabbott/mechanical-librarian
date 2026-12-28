@@ -378,6 +378,8 @@ class FileCensus:
                     for mount in self._mounts
                     for library in mount.libraries
                 }
+                for (mount, _), files in listed.items():
+                    held.expect(mount.key, (file.path for _, file in files))
                 # Only the entries that hold a file whose bytes are known.
                 wanted = {
                     (*library, item_id)

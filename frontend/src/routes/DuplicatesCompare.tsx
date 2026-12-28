@@ -97,10 +97,14 @@ const copy = {
     </>
   ),
   // #1344: past the 50 files listed, which Copy paths leaves out too.
-  notShown: (n: number) =>
-    n === 1
-      ? '1 more copy is not shown, and its path is not copied.'
-      : `${n.toLocaleString('en-US')} more copies are not shown, and their paths are not copied.`,
+  // `links` of the files not shown are links (#1344).
+  notShown: (n: number, links: number) => {
+    const [one, many] =
+      links === 0 ? ['copy', 'copies'] : links === n ? ['link', 'links'] : ['', 'copies and links']
+    return n === 1
+      ? `1 more ${one} is not shown, and its path is not copied.`
+      : `${n.toLocaleString('en-US')} more ${many} are not shown, and their paths are not copied.`
+  },
   back: 'All duplicates',
   differsKey: 'Rows that differ between copies are marked.',
   copyPath: 'Copy path',
@@ -349,7 +353,9 @@ function Detail(props: {
         </div>
       </fieldset>
       {group.files_not_shown ? (
-        <p className="dup-not-shown">{copy.notShown(group.files_not_shown)}</p>
+        <p className="dup-not-shown">
+          {copy.notShown(group.files_not_shown, group.links_not_shown)}
+        </p>
       ) : null}
       <p className="dup-differs-key">{copy.differsKey}</p>
     </section>

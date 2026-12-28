@@ -53,6 +53,7 @@ export const group = (
     reason: 'fullest_edition',
     format_reason: null,
     files_not_shown: 0,
+    links_not_shown: 0,
     ...extra,
     members: extra.members.map((m) =>
       m.placement === 'item' && m.title === null ? { ...m, title, authors: [...authors] } : m,

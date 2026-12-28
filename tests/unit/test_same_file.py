@@ -130,6 +130,31 @@ def test_equal_whole_digests_and_one_stored_file_share_a_key_and_nothing_else() 
     assert (_MOUNT, b"g") not in held
 
 
+def test_two_mounts_that_saw_one_stored_file_differ_keep_their_own_content() -> None:
+    held = contents(
+        [
+            StoredFile("m", b"a", 10, 1, 1, "d" * 64, 7),
+            # Walked after an edit that kept the size.
+            StoredFile("n", b"a", 10, 1, 1, "e" * 64, 8),
+            StoredFile("n", b"b", 10, 1, 2, "d" * 64, 7),
+            # A third look, not read: neither digest is its own.
+            StoredFile("o", b"a", 10, 1, 1, None, 9),
+        ]
+    )
+    assert held["m", b"a"].key == held["n", b"b"].key != held["n", b"a"].key
+    assert held["m", b"a"].storage == held["n", b"a"].storage
+    assert ("o", b"a") not in held
+
+
+def test_a_cut_read_comes_before_the_samples_of_the_other_files() -> None:
+    a, b, c = (TiedFile(_MOUNT, _file(n, _BIG)) for n in (b"a", b"b", b"c"))
+    files = [a, replace(b, ends="1" * 64), replace(c, ends="1" * 64, cut=True)]
+    assert [(t.file.path, p) for t, p in next_reads(files)] == [
+        (b"c", "full"),
+        (b"a", "ends"),
+    ]
+
+
 def test_a_set_key_ignores_order_and_counts_each_content() -> None:
     assert set_key(["x", "y"]) == set_key(["y", "x"])
     assert set_key(["x", "x", "y"]) != set_key(["x", "y"])
@@ -652,6 +677,50 @@ def test_a_slow_file_does_not_hold_back_larger_ones_day_after_day(
     assert [p for p, _ in disk.reads] == [b"x", b"y", b"c", b"d"]
 
 
+def test_a_cut_file_goes_before_another_of_its_size_that_keeps_changing(
+    tmp_path: Path,
+) -> None:
+    store, disk = _store(tmp_path), _Disk(tmp_path)
+    _walk(store, disk, *((name, b"x" * 10) for name in (b"a", b"b", b"c")))
+    clocks = _Clocks()
+    disk.failures[b"a"] = FileChangedError()
+    _timed(disk, clocks, {b"a": 1_200.0, b"b": 1_200.0, b"c": 60.0})
+    assert _run(store, disk, **clocks.options()) == "time"
+    assert [p for p, _ in disk.reads] == [b"a", b"b"]
+    clocks.wall += 86_400
+    disk.reads.clear()
+    _run(store, disk, **clocks.options())
+    assert [p for p, _ in disk.reads][0] == b"b"
+    assert _digests(store, 10)[b"b"] is not None
+
+
+def test_bytes_of_a_read_that_is_ended_count_to_the_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, disk = _store(tmp_path), _Disk(tmp_path)
+    _walk(store, disk, *((name, b"x" * _BIG) for name in (b"a", b"b")))
+    stop = [False]
+
+    def two_of_three(path: bytes, stopped: Callable[[], bool]) -> None:
+        if disk.reads[-1] != (b"b", "full") or stop[0]:
+            return
+        assert not stopped()
+        assert not stopped()
+        stop[0] = True
+        assert stopped()
+        raise HashStoppedError
+
+    disk.during = two_of_three
+    assert _run(store, disk, stopped=lambda: stop[0]) == "interrupted"
+    # Both samples, the first file, and two of the second's three MiB.
+    read = 2 * 2 * END_SAMPLE + _BIG + 2 * END_SAMPLE
+    run = store.last_hash_run()
+    assert run is not None and run.bytes_read == read
+    # The day has too little left to read it whole again.
+    monkeypatch.setattr(same_file, "MAX_RUN_BYTES", read + _BIG - 1)
+    assert _run(store, disk, stopped=lambda: False) == "bytes"
+
+
 def test_the_time_bound_ends_a_run_between_chunks_and_the_file_is_read_again(
     tmp_path: Path,
 ) -> None:
@@ -786,9 +855,20 @@ class _Held:
     """A store's tied files and gaps, without a walk."""
 
     def __init__(
-        self, files: list[StoredFile], gaps: list[Gap], under: dict[bytes, int]
+        self,
+        files: list[StoredFile],
+        gaps: list[Gap],
+        under: dict[bytes, int],
+        walked: tuple[str, ...] = (),
     ) -> None:
         self.files, self.held_gaps, self.under = files, gaps, under
+        # Walked paths no other file's size ties, beside the tied ones.
+        self.walked = walked
+
+    def walked_paths(self) -> list[tuple[str, bytes]]:
+        return [(file.mount, file.path) for file in self.files] + [
+            (_MOUNT, path.encode()) for path in self.walked
+        ]
 
     def stored_files(self) -> list[StoredFile]:
         return self.files
@@ -937,7 +1017,7 @@ def test_an_audiobook_is_matched_only_by_a_folder_of_every_one_of_its_tracks() -
         held,  # type: ignore[arg-type]  # reason: the evidence reads only these three.
         [
             _library(
-                [_entry("Book", audio=True)],
+                [_entry("Book", audio=True, size=20)],
                 [
                     ("Book", ItemFile("Book/1.mp3", 10, False)),
                     ("Book", ItemFile("Book/2.mp3", 10, False)),
@@ -946,6 +1026,98 @@ def test_an_audiobook_is_matched_only_by_a_folder_of_every_one_of_its_tracks() -
         ],
     )
     assert [(c.path, c.tracks, c.size) for c in found.copies] == [(b"Copy", 2, 20)]
+
+
+@pytest.mark.parametrize("size", [None, 21], ids=["not_located", "larger"])
+def test_an_audiobook_with_a_track_elsewhere_proves_nothing(size: int | None) -> None:
+    held = _Held(
+        [_held("Book/1.mp3", "1" * 64, 1), _held("Copy/1.mp3", "1" * 64, 2)],
+        [Gap(b"Copy/1.mp3", 10, "not_added")],
+        {b"Copy": 1},
+    )
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these.
+        [
+            _library(
+                [_entry("Book", audio=True, size=size)],
+                [("Book", ItemFile("Book/1.mp3", 10, False))],
+            )
+        ],
+    )
+    assert (dict(found.items), found.copies) == ({}, ())
+
+
+def test_a_file_two_libraries_of_a_mount_list_is_one_copy_and_never_a_work_s_own() -> (
+    None
+):
+    held = _Held(
+        [
+            _held("A/A.epub", "1" * 64, 1),
+            _held("A/A (1).epub", "1" * 64, 2),
+            _held("A/Own.epub", "1" * 64, 3),
+        ],
+        [],
+        {},
+    )
+    files = [
+        ("A", ItemFile("A/A.epub", 10, False)),
+        ("A", ItemFile("A/A (1).epub", 10, True)),
+        ("A", ItemFile("A/Own.epub", 10, True)),
+    ]
+    entry = _entry("A", main="A/A.epub")
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these.
+        [
+            _library([entry], files),
+            replace(_library([replace(entry, library="more")], files), library="more"),
+            replace(
+                _library(
+                    [replace(_entry("Own", main="A/Own.epub"), library="own")],
+                    [("Own", ItemFile("A/Own.epub", 10, False))],
+                ),
+                library="own",
+            ),
+        ],
+    )
+    assert len(found.items) == 3
+    assert [copy.path for copy in found.copies] == [b"A/A (1).epub"]
+
+
+_DECOMPOSED, _COMPOSED = "A/e\u0301.epub", "A/\u00e9.epub"
+
+
+@pytest.mark.parametrize(
+    ("listed", "walked", "proven"),
+    [
+        ((_COMPOSED,), (), True),
+        # The listed file itself is on disk, with no proof of its own.
+        ((_COMPOSED,), (_COMPOSED,), False),
+        # Two on disk could be the one listed.
+        (("A/e\u0301\u00e9.epub",), (), False),
+        # One on disk is not both of two listed.
+        ((_COMPOSED, _DECOMPOSED), (), False),
+    ],
+    ids=["one_form_each", "itself_unproven", "another_name", "two_listed"],
+)
+def test_another_unicode_form_is_taken_only_when_one_file_can_be_meant(
+    listed: tuple[str, ...], walked: tuple[str, ...], proven: bool
+) -> None:
+    held = _Held(
+        [_held(_DECOMPOSED, "1" * 64, 1), _held("B/B.epub", "1" * 64, 2)],
+        [],
+        {},
+        walked,
+    )
+    found = same_files(
+        held,  # type: ignore[arg-type]  # reason: the evidence reads only these.
+        [
+            _library(
+                [_entry("A", main=listed[0])],
+                [("A", ItemFile(path, None, False)) for path in listed],
+            )
+        ],
+    )
+    assert (("primary", "ebooks", "A") in found.items) == proven
 
 
 def test_a_link_to_a_work_s_file_is_one_stored_file_with_it() -> None:

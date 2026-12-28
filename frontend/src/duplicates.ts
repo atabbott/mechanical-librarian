@@ -92,13 +92,13 @@ export function storedFiles(group: DuplicateGroup): Map<string, readonly string[
     if (keys.length > 1) for (const key of keys) found.set(key, keys)
   return found
 }
-/** How many of a group's members are links: a stored file's paths past its
- * first, which free no space when removed and never count as copies. */
+/** How many of a group's files are links, those not shown included: a stored
+ * file's paths past its first, which free no space when removed and never count
+ * as copies. */
 export function linksIn(group: DuplicateGroup) {
   const files = storedFiles(group)
-  return (
-    group.members.length - new Set(group.members.map((m) => files.get(m.key)?.[0] ?? m.key)).size
-  )
+  const stored = new Set(group.members.map((m) => files.get(m.key)?.[0] ?? m.key))
+  return group.members.length - stored.size + group.links_not_shown
 }
 /** A group's copies: the files not shown included, its links not. */
 export const copiesIn = (group: DuplicateGroup) =>

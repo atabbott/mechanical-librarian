@@ -28,6 +28,7 @@ from mechanical_librarian.domain.file_census import (
     main_among,
 )
 from mechanical_librarian.domain.same_file import (
+    END_SAMPLE,
     Content,
     HashFailure,
     HashPart,
@@ -44,7 +45,7 @@ from mechanical_librarian.domain.same_file import (
 # What one run may read, and for how long, and how often runs start.
 MAX_RUN_BYTES: Final = 20 * 1024**3
 MAX_RUN_SECONDS: Final = 1_800
-# How often a read in progress counts its time to its run.
+# How often a read in progress counts its bytes and time to its run.
 NOTE_SECONDS: Final = 60
 RUN_SECONDS: Final = 86_400
 
@@ -129,14 +130,20 @@ class HashStore(Protocol):
         day: int,
         seconds: int,
     ) -> None: ...
-    def note_seconds(self, run_id: int, seconds: int) -> None: ...
+    def note_progress(self, run_id: int, bytes_read: int, seconds: int) -> None: ...
     def cut_sizes(self, day: int) -> tuple[int, ...]: ...
     def finish_hash_run(
-        self, run_id: int, finished_at: int, stopped_by: HashStop, seconds: int
+        self,
+        run_id: int,
+        finished_at: int,
+        stopped_by: HashStop,
+        bytes_read: int,
+        seconds: int,
     ) -> None: ...
     def unread_files(self) -> int: ...
     def hashable(self, mount: str) -> bool: ...
     def stored_files(self) -> Iterable[StoredFile]: ...
+    def walked_paths(self) -> Iterable[tuple[str, bytes]]: ...
     def all_gaps(self, mount: str) -> tuple[Gap, ...]: ...
     def files_under(self, mount: str, folder: bytes) -> int: ...
 
@@ -164,8 +171,8 @@ def hash_tied_files(
     order of size, within what is left of the day's bytes and time.
 
     Each read's result is kept as soon as it is known, so a run that ends
-    anywhere reads no finished file again, and a read's time is counted to
-    the run about once a minute as it goes. No store is held while a file is
+    anywhere reads no finished file again, and a read's bytes and time are
+    counted to the run about once a minute as it goes, and when it is ended. No store is held while a file is
     read. A file that needs more than is left of the day's bytes waits for a
     later day while smaller ones are read; one that needs more than a whole
     day's bytes is kept as not read until it changes. Time ends a read between
@@ -175,7 +182,8 @@ def hash_tied_files(
     """
     today = store.begin_hash_run(int(clock()), container_paths)
     began = monotonic()
-    read = 0
+    # The run's own bytes, those of the read in progress apart.
+    read = begun = 0
     noted = [began]
     skipped: set[tuple[str, bytes, HashPart]] = set()
 
@@ -187,19 +195,22 @@ def hash_tied_files(
         return today.seconds_used + monotonic() - began > MAX_RUN_SECONDS
 
     def reading() -> bool:
-        """Between two chunks: count the time so far once a minute, then say
-        whether the read must end."""
+        """Before each MiB: count the bytes and time so far once a minute,
+        then say whether the read must end."""
+        nonlocal begun
         if monotonic() - noted[0] >= NOTE_SECONDS:
             noted[0] = monotonic()
-            store.note_seconds(today.run_id, seconds())
-        return stopped() or late()
+            store.note_progress(today.run_id, read + begun, seconds())
+        if stopped() or late():
+            return True
+        begun += END_SAMPLE
+        return False
 
     def keep(
         tied: TiedFile,
         part: HashPart,
         value: str | None,
         failure: HashFailure | None,
-        spent: int,
     ) -> None:
         store.keep_hash(
             today.run_id,
@@ -208,14 +219,14 @@ def hash_tied_files(
             part,
             value,
             failure,
-            spent,
+            read,
             today.day,
             seconds(),
         )
 
     def one_size(size: int) -> HashStop | None:
         """Read what is due of one size; how the run ends, if it must."""
-        nonlocal read
+        nonlocal read, begun
         while reads := [
             (tied, part)
             for tied, part in next_reads(
@@ -234,7 +245,7 @@ def hash_tied_files(
                     return "time"
                 need = bytes_to_read(part, tied.file.size)
                 if need > MAX_RUN_BYTES:
-                    keep(tied, part, None, "too_large", 0)
+                    keep(tied, part, None, "too_large")
                     continue
                 if today.bytes_used + read + need > MAX_RUN_BYTES:
                     skipped.add((tied.mount, tied.file.path, part))
@@ -251,12 +262,14 @@ def hash_tied_files(
                         reading,
                     )
                 except HashStoppedError:
+                    # What was read counts, though nothing is known from it.
+                    read, begun = read + min(begun, need), 0
                     if stopped():
                         return "interrupted"
-                    keep(tied, part, None, "too_slow" if whole_day else "cut", 0)
+                    keep(tied, part, None, "too_slow" if whole_day else "cut")
                     return "time"
-                keep(tied, part, value, failure, spent)
-                read += spent
+                read, begun = read + spent, 0
+                keep(tied, part, value, failure)
         return None
 
     # Until the run reaches its end, a fault ends it as interrupted.
@@ -276,7 +289,9 @@ def hash_tied_files(
         ended = "bytes" if skipped else "done"
         return ended
     finally:
-        store.finish_hash_run(today.run_id, int(clock()), ended, seconds())
+        store.finish_hash_run(
+            today.run_id, int(clock()), ended, read + begun, seconds()
+        )
 
 
 def _read(
@@ -374,7 +389,7 @@ class MountedLibrary:
 
 def held_contents(store: HashStore) -> Held:
     """What the census proved each walked path holds."""
-    return Held(contents(store.stored_files()))
+    return Held(contents(store.stored_files()), store.walked_paths)
 
 
 def same_files(
@@ -392,7 +407,13 @@ def same_files(
         held = held_contents(store)
     if not held:
         return SameFiles({}, (), state, unread)
+    libraries = tuple(libraries)
+    for library in libraries:
+        held.expect(library.mount, (file.path for _, file in library.files))
     items: dict[ItemIdentity, ItemContent] = {}
+    # The files the works are made of, which are no copies beside them: two
+    # libraries on one mount can list one file.
+    works: set[tuple[str, bytes]] = set()
     # Each work's other files with a content, as copies it might hold.
     inside: list[tuple[str, FileCopy]] = []
     # Each mount's first library, which a file not added is shown under.
@@ -408,6 +429,7 @@ def same_files(
             content, own = _item_content(library.mount, entry, files, held)
             if content is not None:
                 items[identity] = content
+                works.update((library.mount, file.path.encode()) for file in own)
             for file in files:
                 found = held.get((library.mount, file.path.encode()))
                 if file in own or found is None or not _sized(file, found):
@@ -433,25 +455,37 @@ def same_files(
     for identity in sorted(items):
         by_key.setdefault(items[identity].key, identity)
     # A file inside a work that holds the same bytes belongs to that work.
-    copies = [
-        copy
-        if (holder := items.get(copy.of)) is not None and holder.key == key
-        else _attached(copy, by_key[key])
-        for key, copy in [*inside, *loose]
-        if key in by_key
-    ]
+    # Each file is one copy, however many libraries list it.
+    copies: dict[tuple[str, bytes], FileCopy] = {}
+    for key, copy in [*inside, *loose]:
+        place = (copy.mount, copy.path)
+        if key not in by_key or place in works:
+            continue
+        if (holder := items.get(copy.of)) is not None and holder.key == key:
+            copies[place] = copy
+        else:
+            copies.setdefault(place, _attached(copy, by_key[key]))
     return SameFiles(
-        items, tuple(sorted(copies, key=lambda c: (c.mount, c.path))), state, unread
+        items, tuple(copies[place] for place in sorted(copies)), state, unread
     )
 
 
 class Held:
     """What each walked path holds, found by a catalogue path as the census
-    comparison pairs them: exactly, or else in composed Unicode form when
-    one walked path alone has it."""
+    comparison pairs them: exactly, or else in composed Unicode form, when one
+    walked path alone has that form and one listed path alone asks for it."""
 
-    def __init__(self, held: Mapping[tuple[str, bytes], Content]) -> None:
+    def __init__(
+        self,
+        held: Mapping[tuple[str, bytes], Content],
+        walked: Callable[[], Iterable[tuple[str, bytes]]] = tuple,
+    ) -> None:
         self._held = held
+        self._walked = walked
+        # Every walked path in another form than ASCII, by its composed form:
+        # read only once a path is not found as it is.
+        self._spellings: dict[tuple[str, bytes], set[bytes]] | None = None
+        self._listed: dict[tuple[str, bytes], set[bytes]] = defaultdict(set)
         forms: dict[tuple[str, bytes], list[tuple[str, bytes]]] = defaultdict(list)
         for mount, path in held:
             if not path.isascii():
@@ -463,12 +497,29 @@ class Held:
     def __bool__(self) -> bool:
         return bool(self._held)
 
+    def expect(self, mount: str, paths: Iterable[str]) -> None:
+        """Say which paths Audiobookshelf lists on a mount, before `get`."""
+        for path in paths:
+            if not path.isascii():
+                name = path.encode()
+                self._listed[mount, _composed(name)].add(name)
+
     def get(self, key: tuple[str, bytes]) -> Content | None:
         found = self._held.get(key)
         if found is not None or key[1].isascii():
             return found
-        other = self._forms.get((key[0], _composed(key[1])))
-        return None if other is None else self._held[other]
+        mount, path = key
+        form = (mount, _composed(path))
+        other = self._forms.get(form)
+        if other is None or self._listed.get(form, set()) - {path}:
+            return None
+        if self._spellings is None:
+            self._spellings = defaultdict(set)
+            for place, name in self._walked():
+                if not name.isascii():
+                    self._spellings[place, _composed(name)].add(name)
+        # The path itself, or a third spelling, may be a file with no proof.
+        return self._held[other] if self._spellings[form] == {other[1]} else None
 
 
 def _composed(path: bytes) -> bytes:
@@ -513,6 +564,12 @@ def _item_content(
     ):
         return None, own
     known = [content for content in found if content is not None]
+    # The catalogue states an audiobook's size only when it placed every track
+    # on this mount, so a set with a track elsewhere is never taken for whole.
+    if entry.has_audio and (
+        entry.size is None or sum(content.size for content in known) < entry.size
+    ):
+        return None, own
     key = set_key(c.key for c in known) if entry.has_audio else known[0].key
     return ItemContent(key, frozenset(c.storage for c in known)), own
 

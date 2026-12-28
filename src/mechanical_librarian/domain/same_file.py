@@ -50,6 +50,8 @@ class TiedFile:
     ends: str | None = None
     digest: str | None = None
     failure: HashFailure | None = None
+    # An earlier day's time cut its read, so this day reads it first.
+    cut: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,7 @@ class StoredFile:
     device: int
     inode: int
     digest: str | None = None
+    mtime_ns: int = 0
 
     @property
     def storage(self) -> Storage:
@@ -89,11 +92,12 @@ def next_reads(files: Sequence[TiedFile]) -> tuple[tuple[TiedFile, HashPart], ..
 
     Each stored file is read through one of its paths, one not refused
     before. Samples are taken of every stored file before any is read whole,
-    and only stored files that still share their samples with another are.
+    and only stored files that still share their samples with another are. A
+    read an earlier day cut comes before both, so no other takes its time.
     Nothing is read while fewer than two stored files can be.
     """
     held: dict[Storage, list[TiedFile]] = defaultdict(list)
-    for tied in files:
+    for tied in sorted(files, key=lambda tied: not tied.cut):
         if tied.file.size > 0:
             held[(tied.file.device, tied.file.inode)].append(tied)
     readable: list[TiedFile] = []
@@ -114,8 +118,6 @@ def next_reads(files: Sequence[TiedFile]) -> tuple[tuple[TiedFile, HashPart], ..
         sampled = [
             tied for tied in readable if tied.ends is None and tied.digest is None
         ]
-        if sampled:
-            return tuple((tied, "ends") for tied in sampled)
         by_ends: dict[str | None, list[TiedFile]] = defaultdict(list)
         for tied in readable:
             by_ends[tied.ends].append(tied)
@@ -125,30 +127,37 @@ def next_reads(files: Sequence[TiedFile]) -> tuple[tuple[TiedFile, HashPart], ..
             if ends is not None and len(alike) > 1
             for tied in alike
         ]
+        if sampled:
+            cut = [tied for tied in readable if tied.cut and tied.digest is None]
+            return (
+                *((tied, "full") for tied in cut),
+                *((tied, "ends") for tied in sampled),
+            )
     return tuple((tied, "full") for tied in readable if tied.digest is None)
 
 
 def contents(files: Iterable[StoredFile]) -> dict[tuple[str, bytes], Content]:
     """What each path holds, by mount and path.
 
-    A stored file's paths share its digest. One without a digest is known to
-    hold the same bytes only as its other paths, so it gets a key of its own
-    when it has two paths and none when it has one.
+    A stored file's paths share its digest while the walks saw it alike: two
+    mounts walked before and after a change saw two contents. One without a
+    digest is known to hold the same bytes only as its other paths, so it gets
+    a key of its own when it has two paths and none when it has one.
     """
-    stored: dict[Storage, list[StoredFile]] = defaultdict(list)
+    stored: dict[tuple[Storage, int, int], list[StoredFile]] = defaultdict(list)
     for file in files:
-        stored[file.storage].append(file)
+        stored[file.storage, file.size, file.mtime_ns].append(file)
     found: dict[tuple[str, bytes], Content] = {}
-    for storage, paths in stored.items():
-        digest = next((file.digest for file in paths if file.digest), None)
-        if digest is not None:
-            key = f"sha256:{digest}"
-        elif len(paths) > 1:
-            key = f"stored:{storage[0]}:{storage[1]}"
-        else:
-            continue
+    for (storage, size, mtime_ns), paths in stored.items():
+        digests = {file.digest for file in paths if file.digest}
         for file in paths:
-            found[(file.mount, file.path)] = Content(key, storage, file.size)
+            if digest := file.digest or (min(digests) if len(digests) == 1 else None):
+                key = f"sha256:{digest}"
+            elif not digests and len(paths) > 1:
+                key = f"stored:{storage[0]}:{storage[1]}:{size}:{mtime_ns}"
+            else:
+                continue
+            found[(file.mount, file.path)] = Content(key, storage, size)
     return found
 
 

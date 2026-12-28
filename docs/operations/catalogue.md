@@ -188,9 +188,10 @@ another file on a mount shares, to prove which are copies of one another
   access time. Only mounts whose last walk finished and was compared with
   Audiobookshelf are read; another waits until it is back.
 - **Budget.** A day's runs share 20 GiB and 30 minutes, read a MiB at a time.
-  Each run keeps its own bytes and seconds, and a read in progress counts its
-  time about once a minute without holding a transaction, so a crash loses at
-  most that; the day's runs are never pruned. A run interrupted by a restart, a
+  Each run keeps its own bytes and seconds, those of a read that was ended
+  included. A read in progress counts them about once a minute, between two
+  MiB, without holding a transaction. A crash loses what was read since, and
+  more time when the disk had stopped answering. The day's runs are never pruned. A run interrupted by a restart, a
   stop or a settings save goes on at the next check with what is left of that
   day. A file larger than what is left waits for the next day while smaller
   files are read. A file over 20 GiB has only its ends read, never the whole

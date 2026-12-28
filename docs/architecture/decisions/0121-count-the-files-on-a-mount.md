@@ -142,13 +142,13 @@ never added or a second copy inside one work.
    finished. The budget is a day's: its runs share 20 GiB and 30 minutes. A run
    interrupted by a stop, a restart, a settings save or a crash goes on at the
    next check with what is left of the day. Each run stores its own bytes and
-   seconds; a read in progress notes its time about once a minute, with no
-   transaction across the read, and the day's runs are never pruned. The
+   seconds, those of an ended read included; a read in progress notes both about
+   once a minute, with no transaction across the read, and the day's runs are never pruned. The
    simplest skip rule: a read larger than what is left waits for the next day
    while smaller reads go on; a read larger than a whole day's bytes is kept as
    `too_large` (so a file over 20 GiB has only its ends read). A read cut by
    time is `too_slow` only when it began with the whole day's time; any other
-   is `cut` and read first on the next day, so it is decided within two days and
+   is `cut` and read first on the next day, before any other of its size, so it is decided within two days and
    holds back no larger file for long. `too_large` and `too_slow` stay until the
    file changes. A file that could not be opened, or that changed while it was
    read, is tried once on each later day. A failed open counts no bytes. The

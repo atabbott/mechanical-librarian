@@ -2612,6 +2612,7 @@ def _duplicate_group(
     return {
         "authors": [DUPLICATE_AUTHORS[name]],
         "files_not_shown": 0,
+        "links_not_shown": 0,
         "format_reason": None,
         "key": _duplicate_key(name),
         "kind": kind,

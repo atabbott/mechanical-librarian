@@ -7452,6 +7452,11 @@
             "title": "Kind",
             "type": "string"
           },
+          "links_not_shown": {
+            "minimum": 0.0,
+            "title": "Links Not Shown",
+            "type": "integer"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/_DuplicateMember"
@@ -7511,6 +7516,7 @@
           "format_reason",
           "key",
           "kind",
+          "links_not_shown",
           "members",
           "reason",
           "recommended",

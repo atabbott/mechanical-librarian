@@ -332,6 +332,15 @@ class DuplicateWorks:
                 links.update((identity, member_key(first)) for identity in others)
             return links
 
+        def links_after(group: DuplicateGroup) -> int:
+            """How many of the files not shown are one stored file with a
+            member before them."""
+            seen = {storage(member.identity) for member in group.members} | {
+                storage(identity) for identity in group.files[:MAX_FILE_COPIES]
+            }
+            hidden = [storage(file) for file in group.files[MAX_FILE_COPIES:]]
+            return len(hidden) - len(set(hidden) - seen)
+
         def member(copy: WorkCopy, links: dict[CopyIdentity, str]) -> dict[str, object]:
             candidate = candidates[copy.identity]
             return {
@@ -412,6 +421,7 @@ class DuplicateWorks:
                     "format_reason": group.format_reason,
                     "members": group_members(group),
                     "files_not_shown": max(0, len(group.files) - MAX_FILE_COPIES),
+                    "links_not_shown": links_after(group),
                 }
                 for group in finding.groups[:MAX_DUPLICATE_GROUPS]
             ],
