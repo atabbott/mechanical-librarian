@@ -141,9 +141,11 @@ def provider_failure_report(*, contributing=True):
 
 
 def publish_provider_failure_case(
-    repository, *, contributing=True, automatic=True, project=True
+    repository, *, contributing=True, automatic=True, project=True, ask=()
 ):
-    """Publish the exact real policy/report/proposal composition, without outcomes."""
+    """Publish the exact real policy/report/proposal composition, without outcomes.
+
+    ``ask`` names further fields the policy leaves to the owner."""
     import json
 
     from mechanical_librarian.domain.metadata_policy import (
@@ -157,6 +159,7 @@ def publish_provider_failure_case(
     destinations = dict(builtin.destinations)
     destinations["series"] = "automatic" if automatic else "ask"
     destinations["description_fill"] = "automatic"
+    destinations.update(dict.fromkeys(ask, "ask"))
     options = dict(builtin.options)
     options["description_fill"] = "safe_plain_text"
     profile = MetadataPolicyProfile.create("Series review", options, destinations)

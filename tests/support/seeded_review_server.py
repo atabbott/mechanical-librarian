@@ -1301,7 +1301,10 @@ def _server(
     elif provider_recovery:
         from tests.support.provider_recovery_rail import publish_provider_failure_case
 
-        case_id, report, _, proposal_set = publish_provider_failure_case(repository)
+        # The ISBN stays a question beside the series, so the work has two rows.
+        case_id, report, _, proposal_set = publish_provider_failure_case(
+            repository, ask=("isbn_form",)
+        )
     else:
         repository.publish(report, lambda: True)
         if retained_decoration is not None:

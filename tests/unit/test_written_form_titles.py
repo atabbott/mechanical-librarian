@@ -417,9 +417,46 @@ def test_a_title_the_existing_elections_decide_is_unchanged() -> None:
     (
         {"provider_languages": ("English", "fr")},
         {"role": "translator", "variant_conflict": True},
-        {"second_work": True},
+        {"second_work": True, "second_work_title": "Another Story Entirely"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Book 2"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9 2"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Deluxe Edition"},
+        {"second_work": True, "second_work_title": "Saga 05 - Example Caf\u00e9"},
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: Saga, Book 2",
+            "target_series": (TargetSeries("Saga", "5"),),
+        },
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: Volume 2: Return",
+        },
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: Book Eleven"},
+        {"second_work": True, "second_work_title": "Example Caf\u00e9: 2: Return"},
+        {
+            "second_work": True,
+            "second_work_title": "Example Caf\u00e9: The Second Story",
+            "target_series": (TargetSeries("Example Caf\u00e9", "1"),),
+        },
+        {"second_work": True, "second_work_authors": ("Ada Author", "Bo Other")},
+        {"second_work": True, "second_work_authors": ("Cy Someone",)},
     ),
-    ids=("language", "translator", "second_work"),
+    ids=(
+        "language",
+        "translator",
+        "second_work",
+        "second_work_numbered_tail",
+        "second_work_sequel_number",
+        "second_work_edition_tail",
+        "second_work_series_prefix",
+        "second_work_series_label_tail",
+        "second_work_volume_then_subtitle",
+        "second_work_spelled_number",
+        "second_work_number_and_name",
+        "second_work_after_the_series_name",
+        "second_work_extra_author",
+        "second_work_other_author",
+    ),
 )
 def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
     result = _title(
@@ -431,6 +468,61 @@ def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
     assert (result.outcome, result.reasons) == (
         ProposalOutcome.UNRESOLVED_CHOICE,
         ("isbn_title_material_conflict",),
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {},
+        {"second_work_title": "EXAMPLE CAFE"},
+        {
+            "second_work_authors": ("A. B. Author",),
+            "author": "A B Author",
+            "local_authors": ("A B Author",),
+            "target_authors": ("A B Author",),
+        },
+    ),
+    ids=("same_title", "written_alike", "initials"),
+)
+def test_one_book_entered_twice_is_not_a_second_work(options) -> None:
+    """#2901: a provider's second work record that states the same title, or
+    a longer form of it, with the same people is one book entered twice."""
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        second_work=True,
+        second_work_source=0,
+        **options,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+
+
+@pytest.mark.parametrize(
+    "second_title",
+    (
+        "Example Caf\u00e9: A Story of Examples",
+        "Example Caf\u00e9: A Novel",
+        "Example Caf\u00e9: 12 Rules for Examples",
+    ),
+    ids=("subtitle", "generic_tail", "counting_subtitle"),
+)
+def test_a_second_record_with_a_longer_form_is_the_same_book(second_title) -> None:
+    result = _title(
+        current="Example Caf\u00e9",
+        titles=("Example Caf\u00e9", "Example Caf\u00e9"),
+        second_work=True,
+        second_work_source=0,
+        second_work_title=second_title,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
     )
 
 
@@ -700,3 +792,125 @@ def test_rule_3_asks_when_the_books_heading_keeps_text_it_would_drop() -> None:
 
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    "content_title",
+    ("Example Title: A Story of Examples", "Saga 05 - Example Title"),
+    ids=("subtitle", "series_prefix"),
+)
+def test_the_books_own_longer_form_does_not_outvote_two_sources(content_title):
+    """#2901: two sources state the current title and none states another."""
+    result = _title(
+        current="Example Title",
+        titles=("Example Title", "Example Title"),
+        content_title=content_title,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("titles", "content_title"),
+    (
+        (("Example Title",), "Example Title: A Story of Examples"),
+        (("Example Title", "Example Title", "Other Words"), "Example Title: A Novel"),
+        (("Example Title", "Example Title"), "Example Title: Deluxe Edition"),
+        (("Example Title", "Example Title"), "Example Title Two"),
+        *(
+            (("Example Title", "Example Title"), f"Example Title{tail}")
+            for tail in (": Book 2", ": Part II", " (Book 2)", ": 2: Return")
+        ),
+    ),
+    ids=(
+        "one_source",
+        "another_source_title",
+        "edition",
+        "not_a_longer_form",
+        "numbered",
+        "roman_part",
+        "bracketed_number",
+        "number_and_name",
+    ),
+)
+def test_the_books_own_longer_form_still_asks_otherwise(titles, content_title):
+    result = _title(current="Example Title", titles=titles, content_title=content_title)
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert content_title in [a.value.value for a in result.alternatives]
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {
+            "local_authors": ("Ada Author", "Bo Other"),
+            "target_authors": ("Bo Other", "Ada Author"),
+            "provider_authors": ("Ada Author", "Bo Other"),
+        },
+        {
+            "local_authors": ("A. B. Author",),
+            "target_authors": ("A. B. Author",),
+            "provider_authors": ("A B Author",),
+        },
+        {
+            "local_authors": ("Ada B. Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Ada B. Author",),
+        },
+        {
+            "local_authors": ("Ada Author", "Bea Contributor"),
+            "target_authors": ("Ada Author", "Bea Contributor"),
+            "provider_authors": ("Ada Author",),
+            "role": "translator",
+        },
+    ),
+    ids=("order", "dotted_initials", "middle_initial", "translator_beside_author"),
+)
+def test_records_name_the_books_authors_person_by_person(options) -> None:
+    """#2901: the same people in another order or spelling still carry the
+    book's authors, and a translator the record credits as one is set aside."""
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        **options,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {
+            "local_authors": ("Ada Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Ada Author", "Bo Other"),
+        },
+        {
+            "local_authors": ("Ada Author", "Bo Other"),
+            "target_authors": ("Ada Author", "Bo Other"),
+            "provider_authors": ("Ada Author",),
+        },
+        {
+            "local_authors": ("Ada Author",),
+            "target_authors": ("Ada Author",),
+            "provider_authors": ("Cy Penname",),
+        },
+    ),
+    ids=("extra_on_record", "extra_on_book", "other_name"),
+)
+def test_records_naming_other_people_still_carry_no_authors(options) -> None:
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        **options,
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE

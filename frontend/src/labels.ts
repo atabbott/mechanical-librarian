@@ -112,6 +112,8 @@ const materialReasonLabels = {
   date_year_conflict: 'The sources disagree about the year',
   language_display_name:
     'The current value names the same language. Accepting only changes how it is written',
+  language_sources_contradict_current:
+    'At least two sources name this language, and none names the current one',
   field_policy_conflict:
     'Your policy for this field and the sources point different ways. Choose the value yourself',
   insufficient_independent_corroboration: 'Not enough independent sources agree on this value',
