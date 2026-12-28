@@ -44,12 +44,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = Path("src") / "mechanical_librarian" / "_version.py"
 CHANGELOG = Path("CHANGELOG.md")
-PRICE_TABLE = (
-    Path("src")
-    / "mechanical_librarian"
-    / "resources"
-    / "reviewer-model-families-v1.json"
-)
 # ADR-0120 decision 7: the lab price table a release ships is at most this
 # old at the tagged commit's date.
 PRICE_TABLE_DAYS = 30
@@ -441,10 +435,20 @@ class Facts:
     prices_checked: tuple[str, ...] = ()
 
 
+def price_table() -> Path:
+    """The lab price table a release ships, relative to the checkout."""
+    from mechanical_librarian.application.reviewer_model_families import (  # noqa: PLC0415
+        REVIEWER_MODEL_FAMILIES_SCHEMA,
+    )
+
+    resources = Path("src") / "mechanical_librarian" / "resources"
+    return resources / f"{REVIEWER_MODEL_FAMILIES_SCHEMA}.json"
+
+
 def prices_checked(root: Path) -> tuple[str, ...]:
     """The days the price table's families were checked, oldest first."""
 
-    table = json.loads((root / PRICE_TABLE).read_text(encoding="utf-8"))
+    table = json.loads((root / price_table()).read_text(encoding="utf-8"))
     return tuple(sorted({family["prices_checked"] for family in table["families"]}))
 
 

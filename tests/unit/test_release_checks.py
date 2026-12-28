@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 from scripts.release_checks import (
     IMAGE,
-    PRICE_TABLE,
     ROOT,
     Facts,
     GitFacts,
@@ -26,6 +25,7 @@ from scripts.release_checks import (
     main,
     parse_python_version,
     parse_tag,
+    price_table,
     prices_checked,
     refusals,
     rehearsal_version,
@@ -466,7 +466,7 @@ def _commit_price_table(root: Path) -> None:
     today = datetime.now(UTC).date().isoformat()
     _commit(
         root,
-        PRICE_TABLE.as_posix(),
+        price_table().as_posix(),
         json.dumps({"families": [{"prices_checked": today}]}),
     )
 
