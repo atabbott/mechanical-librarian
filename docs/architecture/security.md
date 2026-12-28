@@ -99,6 +99,13 @@ bounded `GET /api/libraries` under the [egress rules](#credentials-and-egress)
 succeeds, and failures echo no key or userinfo. Mount mapping checks never read
 media.
 
+### Walking a mount
+
+The file count ([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)) opens
+folders without following links and only `lstat`s files. Names, depth and time
+are bounded; nested mounts walked; odd characters replaced. The route
+needs a session.
+
 ### Sign-in and sessions
 
 - The password is checked against an owner-only, no-follow Argon2id hash file
@@ -173,7 +180,7 @@ limits. The reset runs only while the ledger still matches the digest.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
 - Names routes refuse unlisted parameters.
-- File health answers with no path or file name.
+- `GET /api/v1/library/file-health` answers with no path or file name.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest

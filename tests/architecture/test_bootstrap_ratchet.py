@@ -213,7 +213,10 @@ CEILING = {
     # infrastructure, shared by both modes' servers and the start's page.
     # 3284 since #2278 settles the charges the last stop left open at each
     # start: one call per start.
-    "composition.py": 3284,
+    # Then +20 since #1344 constructs each generation's file census from the
+    # mount walk, its store and the catalogue: three imports and one
+    # constructor call (straight-line wiring).
+    "composition.py": 3304,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -335,8 +338,9 @@ RESIDUAL: dict[str, int | None] = {
     # 2026-12-24). 230 since #2108 names the Activity facts file when no
     # activation holds one, and that generation owns it: one keyword. 237
     # since #2418 passes whether it composes the starting Settings on to the
-    # guarded application: one parameter and one keyword.
-    _C + "_compose_review_generation": 237,
+    # guarded application: one parameter and one keyword. 251 since #1344
+    # constructs the generation's file census: one constructor call.
+    _C + "_compose_review_generation": 251,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

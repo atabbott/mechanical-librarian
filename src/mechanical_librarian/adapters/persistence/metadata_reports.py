@@ -2129,6 +2129,21 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except (AudioHealthError, CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
+    def read_work_counts(self) -> dict[tuple[str, str], int]:
+        """How many works each library's preparation holds (#1344)."""
+        try:
+            with self.browse_observation():
+                return {
+                    (connection, library): works
+                    for connection, library, works in self._connection.execute(
+                        "SELECT connection_name,library_name,count(*) "
+                        "FROM review_preparation_work "
+                        "GROUP BY connection_name,library_name"
+                    )
+                }
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
     def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
         """Each library and role's name groups and the works they touch (#1522)."""
         try:

@@ -785,3 +785,11 @@ as its cause. An upgrade regenerates both; no ledger table changes. The two
 every-edition kinds of [ADR-0074](0074-headers-only-media-health-facts.md) widen
 that table's `CHECK` and are regenerated the same way. So does the failure
 `daily_limit` of a description attempt refused at its daily limit (#2798).
+
+Issue #1344 moves only the catalogue. `catalogue-v8` keeps the book files
+Audiobookshelf lists under each item, each library's folders and when each
+library was last read. A `catalogue-v7` database is refused, and the container
+moves it aside as it starts. No kept fact joins the source fingerprint; an item
+of several books loses its file identity, as every item that is not prepared
+does. The files on each mount are kept in a store of their own
+([ADR-0121](0121-count-the-files-on-a-mount.md)).

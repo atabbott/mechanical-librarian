@@ -333,15 +333,21 @@ _Factory = Callable[[], httpx.Client]
 
 
 def _scan(factory: _Factory) -> Any:
-    entries = AudiobookshelfCatalogueReader(
-        client_factory=lambda _connection: factory(),
-        mounts={"media": MediaMountConfiguration("media", "/media", "/library", True)},
-        maximum_bytes=1_048_576,
-        timeout_seconds=1,
-    ).read_library(
-        "primary",
-        LibraryConfiguration("books", "primary", "library-1", "book", "media", ()),
-        10,
+    entries = (
+        AudiobookshelfCatalogueReader(
+            client_factory=lambda _connection: factory(),
+            mounts={
+                "media": MediaMountConfiguration("media", "/media", "/library", True)
+            },
+            maximum_bytes=1_048_576,
+            timeout_seconds=1,
+        )
+        .read_library(
+            "primary",
+            LibraryConfiguration("books", "primary", "library-1", "book", "media", ()),
+            10,
+        )
+        .entries
     )
     # A store keeps every text of an entry, so each one has to encode.
     for entry in entries:

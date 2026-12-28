@@ -18,7 +18,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.application.catalogue import CatalogueEntry
+from mechanical_librarian.application.catalogue import CatalogueEntry, ItemFile
 from mechanical_librarian.application.configuration import (
     LibraryConfiguration,
     MediaMountConfiguration,
@@ -32,9 +32,14 @@ MOUNT = MediaMountConfiguration("media", "/media", "/library", True)
 
 
 def catalogued(
-    library: str, item: str, title: str, media: dict[str, object]
+    library: str,
+    item: str,
+    title: str,
+    media: dict[str, object],
+    files: tuple[ItemFile, ...] | None = None,
 ) -> CatalogueEntry:
-    """What a refresh reads for one item of a mounted library."""
+    """What a refresh reads for one item of a mounted library, with the book
+    files it lists."""
     identity = {"id": item, "libraryId": f"{library}-id", "updatedAt": 1}
     return catalogue_entry(
         "primary",
@@ -50,6 +55,7 @@ def catalogued(
                 **media,
             },
         },
+        files,
     )
 
 
@@ -77,6 +83,20 @@ def ebook_file(extension: str) -> dict[str, object]:
             "metadata": {"relPath": f"book.{extension}", "size": 7},
         }
     }
+
+
+def several_epubs(library: str, item: str, title: str) -> CatalogueEntry:
+    """Two EPUB files under one item (#1344)."""
+    return catalogued(
+        library,
+        item,
+        title,
+        ebook_file("epub"),
+        (
+            ItemFile(f"folder-{item}/book.epub", 7, False),
+            ItemFile(f"folder-{item}/other.epub", 7, True),
+        ),
+    )
 
 
 def over_512(library: str, item: str, title: str) -> CatalogueEntry:
@@ -169,4 +189,5 @@ __all__ = [
     "catalogued",
     "ebook_file",
     "over_512",
+    "several_epubs",
 ]
