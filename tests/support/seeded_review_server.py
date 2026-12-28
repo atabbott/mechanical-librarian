@@ -47,6 +47,7 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessView,
     ReviewerEngineStatus,
     ReviewerLabAccessView,
+    ReviewerSpendingView,
 )
 from mechanical_librarian.application.reviewer_contracts import openrouter_profile
 from mechanical_librarian.domain.audio_inspection import (
@@ -572,6 +573,9 @@ def _server(
     # The generation's clock, with the served lapse of the restore point
     # composed (#2187); by default the clock reads 1,000 and no lapse runs.
     restore_point_lapse_at: int | None = None,
+    # A reviewer authority of the test's own, given the composed unconfigured
+    # double, for states only a whole view can show (#2278).
+    reviewer_double: Callable[[Mock], Any] | None = None,
 ):
     repository = open_repository(database, create=True, cross_thread=True)
     if (
@@ -1511,8 +1515,14 @@ def _server(
             json.dumps({**_LABS_WIRE, "revision": 1})
         )
     )
+    # No monthly limit is set and nothing was spent (#2278).
+    unconfigured_reviewer.spending.return_value = (
+        ReviewerSpendingView.model_validate_json(json.dumps(_SPENDING_WIRE))
+    )
     if reviewer_access is None:
         reviewer_access = unconfigured_reviewer
+        if reviewer_double is not None:
+            reviewer_access = reviewer_double(unconfigured_reviewer)
     if description_fixture is not None:
         from types import SimpleNamespace
 
@@ -2315,6 +2325,12 @@ _LABS_WIRE = json.loads(
     (
         Path(__file__).resolve().parents[2]
         / "frontend/tests/wire/get-reviewer-access-labs.200.json"
+    ).read_text(encoding="utf-8")
+)["body"]
+_SPENDING_WIRE = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "frontend/tests/wire/get-reviewer-spending.200.json"
     ).read_text(encoding="utf-8")
 )["body"]
 

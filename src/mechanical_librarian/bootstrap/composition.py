@@ -276,7 +276,7 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
-    resuming_after_daily_limits,
+    resuming_after_reviewer_limits,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     description_reviewer_identity,
@@ -1856,7 +1856,7 @@ def create_review_pipeline(
             recovery_drain=recovery_cancel.set,
             recovery_resume=recovery_cancel.clear,
             on_stop=stopping.close,
-            background_wake=resuming_after_daily_limits(
+            background_wake=resuming_after_reviewer_limits(
                 reviewer_access,
                 CoverTasteBackground(
                     _compose_cover_taste(
@@ -3277,6 +3277,7 @@ def _compose_cover_considerations(
         clock=lambda: int(time.time()),
         policy=policy,
         reviewer_dispatch=reviewer_access.dispatch_cover_observation,
+        owner_dispatch=partial(reviewer_access.dispatch_cover_observation, owner=True),
         reviewer_identity=reviewer_access.current_cover_observation_identity,
         reviewer_revision_current=reviewer_access.revision_is_current,
         bind_policy=repository.bind_current_cover_authority,

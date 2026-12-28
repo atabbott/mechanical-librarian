@@ -202,6 +202,8 @@
   "tests/browser/test_review_browser.py::test_works_no_provider_matched_have_their_own_lens_and_reasons": 1.9,
   "tests/browser/test_review_browser.py::test_works_that_look_wrong_have_their_own_lens_after_all": 2.7,
   "tests/browser/test_review_browser.py::test_workspace_paints_the_saved_or_system_theme_before_the_application_loads": 2.5,
-  "tests/browser/test_review_browser.py::test_z_compact_uncached_library_detail_keeps_visible_focus": 2.0
+  "tests/browser/test_review_browser.py::test_z_compact_uncached_library_detail_keeps_visible_focus": 2.0,
+  "tests/browser/test_reviewer_spending_browser.py::test_a_model_change_that_does_not_fit_asks_first_in_a_modal_dialog": 6.0,
+  "tests/browser/test_reviewer_spending_browser.py::test_the_dialog_fits_a_390_px_window": 6.5
  }
 }

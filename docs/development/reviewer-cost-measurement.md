@@ -3,8 +3,9 @@
 `scripts/measure_reviewer_cost.py` measures what reviewer requests cost over a
 fixed cohort of retained reports. It is an owner-run, report-only tool.
 Software delivery never authorises paid calls or use of a live library, and
-ordinary application reads never run it. Settings shows the published results
-([configuration](../reference/configuration.md)).
+ordinary application reads never run it. Settings' estimates start from the
+published results until a model has 20 settled questions
+([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
 
 ## Inputs
 
@@ -113,7 +114,7 @@ Publishing is a separate reviewed change, never a side effect of the tool.
 Never copy private capture files into the repository.
 
 - [`reviewer-cost-evidence-v2.json`](../reference/reviewer-cost-evidence-v2.json)
-  is the evidence Settings shows. It must be byte-identical to
+  is the evidence Settings' estimates start from. It must be byte-identical to
   `src/mechanical_librarian/resources/reviewer-cost-evidence-v2.json`. Each row
   is one model and task from one complete run, with that run's source head,
   cohort digest and observation time. Rows from different runs are never

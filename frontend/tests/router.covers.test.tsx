@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { ApiError, UncertainMutationError } from '../src/api/http'
 import { picksNotReady } from '../src/coverPicks'
-import { formatClock } from '../src/dates'
+import { formatClock, formatWhen } from '../src/dates'
 import type { TasteSection } from '../src/tasteSections'
 import { savedDocument, view as settingsView } from './settingsFixtures'
 import { coalesceMilliseconds, ownerIdleMilliseconds } from '../src/liveInvalidation'
@@ -25,6 +25,7 @@ import {
   recordedAcknowledgement,
   renderRoute,
   loadRouteModules,
+  noLimitSpending,
 } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -2710,6 +2711,147 @@ describe('Covers → Taste profile (#1372)', () => {
     expect(await screen.findByText('The taste profile could not be updated.')).toBeVisible()
     expect(screen.queryByText('The taste profile could not be written.')).toBeNull()
     expect(screen.getByRole('heading', { name: 'What you’re drawn to' })).toBeVisible()
+  })
+
+  it.each([
+    ['reached', { at: 1_798_400_000, too_large: null }],
+    ['too large', { at: null, too_large: 2_000_000_000 }],
+  ] as const)(
+    'says a build that failed while the monthly limit was %s waits for it',
+    async (_name, reached) => {
+      const resumes = Date.UTC(2027, 0, 1) / 1000
+      const unavailable = {
+        build_id: `taste_build_${'c'.repeat(32)}`,
+        state: 'failed' as const,
+        failure: 'unavailable' as const,
+        retry_after: null,
+      }
+      renderRoute(tasteRoute, {
+        ...tasteHttp({ ...ready, build: unavailable }),
+        getReviewerSpending: vi.fn(async () => ({
+          ...noLimitSpending,
+          revision: 1,
+          limit: 1,
+          used: 930_000_000,
+          left: 70_000_000,
+          reached: { ...reached, resumes_at: resumes, left_out: 3 },
+        })),
+      })
+      const alert = await screen.findByRole('alert')
+      await waitFor(() =>
+        expect(alert).toHaveTextContent(
+          `Mechanical Librarian reached your monthly limit. Try again after ${formatWhen(resumes, new Date())}, or raise the limit in Settings.`,
+        ),
+      )
+      expect(within(alert).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(screen.queryByText('The taste profile could not be updated.')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    },
+  )
+
+  it('says the suggestions line without the limit sentence the build line says', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+    expect(screen.getAllByText(/reached your monthly limit/u)).toHaveLength(1)
+  })
+
+  it('says the whole suggestions line when no build line says the limit', async () => {
+    const resumes = Date.UTC(2027, 0, 1) / 1000
+    renderRoute(tasteRoute, {
+      ...tasteHttp({
+        ...ready,
+        configured: false,
+        judge: { ...ready.judge, configured: true },
+        build: {
+          build_id: `taste_build_${'c'.repeat(32)}`,
+          state: 'failed',
+          failure: 'unavailable',
+          retry_after: null,
+        },
+      }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 1,
+        used: 930_000_000,
+        left: 70_000_000,
+        reached: { at: 1_798_400_000, too_large: null, resumes_at: resumes, left_out: 3 },
+      })),
+    })
+    expect(
+      await screen.findByText(
+        `Mechanical Librarian reached your monthly limit. Suggestions resume on ${formatWhen(resumes, new Date())}, or sooner if you raise the limit.`,
+      ),
+    ).toBeVisible()
+  })
+
+  it('says suggestions wait for the monthly limit and links Activity to ask for them', async () => {
+    renderRoute(tasteRoute, {
+      ...tasteHttp({ ...ready, judge: { ...ready.judge, configured: true } }),
+      getReviewerSpending: vi.fn(async () => ({
+        ...noLimitSpending,
+        revision: 1,
+        limit: 30,
+        used: 28_400_000_000,
+        left: 1_600_000_000,
+        taste: { build: null, suggestions_held: true },
+      })),
+    })
+    const line = await screen.findByText(
+      (_text, element) =>
+        element?.tagName === 'P' &&
+        element.textContent ===
+          'Suggestions are waiting because of your monthly limit. Ask for them in Activity.',
+    )
+    expect(within(line).getByRole('link', { name: 'Activity' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/activity/u),
+    )
+  })
+
+  it('keeps Try again for a build that failed while the limit was not reached', async () => {
+    const http = tasteHttp({
+      ...ready,
+      build: {
+        build_id: `taste_build_${'b'.repeat(32)}`,
+        state: 'failed',
+        failure: 'unavailable',
+        retry_after: null,
+      },
+    })
+    renderRoute(tasteRoute, {
+      ...http,
+      getReviewerSpending: vi.fn(async () => ({ ...noLimitSpending, revision: 1, limit: 30 })),
+    })
+    expect(await screen.findByText('The taste profile could not be updated.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
   })
 
   it.each(['ceiling', 'unknown_charge'] as const)(

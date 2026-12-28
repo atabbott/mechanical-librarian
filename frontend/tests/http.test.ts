@@ -436,7 +436,7 @@ describe('reviewer access transport vocabulary', () => {
     ).toBeNull()
     const client = new ReviewApiClient({
       csrf,
-      fetch: vi.fn<typeof fetch>(async () => Response.json(metadata)),
+      fetch: vi.fn<typeof fetch>(async () => Response.json({ ...metadata, estimate: null })),
       buildIdentity: 'c'.repeat(64),
     })
     expect(
@@ -918,6 +918,13 @@ describe('ReviewApiClient', () => {
       'daily_limit',
     )
     await expect(retryCover(payload('failed', 'daily_limit'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // Nor while its service is paused for unconfirmed charges (ADR-0120).
+    expect(
+      (await retryCover(payload('unavailable', 'unconfirmed_charges'))).reviewerFailureCode,
+    ).toBe('unconfirmed_charges')
+    await expect(retryCover(payload('failed', 'unconfirmed_charges'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })
@@ -5904,7 +5911,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client) => client.testDescriptionModel(openRouter),
-      metadata,
+      { ...metadata, estimate: null },
     ],
   ]
 
@@ -5969,7 +5976,7 @@ describe('reviewer-access write decoding (#1690)', () => {
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client: ReviewApiClient) => client.testDescriptionModel(openRouter),
-      { ...metadata, request_price: '-1' },
+      { ...metadata, estimate: null, request_price: '-1' },
       'invalid_description_metadata',
     ],
   ] as const)(

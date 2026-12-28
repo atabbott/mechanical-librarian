@@ -29,6 +29,14 @@ import {
   tasteQuery,
 } from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
+import {
+  suggestionsAtLimit,
+  suggestionsResume,
+  suggestionsWaiting,
+  tasteAtLimit,
+  tasteLimitResumes,
+  useReviewerSpending,
+} from '../reviewerSpending'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { tasteSectionHeadings } from '../tasteSections'
@@ -159,6 +167,9 @@ function BuildState({
     },
   })
   const waiting = useWaitsUntil(build?.failure ? build.retry_after : null)
+  const unavailable = build?.failure === 'unavailable'
+  const spending = useReviewerSpending(http, unavailable).data
+  const limitResumes = unavailable ? tasteLimitResumes(spending) : null
   const first = view.profile === null
   // After the 25th pick, Covers opens here with focus on the build's state.
   useEffect(() => {
@@ -215,8 +226,18 @@ function BuildState({
     >
       {heading}
       <div className="taste-failure" role="alert">
-        <p>{failureCopy(build.failure, view, build.retry_after, waiting)}</p>
-        {waiting ? null : (
+        {limitResumes !== null ? (
+          <p>
+            {tasteAtLimit(limitResumes, new Date())}{' '}
+            <Link to="/settings" search={{ group: 'reviewer' }}>
+              Settings
+            </Link>
+            .
+          </p>
+        ) : (
+          <p>{failureCopy(build.failure, view, build.retry_after, waiting)}</p>
+        )}
+        {waiting || limitResumes !== null ? null : (
           <button
             type="button"
             aria-disabled={retry.isPending || undefined}
@@ -246,6 +267,39 @@ const clockOrMidnight = (seconds: number) => {
   return /^0?0[:.]00$/u.test(clock) ? 'midnight' : clock
 }
 const works = (count: number) => (count === 1 ? '1 work' : `${count.toLocaleString('en-GB')} works`)
+
+// Suggestions the monthly limit holds (ADR-0120): at the limit, when they
+// resume; while new questions wait for the owner, until they fit.
+function SuggestionsHeld({ view }: { view: TasteProfile }) {
+  const { http } = useReviewContext()
+  const spending = useReviewerSpending(http, view.profile !== null && view.judge.configured).data
+  if (spending?.limit == null) return null
+  const resumes = tasteLimitResumes(spending)
+  const line =
+    resumes !== null && spending.reached?.at != null
+      ? // The build line above says the limit already (`tasteAtLimit`).
+        (view.configured && view.build?.failure === 'unavailable'
+          ? suggestionsResume
+          : suggestionsAtLimit)(resumes, new Date())
+      : spending.taste.suggestions_held
+        ? suggestionsWaiting
+        : null
+  return line === null ? null : (
+    <div className="taste-build">
+      {line === suggestionsWaiting ? (
+        <p>
+          {line}{' '}
+          <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>
+            Activity
+          </Link>
+          .
+        </p>
+      ) : (
+        <p>{line}</p>
+      )}
+    </div>
+  )
+}
 
 // The suggestion model's state, said under the build's (#1372 PR 4b): not set
 // up, stopped for the day, and the works whose check failed with Try again.
@@ -878,6 +932,7 @@ export default function TasteProfileView({
       {failure}
       <BuildState view={view} onStart={onStart} focusBuild={focusBuild} />
       <JudgeState view={view} />
+      <SuggestionsHeld view={view} />
       <Profile view={view} />
     </div>
   )

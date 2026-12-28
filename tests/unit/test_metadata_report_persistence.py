@@ -757,10 +757,14 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("reviewer_access",),
             ("reviewer_access_secrets",),
             ("reviewer_open_charges",),
+            ("reviewer_question_bounds",),
             ("reviewer_requests",),
             ("reviewer_service_holds",),
             ("reviewer_spending",),
+            ("reviewer_spending_limit",),
+            ("reviewer_spending_state",),
             ("reviewer_task_requests",),
+            ("reviewer_unconfirmed_runs",),
             ("shadow_decision_outcomes",),
             ("shadow_outcome_field_facts",),
         ]
@@ -1048,6 +1052,10 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TABLE cover_taste_builds;"
                 "DROP TABLE reviewer_task_requests;"
                 "DROP TABLE reviewer_spending;"
+                "DROP TABLE reviewer_spending_limit;"
+                "DROP TABLE reviewer_spending_state;"
+                "DROP TABLE reviewer_question_bounds;"
+                "DROP TABLE reviewer_unconfirmed_runs;"
                 "DROP TABLE reviewer_open_charges;"
                 "DROP TABLE reviewer_service_holds;"
                 "DROP TABLE library_visit;"
@@ -2881,6 +2889,10 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE cover_taste_builds;"
                     "DROP TABLE reviewer_task_requests;"
                     "DROP TABLE reviewer_spending;"
+                    "DROP TABLE reviewer_spending_limit;"
+                    "DROP TABLE reviewer_spending_state;"
+                    "DROP TABLE reviewer_question_bounds;"
+                    "DROP TABLE reviewer_unconfirmed_runs;"
                     "DROP TABLE reviewer_open_charges;"
                     "DROP TABLE reviewer_service_holds;"
                     "DROP TABLE library_visit;"
@@ -2948,6 +2960,10 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE cover_taste_builds;"
                     "DROP TABLE reviewer_task_requests;"
                     "DROP TABLE reviewer_spending;"
+                    "DROP TABLE reviewer_spending_limit;"
+                    "DROP TABLE reviewer_spending_state;"
+                    "DROP TABLE reviewer_question_bounds;"
+                    "DROP TABLE reviewer_unconfirmed_runs;"
                     "DROP TABLE reviewer_open_charges;"
                     "DROP TABLE reviewer_service_holds;"
                     "DROP TABLE review_case_episodes;"

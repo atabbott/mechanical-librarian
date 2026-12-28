@@ -231,7 +231,7 @@ class CoverTasteJudgeRepository(Protocol):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> tuple[str, bool] | None: ...
+    ) -> tuple[str, bool, bool] | None: ...
 
     def fail(
         self,
@@ -275,6 +275,9 @@ class CoverTasteJudgeService:
         self._recovered = False
         self._idle_until = 0
         self._paused_until = 0
+        # The pause a monthly-limit hold began, and the owner's presses then:
+        # a press since ends it, so what it lets out goes at the next wake.
+        self._held: tuple[int, int] | None = None
         self._noticed_at: int | None = None
         self._queue: list[str] = []
         self._queue_version: int | None = None
@@ -292,20 +295,28 @@ class CoverTasteJudgeService:
             # process's first wake was left by an earlier process.
             repository.interrupt_recovered(now)
             self._recovered = True
-        if now < self._paused_until or now < self._idle_until:
+        pressed = (
+            self._held is not None
+            and self._held[0] == self._paused_until
+            and self._held[1] != self._access.presses
+        )
+        if (now < self._paused_until and not pressed) or now < self._idle_until:
             return False
         active = repository.active()
         model = self._access.current_taste_judge_model()
+        if active is None or model is None:
+            # Nothing can be asked, so nothing waits for the monthly limit.
+            self._access.no_suggestions_due()
+            return False
         if (
-            active is None
-            or model is None
-            or now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
+            now - active.created_at < TASTE_JUDGE_SETTLE_SECONDS
             or repository.building()
             or repository.refusal(now, self._daily_limit)
         ):
             return False
         due = self._next_due(repository, active.version)
         if due is None:
+            self._access.no_suggestions_due()
             self._idle_until = now + _IDLE_SECONDS
             if self._noticed_at is not None:
                 self._noticed_at = None
@@ -390,7 +401,11 @@ class CoverTasteJudgeService:
         candidates: tuple[JudgeCandidate, ...],
     ) -> None:
         try:
-            engine, model, profile, client = self._access.open_taste_judge()
+            # The due suggestions are weighed once a wake against the monthly
+            # limit; held, the judgement is deferred and stays due (S11).
+            engine, model, profile, client = self._access.open_taste_judge(
+                cleared=self._access.suggestions_cleared(len(self._queue) + 1)
+            )
         except ReviewerAccessApplicationError:
             # Nothing was sent or recorded: the engine is out for now.
             self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
@@ -453,29 +468,32 @@ class CoverTasteJudgeService:
             )
             if claimed is None:
                 return
-            judgement_id, first = claimed
+            judgement_id, first, owner = claimed
             failure, stop_day = "unknown_charge", True
             try:
                 # The pair's first question is counted for the upgrade
                 # notice once it is sent; the owner's Try again is not
-                # (#2189).
+                # (#2189), and only it is let past a monthly limit's hold.
                 reply = client.run_taste_judge(
                     profile,
                     request,
                     sent=self._access.counting("cover_taste_judge") if first else None,
+                    owner=owner,
                 )
             except TasteChargeUnknownError:
                 repository.fail(
                     judgement_id, self._clock(), "unknown_charge", stop_day=True
                 )
                 return
-            except ReviewerAccessApplicationError:
+            except ReviewerAccessApplicationError as error:
                 # Refused as its charge opened, so nothing was sent: the field
                 # stays due, asked again once the day or the pause allows it
                 # (#2817).
                 failure, stop_day = "unavailable", False
                 repository.defer(judgement_id, self._clock())
                 self._paused_until = self._clock() + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS
+                if error.code == "spending_held":
+                    self._held = (self._paused_until, self._access.presses)
                 return
             except Exception as error:  # noqa: BLE001 - every other outcome sent no verdict
                 failure, stop_day = "unavailable", False

@@ -59,7 +59,8 @@ const caseKey = (subject: string | null) =>
 export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown[])[] => {
   switch (update.topic) {
     case 'preparation':
-      return [['review-preparation']]
+      // The monthly limit's figures move with preparation (ADR-0120).
+      return [['review-preparation'], ['reviewer-spending']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
       // it, or the Covers, Duplicates, Names, Genres or File health page (with its files on disk) in its place. Never
@@ -85,6 +86,7 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
     default:
       return [
         ['review-preparation'],
+        ['reviewer-spending'],
         ['library'],
         ['attention'],
         ['covers'],

@@ -24,6 +24,7 @@ import type {
   ReviewHttp,
   ReviewerAccessView,
   ReviewerLabAccessView,
+  ReviewerSpendingView,
   SettingsView,
   SettingsWrite,
 } from '../src/api/http'
@@ -32,6 +33,7 @@ import { formatDate, formatWhen } from '../src/dates'
 import {
   createHttp as createBaseHttp,
   idlePreparation,
+  noLimitSpending,
   renderRoute,
   loadRouteModules,
 } from './fixtures'
@@ -2145,7 +2147,10 @@ describe('owner settings route', () => {
     expect(cover.getByText('openai/gpt-4o-mini', { selector: 'dd' })).toBeVisible()
     expect(cover.getByText(/Image input, text output and structured output/u)).toBeVisible()
     expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
+    // With no monthly limit the packaged example cost shows and no estimate
+    // does (ADR-0120, C9).
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
+    expect(cover.queryByText(/Estimate for your|No estimate for this model/u)).toBeNull()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(cover.getByText('A new model or service compares your covers again.')).toBeVisible()
     expect(cover.queryByText(/Metadata observed|Maximum-size|sample|methodology/u)).toBeNull()
@@ -2682,7 +2687,7 @@ it('discloses description prices before activation and preserves the cover task 
   }
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -2747,7 +2752,7 @@ it('saves the description model on Try again after a stale refusal', async () =>
     .fn()
     .mockResolvedValueOnce(initial)
     .mockResolvedValue({ ...initial, revision: 7 })
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi
     .fn()
     .mockRejectedValueOnce(new ApiError(409, 'access_changed'))
@@ -2803,7 +2808,7 @@ it('discloses an unavailable description request price and still saves the model
   const prices = '0.000001 per input token, 0.000002 per output token, Unavailable per request.'
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => initial)
-  http.testDescriptionModel = vi.fn(async () => metadata)
+  http.testDescriptionModel = vi.fn(async () => ({ ...metadata, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => ({
     ...initial,
     revision: 4,
@@ -3044,7 +3049,7 @@ it('shows a failed OpenRouter description selection under its button, above Refr
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
-  http.testDescriptionModel = vi.fn(async () => descriptionModel)
+  http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
   http.configureOpenRouter = vi.fn(async () => {
     throw new ApiError(400, 'invalid_key')
   })
@@ -3178,6 +3183,290 @@ it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () 
   expect(cover.queryByText(/about \$0\.00/u)).toBeNull()
 })
 
+// With a monthly limit each cover and description model says its estimate for
+// every work in place of the packaged example cost (ADR-0120 decision 15, C9).
+const limitedSpending = (estimate: number | null): ReviewerSpendingView => ({
+  ...noLimitSpending,
+  limit: 30,
+  left: 11_600_000_000,
+  estimates:
+    estimate === null
+      ? []
+      : [
+          {
+            task: 'cover_observation',
+            engine: 'openrouter',
+            model: 'openai/gpt-6-luna',
+            works: 1722,
+            per_question: 15_680_000,
+            estimate,
+          },
+        ],
+})
+
+it('says the estimate for every work beside a model and never lends it to typed models', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(27_000_000_000))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+    cover_metadata: {
+      model: 'openai/gpt-6-luna',
+      observed_at: 1700000000,
+      prompt_price: '0.000001',
+      completion_price: null,
+      image_price: '0',
+      request_price: null,
+    },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(await cover.findByText('Estimate for your 1,722 works: about $27')).toBeVisible()
+  expect(screen.queryByText(/Example cost per 1,000 works|measured run/u)).toBeNull()
+  // Covers are counted per work, as the cost is (#1863).
+  expect(screen.getByText('Looks at each work’s covers and tells you what it sees.')).toBeVisible()
+  expect(screen.queryByText(/each book’s covers/u)).toBeNull()
+  expect(
+    cover.getByText(/0.000001 per input token, Unavailable per output token, 0 per image/u),
+  ).toBeVisible()
+  expect(cover.queryByText(/2023|1700000000|sample|Maximum-size/u)).toBeNull()
+  const user = userEvent.setup()
+  await pickModel(user, 'Cover model', 'Custom model ID')
+  await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/unsaved')
+  expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
+  expect(cover.getByText('No estimate for this model.')).toBeVisible()
+  expect(cover.queryByText(/0.000001 per input token/u)).toBeNull()
+})
+
+it('says only the no-price sentence beside a saved model that lists no price', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => ({
+    ...limitedSpending(null),
+    unpriced_tasks: ['cover_observation' as const],
+    estimates: [
+      {
+        task: 'cover_observation' as const,
+        engine: 'openrouter' as const,
+        model: 'openai/gpt-6-luna',
+        works: 1722,
+        per_question: null,
+        estimate: null,
+      },
+    ],
+  }))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(
+    await cover.findByText(
+      'This model lists no price, so it is not asked while you have a monthly limit.',
+    ),
+  ).toBeVisible()
+  expect(cover.queryByText('No estimate for this model.')).toBeNull()
+})
+
+it.each([
+  ['off', null, null, false],
+  [
+    'a Claude family',
+    { engine: 'anthropic' as const, family: 'claude_sonnet' as const },
+    null,
+    true,
+  ],
+  [
+    'an OpenRouter model',
+    null,
+    { engine: 'openrouter' as const, model: 'anthropic/claude-sonnet-5.5' },
+    true,
+  ],
+] as const)(
+  'says the taste profile estimate only while its task has a model: %s',
+  async (_name, mapping, openRouter, shown) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...limitedSpending(null),
+      taste: { build: 400_000_000, suggestions_held: false },
+    }))
+    http.getReviewerAccess = vi.fn(async () => ({
+      ...reviewerView,
+      openrouter_key_configured: openRouter !== null,
+      taste_mapping: openRouter,
+    }))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(reviewerView.revision, {
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: null,
+          description_rewrite: null,
+          cover_taste_build: mapping,
+          cover_taste_judge: null,
+        },
+      }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+    const taste = within(await findReviewerRow('Taste profile'))
+    await waitFor(() => expect(http.getReviewerSpending).toHaveBeenCalled())
+    if (shown)
+      expect(await taste.findByText('Estimate for one taste profile: about $0.40')).toBeVisible()
+    else {
+      await waitFor(() => expect(taskSelect('Taste profile')).toHaveValue('off'))
+      expect(taste.queryByText(/Estimate for one taste profile/u)).toBeNull()
+    }
+    expect(screen.queryByText(/suggestions due/u)).toBeNull()
+  },
+)
+
+it('says an estimate under a dollar in cents, rounded up', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(395_000_001))
+  http.getReviewerAccess = vi.fn(async () => ({
+    ...openRouterKeyed,
+    mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
+  }))
+  renderRoute('/settings?group=reviewer', http)
+  const cover = within(await findReviewerRow('Cover reviewer'))
+  expect(await cover.findByText('Estimate for your 1,722 works: about $0.40')).toBeVisible()
+})
+
+// A cover model change while a monthly limit is set (ADR-0120 decision 16):
+// a fitting estimate saves with "ask" and no dialog; one that does not fit
+// asks first, and Escape is Cancel; one with no estimate saves as before.
+describe('the model change dialog', () => {
+  const change = async (estimate: number | null) => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const spending = limitedSpending(null)
+    http.getReviewerSpending = vi.fn(async () => ({
+      ...spending,
+      estimates:
+        estimate === null
+          ? []
+          : [
+              {
+                task: 'cover_observation' as const,
+                engine: 'openrouter' as const,
+                model: 'example/new',
+                works: 1722,
+                per_question: 15_680_000,
+                estimate,
+              },
+            ],
+    }))
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.configureOpenRouter = vi.fn(async () => ({ ...openRouterKeyed, revision: 1 }))
+    renderRoute('/settings?group=reviewer', http)
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    const user = userEvent.setup()
+    await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+    await pickModel(user, 'Cover model', 'Custom model ID')
+    await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/new')
+    if (estimate !== null) await cover.findByText(/^Estimate for your 1,722 works: about /u)
+    const use = cover.getByRole('button', { name: 'Use for cover reviews' })
+    await user.click(use)
+    return { http, user, use }
+  }
+
+  it('saves a change whose estimate fits with ask, and no dialog', async () => {
+    const { http } = await change(3_000_000_000)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      model: 'example/new',
+      spending: 'ask',
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('saves a change with no estimate without a dialog or an answer', async () => {
+    const { http } = await change(null)
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalled())
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).not.toHaveProperty('spending')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks first when the estimate does not fit; Escape is Cancel and returns focus', async () => {
+    const { http, user, use } = await change(27_000_000_000)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Estimate is more than is left this month',
+    })
+    expect(
+      within(dialog).getByText(
+        'example/new compares the covers of your 1,722 works again, an estimated $27. $11.60 of your $30 monthly limit is left. At the limit, books are prepared without the remaining comparisons.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Ask until the limit', 'Change model without new questions', 'Cancel'])
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(use).toHaveFocus()
+    expect(http.configureOpenRouter).not.toHaveBeenCalled()
+    await user.click(use)
+    await user.click(
+      await screen.findByRole('button', { name: 'Change model without new questions' }),
+    )
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'without',
+    })
+  })
+
+  it('sends ask when the owner chooses to ask until the limit', async () => {
+    const { http, user } = await change(27_000_000_000)
+    await user.click(await screen.findByRole('button', { name: 'Ask until the limit' }))
+    await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+      spending: 'ask',
+    })
+  })
+})
+
+// R5: a description model tested on OpenRouter brings its own estimate, so
+// choosing one that does not fit asks first like any listed model.
+it('asks first for a tested OpenRouter description model whose estimate does not fit', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view())
+  http.getReviewerSpending = vi.fn(async () => limitedSpending(null))
+  http.getReviewerAccess = vi.fn(async () => describedOpenRouter)
+  http.testDescriptionModel = vi.fn(async () => ({
+    ...descriptionModel,
+    estimate: {
+      task: 'description_rewrite' as const,
+      engine: 'openrouter' as const,
+      model: descriptionModel.model,
+      works: 1722,
+      per_question: 17_421_000,
+      estimate: 30_000_000_000,
+    },
+  }))
+  http.configureOpenRouter = vi.fn(async () => describedOpenRouter)
+  renderRoute('/settings?group=reviewer', http)
+  const use = await screen.findByRole('button', {
+    name: 'Use this OpenRouter model for descriptions',
+  })
+  await user.click(screen.getByRole('button', { name: 'Test description model and prices' }))
+  const description = within(reviewerRow('Description adviser'))
+  expect(await description.findByText('Estimate for your 1,722 works: about $30')).toBeVisible()
+  await user.click(use)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Estimate is more than is left this month',
+  })
+  await user.click(within(dialog).getByRole('button', { name: 'Ask until the limit' }))
+  await waitFor(() => expect(http.configureOpenRouter).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(http.configureOpenRouter).mock.calls[0]?.[0]).toMatchObject({
+    spending: 'ask',
+  })
+})
+
 // #1584: a pending reviewer command keeps its button focused. The button is
 // aria-disabled, not natively disabled, and a second press sends nothing.
 const configuredOpenRouter: ReviewerAccessView = {
@@ -3279,7 +3568,7 @@ it.each<
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => access)
-    http.testDescriptionModel = vi.fn(async () => descriptionModel)
+    http.testDescriptionModel = vi.fn(async () => ({ ...descriptionModel, estimate: null }))
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)

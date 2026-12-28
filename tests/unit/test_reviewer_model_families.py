@@ -59,6 +59,14 @@ def test_the_table_pins_each_family_to_one_model_and_posture() -> None:
     ] == [100_000, None, None, 272_000, 272_000, 272_000]
 
 
+def test_every_family_carries_the_one_day_its_prices_were_checked() -> None:
+    """Settings says one date for Claude and GPT, so every entry carries the
+    same day (ADR-0120 decision 7)."""
+    assert {entry.prices_checked for entry in model_families().families} == {
+        "2026-12-27"
+    }
+
+
 def test_lookups_resolve_only_the_tables_own_pairs() -> None:
     for family, engine in FAMILY_ENGINES.items():
         entry = family_entry(family)
@@ -106,6 +114,9 @@ def _with(change: Any) -> dict[str, Any]:
         lambda t: t["families"][0]["prices"].update(input="NaN"),
         lambda t: t["families"][0]["prices"].update(input=1),
         lambda t: t["families"][0]["image_tokens"].update(kind="pixels"),
+        lambda t: t["families"][0].update(prices_checked="2026-13-01"),
+        lambda t: t["families"][0].update(prices_checked="27 December 2026"),
+        lambda t: t["families"][0].pop("prices_checked"),
         lambda t: t["families"][0].update(base_url="https://example.test"),
         lambda t: t.update(schema_version="reviewer-model-families-v0"),
     ),

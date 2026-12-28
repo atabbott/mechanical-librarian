@@ -17,8 +17,10 @@ fixture. Format 10 to 11 recreates the daily request count, which then counts
 cover comparisons and description rewrites (#2773), over the frozen v10
 fixture. Format 11 to 12 changes no row (#2876), over the frozen v11 fixture,
 format 12 to 13 adds the empty tables of what each reviewer question costs
-(#2278), over the frozen v12 fixture, and format 13 to 14 the empty table of
-each library's genre list changes (#1347), over the frozen v13 fixture.
+(#2278), over the frozen v12 fixture, format 13 to 14 the empty table of
+each library's genre list changes (#1347), over the frozen v13 fixture, and
+format 14 to 15 the empty monthly limit table (#2278), over the frozen v14
+fixture.
 """
 
 from __future__ import annotations
@@ -1409,13 +1411,15 @@ def _at_this_format(
     dump: dict[str, list[tuple[Any, ...]]],
 ) -> dict[str, list[tuple[Any, ...]]]:
     """An earlier format's dump as this build's format keeps it: each daily request row
-    (#2773) with neither limit time, and no genre list change (#1347)."""
+    (#2773) with neither limit time, no genre list change (#1347) and no monthly
+    limit (#2278)."""
     return {
         **dump,
         "reviewer_task_requests": [
             (*row, None, None) for row in dump["reviewer_task_requests"]
         ],
         "genre_list_changes": [],
+        "reviewer_spending_limit": [],
     }
 
 
@@ -2381,8 +2385,8 @@ def test_the_frozen_v11_fixture_migrates_to_format_12_keeping_its_settings(
 ) -> None:
     """The step changes nothing: format 12's settings schema admits an
     optional browser address, and the frozen v11 owner settings, which name
-    none, stay byte for byte, as every other ledger row does. The later step
-    adds only the empty genre list table."""
+    none, stay byte for byte, as every other ledger row does. The later
+    steps add only the empty genre list and monthly limit tables."""
     (step,) = (
         value for value in ledger_migrations.LEDGER_MIGRATIONS if value.source == 11
     )
@@ -2473,17 +2477,19 @@ def test_the_frozen_v12_fixture_migrates_to_format_13_keeping_every_ledger_row(
             rewrite(path, refused)
 
 
-def test_the_oldest_fixture_reaches_format_13_with_both_charge_tables_empty(
+def test_the_oldest_fixture_reaches_this_format_with_the_charge_tables_empty(
     tmp_path: Path,
 ) -> None:
     """The whole chain from the frozen v1 ledger ends with both charge tables
-    created empty, as the step from format 12 makes them."""
+    and the limit table created empty, as the steps from formats 12 and 14
+    make them."""
     path = _copy(tmp_path / "data", _fixture(1))
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     assert _audit(path)[-1] == (1, schema.LEDGER_FORMAT_VERSION)
     after = ledger_dump(path)
     assert after["reviewer_open_charges"] == after["reviewer_spending"] == []
+    assert after["reviewer_spending_limit"] == []
     assert opens(path)
 
 
@@ -2533,8 +2539,8 @@ def test_the_frozen_v13_fixture_migrates_keeping_every_ledger_row(
     }
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == _GENRE_STEP + 1
-    assert _audit(path)[-1] == (_GENRE_STEP, _GENRE_STEP + 1)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION
+    assert _audit(path)[-1] == (_GENRE_STEP, schema.LEDGER_FORMAT_VERSION)
     after = ledger_dump(path)
     assert after["genre_list_changes"] == []
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -2560,3 +2566,76 @@ def test_the_frozen_v13_fixture_migrates_keeping_every_ledger_row(
                 connection.execute(statement)
     finally:
         connection.close()
+
+
+# --- The real chain: format 14 to 15, the monthly spending limit (#2278) -----
+
+_V14 = _fixture(14)
+
+
+def test_the_frozen_ddl_of_format_15_is_this_builds() -> None:
+    """The step's v15 literal is this build's DDL, and it creates only the
+    limit table: no earlier object is dropped or altered."""
+    (step,) = (
+        value for value in ledger_migrations.LEDGER_MIGRATIONS if value.source == 14
+    )
+    build = {name: sql for _, name, _, sql in schema.build_partition().ledger_objects}
+    assert (
+        ledger_migrations.V15_REVIEWER_SPENDING_LIMIT_SQL
+        == build["reviewer_spending_limit"]
+    )
+    assert step.replaced == ()
+    assert step.created == frozenset({("table", "reviewer_spending_limit")})
+    assert not _query(
+        _V14,
+        "SELECT name FROM sqlite_master WHERE name='reviewer_spending_limit'",
+    )
+
+
+def test_the_frozen_v14_fixture_migrates_to_format_15_with_no_limit(
+    tmp_path: Path,
+) -> None:
+    """The real command over the frozen v14 ledger keeps every earlier row,
+    the charges and taste builds included, and creates the limit table with
+    no row: no limit after the upgrade. Its checks then hold."""
+    path = _copy(tmp_path / "data", _V14)
+    before = ledger_dump(path)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 15
+    assert _audit(path)[-1] == (14, 15)
+    after = ledger_dump(path)
+    assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
+        t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
+    } | {"reviewer_spending_limit": []}
+    assert after["reviewer_spending"] and after["cover_taste_builds"]
+    assert _not_byte_for_byte(path) == []
+    assert opens(path)
+    rewrite(
+        path,
+        "INSERT INTO reviewer_spending_limit(singleton,limit_dollars,revision,"
+        "changed_at) VALUES(1,10000,1,0)",
+    )
+    rewrite(
+        path,
+        "UPDATE reviewer_spending_limit SET limit_dollars=NULL,revision=2,"
+        "answer='without',answer_month='2026-12',answer_revision=2,"
+        "answered_at=5",
+    )
+    for refused in (
+        "UPDATE reviewer_spending_limit SET limit_dollars=0",
+        "UPDATE reviewer_spending_limit SET limit_dollars=10001",
+        "UPDATE reviewer_spending_limit SET limit_dollars=1.5",
+        "UPDATE reviewer_spending_limit SET limit_dollars='thirty'",
+        "UPDATE reviewer_spending_limit SET revision=0",
+        "UPDATE reviewer_spending_limit SET answer='maybe'",
+        "UPDATE reviewer_spending_limit SET answer_month='Dec 2026'",
+        "UPDATE reviewer_spending_limit SET answer_revision=NULL",
+        "UPDATE reviewer_spending_limit SET pressed=2",
+        "UPDATE reviewer_spending_limit SET answer=NULL,answer_month=NULL,"
+        "answer_revision=NULL,answered_at=NULL,pressed=1",
+        "INSERT INTO reviewer_spending_limit(singleton,revision,changed_at) "
+        "VALUES(2,1,0)",
+    ):
+        with pytest.raises(sqlite3.IntegrityError):
+            rewrite(path, refused)

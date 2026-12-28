@@ -1,6 +1,14 @@
 {
   "body": {
     "completion_price": "0.000002",
+    "estimate": {
+      "engine": "openrouter",
+      "estimate": 0,
+      "model": "example/vision",
+      "per_question": 1713055,
+      "task": "description_rewrite",
+      "works": 0
+    },
     "model": "example/vision",
     "observed_at": 1,
     "prompt_price": "0.000001",

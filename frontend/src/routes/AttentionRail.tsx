@@ -3,10 +3,18 @@ import type { RefObject } from 'react'
 import type { InfiniteData, UseInfiniteQueryResult } from '@tanstack/react-query'
 
 import { BuildMismatchError } from '../api/http'
-import type { AttentionItemView, AttentionView, LibrarySearch } from '../api/http'
+import type { AttentionItemView, AttentionView, LibrarySearch, ReviewHttp } from '../api/http'
 import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { UpgradeNotice } from '../components/UpgradeNotice'
+import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
+import {
+  attentionWaiting,
+  shownWaiting,
+  suggestionsHeld,
+  suggestionsWaitingLine,
+  useReviewerSpending,
+} from '../reviewerSpending'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
@@ -281,6 +289,7 @@ export const AttentionRail = ({
         <button onClick={closeAttention}>Close</button>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={attentionHeading} brief />
+      <SpendingWaitingLine http={http} heading={attentionHeading} />
       {attention.data === undefined && attention.error instanceof BuildMismatchError ? (
         <StaleBuildRead lead="Attention was not loaded." ref={attentionRetry} />
       ) : attention.data === undefined ? (
@@ -393,5 +402,33 @@ export const AttentionRail = ({
         </>
       )}
     </aside>
+  )
+}
+
+// New reviewer questions that wait for the owner's press, beside the upgrade
+// notice, with the press as Activity has it (decision 16). Once it goes, focus
+// moves to the rail's heading.
+function SpendingWaitingLine({
+  http,
+  heading,
+}: {
+  http: ReviewHttp
+  heading: RefObject<HTMLHeadingElement | null>
+}) {
+  const spending = useReviewerSpending(http).data
+  const waiting = shownWaiting(spending)
+  // Only cover suggestions wait: said as a yes or no (decision 16).
+  const suggestions =
+    waiting === null && suggestionsHeld(spending) && (spending?.reached?.at ?? null) === null
+  return spending === undefined || (waiting === null && !suggestions) ? null : (
+    <div className="attention-spending">
+      <p>
+        {waiting === null ? suggestionsWaitingLine(spending) : attentionWaiting(spending, waiting)}
+      </p>
+      <AskUntilTheLimit
+        revision={spending.revision}
+        focusAfter={() => heading.current?.focus({ preventScroll: true })}
+      />
+    </div>
   )
 }

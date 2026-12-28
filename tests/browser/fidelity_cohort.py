@@ -4078,6 +4078,24 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     # library has had no regeneration, so there is none (#2039).
     if path == "/api/v1/upgrade-notice":
         return {"schema_version": UPGRADE_NOTICE_SCHEMA, "notice": None}
+    # Activity, Attention, covers and Settings read the reviewer's month; the
+    # cohort's owner has set no monthly limit (#2278).
+    if path == "/api/v1/reviewer-spending":
+        return {
+            "estimates": [],
+            "left": None,
+            "limit": None,
+            "month": "2026-12",
+            "reached": None,
+            "read": None,
+            "revision": 0,
+            "taste": {"build": None, "suggestions_held": False},
+            "unconfirmed": {"amount": 0, "questions": 0},
+            "unpriced_questions": 0,
+            "unpriced_tasks": [],
+            "used": 0,
+            "waiting": None,
+        }
     if path.startswith("/api/v1/activity/") and path.endswith("/transitions"):
         after_sequence = int(query.get("after_sequence", ["0"])[0])
         transitions = [

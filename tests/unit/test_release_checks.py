@@ -6,11 +6,13 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from scripts.release_checks import (
     IMAGE,
+    ROOT,
     Facts,
     GitFacts,
     GitHubFacts,
@@ -23,6 +25,8 @@ from scripts.release_checks import (
     main,
     parse_python_version,
     parse_tag,
+    price_table,
+    prices_checked,
     refusals,
     rehearsal_version,
 )
@@ -160,6 +164,60 @@ def _facts(tag: str = "v1.0.0", **changes: object) -> Facts:
 
 def test_a_promoted_final_with_every_check_green_is_not_refused() -> None:
     assert refusals(_facts()) == ()
+
+
+_DAY = 86_400
+_CHECKED = 20_814  # 2026-12-27, in days since 1970
+
+
+@pytest.mark.parametrize("tag", ("v1.0.0", "v1.0.0-rc.3"))
+@pytest.mark.parametrize(
+    ("days", "refused"), ((0, False), (30, False), (31, True), (400, True))
+)
+def test_a_price_table_older_than_30_days_at_the_tagged_commit_is_refused(
+    tag: str, days: int, refused: bool
+) -> None:
+    """ADR-0120 decision 7: the lab prices a release ships were checked at
+    most 30 days before its tagged commit; a candidate is held to it too."""
+    facts = _facts(
+        tag,
+        git=_git_facts(commit_time=(_CHECKED + days) * _DAY + 3_600),
+        prices_checked=("2026-12-27",),
+    )
+    found = [line for line in refusals(facts) if "price table" in line]
+    assert found == (
+        [
+            "the reviewer price table was checked on 2026-12-27, more than 30"
+            " days before the tagged commit"
+        ]
+        if refused
+        else []
+    )
+
+
+@pytest.mark.parametrize(("days", "refused"), ((-1, True), (0, False), (1, False)))
+def test_a_price_table_checked_after_the_tagged_commit_is_refused(
+    days: int, refused: bool
+) -> None:
+    """F-obs3: no family's prices were checked after the tagged commit's
+    day: such a day cannot be true, and the age check would trust it."""
+    facts = _facts(
+        "v1.0.0",
+        git=_git_facts(commit_time=(_CHECKED + 1 + days) * _DAY + 3_600),
+        prices_checked=("2026-12-27", "2026-12-28"),
+    )
+    found = [line for line in refusals(facts) if "price table" in line]
+    assert found == (
+        ["the reviewer price table was checked on 2026-12-28, after the tagged commit"]
+        if refused
+        else []
+    )
+
+
+def test_the_shipped_price_table_names_the_days_it_was_checked() -> None:
+    checked = prices_checked(ROOT)
+    assert checked
+    assert all(len(day) == 10 for day in checked)
 
 
 @pytest.mark.parametrize(
@@ -422,6 +480,16 @@ def _commit(root: Path, path: str, text: str) -> str:
     return _run(root, "git", "rev-parse", "HEAD")
 
 
+def _commit_price_table(root: Path) -> None:
+    """A price table checked today, so the commits made now may release."""
+    today = datetime.now(UTC).date().isoformat()
+    _commit(
+        root,
+        price_table().as_posix(),
+        json.dumps({"families": [{"prices_checked": today}]}),
+    )
+
+
 @pytest.fixture
 def repository(tmp_path: Path) -> Path:
     root = tmp_path / "repository"
@@ -431,6 +499,7 @@ def repository(tmp_path: Path) -> Path:
     _run(root, "git", "config", "user.name", "Release Test")
     _run(root, "git", "config", "tag.gpgSign", "false")
     _run(root, "git", "config", "commit.gpgSign", "false")
+    _commit_price_table(root)
     _commit(root, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0rc1"\n')
     _run(root, "git", "tag", "-a", "-m", "rc1", "v1.0.0-rc.1")
     _run(root, "git", "update-ref", "refs/remotes/origin/release/1.0", "HEAD")
@@ -515,6 +584,7 @@ def test_a_candidate_with_the_wrong_version_cannot_qualify_a_final(
     _run(root, "git", "config", "user.name", "Release Test")
     _run(root, "git", "config", "tag.gpgSign", "false")
     _run(root, "git", "config", "commit.gpgSign", "false")
+    _commit_price_table(root)
     _commit(
         root, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0.dev0"\n'
     )

@@ -288,8 +288,11 @@ class DescriptionAdviceService:
         try:
             if candidate is None:
                 # Refused, as access changed, unless it is still the
-                # question this request was prepared for.
-                dispatch = self._access.dispatch_description_rewrite(identity)
+                # question this request was prepared for. The owner's own
+                # Retry is never held by a monthly limit (ADR-0120).
+                dispatch = self._access.dispatch_description_rewrite(
+                    identity, owner=retried == "owner"
+                )
                 try:
                     # A question with no kept answer is counted for the
                     # upgrade notice once it is sent, whatever then becomes
@@ -327,10 +330,17 @@ class DescriptionAdviceService:
             )
         except ReviewerAccessApplicationError as error:
             # Refused unsent, so never counted (#2189). At its daily limit
-            # (#2773) it says so: it is asked once more by itself, and there
-            # is nothing to check in Settings (#2798).
-            if error.code == "daily_limit":
-                failure = "daily_limit"
+            # (#2773), at or held by the monthly limit, or while its service
+            # is paused for charges it did not confirm (ADR-0120), it says so:
+            # it is asked once more by itself, and there is nothing to check
+            # in Settings (#2798).
+            if error.code in {
+                "daily_limit",
+                "spending_limit",
+                "spending_held",
+                "unconfirmed_charges",
+            }:
+                failure = error.code
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None

@@ -90,6 +90,11 @@ _REVIEWER_COMMIT: Row = {
     **{(422, code): "pre-commit" for code in _REVIEWER_422},
 }
 _REVIEWER_NO_COMMIT: Row = dict.fromkeys(_REVIEWER_COMMIT, "no-commit")
+_SPENDING_WRITE: Row = {
+    (409, "spending_stale"): "pre-commit",
+    (422, "spending_invalid"): "pre-commit",
+    (503, "spending_unavailable"): "post-commit",
+}
 
 # `_case_call`: ReviewWebError / ReviewApplicationError only. The committing
 # calls raise neither after their commit: a cover retry's post-commit failure
@@ -335,6 +340,11 @@ INVENTORY: dict[tuple[str, str], Row] = {
     # built outside the post-commit catch (`_refresh_openrouter` `else:`).
     ("POST", "/api/v1/reviewer-access/openrouter/refresh"): _REVIEWER_COMMIT,
     ("PUT", "/api/v1/reviewer-access/selection"): _REVIEWER_COMMIT,
+    # The monthly limit and the owner's press (ADR-0120): a stale revision or
+    # a bad amount is refused before the one transaction; a store fault can
+    # follow its commit, as the answer is read after it.
+    ("PUT", "/api/v1/reviewer-spending/limit"): _SPENDING_WRITE,
+    ("POST", "/api/v1/reviewer-spending/ask"): _SPENDING_WRITE,
     # A lab's key check runs before its one write; the view after the commit
     # is built from that write's answer (`configure_lab`, `clear_lab`).
     ("PUT", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,

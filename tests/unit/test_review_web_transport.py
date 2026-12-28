@@ -4150,6 +4150,8 @@ _REVIEWER_MUTATIONS = (
     ("put", "/api/v1/reviewer-access/openai"),
     ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
+    ("put", "/api/v1/reviewer-spending/limit"),
+    ("post", "/api/v1/reviewer-spending/ask"),
 )
 
 
@@ -4533,6 +4535,9 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),
         ("put", "/api/v1/reviewer-access/selection"),
         ("get", "/api/v1/reviewer-access/labs"),
+        ("get", "/api/v1/reviewer-spending"),
+        ("put", "/api/v1/reviewer-spending/limit"),
+        ("post", "/api/v1/reviewer-spending/ask"),
         ("put", "/api/v1/reviewer-access/anthropic"),
         ("delete", "/api/v1/reviewer-access/anthropic"),
         ("put", "/api/v1/reviewer-access/openai"),
@@ -6393,3 +6398,162 @@ def test_history_carries_each_description_values_copy(tmp_path: Path) -> None:
     finally:
         next(context, None)
         store.close()
+
+
+def test_the_spending_routes_without_reviewer_access_are_spending_unavailable(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """With no reviewer access authority, the spending view and the limit's
+    save answer 503 `spending_unavailable` (ADR-0120)."""
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+            reviewer_access=None,
+        ),
+        base_url="https://review.test",
+    )
+    login = web.login()
+    headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+    for response in (
+        web.client.get("/api/v1/reviewer-spending"),
+        web.client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 30, "expected_revision": 0},
+        ),
+        web.client.post(
+            "/api/v1/reviewer-spending/ask",
+            headers=headers,
+            json={"expected_revision": 0},
+        ),
+    ):
+        assert response.status_code == 503, response.text
+        assert response.json()["error"]["code"] == "spending_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/api/v1/reviewer-spending/ask", {"expected_revision": 0}),
+        *(
+            (
+                "put",
+                f"/api/v1/reviewer-access/{engine}",
+                {
+                    "expected_revision": 1,
+                    "api_key": "synthetic-key",
+                    "spending": "ask",
+                    **({"model": "example/vision"} if engine == "openrouter" else {}),
+                },
+            )
+            for engine in ("openrouter", "anthropic", "openai")
+        ),
+        (
+            "put",
+            "/api/v1/reviewer-access/selection",
+            {"expected_revision": 1, "engine": None, "spending": "ask"},
+        ),
+    ],
+)
+def test_an_answer_that_lets_questions_be_asked_needs_the_session_and_its_token(
+    web: ReviewWebContext[FakeReviewRepository],
+    tmp_path: Path,
+    method: str,
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """The press and each reviewer save carrying `spending` need the owner
+    session and its request token (ADR-0120 decision 21); refused, nothing
+    is answered and nothing is released."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        store.set_spending_limit(30, 0, 100)
+        assert (
+            client.request(method, path, headers=web.origin, json=body).status_code
+            == 401
+        )
+        web.login()
+        # A save without the header at all is refused as invalid before it
+        # is read, as every reviewer save is.
+        for token, status in (
+            ({}, 403 if "spending" in path else 422),
+            ({"x-csrf-token": "bad"}, 403),
+        ):
+            refused = client.request(
+                method, path, headers={**web.origin, **token}, json=body
+            )
+            assert refused.status_code == status, refused.text
+        assert store._connection.execute(
+            "SELECT answer,pressed FROM reviewer_spending_limit"
+        ).fetchall() == [(None, 0)]
+    finally:
+        client.close()
+        repository.close()
+
+
+def test_the_monthly_limit_needs_the_session_and_its_token_and_echoes_no_amount(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """The spending view and the limit's save need the owner session, the
+    save its token as well (ADR-0120 decision 21); a stale save is 409 and a
+    bad amount 422, neither echoing what was sent."""
+    client, _store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        body = {"limit": 30, "expected_revision": 0}
+        assert client.get("/api/v1/reviewer-spending").status_code == 401
+        unsigned = client.put(
+            "/api/v1/reviewer-spending/limit", headers=web.origin, json=body
+        )
+        assert unsigned.status_code == 401
+        login = web.login()
+        for token in ({}, {"x-csrf-token": "bad"}):
+            refused = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers={**web.origin, **token},
+                json=body,
+            )
+            assert refused.status_code == 403, refused.text
+        view = client.get("/api/v1/reviewer-spending")
+        assert view.status_code == 200
+        assert (view.json()["limit"], view.json()["revision"]) == (None, 0)
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        saved = client.put(
+            "/api/v1/reviewer-spending/limit", headers=headers, json=body
+        )
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["limit"], saved.json()["revision"]) == (30, 1)
+        stale = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": 4321, "expected_revision": 0},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "spending_stale"
+        assert b"4321" not in stale.content
+        for limit in (0, 10_001, "4321", 43.5):
+            invalid = client.put(
+                "/api/v1/reviewer-spending/limit",
+                headers=headers,
+                json={"limit": limit, "expected_revision": 1},
+            )
+            assert invalid.status_code == 422, invalid.text
+            assert invalid.json()["error"]["code"] == "spending_invalid"
+            assert str(limit).encode() not in invalid.content
+        removed = client.put(
+            "/api/v1/reviewer-spending/limit",
+            headers=headers,
+            json={"limit": None, "expected_revision": 1},
+        )
+        assert removed.json()["limit"] is None
+    finally:
+        client.close()
+        repository.close()
