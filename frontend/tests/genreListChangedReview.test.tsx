@@ -4,7 +4,14 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../src/api/http'
 import type { CaseDetailView, ReviewHttp } from '../src/api/http'
-import { createHttp, detail, library, loadRouteModules, renderRoute } from './fixtures'
+import {
+  createHttp,
+  detail,
+  focusSettled,
+  library,
+  loadRouteModules,
+  renderRoute,
+} from './fixtures'
 
 beforeAll(loadRouteModules)
 
@@ -112,6 +119,8 @@ describe('a genres answer after the genre list changed', () => {
     const http = refusing([genres])
     const { router } = renderRoute(address, http)
     await screen.findByRole('radio', { name: 'Choose proposed value: Fantasy · Mystery' })
+    // The page takes keys only once the opened work's focus has settled.
+    await focusSettled()
     await act(async () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: '2' })
     })
