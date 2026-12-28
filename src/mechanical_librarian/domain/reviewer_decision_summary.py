@@ -7,7 +7,6 @@ import re
 from typing import cast
 
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
-from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
     AUDIO_FILE_FORMATS,
@@ -24,7 +23,6 @@ from mechanical_librarian.domain.proposal_set import (
     BibliographicCombination,
     ProposalOutcome,
     narrator_candidate_set_agrees,
-    owner_link_reached,
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
 )
@@ -117,7 +115,6 @@ def validate_candidate_decision_summary(
             "bibliographic_compatibility_ids",
             "creator_roles",
             "independent_title",
-            "owner_link_only",
             "recording_support",
             "narrator_agreement",
             "evidence_scope",
@@ -145,7 +142,6 @@ def validate_candidate_decision_summary(
         raise DecisionSummaryValueError("candidate decision summary is invalid")
     if (
         type(summary["recording_support"]) is not bool
-        or type(summary["owner_link_only"]) is not bool
         or type(summary["narrator_agreement"]) is not bool
         or summary["narrator_agreement"]
         and destination != "narrators"
@@ -529,9 +525,6 @@ def candidate_decision_summary(
     )
     return {
         "narrator_agreement": narrator_agreement,
-        "owner_link_only": owner_link_only(
-            report, tuple(cast("list[str]", alternative["evidence_references"]))
-        ),
         "recording_support": any(
             provider_candidate_represents_target_recording(report, provider, candidate)
             and (
@@ -576,57 +569,6 @@ def candidate_decision_summary(
             "target_only_preservation": 0,
         },
     }, role_references
-
-
-def owner_link_only(
-    report: MetadataReport,
-    references: tuple[str, ...],
-    destination: TargetDestination | None = None,
-    value: object = None,
-    current: object = None,
-) -> bool:
-    """Whether a value stands on what only the link kept.
-
-    A record that reached the report only through the owner's link or its
-    anchor (`owner_link_reached`, #1477) is the owner's choice, not a
-    source's independent agreement: until the link rules qualify, no
-    automatic decision binds it (shadow-first, S26). A value qualifies when
-    every provider record it cites is such a record. A list of text `value`
-    for `destination` (tags, genres) also qualifies when one member is
-    supported only by such records: every cited claim matching it is in one.
-    A member already in `current`, or matched by no cited claim, is the
-    owner's or derived, so it never counts (#2331).
-    """
-    if report.owner_link is None:
-        return False
-    cited = set(references)
-    records = [
-        (candidate, owner_link_reached(report, provider, candidate) is not None)
-        for provider in report.providers
-        for candidate in provider.candidates
-        if cited.intersection(claim.reference for claim in candidate.claims)
-    ]
-    if records and all(reached for _, reached in records):
-        return True
-    if destination is None or type(value) not in {list, tuple}:
-        return False
-    held = current if type(current) in {list, tuple} else ()
-    for member in cast("list[object] | tuple[object, ...]", value):
-        if type(member) is not str or any(
-            values_match(destination, existing, member)
-            for existing in cast("list[object] | tuple[object, ...]", held)
-        ):
-            continue
-        support = [
-            reached
-            for candidate, reached in records
-            for claim in candidate.claims
-            if claim.reference in cited
-            and values_match(destination, claim.value, member)
-        ]
-        if support and all(support):
-            return True
-    return False
 
 
 def proposal_decision_summary(
@@ -679,7 +621,6 @@ __all__ = [
     "candidate_decision_summary",
     "compatibility_by_candidate",
     "proposal_decision_summary",
-    "owner_link_only",
     "validate_candidate_decision_summary",
     "validate_proposal_decision_summary",
 ]

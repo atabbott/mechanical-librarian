@@ -157,13 +157,14 @@ def _prepare_ebook(
     claims: tuple[LocalClaim, ...] = (),
     repository_factory: Callable[[], ReportRepository] | None = None,
     *,
+    title: str = LOCAL_TITLE,
     fields: tuple[TargetField, ...] | None = None,
     cover_observer: CoverObserver | None = None,
 ) -> MetadataReport:
     selected = TargetFile("a" * 64, "book.epub", "epub")
-    fields = fields or _fields()
+    fields = fields or _fields(title)
     snapshot = TargetSnapshot(
-        "ebook", LOCAL_TITLE, (selected,), _cover(fields), fields=fields
+        "ebook", title, (selected,), _cover(fields), fields=fields
     )
     return MetadataReport.from_json(
         GenerateMetadataReport(

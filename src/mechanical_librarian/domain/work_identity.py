@@ -697,6 +697,14 @@ _ELECTION_SERIES_PREFIX = re.compile(
     r"(?P<sequence>\d{1,3}(?:\.\d+)?)[\t\n\r\f\v ]+[-–—][\t\n\r\f\v ]+(?P<title>.+)",
     re.IGNORECASE,
 )
+# A whole title that is only a series and a marked position, the forms the
+# owner accepted (#1311): "Culture Book 8", "Culture, Book 8" and "Culture #8".
+# The marker is required, so "Culture 8" or "Culture Vol. 8" never agree.
+_SERIES_POSITION_TITLE = re.compile(
+    r"(?P<series>.+?)(?:[\t\n\r\f\v ]*,[\t\n\r\f\v ]*|[\t\n\r\f\v ]+)"
+    r"(?:book[\t\n\r\f\v ]*#?|#)[\t\n\r\f\v ]*(?P<sequence>\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 # A parenthetical that gives one marked position in a named series, "(Saga, #3)".
 # The marker is required, because "(Saga Trilogy, 1979)" states a year (#2545).
 MARKED_SERIES_PARENTHETICAL = re.compile(
@@ -2588,8 +2596,34 @@ def _ebook_series_decoration(
                 memberships,
             )
         ) or (bool(name) and any(_closed_equal(stated, name) for stated in names))
+    return not decoration_names_volume(inside)
+
+
+def ebook_series_decoration(
+    local_title: str,
+    memberships: tuple[tuple[str, str | None], ...],
+    names: tuple[str, ...] = (),
+) -> bool:
+    """Whether an ebook's bracketed decoration reads as its series name (#1499).
+
+    The rule `_ebook_series_decoration` states, for #1311's proof by the
+    book's own ISBN lookup (#2900).
+    """
+    return _ebook_series_decoration(local_title, memberships, names)
+
+
+def decoration_names_volume(inside: str) -> bool:
+    """Whether a decoration names a volume, part or collection (#1499, #2562).
+
+    A decoration with no word, one holding a volume, part or collection word,
+    a position written in another language, or one ending in a number names
+    another work than the bare title: "Volume 2", "Part Two", "Box Set",
+    "Band 2", "第2巻".
+    """
+    position = _PAREN_SERIES_POSITION.fullmatch(inside)
+    name = inside if position is None else _clean(position.group("series"))
     tokens = _PUNCTUATION.sub(" ", name).casefold().split()
-    return bool(tokens) and not (
+    return not tokens or (
         any(token in _EBOOK_PART_WORDS for token in tokens)
         # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
         or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
@@ -2685,6 +2719,29 @@ def band_stripped_series(
         return None
     name = _clean(match.group("series"))
     return (name, Decimal(match.group("sequence"))) if name else None
+
+
+def series_position_title_agrees(
+    title: str, memberships: tuple[tuple[str, str | None], ...]
+) -> bool:
+    """Whether a title that is only a series and a position states a membership.
+
+    Only "Culture Book 8", "Culture, Book 8" and "Culture #8" are read
+    (`_SERIES_POSITION_TITLE`, the marker required); one membership must name that series (closed-equal) at that position as a
+    decimal number (#1311).
+    """
+    match = _SERIES_POSITION_TITLE.fullmatch(_normalized_query_text(title))
+    if match is None:
+        return False
+    name = _clean(match.group("series"))
+    position = Decimal(match.group("sequence"))
+    return bool(name) and any(
+        _closed_equal(stated_name, name)
+        and stated_sequence is not None
+        and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", stated_sequence.strip()) is not None
+        and Decimal(stated_sequence.strip()) == position
+        for stated_name, stated_sequence in memberships
+    )
 
 
 def _band_decoration_corroborated(
@@ -2874,7 +2931,10 @@ __all__ = [
     "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
+    "decoration_names_volume",
     "direct_work_title_election_matches",
+    "ebook_series_decoration",
+    "series_position_title_agrees",
     "discovery_title_candidate",
     "election_series_prefix",
     "fold_lone_apostrophes",

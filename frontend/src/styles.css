@@ -2354,7 +2354,9 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
    counts, by more as text is enlarged and the pill grows taller than its
    44px row, so a two-line pill never touches the Automatic number above it;
    the row's net height stays as it was (#2233). A one-line pill there is
-   short, so its target is centred on it and kept at 44px. */
+   short, so its target is centred on it and kept at 44px. A work with
+   nothing to decide has no counts, so its one action stands level with the
+   title at the header's right edge, clear of the line below. */
 @media (min-width:761px) {
   @container shell (width >= 50rem) {
     .selected-work-header { display:grid; grid-template-columns:auto minmax(0,max-content) minmax(15rem,1fr); grid-template-rows:auto auto; align-items:center; row-gap:0; }
@@ -2363,6 +2365,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
     .selected-work-header > .selected-work-status { grid-column:3; grid-row:1; align-self:end; }
     .selected-work-header > .selected-work-diagnostics { grid-column:3; grid-row:2; align-self:start; flex-wrap:nowrap; white-space:nowrap; margin:calc(1rem - 18px) 0 calc(-4px - 1rem); padding:0; border:0; contain:inline-size; min-width:0; }
     .selected-work-header > :is(.selected-work-status, .selected-work-diagnostics) { justify-self:end; box-sizing:border-box; width:min(100%,16.5rem); column-gap:.75rem; }
+    .selected-work-header:not(:has(> .selected-work-status)) > .selected-work-diagnostics { grid-row:1 / span 2; align-self:center; justify-content:flex-end; margin:0; }
     .selected-work-header > .selected-work-status > div:first-child, .selected-work-header > .selected-work-diagnostics > a:first-child { min-width:4rem; }
     .selected-work-diagnostics > .work-action-pill { min-width:0; padding-block:.1rem; white-space:normal; overflow-wrap:normal; line-height:1.15; border-radius:.75rem; }
     .selected-work-diagnostics > .work-action-pill::after { inset:50% 0 auto; height:max(100% + 1.5rem, 44px); transform:translateY(-50%); }

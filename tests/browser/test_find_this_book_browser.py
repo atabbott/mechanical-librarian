@@ -1855,6 +1855,53 @@ def test_a_link_pill_keeps_a_gap_below_the_counts(
         page.close()
 
 
+# Where the pill's own box sits in a header with no counts: its distance above
+# the header's line, and from the header's middle and right edge.
+_PILL_ALONE = """() => {
+  const header = document.querySelector('.selected-work-header')
+  const pill = header.querySelector('.selected-work-diagnostics .work-action-pill')
+  const box = pill.getBoundingClientRect()
+  const outer = header.getBoundingClientRect()
+  const padding = parseFloat(getComputedStyle(header).paddingBottom)
+  return {
+    above: outer.bottom - box.bottom,
+    padding,
+    middle: (box.top + box.bottom) / 2 - (outer.top + outer.bottom - padding) / 2,
+    right: outer.right - box.right,
+    target: parseFloat(getComputedStyle(pill, '::after').height),
+  }
+}"""
+
+
+@pytest.mark.parametrize("state", list(_PILL_STATES) + ["preparing"])
+@pytest.mark.parametrize("width", [1440, 1280, 1100, 390])
+def test_a_link_pill_keeps_clear_of_the_line_below_a_work_with_no_counts(
+    browser: Browser, width: int, state: str
+) -> None:
+    """A work with nothing to decide has no counts, so its link pill stands
+    alone: level with the title at the header's right on a wide window, and
+    never against the line below it."""
+    view, control = {
+        **_PILL_STATES,
+        "preparing": (_view(_current(state="preparing")), "Linked, preparing"),
+    }[state]
+    page = _page(browser, _Served(views={_NOT_MATCHED["item"]: view}), width)
+    try:
+        page.goto(_work_url(_NOT_MATCHED))
+        expect(
+            _actions(page).get_by_role("button", name=control, exact=True)
+        ).to_be_visible()
+        page.evaluate("() => document.fonts.ready")
+        measured = page.evaluate(_PILL_ALONE)
+        assert measured["above"] >= measured["padding"], measured
+        assert measured["target"] >= 44, measured
+        if width > 760:
+            assert abs(measured["middle"]) <= 1, measured
+            assert abs(measured["right"]) <= 1, measured
+    finally:
+        page.close()
+
+
 _ACTION_COLUMNS = """() => {
   const left = (element) => element.getBoundingClientRect().left
   const counts = Array.from(document.querySelectorAll('.selected-work-status > div'), left)

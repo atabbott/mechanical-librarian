@@ -6,9 +6,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
@@ -23,9 +23,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -35,7 +35,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -44,8 +44,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -58,9 +58,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -70,7 +70,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "failed",
@@ -83,9 +83,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
@@ -100,9 +100,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -112,7 +112,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -121,8 +121,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -135,9 +135,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -147,7 +147,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "interrupted",
@@ -160,9 +160,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
@@ -177,9 +177,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -189,7 +189,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -198,8 +198,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -212,9 +212,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -224,7 +224,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "failed",
@@ -237,9 +237,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
@@ -254,9 +254,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -266,7 +266,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -275,8 +275,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -289,9 +289,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -301,7 +301,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "requested",
@@ -314,9 +314,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
@@ -331,9 +331,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -343,7 +343,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -352,8 +352,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -366,9 +366,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -378,7 +378,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "running",
@@ -391,9 +391,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": {
@@ -403,7 +403,7 @@
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "created_at": 10,
       "engine": "openrouter",
-      "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+      "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
       "model": "openai/gpt-5.6-sol",
       "output": {
         "description": "Authored synthetic description.",
@@ -412,8 +412,8 @@
       "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
       "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
       "provenance": "authored_content",
-      "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-      "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+      "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+      "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
       "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
     },
     "current": true,
@@ -427,9 +427,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -439,7 +439,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -448,8 +448,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -462,9 +462,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -474,7 +474,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "succeeded",
@@ -487,9 +487,9 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
       "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-      "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
       "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": {
@@ -499,7 +499,7 @@
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000002",
       "created_at": 1005,
       "engine": "openrouter",
-      "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+      "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
       "model": "openai/gpt-5.6-sol",
       "output": {
         "description": "Authored synthetic description.",
@@ -508,8 +508,8 @@
       "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
       "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
       "provenance": "authored_content",
-      "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-      "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+      "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+      "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
       "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
     },
     "current": true,
@@ -523,9 +523,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
@@ -535,7 +535,7 @@
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
         "engine": "openrouter",
-        "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
         "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
@@ -544,8 +544,8 @@
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
         "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
-        "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
         "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
       "current": true,
@@ -558,9 +558,9 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_f638564ed6c7f3e75da990c124b5404c07210c235581019d8b1fd7ea0fa2f772",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
         "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
-        "review_case_id": "review_case_58e2fd5965bac84c716925cf2d002b2dbb5c0fea8e1f754017edae51ab3f04ba",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
         "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -570,7 +570,7 @@
       "occurred_at": 1000,
       "origin": "human",
       "outcome": "accept",
-      "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
       "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
     "state": "succeeded",

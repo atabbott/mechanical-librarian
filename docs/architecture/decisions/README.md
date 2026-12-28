@@ -58,7 +58,7 @@ status line that says who accepted it and when.
 | [0045](0045-bind-report-cover-packets.md) | accepted; partly superseded by 0049 | Bind report cover packets to isolated reviewer images |
 | [0046](0046-observe-report-bound-covers.md) | accepted; partly superseded by 0049 | Observe covers with a small closed vocabulary |
 | [0047](0047-adjudicate-closed-cover-policy.md) | accepted; partly superseded by 0049 | Adjudicate cover policy deterministically |
-| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26 | Compile rich-metadata policy previews |
+| [0048](0048-compile-rich-metadata-policy-preview.md) | accepted; #1524 amendment accepted 2026-12-07; #2429 amendment accepted 2026-12-25; #2846 amendment accepted 2026-12-26; amended by 0118 | Compile rich-metadata policy previews |
 | [0049](0049-owner-confirmed-cover-considerations.md) | accepted; partly superseded by 0059; amended by 0108 | Activate owner-confirmed cover considerations |
 | [0050](0050-bound-installed-owner-assistance.md) | accepted; amendment accepted 2026-12-24 | Bound installed owner-assistance commands |
 | [0051](0051-atomic-current-review-packages.md) | accepted | Publish review packages after projection |
@@ -80,7 +80,7 @@ status line that says who accepted it and when.
 | [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted; amended by 0089; amendment accepted 2026-12-24 | Form audiobook review cases and caseless terminals |
-| [0070](0070-isbn-backed-series-identity.md) | accepted | Format source-attested ISBN identity only for automatic series fill |
+| [0070](0070-isbn-backed-series-identity.md) | accepted; amendment 1 accepted 2026-12-25 | Format source-attested ISBN identity only for automatic series fill |
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
 | [0072](0072-explicit-local-transport.md) | accepted; amended for #2109; amendment accepted 2026-12-24; #2370 amendment accepted 2026-12-25; #2852 amendment accepted 2026-12-27 | Admit explicit local HTTP and browser HTTPS |
 | [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093; #2429 amendment accepted 2026-12-25; amended for #2898 | Qualify each audiobook decision tranche separately |
@@ -95,7 +95,7 @@ status line that says who accepted it and when.
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 and 0117 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
 | [0084](0084-persisted-attention-facts.md) | accepted; amended by 0108 | Persist which fields need the owner |
-| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105, 0108 and 0119 | Admit owner-entered values, withdrawal and reselection |
+| [0085](0085-owner-entered-values-withdrawal-and-reselection.md) | accepted; Amendments 1 to 6 accepted 2026-12-07; Amendments 7 and 8 accepted 2026-12-24; Amendment 9 accepted 2026-12-27; amended by 0105, 0108, 0118 and 0119 | Admit owner-entered values, withdrawal and reselection |
 | [0086](0086-deployment-held-setup-claim-token.md) | accepted | Require a deployment-held claim token for the first owner |
 | [0087](0087-operation-bound-qualification-authority.md) | accepted; amended by 0108; Amendment 1 accepted 2026-12-27 | Bind qualification authority to permitted operations |
 | [0088](0088-carried-recording-admission.md) | accepted; amended by 0104 | Carry an admitted audiobook edition into the next preparation |
@@ -107,14 +107,14 @@ status line that says who accepted it and when.
 | [0094](0094-unconfirmed-current-covers-take-part.md) | accepted | Let an unconfirmed current cover take part in cover election |
 | [0095](0095-learned-cover-taste-profile.md) | accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers |
 | [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07; amendment accepted 2026-12-24; amended for #2899 | Let the owner choose how strictly title and creator agreement establishes work identity |
-| [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted; #2252 amendment accepted 2026-12-24 | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
+| [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted; #2252 amendment accepted 2026-12-24; agreed series amendment accepted 2026-12-27 | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
 | [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; #2879 amendment accepted 2026-12-27; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07; link, failed-search and outage-reading amendments accepted; #2684 amendment accepted 2026-12-27; amended by 0111 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
-| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24; #2429 amendment accepted 2026-12-25 | Link a work to the record that is its book, and read it through that link |
+| [0104](0104-owner-identity-links.md) | accepted 2026-12-07; waiting-change amendment accepted; #2220 amendment accepted 2026-12-24; #2429 amendment accepted 2026-12-25; #2893 amendment accepted 2026-12-27 | Link a work to the record that is its book, and read it through that link |
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
 | [0106](0106-show-description-formatting.md) | accepted 2026-12-07; amended by 0107 | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | accepted 2026-12-07; amendment accepted 2026-12-24 | Write a description's formatting from a closed set of tags |
@@ -128,6 +128,7 @@ status line that says who accepted it and when.
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted; #2354 amendment accepted 2026-12-24; #2771 amendment accepted 2026-12-27 | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
 | [0117](0117-keep-activity-facts-in-their-own-file.md) | accepted | Keep Activity facts in their own file |
+| [0118](0118-a-genre-list-for-each-library.md) | accepted 2026-12-27 | Give each library a genre list, starting from a shipped one |
 | [0119](0119-one-identity-for-each-series.md) | accepted | Give each series one identity and keep every series a source gives |
 | [0120](0120-limit-what-the-reviewer-spends.md) | accepted | Limit what the reviewer spends in a month |
 | [0121](0121-count-the-files-on-a-mount.md) | accepted 2026-12-27 | Count the book files on a mount beside Audiobookshelf's lists |

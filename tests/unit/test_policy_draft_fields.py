@@ -13,7 +13,6 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyPreviewCover,
     preview_policy,
 )
-from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import (
     audiobook_title_subtitle_bundle,
 )
@@ -710,7 +709,6 @@ def _preview_and_stored(
     )
 
 
-@pytest.mark.parametrize("close_link", [False, True], ids=["no_link", "close_link"])
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
@@ -746,21 +744,8 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     current: tuple[tuple[str, str], ...],
     sources: tuple[tuple[tuple[str, str], ...], ...],
     left_to_owner: bool,
-    close_link: bool,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replace never only reorders a recording's series or adds to it (#2230).
-
-    Beside a recording only the owner's link keeps, that stays the reason, and
-    a change Automatic is offered for is left to the owner too (#2220).
-    """
-    if close_link:
-        monkeypatch.setattr(
-            shadow_outcome, "recording_identity_decides", lambda _: False
-        )
-        monkeypatch.setattr(
-            shadow_outcome, "owner_band_recordings", lambda _: {"linked"}
-        )
+    """Replace never only reorders a recording's series or adds to it (#2230)."""
     report = _series_recording(current, *sources)
     row, stored = _preview_and_stored(
         report, _draft({"series": option}, {"series": "automatic"}), "series"
@@ -769,14 +754,10 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     assert row.desired_value
     assert row.desired_value != row.current_value
     assert (row.outcome, row.reason) == (
-        ("suggested", "automatic_unqualified")
-        if left_to_owner
-        else ("suggested" if close_link else "projected", None)
+        ("suggested", "automatic_unqualified") if left_to_owner else ("projected", None)
     )
     assert (stored.disposition, stored.reason_code == "automatic_unqualified") == (
-        ("manual", True)
-        if left_to_owner
-        else ("manual" if close_link else "candidate", False)
+        ("manual", True) if left_to_owner else ("candidate", False)
     )
 
 

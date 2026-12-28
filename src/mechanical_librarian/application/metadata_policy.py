@@ -12,9 +12,6 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
-from mechanical_librarian.domain.audiobook_corroboration import (
-    owner_band_recordings,
-)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
@@ -468,7 +465,6 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
     {
         "automatic_unqualified",
-        "owner_link_unqualified",
         "malformed_isbn_unqualified",
     }
 )
@@ -585,16 +581,11 @@ def _outcome_fields(
         for destination, field in canonical_target_fields(report.target.fields).items()
     }
     settings, options = dict(policy.destinations), dict(policy.options)
-    # Beside a recording only the owner's link keeps, what stops Automatic is
-    # that link and not the kind of change, so no such reason is given (#2220).
-    owner_band = bool(owner_band_recordings(report))
     previews = []
     for destination, field in fields:
         outcome, target = outcomes.get(destination), targets[destination]
-        # A value only the owner's link supports is withheld and still offered.
-        link_only = outcome is not None and outcome.would_admit is not None
         desired = (
-            values.get(outcome.candidate_id or outcome.would_admit or "")
+            values.get(outcome.candidate_id or "")
             if outcome is not None
             and outcome.disposition in {"abstention", "candidate", "manual"}
             else None
@@ -616,7 +607,7 @@ def _outcome_fields(
         asked = conflict or (
             desired is not None
             and outcome is not None
-            and (outcome.disposition == "manual" or link_only or held)
+            and (outcome.disposition == "manual" or held)
         )
         previews.append(
             (
@@ -638,13 +629,8 @@ def _outcome_fields(
                     if settings[field] == "ignore"
                     else outcome.reason_code
                     if conflict and outcome is not None
-                    else "owner_link_unqualified"
-                    if asked and link_only and settings[field] == "automatic"
                     else "automatic_unqualified"
-                    if asked
-                    and settings[field] == "automatic"
-                    and not owner_band
-                    and not held
+                    if asked and settings[field] == "automatic" and not held
                     else None,
                 ),
             )

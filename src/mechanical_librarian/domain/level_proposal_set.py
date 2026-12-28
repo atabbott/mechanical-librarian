@@ -2,8 +2,8 @@
 
 At a wider Book matching level the live ProposalSet and decision set alone
 decide anything. They are the ``identifier`` ones, except that an empty
-description or genre list is filled from the level (``live_proposal_set``,
-#2899). Beside them this module derives the level set (#1355, S10): its
+description or genre list, and an empty series the evidence agrees on, is
+filled from the level (``live_proposal_set``, #2899, #1748). Beside them this module derives the level set (#1355, S10): its
 lineage, the would-admit notes ADR-0092 defines for live manual decisions the
 level would decide, and the manual fields whose offer the level substitutes.
 Those grant no authority, and no live set reads them.
@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Final, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.agreed_series import agreed_series
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
@@ -33,6 +34,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
     TargetFieldState,
+    TargetSeries,
     canonical_json,
 )
 from mechanical_librarian.domain.proposal_set import (
@@ -45,7 +47,9 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueError,
     canonical_target_fields,
     evaluate_report,
+    keeps_combinations,
     level_evidence,
+    source_named_genre_result,
     with_level_fills,
 )
 from mechanical_librarian.domain.review_case import (
@@ -308,8 +312,8 @@ def live_proposal_set(
 ) -> ProposalSet:
     """The set that decides a report now, under the policy and the level.
 
-    It is the ``identifier`` set, except that an empty description or genre
-    list Automatic cannot fill there is taken from the level's set when
+    It is the ``identifier`` set, except that an empty description, genre
+    list or agreed series Automatic cannot fill there is taken from the level's set when
     Automatic would fill it from a record only the level admits (ADR-0096,
     #2899). Whatever else the level offers stays beside it, for the owner.
     """
@@ -329,7 +333,8 @@ def live_proposal_set(
         work_identity_level=level,
         derived_epoch=derived_epoch,
     )
-    admitted = cast("LevelEvidence", level_evidence(report, level)).references()
+    evidence = cast("LevelEvidence", level_evidence(report, level))
+    admitted = evidence.references()
     preview = compile_rich_metadata_preview(
         policy, report, level_set, work_identity_level=level
     )
@@ -341,12 +346,55 @@ def live_proposal_set(
             and RICH_PREVIEW_DESTINATIONS[field.field] is destination
             and field.outcome == "projected"
             and admitted.intersection(field.source_evidence_references)
-            and not _mixes_format_words(level_set, destination, field)
+            and not _mixes_format_words(report, evidence, destination, field)
             for field in preview.fields
         )
     )
+    if TargetDestination.SERIES in filled and not _fills_agreed_series(
+        report, policy, evidence, live, level_set
+    ):
+        filled = tuple(
+            value for value in filled if value is not TargetDestination.SERIES
+        )
     return (
         with_level_fills(live, level_set, LevelFills(level, filled)) if filled else live
+    )
+
+
+def _fills_agreed_series(
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+    evidence: LevelEvidence,
+    live: ProposalSet,
+    level_set: ProposalSet,
+) -> bool:
+    """Whether the level's series is the one its evidence agrees on (#1748).
+
+    The level alone proves no series: one record with the book's title and
+    author still leaves it to the owner (ADR-0097). Nor may the fill undo a
+    title combination of the ``identifier`` set. The set as it would be decided
+    is read, since its combinations are not the level's own.
+    """
+    agreed = agreed_series(report, evidence)
+    series = next(
+        value
+        for value in level_set.results
+        if value.destination is TargetDestination.SERIES
+    )
+    if agreed is None or not keeps_combinations(live, (series,)):
+        return False
+    preview = compile_rich_metadata_preview(
+        policy,
+        report,
+        with_level_fills(
+            live, level_set, LevelFills(evidence.level, (TargetDestination.SERIES,))
+        ),
+    )
+    field = next(value for value in preview.fields if value.field == "series")
+    return field.outcome == "projected" and any(
+        alternative.alternative_id == field.source_candidate_id
+        and agreed.leads(cast("tuple[TargetSeries, ...]", alternative.value.value))
+        for alternative in series.alternatives
     )
 
 
@@ -392,20 +440,22 @@ def _unfilled(
 
 
 def _mixes_format_words(
-    level_set: ProposalSet, destination: TargetDestination, field: RichFieldPreview
+    report: MetadataReport,
+    level: LevelEvidence,
+    destination: TargetDestination,
+    field: RichFieldPreview,
 ) -> bool:
     """Whether the elected genre list holds a format word such as "Audiobook".
 
     Such a source mixes other labels into its genres, so its list stays the
-    owner's choice (#2898).
+    owner's choice (#2898). The list is read as its source names it, as
+    Automatic reads it (ADR-0118, decision 10).
     """
     if destination is not TargetDestination.GENRES:
         return False
     return any(
         audiobook_format_only_genres((genre,))
-        for result in level_set.results
-        if result.destination is destination
-        for alternative in result.alternatives
+        for alternative in source_named_genre_result(report, level).alternatives
         if alternative.alternative_id == field.source_candidate_id
         for genre in cast("Sequence[object]", alternative.value.value)
     )

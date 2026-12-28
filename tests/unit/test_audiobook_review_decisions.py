@@ -1889,7 +1889,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
         if new_member:
             current = (TargetSeries("Another Cycle", "3"),)
     else:
-        current = ("SCIENCE FICTION & FANTASY",)
+        current = ("SCIENCE FICTION",)
         providers = []
         for provider in report.providers:
             candidates = []
@@ -1907,7 +1907,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
                     )
                     for ordinal, value in enumerate(
                         (
-                            "Science Fiction & Fantasy",
+                            "Science Fiction",
                             *(["Mystery"] if new_member else []),
                         )
                     )

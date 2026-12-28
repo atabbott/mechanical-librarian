@@ -73,8 +73,8 @@
           "cover"
         ]
       },
-      "hardcover": { "work": [] },
-      "open_library": { "work": [] }
+      "hardcover": { "work": ["title", "series", "genres", "description"] },
+      "open_library": { "work": ["title", "publishedDate", "description"] }
     },
     "ebook": {
       "google_books": {

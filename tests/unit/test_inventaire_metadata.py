@@ -38,7 +38,7 @@ from mechanical_librarian.domain.metadata_report import (
     provider_candidate_work_identity_admission,
     work_ladder_diagnostics,
 )
-from mechanical_librarian.domain.proposal_set import _series_from_claims
+from mechanical_librarian.domain.proposal_set import series_from_claims
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
@@ -1009,7 +1009,7 @@ def test_a_work_in_two_series_never_gives_its_number_to_the_one_it_could_name(
     # No number stands beside a name, where it would read as that series' own.
     assert not [c for c in claims if c.kind is ClaimKind.SERIES_SEQUENCE]
     assert (
-        _series_from_claims(
+        series_from_claims(
             tuple(
                 claim
                 for claim in claims

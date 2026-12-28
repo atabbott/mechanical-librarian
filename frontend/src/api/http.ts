@@ -1063,11 +1063,8 @@ export interface CoverCandidateView {
    * A proposed cover from the matched book; the recording stays unconfirmed
    * (#1642). `title_and_author`: from a record Book matching counts as the same
    * book by title and author; the match stays unconfirmed (#1355).
-   * `linked_book`: from the record the owner linked the work to;
-   * `linked_title_and_author`: same title and author as that record, still
-   * unconfirmed (#1477).
    */
-  matchReason?: 'matched_book' | 'title_and_author' | 'linked_book' | 'linked_title_and_author'
+  matchReason?: 'matched_book' | 'title_and_author'
   observation: CoverObservationView | null
   originalSha256: string
   ordinal: number
@@ -4370,13 +4367,10 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const expectedMatchState =
       identity.outcome === 'verified_manifestation_match'
         ? 'same_edition'
-        : identity.outcome === 'verified_work_match' || identity.outcome === 'owner_link_match'
+        : identity.outcome === 'verified_work_match'
           ? 'same_book'
           : 'match_not_confirmed'
     const confirmed = expectedMatchState !== 'match_not_confirmed'
-    // A cover from the linked book reads as the same book but is never
-    // selectable or ranked: only the owner may choose it (#1477).
-    const linkedBook = identity.outcome === 'owner_link_match'
     // Why a proposed cover contradicts the book (#1790); the incumbent never
     // carries one.
     const contradiction = incumbent
@@ -4405,30 +4399,19 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const matchState = candidate.match_state
     // match-state and unconfirmed-unranked; X59 (a confirmed incumbent is
     // unselectable and unranked with a key; a confirmed alternative has a key).
-    // A linked-book cover has no key, current or not: it is never ranked.
     if (
       matchState !== expectedMatchState ||
       (!confirmed && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
       (confirmed &&
         incumbent &&
-        !linkedBook &&
         (selectable || deterministicRank !== null || deterministicRankKey === null)) ||
-      (linkedBook && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
-      (confirmed && !incumbent && !linkedBook && deterministicRankKey === null)
+      (confirmed && !incumbent && deterministicRankKey === null)
     )
       throw new ApiError(502, 'contradictory_cover_identity')
     // match-reason. Display only: the identity, selection and rank checks
     // above are unchanged.
     const matchReason = candidate.match_reason
     if (matchReason !== null && (incumbent || identity.outcome === 'conflict'))
-      throw new ApiError(502, 'contradictory_cover_match_reason')
-    // A linked-book reason names exactly the outcome it came from (#1477).
-    if (
-      !incumbent &&
-      ((matchReason === 'linked_book') !== linkedBook ||
-        (matchReason === 'linked_title_and_author') !==
-          (identity.outcome === 'owner_link_anchor_match'))
-    )
       throw new ApiError(502, 'contradictory_cover_match_reason')
     // A larger copy is never the current cover and always confirmed (#1363).
     if (candidate.candidate_kind === 'larger_copy' && (incumbent || !confirmed))
@@ -4585,8 +4568,6 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
       (candidate) =>
         candidate.matchState !== 'match_not_confirmed' &&
         !candidate.incumbent &&
-        // A cover from the linked book is never selectable (#1477).
-        candidate.identity?.outcome !== 'owner_link_match' &&
         candidate.selectable !== policyOwnerReady,
     ) ||
     (providerFetching === ready && acceptable.length > 0) ||

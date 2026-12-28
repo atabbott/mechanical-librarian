@@ -3,7 +3,7 @@
 - Status: accepted (accepted by the owner on 2026-11-15)
 - Date: 2026-11-07
 - Owners: project maintainers
-- Issues: #1746 (row A3 of the admission-rule ledger, #1350)
+- Issues: #1746 (row A3 of the admission-rule ledger, #1350), #1748
 - Amends: ADR-0021. This ADR records the measurement of the combination
   gate and the relaxations a later change may try. It extends ADR-0092's
   would-admit note to rich-preview outcomes, as a definition only. The gate,
@@ -248,6 +248,25 @@ confirms the subtitle, and when Automatic abstains for another reason.
 This is not a relaxation under Decision 4: nothing is admitted and no value
 is written. The gate, the overwrite, the reason code and every veto are
 unchanged. A derived-version move carries the change.
+
+## Amendment: an agreed series fills an empty field (#1746, #1748)
+
+Status: accepted (accepted by the owner on 2026-12-27)
+
+Automatic fills an empty series with one series and its number when all of
+these hold:
+
+- Two independent sources give both, and more sources than give any other
+  series. Or one source gives both, and the book's title names the series
+  beside its own title. Audible and Audnexus count as one source.
+- A record giving them is proven to be this book or, where the owner's Book
+  matching allows it, has the same title and author.
+- Neither a source nor the title gives that series another number.
+
+The refusals of ADR-0070's amendment 1 apply, and a source title naming a
+collection refuses too. A number that is not whole stays with the owner. For
+this rule only, AI labels checked against public sources and one test on
+unseen books replace the owner labels of Decision 6 and ADR-0092.
 
 ## Alternatives considered
 

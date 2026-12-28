@@ -879,7 +879,7 @@ def test_work_manual_availability_is_policy_impact(
                     ("A voyage reveals a hidden city.", "Adventure"),
                     (
                         "An explorer crosses the sea and discovers an ancient city.",
-                        "Exploration",
+                        "Travel",
                     ),
                 ),
                 1,

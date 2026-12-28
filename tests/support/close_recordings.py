@@ -359,6 +359,3 @@ def cover_library(
             proposal_id=proposal["proposal_id"],
             comparison=comparison,
         )
-
-
-_LINK_ALONE = "Only the book you linked supports this value, so it is left to you."

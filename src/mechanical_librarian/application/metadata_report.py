@@ -5652,7 +5652,7 @@ class GenerateMetadataReport:
         )
         # Hardcover's audio editions of the book a work link names are leads
         # like a search's (#1477, S18); the lanes they feed are reached
-        # through the link (`owner_link_admission`).
+        # through the link.
         feed = audiobook_asin_feed_plan(
             initial,
             plan,
