@@ -318,6 +318,8 @@ def test_mostly_quoted_praise_reads_attributed_quote_blocks(
         ("  INCLUDES an\nexcerpt from the next book.", True),
         ('"Originally published: London, 1937."--Verso.', True),
         ("[Includes an excerpt.]", True),
+        ("Synopsis:\nOriginally published in 1937.", True),
+        ("Synopsis:\nA voyage originally published as a serial.", False),
         ("Originally published in 1937, " + "a voyage " * 30, False),
         ("A voyage originally published as a serial.", False),
         ("Originally publishedness is a word here.", False),

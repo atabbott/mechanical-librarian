@@ -136,6 +136,28 @@ def test_the_web_command_refuses_that_keep(store: OwnerStore) -> None:
     assert refused.value.code == "unsupported"
 
 
+def test_a_paused_field_still_shows_what_its_write_left(store: OwnerStore) -> None:
+    """The page then hides the way back that would be refused, entry or not."""
+    store.write(
+        store.decide("owner_entered", _names("Bo Writer"), destination="authors")
+    )
+    store.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection=str(store.case.target["connection"]),
+        destination="authors",
+        reason="field_unavailable",
+        changed_at=store.clock(),
+    )
+    (control,) = (
+        value["owner_control"]
+        for value in InspectCurrentReviewCase(store.repository).run(
+            store.case.review_case_id
+        )["fields"]
+        if value["destination"] == "authors"
+    )
+    assert (control["names"], control["current"]) == (None, ["Bo Writer"])
+
+
 def test_a_keep_that_comes_back_as_sent_is_taken(store: OwnerStore) -> None:
     store.write(
         store.decide("owner_entered", _names("Ada Example"), destination="authors")
