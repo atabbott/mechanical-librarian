@@ -34,6 +34,7 @@ from mechanical_librarian.application.genre_lists import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewAdmissionStaleError
+from mechanical_librarian.application.review_pipeline import PipelineAction
 from mechanical_librarian.domain.genre_list import (
     genre_id_for_owner,
     genre_id_for_starter,
@@ -43,6 +44,10 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
     decision_actions,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -587,5 +592,143 @@ def test_a_list_read_in_a_rolled_back_change_is_never_served(
         )
         assert revision == 1
         assert effective.names["england"].meaning.kind == "unknown"
+    finally:
+        repository.close()
+
+
+def _claim_at(
+    repository: SQLiteMetadataReportRepository, stage: str, claimed_at: int
+) -> PipelineAction:
+    """Claim the first work's action at ``stage``, as a running pipeline
+    holds it while the owner changes the list."""
+    connection = repository._connection
+    connection.execute(
+        "UPDATE review_preparation_work SET stage=?,state='queued',outcome=NULL "
+        "WHERE ordinal=0",
+        (stage,),
+    )
+    connection.execute("UPDATE review_preparation_scans SET state='processing'")
+    connection.commit()
+    action = repository.claim_review_pipeline_action(claimed_at)
+    assert action is not None and (action.stage, action.item_id) == (stage, "item-0")
+    return action
+
+
+def _map_werewolves(repository: SQLiteMetadataReportRepository, at: int) -> int:
+    return repository.record_genre_list_change(
+        _change(
+            0,
+            "map_name",
+            name_token=name_token("Werewolves"),
+            genres=(HORROR,),
+            replace=False,
+        ),
+        "a" * 64,
+        at,
+    ).restarted
+
+
+@pytest.mark.parametrize("settle", ("refused_publish", "stale", "projected"))
+def test_a_change_while_an_action_runs_restarts_its_work_once_as_it_settles(
+    tmp_path: Path, settle: str
+) -> None:
+    """A running action is never reset under it, so the change keeps its work
+    and the action's settling restarts it at proposal, once: a proposal whose
+    set, read under the list before, is refused at publish; an admission
+    that finds its set stale; and a projection that would otherwise finish."""
+    repository, published = genre_store(
+        tmp_path / "store",
+        ((("Werewolves", "Fantasy"), None), (("Fantasy",), None)),
+    )
+    try:
+        stage = {
+            "refused_publish": "proposal",
+            "stale": "admission",
+            "projected": "projection",
+        }[settle]
+        action = _claim_at(repository, stage, 5)
+        before = evaluate_report(published[0][0])
+        assert _map_werewolves(repository, 10) == 0
+        assert _work_stages(repository) == [
+            (stage, "running"),
+            ("complete", "complete"),
+        ]
+        if settle == "refused_publish":
+            with pytest.raises(MetadataReportError):
+                repository.publish_proposal(before)
+            repository.fail_review_pipeline_action(
+                action, "internal_failure", False, 11
+            )
+        elif settle == "stale":
+            repository.fail_review_pipeline_action(action, "stale", False, 11)
+        else:
+            assert repository.advance_review_pipeline_action(action, None, 11) is None
+        assert _work_stages(repository) == [
+            ("proposal", "queued"),
+            ("complete", "complete"),
+        ]
+        # The settled action cannot settle again, so nothing restarts twice.
+        with pytest.raises(MetadataReportError):
+            repository.fail_review_pipeline_action(action, "stale", False, 12)
+        again = repository.claim_review_pipeline_action(13)
+        assert again is not None and (again.stage, again.attempt) == ("proposal", 1)
+    finally:
+        repository.close()
+
+
+def test_a_proposal_that_fails_with_no_change_since_its_claim_stays_failed(
+    tmp_path: Path,
+) -> None:
+    """Only a change made while the action ran restarts it: one from before
+    the claim was already read by it, and a failure keeps its own outcome."""
+    repository, _ = genre_store(tmp_path / "store", ((("Werewolves",), None),))
+    try:
+        assert _map_werewolves(repository, 3) == 1
+        action = _claim_at(repository, "proposal", 5)
+        repository.fail_review_pipeline_action(action, "internal_failure", False, 11)
+        assert _work_stages(repository) == [("proposal", "failed")]
+    finally:
+        repository.close()
+
+
+def test_a_policy_save_and_a_change_under_one_running_action_restart_it_once(
+    tmp_path: Path,
+) -> None:
+    """A policy save keeps a running work as a genre list change does; the
+    one settling restarts it once under both, and the save's item waits for
+    the work."""
+    repository, published = genre_store(
+        tmp_path / "store",
+        ((("Werewolves", "Fantasy"), None), (("Fantasy",), None)),
+    )
+    try:
+        action = _claim_at(repository, "admission", 5)
+        builtin = MetadataPolicyProfile.builtin()
+        draft = MetadataPolicyProfile.create(
+            "Genres while running",
+            {**dict(builtin.options), "contributor_names": "preserve"},
+            dict(builtin.destinations),
+        )
+        repository.create_metadata_policy_draft(draft.canonical_json)
+        resolved = resolve_policy(draft, LIBRARY)
+        assert repository.activate_metadata_policy(
+            draft.policy_id,
+            builtin.policy_id,
+            ((LIBRARY, resolved.resolved_id, resolved.canonical_json),),
+            8,
+            expected_active_generation=1,
+        )
+        assert _map_werewolves(repository, 10) == 0
+        assert _work_stages(repository)[0] == ("admission", "running")
+        repository.fail_review_pipeline_action(action, "stale", False, 11)
+        assert _work_stages(repository) == [
+            ("proposal", "queued"),
+            ("proposal", "queued"),
+        ]
+        assert repository._connection.execute(
+            "SELECT item_id,state FROM metadata_policy_transition_items "
+            "ORDER BY item_id"
+        ).fetchall() == [("item-0", "pending"), ("item-1", "pending")]
+        assert published
     finally:
         repository.close()

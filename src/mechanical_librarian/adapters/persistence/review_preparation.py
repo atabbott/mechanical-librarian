@@ -3486,8 +3486,27 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         failed with, its proposal is under a policy no longer active, so the
         work goes back to proposal from its report (ADR-0034). A genre list
         change that reads the set otherwise does the same: it kept the work
-        while the action ran (#1347).
+        while the action ran (#1347). So does one made while a proposal action
+        ran, whose set, read under the list before it, is refused at publish:
+        the work is proposed again under the list now.
         """
+        if action.stage == "proposal":
+            row = self._connection.execute(
+                "SELECT work.report_id FROM review_preparation_work work "
+                "WHERE work.work_id=? AND work.stage='proposal' "
+                "AND work.state='running' AND work.attempt=? "
+                "AND work.report_id IS NOT NULL AND EXISTS("
+                "SELECT 1 FROM genre_list_changes change "
+                "WHERE change.library_name=work.library_name "
+                "AND change.created_at>=work.updated_at)",
+                (action.action_id, action.attempt),
+            ).fetchone()
+            if row is None:
+                return False
+            self._restart_metadata_policy_work(
+                action.action_id, action.stage, row[0], restarted_at
+            )
+            return True
         if action.stage not in {"admission", "projection"}:
             return False
         row = self._connection.execute(
