@@ -54,7 +54,10 @@ export const useReviewerConditions = (
     const tooLarge = tooLargeLine(spending, reached)
     return {
       pause,
-      limit: tooLarge === null ? null : { heading: tooLargeHeading, paragraph: tooLarge },
+      limit:
+        tooLarge === null
+          ? null
+          : { heading: tooLargeHeading, paragraph: tooLarge, settings: true as const },
       // Only the owner's higher limit asks it.
       limitPill: 'Action needed',
     }
@@ -66,5 +69,9 @@ export const useReviewerConditions = (
   ]
     .filter(Boolean)
     .join(' ')
-  return { pause, limit: { heading: reachedHeading, paragraph }, limitPill: reachedPill }
+  return {
+    pause,
+    limit: { heading: reachedHeading, paragraph, settings: true as const },
+    limitPill: reachedPill,
+  }
 }

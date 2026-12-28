@@ -309,6 +309,7 @@ describe('the Activity condition at the monthly limit', () => {
       heading: 'One reviewer question needs a higher limit',
       paragraph:
         'One question can cost up to $31.00, more than your $30 monthly limit. Raise the limit to ask it.',
+      settings: true,
     })
     expect(limitPill).toBe('Action needed')
   })

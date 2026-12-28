@@ -9,6 +9,7 @@ import type { preparationPausedCopy } from '../activityLabels'
 import { formatWhen } from '../dates'
 import type { activityPauseCopy } from '../reviewerPauses'
 import type { activityLimitCopy } from '../reviewerLimits'
+import { changeTheLimit } from '../reviewerSpending'
 import { usePreparationAction } from '../preparationAction'
 import { useReviewContext } from '../router'
 import { AskUntilTheLimit } from '../components/AskUntilTheLimit'
@@ -109,7 +110,8 @@ export function ActivityStatusCopy({
   /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
   reviewerPause: ReturnType<typeof activityPauseCopy>
   /** A reviewer task at its daily limit, in the words of `activityLimitCopy` (#2773). */
-  reviewerLimit: (NonNullable<ReturnType<typeof activityLimitCopy>> & { ask?: number }) | null
+  reviewerLimit:
+    (NonNullable<ReturnType<typeof activityLimitCopy>> & { ask?: number; settings?: true }) | null
   paused: boolean
   writesHeld: boolean
   lapse: string | null
@@ -210,6 +212,10 @@ export function ActivityStatusCopy({
             document.getElementById('activity-status-title')?.focus({ preventScroll: true })
           }
         />
+      ) : limitHeading?.settings ? (
+        <Link to="/settings" search={{ group: 'reviewer' }}>
+          {changeTheLimit}
+        </Link>
       ) : null}
     </>
   )

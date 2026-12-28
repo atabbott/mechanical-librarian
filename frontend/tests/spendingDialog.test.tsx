@@ -352,3 +352,36 @@ describe('a press that fails', () => {
     expect(screen.getByRole('button', { name: 'Ask until the limit' })).toBeVisible()
   })
 })
+
+describe('the limit conditions that only the owner can change', () => {
+  it.each([
+    [
+      'reached',
+      { at: 1_798_400_000, too_large: null },
+      'Reviewer questions reached the monthly limit',
+    ],
+    [
+      'too large',
+      { at: null, too_large: 40 * dollar },
+      'One reviewer question needs a higher limit',
+    ],
+  ] as const)(
+    'link Settings from Activity when the limit is %s',
+    async (_name, reached, heading) => {
+      const http = createHttp()
+      http.getReviewerSpending = vi.fn().mockResolvedValue(
+        limited({
+          waiting: null,
+          reached: { ...reached, resumes_at: Date.UTC(2027, 0, 1) / 1000, left_out: 3 },
+        }),
+      )
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(screen.getByRole('link', { name: 'Change the limit in Settings' })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(screen.queryByRole('button', { name: 'Ask until the limit' })).toBeNull()
+    },
+  )
+})
