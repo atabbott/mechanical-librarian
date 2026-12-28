@@ -1475,16 +1475,22 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
     def review_case_genre_list_current(self, review_case_id: str) -> bool:
         """Whether the case's set is what its library's current genre list
         reads: a genres answer on a stale question is refused (#1347)."""
-        proposal_row = self._connection.execute(
-            "SELECT p.proposal_set_id,p.report_id,p.policy_version,p.document "
-            "FROM review_cases c JOIN proposal_sets p "
+        row = self._connection.execute(
+            "SELECT p.proposal_set_id,p.report_id,p.policy_version,p.document,"
+            "c.document FROM review_cases c JOIN proposal_sets p "
             "ON p.proposal_set_id=c.proposal_set_id WHERE c.review_case_id=?",
             (review_case_id,),
         ).fetchone()
-        if proposal_row is None:
+        if row is None:
             raise MetadataReportError("review case source is unavailable")
+        # The case first: it holds the set it validated, which the set's own
+        # read then takes rather than parsing it again (#2115).
+        try:
+            self._documents.case(row[4])
+        except ReviewCaseValueError as error:
+            raise MetadataReportError("review case is invalid") from error
         proposal = self._documents.proposal(
-            _validate_proposal_row(proposal_row, self._documents.proposal)
+            _validate_proposal_row(row[:4], self._documents.proposal)
         )
         report = self._source_report_for_review_case(review_case_id)
         try:
