@@ -15,6 +15,7 @@ import pytest
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
 )
+from mechanical_librarian.application.configuration import ReportLimits
 from mechanical_librarian.application.reviewer_access import OpenedQuestion
 from mechanical_librarian.bootstrap import composition
 from tests.support.store_runtime import quiet_store_runtime
@@ -104,7 +105,12 @@ def test_a_file_mode_start_settles_a_cut_off_charge_first(tmp_path: Path) -> Non
         owner_password_hash_file="/synthetic/owner.hash",
     )
     configuration = SimpleNamespace(
-        review=review, connections=(), providers=(), libraries=(), mounts=()
+        review=review,
+        connections=(),
+        providers=(),
+        libraries=(),
+        mounts=(),
+        limits=ReportLimits(),
     )
     (tmp_path / "private").mkdir(mode=0o700)
     stand_ins = {

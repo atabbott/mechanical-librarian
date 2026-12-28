@@ -342,6 +342,8 @@ def test_a_file_name_leaves_only_on_the_signed_in_page(
         assert _MARKER not in broken.text
         live.client.cookies.clear()
         assert _MARKER not in live.client.get(_ROUTE).text
+        # A mount that failed is tried again after an hour.
+        mounted.now += file_census._RETRY_SECONDS
         mounted.census.check()
 
     captured = capfd.readouterr()

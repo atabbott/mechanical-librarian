@@ -8,6 +8,7 @@ import { choiceRadios, moveChoiceFocus } from '../choiceGroup'
 import { DescriptionAdvicePreparation } from '../components/DescriptionAdvice'
 import type { useCoverPrepareFailure } from '../coverChoices'
 import {
+  authorsElseHow,
   authoredOwnerRecorded,
   automaticallySelected,
   choiceSelected,
@@ -297,7 +298,7 @@ export function FieldDecisionCanvas({
         formatted: selected.currentFormatted ?? null,
       }
     : null
-  const proposedChoices: (DirectChoice & { id: string })[] =
+  const sourcedChoices: (DirectChoice & { id: string })[] =
     selected.decisionActions.includes('accept') && !selected.preservationOnly
       ? selected.proposedValues.map((value, index) => {
           const context = choiceContext(
@@ -359,6 +360,11 @@ export function FieldDecisionCanvas({
           }
         })
       : []
+  // On the case that wrote its authors, a value Audiobookshelf would store in
+  // another order or spelling is not offered (#2884).
+  const proposedChoices = sourcedChoices.filter(
+    (_, index) => !authorsElseHow(selected, selected.proposedValues[index]?.value),
+  )
   const retainedAdviceChoice: (DirectChoice & { id: string })[] =
     selectedAdvice?.selected_advice &&
     selectedAdvice.selected_advice.candidate.candidate_id !== selectedAdvice.candidate?.candidate_id
@@ -608,11 +614,11 @@ export function FieldDecisionCanvas({
                     ))}
                 </div>
               ) : null}
-              {(selected.decisionActions.includes('accept') && !selected.preservationOnly) ||
+              {proposedChoices.length > 0 ||
               selectedAdvice?.candidate ||
               selectedAdvice?.selected_advice ? (
                 <div
-                  className={`proposed-choice-list${selected.proposedValues.length + (selectedAdvice?.candidate ? 1 : 0) === 1 ? ' has-one-choice' : ''}`}
+                  className={`proposed-choice-list${proposedChoices.length + (selectedAdvice?.candidate ? 1 : 0) === 1 ? ' has-one-choice' : ''}`}
                 >
                   <header>
                     <strong>Choose a new value</strong>

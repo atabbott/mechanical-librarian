@@ -50,6 +50,12 @@ from collections.abc import Callable
 from typing import cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.level_live_set import (
+    target_level,
+)
+from mechanical_librarian.adapters.persistence.policy_transitions import (
+    refresh_policy_transition,
+)
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
     follow_requeued_works,
 )
@@ -275,29 +281,24 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 # Preview, and Preview with none of them, remains a harmless
                 # report-only entry.
                 if affected is not None:
+                    # A library removed since keeps its stored resolution, and
+                    # nothing would prepare its books again (#2942).
                     resolutions = tuple(
-                        self._connection.execute(
+                        resolution
+                        for resolution in self._connection.execute(
                             "SELECT library_name,resolved_policy_id,document FROM metadata_policy_resolutions WHERE generation=? ORDER BY library_name",
                             (row[1],),
                         ).fetchall()
+                        if resolution[0] in libraries
                     )
                     if not resolutions:
                         # Every configured library is resolved, as activation
-                        # resolves it, beside any library holding current work,
-                        # so a consented library with none keeps its consent
-                        # into the next generation (#1370).
+                        # resolves it, so a consented library with no current
+                        # work keeps its consent into the next generation
+                        # (#1370).
                         resolutions = tuple(
                             (library, resolved.resolved_id, resolved.canonical_json)
-                            for library in sorted(
-                                set(libraries)
-                                | {
-                                    row[0]
-                                    for row in self._connection.execute(
-                                        "SELECT DISTINCT c.library_name "
-                                        + _CURRENT_REVIEW_FROM_SQL
-                                    )
-                                }
-                            )
+                            for library in sorted(set(libraries))
                             for resolved in (resolve_policy(active_profile, library),)
                         )
                     self._activate_metadata_policy(
@@ -480,7 +481,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise MetadataReportError("active metadata policy is unavailable")
         try:
             row = self._connection.execute(
-                "SELECT s.generation,r.resolved_policy_id,d.document FROM metadata_policy_state s "
+                "SELECT r.resolved_policy_id,d.document FROM metadata_policy_state s "
                 "JOIN metadata_policy_drafts d ON d.policy_id=s.active_policy_id "
                 "LEFT JOIN metadata_policy_resolutions r ON r.generation=s.generation AND r.library_name=? "
                 "WHERE s.singleton=1",
@@ -488,18 +489,16 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             ).fetchone()
             if row is None:
                 raise MetadataReportError("active metadata policy is unavailable")
-            if row[1] is not None:
+            if row[0] is not None:
                 resolved = self.current_resolved_metadata_policy(library)
                 if resolved is None:
                     raise MetadataReportError(
                         "active metadata policy resolution is unavailable"
                     )
                 return resolved.resolved_id
-            if row[0] != 1:
-                raise MetadataReportError(
-                    "active metadata policy resolution is unavailable"
-                )
-            profile = MetadataPolicyProfile.from_data(json.loads(row[2]))
+            # A library added since the policy was saved resolves from it
+            # until its first book binds it, as under the first policy (#2941).
+            profile = MetadataPolicyProfile.from_data(json.loads(row[1]))
             return resolve_policy(profile, library).resolved_id
         except (MetadataPolicyError, ValueError, TypeError, sqlite3.Error) as error:
             raise MetadataReportError(
@@ -510,13 +509,40 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
     def current_resolved_metadata_policy(
         self, library: str
     ) -> ResolvedMetadataPolicy | None:
-        return self._metadata_policy_resolution(library, allow_missing=False)
+        """The resolution the active policy stored for a library, if it has one.
 
-    @local_operation
-    def metadata_policy_resolution_for_preview(
-        self, library: str
-    ) -> ResolvedMetadataPolicy | None:
-        return self._metadata_policy_resolution(library, allow_missing=True)
+        A library none of whose books were proposed since it was added has
+        none yet, whatever the policy's generation.
+        """
+        if type(library) is not str or not library:
+            raise MetadataReportError("active metadata policy is unavailable")
+        try:
+            row = self._connection.execute(
+                "SELECT r.resolved_policy_id,r.document "
+                "FROM metadata_policy_state s LEFT JOIN metadata_policy_resolutions r "
+                "ON r.generation=s.generation AND r.library_name=? WHERE s.singleton=1",
+                (library,),
+            ).fetchone()
+            if row is None:
+                raise MetadataReportError("active metadata policy is unavailable")
+            if row[0] is None:
+                return None
+            resolved = ResolvedMetadataPolicy.from_data(json.loads(row[1]))
+            if (
+                resolved.library != library
+                or resolved.resolved_id != row[0]
+                or resolved.canonical_json != row[1]
+            ):
+                raise MetadataReportError(
+                    "active metadata policy resolution is unavailable"
+                )
+            return resolved
+        except MetadataReportError:
+            raise
+        except (MetadataPolicyError, ValueError, TypeError, sqlite3.Error) as error:
+            raise MetadataReportError(
+                "active metadata policy is unavailable"
+            ) from error
 
     @local_operation
     def capture_policy_preview(
@@ -573,6 +599,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                         resolution,
                         total,
                         pairs,
+                        target_level(self._connection),
                         tuple(self._preview_cover(report) for report, _ in pairs),
                     )
                 )
@@ -712,47 +739,15 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 "active metadata policy is unavailable"
             ) from error
 
-    def _metadata_policy_resolution(
-        self, library: str, *, allow_missing: bool
-    ) -> ResolvedMetadataPolicy | None:
-        if type(library) is not str or not library:
-            raise MetadataReportError("active metadata policy is unavailable")
-        try:
-            row = self._connection.execute(
-                "SELECT s.generation,r.resolved_policy_id,r.document "
-                "FROM metadata_policy_state s LEFT JOIN metadata_policy_resolutions r "
-                "ON r.generation=s.generation AND r.library_name=? WHERE s.singleton=1",
-                (library,),
-            ).fetchone()
-            if row is None:
-                raise MetadataReportError("active metadata policy is unavailable")
-            if row[1] is None:
-                if row[0] == 1 or allow_missing:
-                    return None
-                raise MetadataReportError(
-                    "active metadata policy resolution is unavailable"
-                )
-            resolved = ResolvedMetadataPolicy.from_data(json.loads(row[2]))
-            if (
-                resolved.library != library
-                or resolved.resolved_id != row[1]
-                or resolved.canonical_json != row[2]
-            ):
-                raise MetadataReportError(
-                    "active metadata policy resolution is unavailable"
-                )
-            return resolved
-        except MetadataReportError:
-            raise
-        except (MetadataPolicyError, ValueError, TypeError, sqlite3.Error) as error:
-            raise MetadataReportError(
-                "active metadata policy is unavailable"
-            ) from error
-
     @local_operation
-    def bind_initial_metadata_policy_resolution(self, document: str) -> str:
-        """Bind one exact configured resolution while generation one is active."""
-        transaction = self._transaction("bind_initial_metadata_policy_resolution")
+    def bind_metadata_policy_resolution(self, document: str) -> str:
+        """Bind one library's first exact configured resolution of the active policy.
+
+        An activation binds every library configured then. A library added
+        after it, like each library under the first policy, binds here when
+        its first book is proposed (#2941).
+        """
+        transaction = self._transaction("bind_metadata_policy_resolution")
         try:
             resolved = ResolvedMetadataPolicy.from_data(json.loads(document))
             if resolved.canonical_json != document:
@@ -763,7 +758,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 "FROM metadata_policy_state s JOIN metadata_policy_drafts d "
                 "ON d.policy_id=s.active_policy_id WHERE s.singleton=1"
             ).fetchone()
-            if state is None or state[0] != 1 or resolved.profile_id != state[1]:
+            if state is None or resolved.profile_id != state[1]:
                 raise MetadataReportError(
                     "active metadata policy resolution is unavailable"
                 )
@@ -777,12 +772,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 for category, destination in resolved.destinations
                 if destination == "automatic"
             }
-            if (
-                state[0] == 1
-                and state[1] == profile.policy_id
-                and requested
-                and not requested.issubset(cover_aware_qualified_policy_options())
-            ):
+            if not requested.issubset(cover_aware_qualified_policy_options()):
                 raise MetadataReportError(
                     "active metadata policy resolution is unqualified"
                 )
@@ -791,8 +781,8 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             )
             self._connection.execute(
                 "INSERT OR IGNORE INTO metadata_policy_resolutions("
-                "generation,library_name,resolved_policy_id,document) VALUES(1,?,?,?)",
-                (resolved.library, resolved.resolved_id, document),
+                "generation,library_name,resolved_policy_id,document) VALUES(?,?,?,?)",
+                (state[0], resolved.library, resolved.resolved_id, document),
             )
             if first_row:
                 refresh_policy_settled_field_facts(
@@ -800,8 +790,8 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 )
             stored = self._connection.execute(
                 "SELECT resolved_policy_id,document FROM metadata_policy_resolutions "
-                "WHERE generation=1 AND library_name=?",
-                (resolved.library,),
+                "WHERE generation=? AND library_name=?",
+                (state[0], resolved.library),
             ).fetchone()
             if stored != (resolved.resolved_id, document):
                 raise MetadataReportError(
@@ -962,8 +952,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 policy_id, state[2], resolutions
             )
             configured = {library for library, _, _ in parsed_resolutions}
-            if any(row[1] not in configured for row in cohort):
-                raise MetadataReportError("metadata policy resolution scope changed")
+            # A library removed from Settings keeps its books' state, and
+            # nothing prepares them: their cases are retired, and they take no
+            # part in the transition. Added back, it has them proposed again
+            # under the policy active then (#2942).
+            retired = cohort
+            cohort = [row for row in retired if row[1] in configured]
             # Reactivating the unchanged policy ignores what it ignored.
             finished = (
                 []
@@ -999,8 +993,12 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             )
             for resolved_id in sorted(first_rows):
                 refresh_policy_settled_field_facts(self._connection, resolved_id)
-            for row in cohort:
-                self._retire_for_policy_transition(transition_id, row, activated_at)
+            for row in retired:
+                self._retire_for_policy_activation(row)
+            for connection, library, item, _, report_id, _, _ in cohort:
+                self._prepare_for_policy_transition(
+                    transition_id, (connection, library, item), report_id, activated_at
+                )
             for lineage, report_id in finished:
                 self._prepare_for_policy_transition(
                     transition_id, lineage, report_id, activated_at
@@ -1010,7 +1008,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             # case never returns, and the unchanged policy's returns without
             # its earlier generation's automatic decisions (#1599).
             self._supersede_retired_waiting_effects(
-                tuple((row[0], row[1], row[2], row[5]) for row in cohort),
+                tuple((row[0], row[1], row[2], row[5]) for row in retired),
                 policy_id == state[0],
                 activated_at,
             )
@@ -1066,13 +1064,10 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             transaction.rollback()
             raise
 
-    def _retire_for_policy_transition(
-        self,
-        transition_id: str,
-        row: tuple[str, str, str, str, str, str, int],
-        activated_at: int,
+    def _retire_for_policy_activation(
+        self, row: tuple[str, str, str, str, str, str, int]
     ) -> None:
-        """Retire one current case for an activation and queue its re-review."""
+        """Retire one current case, whose policy an activation replaces."""
         connection, library, item, proposal_id, report_id, case_id, checkpoint = row
         transition = ReviewTransition(
             connection,
@@ -1127,9 +1122,6 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         ).rowcount
         if updated != 1 or retired != 1:
             raise MetadataReportError("metadata policy cohort changed")
-        self._prepare_for_policy_transition(
-            transition_id, (connection, library, item), report_id, activated_at
-        )
 
     def _finished_works_turned_on(
         self, resolutions: list[tuple[str, str, str]]
@@ -1170,17 +1162,21 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         work_id = None if work is None else work[0]
         if work is not None:
             restarted = None
-            if work[2] == "provider" and work[4] != report_id:
+            if work[4] != report_id and not (
+                work[2] == "extraction" and work[4] is None
+            ):
+                # The work already moved on to a newer report of the book,
+                # which it proposes under the policy active then.
                 item_state = "failed"
                 failure = "stale"
+            elif work[3] == "running":
+                # Its action could not settle on a work reset under it. It is
+                # restarted when it does, as one whose policy was replaced.
+                pass
             elif work[2] not in {"extraction", "provider"} or work[3] in {
                 "failed",
                 "stale",
             }:
-                if work[4] != report_id and not (
-                    work[2] == "extraction" and work[4] is None
-                ):
-                    raise MetadataReportError("metadata policy cohort evidence changed")
                 restarted = self._restart_metadata_policy_work(
                     work[0], work[2], report_id, activated_at
                 )
@@ -1246,20 +1242,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
     def _refresh_metadata_policy_transition(
         self, transition_id: str, updated_at: int
     ) -> None:
-        counts = self._connection.execute(
-            "SELECT COUNT(*),COALESCE(SUM(state='complete'),0),COALESCE(SUM(state='failed'),0) FROM metadata_policy_transition_items WHERE transition_id=?",
-            (transition_id,),
-        ).fetchone()
-        state = (
-            "processing"
-            if counts[1] + counts[2] < counts[0]
-            else ("completed_with_failures" if counts[2] else "completed")
-        )
-        self._connection.execute(
-            "UPDATE metadata_policy_transitions SET state=?,completed=?,failed=?,"
-            "updated_at=? WHERE transition_id=?",
-            (state, counts[1], counts[2], updated_at, transition_id),
-        )
+        refresh_policy_transition(self._connection, transition_id, updated_at)
 
     @local_operation
     def metadata_policy_transition(self) -> PolicyTransition | None:
@@ -1354,10 +1337,10 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     )
                     continue
                 restarted = None
-                if work_state in {"failed", "stale"} or work_stage not in {
-                    "extraction",
-                    "provider",
-                }:
+                if work_state in {"failed", "stale"} or (
+                    work_state != "running"
+                    and work_stage not in {"extraction", "provider"}
+                ):
                     restarted = self._restart_metadata_policy_work(
                         work_id, work_stage, report_id, retried_at
                     )

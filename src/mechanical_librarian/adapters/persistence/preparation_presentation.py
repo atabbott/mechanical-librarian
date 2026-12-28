@@ -668,6 +668,18 @@ def record_preparation_names(
     _refresh_run_state(connection, run_id, updated_at)
 
 
+def waiting_preparation_additions(
+    connection: sqlite3.Connection,
+) -> frozenset[tuple[str, str]]:
+    """The libraries added during a pause, which wait for Resume to scan them."""
+    return frozenset(
+        connection.execute(
+            "SELECT connection_name,library_name FROM review_preparation_presentation "
+            "WHERE row_kind='deferred_enrollment'"
+        )
+    )
+
+
 def reopen_preparation_projection(
     connection: sqlite3.Connection,
     work_ids: tuple[str, ...],
@@ -1861,16 +1873,10 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                 if row[7] not in {"completed", "completed_with_failures"}
                 or row[2] is not None
             }
-            active_scan_targets = set(
-                connection.execute(
-                    "SELECT connection_name,library_name FROM review_preparation_scans "
-                    "WHERE state IN ('queued','discovering','processing')"
-                )
-            )
-            if (
-                deferred_targets & active_scan_targets
-                or deferred_targets & nonterminal_enrolled_targets
-            ):
+            # An addition waits for Resume to ask for its library's scan. The
+            # library's last scan can be open meanwhile: a policy save or a
+            # field given back opens it, even during a pause (#2938).
+            if deferred_targets & nonterminal_enrolled_targets:
                 raise ValueError("overlapping deferred enrollment")
             cycle_ids = [
                 cycle_id

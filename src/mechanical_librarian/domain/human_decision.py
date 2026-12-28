@@ -29,6 +29,9 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     project_decision_value,
 )
+from mechanical_librarian.domain.field_value_comparison import (
+    audiobookshelf_author_order,
+)
 from mechanical_librarian.domain.letter_case import (
     cased,
     roman_numeral,
@@ -841,6 +844,34 @@ def chosen_value_fingerprint(destination: str, selected_value: object) -> str:
     )
 
 
+def _require_authors_read_back(
+    case: ReviewCase,
+    outcome: str,
+    destination: str,
+    selected_value: dict[str, object] | None,
+    written: tuple[object] | None,
+) -> None:
+    """Refuse a keep or accept of authors that would read back otherwise.
+
+    On the case that wrote the field, a keep writes back the authors the case
+    read and an accept writes a value formed against them. Audiobookshelf keeps
+    the written authors first, in their order and spelling, so a value it would
+    store differently is refused rather than rewritten (#2884).
+    """
+    if destination != "authors" or written is None:
+        return
+    if outcome == "keep_current":
+        value = target_value(case, destination)
+    elif outcome == "accept" and selected_value is not None:
+        value = selected_value.get("value")
+    else:
+        return
+    if type(value) is list and tuple(value) != audiobookshelf_author_order(
+        written[0], value
+    ):
+        raise HumanDecisionError("unsupported")
+
+
 def validate_owner_value(
     case: ReviewCase,
     proposal: Mapping[str, object],
@@ -885,6 +916,13 @@ def validate_owner_value(
             for item, *_ in list_union(proposal, current, previous)
         }
         if any(not owner_text(item) and item not in listed for item in value):
+            raise HumanDecisionError("owner_value_invalid")
+        # Audiobookshelf keeps the authors a work has in their order and adds
+        # new names after them; a list in another order never reads back as
+        # sent, so the form arranges it and this refuses any other (#2880).
+        if destination == "authors" and tuple(value) != audiobookshelf_author_order(
+            current, value
+        ):
             raise HumanDecisionError("owner_value_invalid")
     if destination == SERIES_DESTINATION:
         assert type(value) is list
@@ -1299,6 +1337,7 @@ class HumanDecision:
         validate_decision_action(proposal, outcome, selected_value)
         if outcome == "owner_entered":
             validate_owner_value(case, proposal, selected_value, previous, written)
+        _require_authors_read_back(case, outcome, destination, selected_value, written)
         _require_pinnable_value(case, outcome, destination)
         value = cls._formed(
             case.review_case_id,

@@ -102,10 +102,9 @@ media.
 ### Walking a mount
 
 The file count ([ADR-0121](decisions/0121-count-the-files-on-a-mount.md)) opens
-each folder below its parent's descriptor without following a link; a file only
-gets `lstat`. Names, depth and time are bounded. Nested mounts are walked too.
-Unreadable and control characters in names are replaced. The route needs a
-session and takes no path.
+folders without following links and only `lstat`s files. Names, depth and time
+are bounded; nested mounts walked; odd characters replaced. The route
+needs a session.
 
 ### Sign-in and sessions
 
@@ -580,7 +579,8 @@ An owner may choose a retained cover whose match is unconfirmed, but not
 one with a positive contradiction.
 
 Decisions bind their offer's digest. Until its case is checked at the saved
-Book matching level, owner effects wait and new decisions refuse
+Book matching level, owner effects and automatic description and genre
+effects wait, and new decisions refuse
 (`offer_changed`). A changed offer gets a valueless `matching_changed` row; its
 pending effect, a cover's too, closes stale.
 
@@ -641,9 +641,10 @@ Description set to Automatic. Evidence
 never creates series, contributor, title or recording identity on its own;
 conflicts go to the owner, never to a write. The explicit flag is set only by
 an exact positive. A level admission under Book matching
-(`review.work_identity`) reaches owner review and the stored would-admit
-note only, and decides nothing automatically (no qualified option, ADR-0093
-switch or fill, or ADR-0095 automatic mode) until #1418. Evidence
+(`review.work_identity`) fills an empty description or genre list. Otherwise
+it reaches owner review and the stored would-admit note only, and decides
+nothing automatically (no other qualified option, ADR-0093 switch or fill, or
+ADR-0095 automatic mode) until #1418. Evidence
 only an owner link or its anchor admitted is shadow-first in the same way: it
 reaches owner review and the shadow decision's would-admit note, never an
 automatic decision, cover switch, description application or identifier
