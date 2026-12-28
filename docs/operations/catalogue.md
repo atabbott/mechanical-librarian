@@ -153,7 +153,10 @@ shows the last finished one while a new walk runs.
   file inside an item is listed from the item's own list, with no wait.
 - **What is not compared.** A file in an item whose list is unknown, or in a
   folder of an Audiobookshelf library that is not set up here, whatever its
-  media type, is only counted.
+  media type, is only counted. When Audiobookshelf's answer does not give such
+  a library's folder readably, that is every file no list holds.
+- **After a failure.** A mount whose check fails is tried again an hour later.
+  The others go on as usual.
 - **Library folder.** One of the library's folders in Audiobookshelf must be
   the mount's service path. Otherwise nothing is compared.
 - **Limits.** 1,000,000 names, 200,000 folders, 100,000 names in one folder, 64

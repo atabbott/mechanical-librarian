@@ -47,7 +47,8 @@ on its file system, to tell a link from a copy. Neither allows opening a file.
 5. **A file is listed only on a claim that holds.** A file is "not added" when
    no list on its connection holds its path, it lies in no item whose list is
    unknown and in no folder of an Audiobookshelf library that is not set up
-   here, Audiobookshelf was read at least an hour after a walk first saw
+   here (one whose folder cannot be read could hold any file),
+   Audiobookshelf was read at least an hour after a walk first saw
    the file as it is, and it is still there. No time from the file system or
    another machine is trusted. Every other file is counted, not listed.
 6. **A store of its own.** `/data/private/mount-census.sqlite` holds each

@@ -1119,14 +1119,16 @@ def _book_libraries(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def _library_folders(stated: dict[str, Any]) -> tuple[tuple[str, ...], bool]:
     """The library's folders as the service names them, and whether it is set
-    to audiobooks only."""
+    to audiobooks only. A folder that cannot be read could be any, so it is
+    given as the root, which holds them all (#1344)."""
     folders = stated.get("folders")
     settings = stated.get("settings")
     return (
         tuple(
             folder["fullPath"]
-            for folder in (folders if type(folders) is list else ())
             if type(folder) is dict and _is_text(folder.get("fullPath"))
+            else "/"
+            for folder in (folders if type(folders) is list else (None,))
         ),
         type(settings) is dict and settings.get("audiobooksOnly") is True,
     )
@@ -1136,15 +1138,15 @@ def _other_libraries(
     payload: dict[str, Any], library_id: str
 ) -> tuple[tuple[str, str], ...]:
     """Every folder of the service's other libraries, of any media type, each
-    with its library's id."""
-    return tuple(
-        (value["id"], folder)
-        for value in payload["libraries"]
-        if type(value) is dict
-        and _is_text(value.get("id"))
-        and value["id"] != library_id
-        for folder in _library_folders(value)[0]
-    )
+    with its library's id. One whose record or id cannot be read has none, and
+    its folders still count."""
+    others: list[tuple[str, str]] = []
+    for value in payload["libraries"]:
+        stated = value if type(value) is dict else {}
+        known = stated.get("id") if _is_text(stated.get("id")) else ""
+        if known != library_id:
+            others.extend((known, folder) for folder in _library_folders(stated)[0])
+    return tuple(others)
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:

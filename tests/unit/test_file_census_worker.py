@@ -497,6 +497,11 @@ def test_a_library_that_is_not_set_up_makes_the_files_in_its_folders_unknown(
     lane.census.check()
     assert (lane.names(), lane.mount()["unknown"]) == ([], 2)
 
+    # So may one whose folder Audiobookshelf's answer did not give readably.
+    lane.catalogue.read("ebooks", lane.now, revision=3, others=(("id-odd", "/"),))
+    lane.census.check()
+    assert (lane.names(), lane.mount()["unknown"]) == ([], 2)
+
 
 def test_a_mount_without_the_files_audiobookshelf_lists_is_unavailable(
     tmp_path: Path,
@@ -634,6 +639,56 @@ def test_a_fault_keeps_the_last_result_and_logs_only_a_code(
     lane.now += _HOUR
     lane.census.check()
     assert lane.mount()["checked_at"] == lane.now
+
+
+def test_a_mount_that_fails_holds_back_no_other(tmp_path: Path) -> None:
+    """Each mount keeps its own time: the one that fails is tried hourly, and
+    the other's next read shows within a minute."""
+    lane = _Lane(tmp_path)
+    lane.disk = {b"A/A.epub": 1, b"B/B.epub": 2}
+    configuration = _configuration(("away", "away"), ("ebooks", "books"))
+    away = MediaMountConfiguration("away", "/away", "/away", True)
+
+    def walk(container_path: str, **options: Any) -> WalkOutcome | None:
+        if container_path == "/away":
+            lane.walks.append(container_path)
+            raise MountUnavailableError
+        return lane.walk(container_path, **options)
+
+    census = FileCensus(
+        replace(configuration, mounts=(away, *configuration.mounts)),
+        open_store=lambda create: open_mount_census(lane.path, create=create),
+        open_catalogue=lane.catalogue,
+        walk=walk,
+        still_there=lane.still_there,
+        works=lambda: lane.works,
+        clock=lambda: lane.now,
+    )
+    lane.census = census
+    lane.catalogue.lists["ebooks"] = _listed("A/A.epub")
+    lane.catalogue.entries = [_entry("ebooks", "A", "A")]
+    lane.catalogue.read("ebooks", lane.now)
+    lane.catalogue.read("away", lane.now, folders=("/away",))
+    started = lane.now
+    assert census.check() == 60
+    assert (lane.walks, lane.names()) == (["/away", "/media"], [])
+
+    # The grace of the file passes, and a scan ends, while the other waits.
+    lane.now = started + _HOUR - 1
+    assert census.check() == 1
+    assert lane.walks.count("/away") == 1
+    lane.now = started + _HOUR
+    lane.catalogue.read("ebooks", lane.now)
+    assert census.check() == 60
+    assert lane.names() == [("B", "B.epub", "not_added")]
+    assert lane.walks.count("/away") == 2
+
+    # Only the wait of the mount that failed is left when no other is checked.
+    lane.catalogue.failure = CatalogueError("synthetic")
+    lane.now += 60
+    assert census.check() == _HOUR - 60
+    lane.now -= _DAY
+    assert census.check() == _HOUR
 
 
 def test_a_walk_another_worker_took_over_keeps_nothing(tmp_path: Path) -> None:

@@ -2747,7 +2747,7 @@ def test_the_service_s_other_libraries_give_their_folders() -> None:
                 "folders": [{"fullPath": "/books/Podcasts"}, {"fullPath": "/pods"}],
             },
             {"id": "shared", "mediaType": "book", "folders": [{"fullPath": "/books"}]},
-            {"id": "none", "mediaType": "book"},
+            {"id": "none", "mediaType": "book", "folders": []},
         ),
     ).read_library("primary", _MOUNTED, 10)
     assert read.others == (
@@ -2755,6 +2755,36 @@ def test_the_service_s_other_libraries_give_their_folders() -> None:
         ("podcasts", "/pods"),
         ("shared", "/books"),
     )
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        ({"id": "odd"}, (("odd", "/"),)),
+        ({"id": "odd", "folders": {"fullPath": "/books/Odd"}}, (("odd", "/"),)),
+        (
+            {"id": "odd", "folders": [{"fullPath": "/pods"}, {"path": "/books/Odd"}]},
+            (("odd", "/pods"), ("odd", "/")),
+        ),
+        ({"id": "odd", "folders": [{"fullPath": "/books/\ud800"}]}, (("odd", "/"),)),
+        ({"id": 7, "folders": [{"fullPath": "/books/Odd"}]}, (("", "/books/Odd"),)),
+        ("odd", (("", "/"),)),
+    ],
+    ids=[
+        "no-folders",
+        "folders-not-a-list",
+        "one-folder-without-a-path",
+        "path-not-encodable",
+        "library-id-unreadable",
+        "library-unreadable",
+    ],
+)
+def test_another_library_s_unreadable_folder_could_be_any(
+    other: object, expected: tuple[tuple[str, str], ...]
+) -> None:
+    """Dropping it would call the files in it missing (#1344)."""
+    read = answering_reader({}, others=(other,)).read_library("primary", _MOUNTED, 10)
+    assert read.others == expected
 
 
 def test_a_path_longer_than_any_file_s_makes_the_list_unknown() -> None:

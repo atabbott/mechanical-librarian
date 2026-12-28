@@ -235,6 +235,8 @@ class FileCensus:
         self._stopped = Event()
         self._lock = Lock()
         self._thread: Thread | None = None
+        # When each mount whose last check failed is tried again.
+        self._retry_at: dict[str, int] = {}
 
     def attach_updates(self, announce: Callable[[str], object]) -> None:
         self._announce = announce
@@ -270,8 +272,23 @@ class FileCensus:
     def check(self) -> int:
         """Bring every mount up to date; returns the seconds until the next
         check."""
-        # Every mount is tried: one that fails must not hide the others.
-        return max([self._check(mount) for mount in self._mounts])
+        # Each mount keeps its own time, so one that fails neither hides the
+        # others nor holds back their next check.
+        return min([self._due(mount) for mount in self._mounts])
+
+    def _due(self, mount: CensusMount) -> int:
+        """Check one mount, unless it failed within the hour; returns the
+        seconds until its next check."""
+        left = self._retry_at.get(mount.key, 0) - self._now()
+        # More than the hour is left only when the clock was set back.
+        if 0 < left <= _RETRY_SECONDS:
+            return left
+        wait = self._check(mount)
+        if wait == _RETRY_SECONDS:
+            self._retry_at[mount.key] = self._now() + wait
+        else:
+            self._retry_at.pop(mount.key, None)
+        return wait
 
     def _check(self, mount: CensusMount) -> int:
         try:
