@@ -75,7 +75,10 @@ describe('the words for questions that wait', () => {
       '380 cover comparisons and 32 description suggestions were left out at the monthly limit. Their estimate is $41, and $30 of your $30 monthly limit is left.',
     )
     expect(waitingParagraph(view, waiting({ description_rewrite: 0, estimate: null }))).toBe(
-      'The last scan prepared every book and left out 380 cover comparisons. There is no estimate for this model. $11.60 of your $30 monthly limit is left.',
+      'The last scan prepared every book and left out 380 cover comparisons. No estimate for these questions. $11.60 of your $30 monthly limit is left.',
+    )
+    expect(removalConfirmation(limited({ waiting: waiting({ estimate: null }) }))).toBe(
+      'Removing the limit asks the 412 waiting questions. No estimate for these questions.',
     )
   })
 
@@ -142,6 +145,31 @@ describe('the limit while questions wait', () => {
     expect(screen.queryByText(/Saving a higher limit/u)).toBeNull()
   })
 
+  it('describes the field by the raise line while it shows', async () => {
+    renderLimit(limited())
+    const user = userEvent.setup()
+    const field = screen.getByRole('textbox', { name: 'Amount in US dollars' })
+    await user.clear(field)
+    await user.type(field, '50')
+    expect(field).toHaveAccessibleDescription(
+      '1 to 10,000 Saving a higher limit asks the 412 waiting questions if their estimate fits.',
+    )
+  })
+
+  it('announces a saved limit with the month’s figure', async () => {
+    const setMonthlyLimit = vi.fn(async () => limited({ limit: 50, left: 31_600_000_000 }))
+    renderLimit(limited(), setMonthlyLimit)
+    const user = userEvent.setup()
+    const field = screen.getByRole('textbox', { name: 'Amount in US dollars' })
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    await user.clear(field)
+    await user.type(field, '50')
+    await user.click(screen.getByRole('button', { name: 'Save limit' }))
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('$18.40 of $50 used in December.'),
+    )
+  })
+
   it('confirms a removal, and Keep limit returns focus and sends nothing', async () => {
     const setMonthlyLimit = vi.fn(async () => ({ ...limited(), limit: null }))
     renderLimit(limited(), setMonthlyLimit)
@@ -160,6 +188,9 @@ describe('the limit while questions wait', () => {
     await user.click(screen.getByRole('button', { name: 'Remove limit' }))
     await waitFor(() =>
       expect(setMonthlyLimit).toHaveBeenCalledWith({ limit: null, expected_revision: 0 }),
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Amount in US dollars' })).toHaveFocus(),
     )
   })
 
@@ -207,9 +238,6 @@ describe('the words for one question, and for no estimate', () => {
     )
     expect(removalConfirmation(single)).toBe(
       'Removing the limit asks the 1 waiting question, an estimated $0.05.',
-    )
-    expect(removalConfirmation(limited({ waiting: waiting({ estimate: null }) }))).toBe(
-      'Removing the limit asks the 412 waiting questions. There is no estimate for this model.',
     )
     expect(removalConfirmation(limited({ waiting: null }))).toBeNull()
   })

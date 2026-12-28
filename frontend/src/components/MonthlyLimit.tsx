@@ -62,6 +62,9 @@ export function MonthlyLimit({
   // Removing the limit while questions wait asks first what it sends.
   const [confirming, setConfirming] = useState(false)
   const removeButton = useRef<HTMLButtonElement | null>(null)
+  const amountField = useRef<HTMLInputElement | null>(null)
+  // A saved limit is announced with the month's figure it gives.
+  const [announced, setAnnounced] = useState('')
   const save = useMutation({
     mutationFn: (limit: number | null) =>
       http.setMonthlyLimit({ limit, expected_revision: view.revision }),
@@ -71,6 +74,9 @@ export function MonthlyLimit({
       setTyped(saved.limit === null ? '' : String(saved.limit))
       onDraft(false)
       cache.setQueryData(spendingKey, saved)
+      setAnnounced(monthFigure(saved))
+      // Remove limit is gone with the limit: the amount field takes focus.
+      if (saved.limit === null) queueMicrotask(() => amountField.current?.focus())
     },
     onError: (error) => {
       // A bad amount keeps what was typed; anything else reads the limit again.
@@ -120,6 +126,7 @@ export function MonthlyLimit({
         >
           <label htmlFor="reviewer-monthly-limit">{amountLabel}</label>
           <input
+            ref={amountField}
             id="reviewer-monthly-limit"
             inputMode="numeric"
             autoComplete="off"
@@ -127,16 +134,18 @@ export function MonthlyLimit({
             aria-invalid={problem === 'invalid' || undefined}
             aria-describedby={[
               'reviewer-monthly-limit-hint',
+              ...(raise ? ['reviewer-monthly-limit-raise'] : []),
               ...(problem === 'invalid' ? ['reviewer-monthly-limit-error'] : []),
             ].join(' ')}
             onChange={(event) => {
               const value = event.currentTarget.value
               setTyped(value)
+              setAnnounced('')
               onDraft(parsedAmount(value) !== null)
             }}
           />
           <small id="reviewer-monthly-limit-hint">{amountHint}</small>
-          {raise ? <p>{raise}</p> : null}
+          {raise ? <p id="reviewer-monthly-limit-raise">{raise}</p> : null}
           {problem === 'invalid' ? (
             <p className="settings-field-error" id="reviewer-monthly-limit-error" role="alert">
               {invalidAmount}
@@ -181,6 +190,9 @@ export function MonthlyLimit({
             </button>
           ) : null}
           {problem === 'failed' ? <p role="alert">{limitNotSaved}</p> : null}
+          <p className="sr-only" role="status">
+            {announced}
+          </p>
         </form>
       </div>
     </section>

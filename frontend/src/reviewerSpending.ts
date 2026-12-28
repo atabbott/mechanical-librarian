@@ -165,6 +165,8 @@ export const estimated = (nanodollars: number) =>
     : cents(nanodollars, 'up')
 
 export const noEstimate = 'No estimate for this model.'
+// In place of the estimate of the questions that wait.
+const noEstimateWaiting = 'No estimate for these questions.'
 
 /** Beside a cover or description model: what its questions would cost. */
 export const modelEstimateLine = (row: SpendingEstimate | undefined) =>
@@ -214,7 +216,7 @@ export const removalConfirmation = ({ waiting }: ReviewerSpendingView) =>
   waiting === null || waitingCount(waiting) < 1
     ? null
     : waiting.estimate === null
-      ? `Removing the limit asks ${theWaiting(waiting)}. There is no estimate for this model.`
+      ? `Removing the limit asks ${theWaiting(waiting)}. ${noEstimateWaiting}`
       : `Removing the limit asks ${theWaiting(waiting)}, an estimated ${estimated(waiting.estimate)}.`
 export const keepLimitLabel = 'Keep limit'
 
@@ -268,7 +270,7 @@ export const waitingParagraph = (view: ReviewerSpendingView, waiting: SpendingWa
   const one = waitingCount(waiting) === 1
   const estimate =
     waiting.estimate === null
-      ? `There is no estimate for this model. ${leftOfLimit(view)}`
+      ? `${noEstimateWaiting} ${leftOfLimit(view)}`
       : `${one ? 'Its' : 'Their'} estimate is ${estimated(waiting.estimate)}, and ${leftOfLimit(view)}`
   const lead = waiting.at_limit
     ? `${kinds} ${one ? 'was' : 'were'} left out at the monthly limit.`
