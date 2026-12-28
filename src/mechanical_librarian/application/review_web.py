@@ -4544,7 +4544,11 @@ def _owner_control(
         "names": names,
         "series": series,
         "clear": entered and destination in CLEARABLE_DESTINATIONS,
-        "current": current if entered else None,
+        # The page compares written authors with what it may offer back, entry
+        # paused or not (#2884).
+        "current": current
+        if entered or (destination == "authors" and destination in written)
+        else None,
         "withdraw": withdraw,
     }
 
