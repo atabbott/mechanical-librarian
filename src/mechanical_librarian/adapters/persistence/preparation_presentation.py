@@ -668,6 +668,18 @@ def record_preparation_names(
     _refresh_run_state(connection, run_id, updated_at)
 
 
+def waiting_preparation_additions(
+    connection: sqlite3.Connection,
+) -> frozenset[tuple[str, str]]:
+    """The libraries added during a pause, which wait for Resume to scan them."""
+    return frozenset(
+        connection.execute(
+            "SELECT connection_name,library_name FROM review_preparation_presentation "
+            "WHERE row_kind='deferred_enrollment'"
+        )
+    )
+
+
 def reopen_preparation_projection(
     connection: sqlite3.Connection,
     work_ids: tuple[str, ...],

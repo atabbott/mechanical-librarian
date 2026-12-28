@@ -455,8 +455,11 @@ brackets are GitHub issues.
   prepared again, or stop preparation until a restart while a book's covers
   were being compared. Neither happens now, and a book in progress is prepared
   under the new policy (#2942).
+- Preparation could stop, and stay stopped after a restart, when a book left
+  its library just after you saved a Metadata policy (#2942).
 - A database could be refused at the next start after you removed a library,
-  added it back and saved a policy during a pause (#2938).
+  added it back during a pause, and then saved a policy, ticked a source or
+  confirmed Automatic (#2938).
 - Scan now and Resume could fail after a change in Settings while a library's
   finished books were being worked through again, as after a policy save
   (#2939).
