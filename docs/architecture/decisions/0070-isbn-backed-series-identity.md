@@ -71,8 +71,9 @@ holdout results as historical rather than claiming another fresh holdout pass.
 
 ## Amendment 1: one proven record fills an empty field (#1311)
 
-Status: accepted (2026-12-25, the owner's own answer), as drafted. The change
-that builds it merges only after the sample under Validation below.
+Status: accepted (2026-12-25, the owner's own answer), as drafted; its
+rewording for books linked by hand (#2893) accepted by the owner 2026-12-28.
+The change that builds it merges only after the sample under Validation below.
 
 The decision above requires every proposal from the book's own ISBN lookup to
 qualify. So an agreeing record the comparison cannot tie to the book, such as

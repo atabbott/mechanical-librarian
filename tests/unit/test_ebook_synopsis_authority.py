@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from typing import Any
 
 import pytest
 
@@ -168,7 +169,7 @@ def test_owner_placeholder_choice_attention_and_finality(tmp_path, mode, keep):
             assert field["decision_actions"] == []
             return
         assert {v["value"] for v in field["proposed_values"]} == {"(duplicate)"}
-        args = dict(
+        args: dict[str, Any] = dict(
             proposal_id=field["proposal_id"],
             target_fingerprint=field["target_fingerprint"],
             destination="description",
@@ -183,10 +184,10 @@ def test_owner_placeholder_choice_attention_and_finality(tmp_path, mode, keep):
                 case,
                 **(
                     args
-                    | {
-                        "outcome": "accept",
-                        "selected_value": {"kind": "text", "value": "Forged"},
-                    }
+                    | dict[str, Any](
+                        outcome="accept",
+                        selected_value={"kind": "text", "value": "Forged"},
+                    )
                 ),
             )
         command.run(case, **args)
