@@ -2929,7 +2929,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         provisional_only: bool = False,
         settled: Callable[[str, bool], object] = lambda _case, _asked_again: None,
-        at_start: bool = False,
+        busy_contends: bool = False,
     ) -> int:
         """Run the question check again on each published current case that
         still owes an outcome, in one transaction per case under the current
@@ -2938,10 +2938,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         deferring plan or a Resume has ended (ADR-0108, contract T12).
         Names to ``settled``, once committed, each case where an answer gained
         its final outcome, and whether one is asked again there. Returns how
-        many cases it checked. ``at_start``, a released plain busy read or
-        case raises ``ReviewPipelineStartContention`` instead, so the start
-        tries again: every case checked before it stays committed, and the
-        cases still owed are read again then (#2466)."""
+        many cases it checked. With ``busy_contends``, a released plain busy
+        read or case raises ``ReviewPipelineStartContention`` instead, so the
+        start or scan tries again: every case checked before it stays
+        committed, and the cases still owed are read again then (#2466,
+        #2963)."""
         if type(retried_at) is not int or retried_at < 0:
             raise MetadataReportError("question check retry is invalid")
         try:
@@ -2954,7 +2955,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             except sqlite3.Error:
                 released = False
             if (
-                at_start
+                busy_contends
                 and released
                 and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
             ):
@@ -2998,7 +2999,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 transaction.rollback()
                 if isinstance(error, MetadataReportError):
                     raise
-                if at_start and released_plain_busy(error, transaction):
+                if busy_contends and released_plain_busy(error, transaction):
                     raise ReviewPipelineStartContention() from error
                 raise MetadataReportError("question check retry failed") from error
             except BaseException:

@@ -51,6 +51,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    plain_busy_cause,
     released_plain_busy,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -1331,6 +1332,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             return row[0] is None
         except sqlite3.Error as error:
+            if plain_busy_cause(error) and not self._connection.in_transaction:
+                raise ReviewPipelineReadContention() from error
             raise MetadataReportError(
                 "target connection condition is unavailable"
             ) from error

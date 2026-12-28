@@ -33,6 +33,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
 )
 from mechanical_librarian.application.review_pipeline import (
+    ReviewPipelineContention,
     ReviewPipelineError,
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
@@ -43,6 +44,8 @@ _PRODUCER = "f" * 64
 _TIMEOUT_MILLISECONDS = 20
 _HOLDERS = ("reader", "writer")
 _CLAIMED_STEPS = (
+    "questions_checked",
+    "scan_read",
     "scan_started",
     "scan_failed",
     "scan_saved",
@@ -133,6 +136,18 @@ def _until(condition: Callable[[], object], message: str) -> None:
         time.sleep(0.02)
 
 
+def _request_scan(supervisor: ReviewPreparationSupervisor) -> None:
+    """Ask as an owner would, again while a lane's own write is in the way."""
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            supervisor.request("primary", "fiction")
+            return
+        except ReviewPipelineContention:
+            assert time.monotonic() < deadline, "the scan was never accepted"
+            time.sleep(0.02)
+
+
 def _refuse(*_: object) -> object:
     raise ReviewPipelineError("parser_refused")
 
@@ -185,13 +200,27 @@ def test_a_claimed_step_waits_out_a_held_database(
         if step == "scan_started":
             store.hold(holder)
 
+    retry_questions = pipeline._retry_question_checks
+
+    def questions(*arguments: object) -> None:
+        # Recovery asks for every library, a scan start for its own.
+        starting = arguments[-1] is not None and "questions" not in ran
+        if starting:
+            ran.append("questions")
+            if step == "questions_checked":
+                store.hold(holder)
+        retry_questions(*arguments)  # type: ignore[arg-type]
+        if starting and step == "scan_read":
+            store.hold(holder)
+
+    pipeline._retry_question_checks = questions  # type: ignore[assignment,method-assign]
     pipeline._check_connection = check
     pipeline._discover = discover
     pipeline._extract = extract
     supervisor = ReviewPreparationSupervisor(pipeline)
     supervisor.start()
     try:
-        supervisor.request("primary", "fiction")
+        _request_scan(supervisor)
         _until(
             lambda: len(store.events("preparation_claim_contended")) >= 3,
             "the step never met the held database",
@@ -289,7 +318,7 @@ def test_the_lanes_wait_out_a_database_held_between_jobs(
         assert not pipeline.recovery_required
         assert all(thread.is_alive() for thread in supervisor._threads)
         store.release()
-        supervisor.request("primary", "fiction")
+        _request_scan(supervisor)
         _until(
             lambda: (
                 store.rows("SELECT state,failure_code FROM review_preparation_work")
@@ -320,7 +349,7 @@ def test_a_start_that_cannot_open_the_database_is_tried_again(store: _Store) -> 
     supervisor = ReviewPreparationSupervisor(pipeline)
     supervisor.start()
     try:
-        supervisor.request("primary", "fiction")
+        _request_scan(supervisor)
         _until(
             lambda: (
                 store.rows("SELECT state,failure_code FROM review_preparation_work")
@@ -331,6 +360,45 @@ def test_a_start_that_cannot_open_the_database_is_tried_again(store: _Store) -> 
         assert not pipeline.recovery_required
     finally:
         supervisor.stop()
+    assert len(store.events("preparation_start_contended")) == 2
+    assert store.events("preparation_stopped") == []
+
+
+@pytest.mark.parametrize("dormant", (False, True), ids=("start", "dormant"))
+def test_a_start_that_cannot_open_its_reader_is_tried_again(
+    store: _Store, dormant: bool
+) -> None:
+    """The connection the pages read through is opened by the pending start."""
+    pipeline = _pipeline(store)
+    opened: list[bool] = []
+
+    def factory() -> SQLiteMetadataReportRepository:
+        opened.append(True)
+        if len(opened) <= 2:
+            raise DatabaseBusyError()
+        return store.open(cross_thread=True)
+
+    pipeline._observation_repository_factory = factory
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    if dormant:
+        supervisor.start_dormant()
+        supervisor.admit()
+    else:
+        supervisor.start()
+    try:
+        _until(lambda: len(opened) == 3, "the reader was never opened")
+        _request_scan(supervisor)
+        _until(
+            lambda: (
+                store.rows("SELECT state,failure_code FROM review_preparation_work")
+                == [("failed", "parser_refused")]
+            ),
+            "preparation did not carry on",
+        )
+        assert not pipeline.recovery_required
+    finally:
+        supervisor.stop()
+    assert len(opened) == 3
     assert len(store.events("preparation_start_contended")) == 2
     assert store.events("preparation_stopped") == []
 
@@ -398,7 +466,7 @@ def test_any_other_failure_to_record_an_outcome_stops_once_and_says_so(
     supervisor = ReviewPreparationSupervisor(pipeline)
     supervisor.start()
     try:
-        supervisor.request("primary", "fiction")
+        _request_scan(supervisor)
         _until(lambda: pipeline.recovery_required, "preparation did not stop")
         _until(
             lambda: not any(thread.is_alive() for thread in supervisor._threads),
@@ -501,3 +569,23 @@ def test_only_a_busy_open_of_a_live_store_is_worth_trying_again(
         with pytest.raises(MetadataReportError) as raised:
             open_repository(store.path, authority=store.root.authority)
         assert not isinstance(raised.value, DatabaseBusyError)
+
+
+def test_a_busy_first_open_of_a_store_is_still_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a live store's own connections are worth trying again."""
+    store.root.close()
+    connect = sqlite3.connect
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            sqlite3,
+            "connect",
+            lambda *args, **kwargs: connect(*args, **{"timeout": 0.02} | kwargs),
+        )
+        store.hold("writer")
+        with pytest.raises(MetadataReportError) as raised:
+            open_repository(store.path)
+        assert not isinstance(raised.value, DatabaseBusyError)
+        store.release()
+    store.root = open_repository(store.path)

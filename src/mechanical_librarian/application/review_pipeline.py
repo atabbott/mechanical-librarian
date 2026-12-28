@@ -214,13 +214,14 @@ class ReviewSuccessorAwaitingTarget(ReviewSuccessorHeld):
 
 
 class ReviewPipelineStartContention(ReviewPipelineContention):
-    """A start step lost the database writer lock and changed nothing.
+    """A start step met a held database and changed nothing.
 
     Recovery's reset, one retried question check, or taking in deferred
     library additions raises this only once its transaction has rolled back
     and released its scope, so what it would have written is exactly as it
     was. The supervisor keeps its start pending and tries the step again
-    before any claim instead of latching for recovery (#2466).
+    before any claim instead of latching for recovery (#2466). A scan start
+    retries its question checks the same way, keeping its claim (#2963).
     """
 
 
@@ -1276,7 +1277,7 @@ class ReviewPreparationPipeline:
                 # A refused or never-run question check is retried at startup
                 # and dormant start, once recovery has reset the pipeline
                 # (ADR-0108).
-                self._retry_question_checks(repository, None, at_start=True)
+                self._retry_question_checks(repository, None)
                 # The skip holds only within one start: the next recovery,
                 # such as a supervisor started again, resets afresh.
                 self._recovery_reset = False
@@ -1291,12 +1292,11 @@ class ReviewPreparationPipeline:
         self,
         repository: ReviewPipelineRepository,
         library: tuple[str, str] | None,
-        *,
-        at_start: bool = False,
     ) -> None:
         """Retry the checks still owed and announce each case one settled: to
         the writer, which may have walked already and reads each case a
-        "library" notice names, and to the pages that show it (#2246)."""
+        "library" notice names, and to the pages that show it (#2246). A
+        released plain busy check is contention (#2466, #2963)."""
 
         def settled(review_case_id: str, asked_again: bool) -> None:
             self._announce("library", review_case_id)
@@ -1306,11 +1306,7 @@ class ReviewPreparationPipeline:
 
         retry = getattr(repository, "retry_question_checks", None)
         if retry is not None:
-            if at_start:
-                # At start a released plain busy check is contention (#2466).
-                retry(library, self._clock(), settled=settled, at_start=True)
-            else:
-                retry(library, self._clock(), settled=settled)
+            retry(library, self._clock(), settled=settled, busy_contends=True)
 
     def paused(self) -> bool:
         repository = self._open_repository()
@@ -1363,6 +1359,8 @@ class ReviewPreparationPipeline:
                     )
                 except ReviewPipelineError:
                     raise
+                except DatabaseBusyError as error:
+                    raise ReviewPipelineReadContention() from error
                 except Exception as error:
                     raise ReviewPipelineError("persistence") from error
 
@@ -1758,14 +1756,16 @@ class ReviewPreparationPipeline:
             output_id: str | None = None
             if action.stage == "discovery":
                 # And at scan start, for the library the scan reads (ADR-0108).
-                self._retry_question_checks(
-                    repository, (action.connection, action.library)
+                self._wait_out_contention(
+                    lambda: self._retry_question_checks(
+                        repository, (action.connection, action.library)
+                    )
                 )
                 requires_qualification = getattr(
                     repository, "discovery_requires_qualification", None
                 )
-                if requires_qualification is not None and requires_qualification(
-                    action
+                if requires_qualification is not None and self._wait_out_contention(
+                    lambda: requires_qualification(action)
                 ):
                     self._check_connection(action.connection)
                     if not self._wait_out_contention(
@@ -2109,6 +2109,7 @@ class ReviewPreparationSupervisor:
         self._threads: tuple[threading.Thread, ...] = ()
         self._on_stop = on_stop
         self._observation_open = False
+        self._observation_pending = False
         self._connection_check_lock = threading.Lock()
         self._connection_checks: dict[str, int] = {}
         self._scan_retry_lock = threading.Lock()
@@ -2137,8 +2138,7 @@ class ReviewPreparationSupervisor:
         self._stop.clear()
         self._admission.clear()
         try:
-            self._pipeline.open_observation()
-            self._observation_open = True
+            self._open_observation()
             if self._recovery_resume is not None:
                 self._recovery_resume()
             resume = getattr(self._pipeline, "resume_claiming", None)
@@ -2210,8 +2210,7 @@ class ReviewPreparationSupervisor:
         self._recover_pending = True
         self._drain_pending = False
         try:
-            self._pipeline.open_observation()
-            self._observation_open = True
+            self._open_observation()
         except Exception:
             self._pipeline.stop_for_recovery("persistence")
             raise
@@ -2260,12 +2259,28 @@ class ReviewPreparationSupervisor:
         if begin is not None:
             begin()
 
-    def _finish_start_steps(self) -> None:
-        """Recover, then take in deferred additions, each until it has succeeded.
+    def _open_observation(self) -> None:
+        """Open the foreground reader, or leave it to the start's own retry
+        while another connection holds the database (#2963)."""
+        self._observation_open = True
+        try:
+            self._pipeline.open_observation()
+        except ReviewPipelineContention:
+            _log_start_contention()
+            self._observation_pending = True
+        else:
+            self._observation_pending = False
 
-        Either may raise ``ReviewPipelineStartContention``; a step that
-        succeeded is not repeated when the start is tried again (#2466).
+    def _finish_start_steps(self) -> None:
+        """Open the foreground reader, recover, then take in deferred additions,
+        each until it has succeeded.
+
+        Any may raise ``ReviewPipelineContention``; a step that succeeded is
+        not repeated when the start is tried again (#2466, #2963).
         """
+        if self._observation_pending:
+            self._pipeline.open_observation()
+            self._observation_pending = False
         if self._recover_pending:
             self._pipeline.recover()
             self._recover_pending = False
