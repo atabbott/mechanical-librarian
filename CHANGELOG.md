@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A database held by another connection for more than five seconds no longer
+  stops preparation until a restart: the step waits and is tried again. When
+  preparation does stop, the log now says why and at which stage (#2963).
 - **Derived regeneration required.** With Book matching set wider than
   "Confirmed matches only", Automatic fills an empty description or empty
   genres from a record with the book's title and author. A short note such as

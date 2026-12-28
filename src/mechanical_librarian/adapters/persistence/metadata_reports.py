@@ -177,6 +177,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
     local_operation,
+    plain_busy_cause,
     released_plain_busy,
 )
 from mechanical_librarian.application.catalogue import (
@@ -201,6 +202,7 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import (
+    DatabaseBusyError,
     MetadataReportError,
     ReportRepository,
 )
@@ -4272,6 +4274,10 @@ def open_repository(
                 binding.close()
             except MetadataReportError:
                 pass
+        if authority is not None and plain_busy_cause(error):
+            # A dependent of a live root only reads here, and its connection
+            # is closed, so the same open can be tried again (#2963).
+            raise DatabaseBusyError() from error
         if not isinstance(error, (OSError, sqlite3.Error)):
             raise
         raise MetadataReportError("database is unavailable or incompatible") from error

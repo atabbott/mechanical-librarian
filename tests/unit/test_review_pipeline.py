@@ -11350,15 +11350,14 @@ def test_recovery_successor_uses_normal_projection_and_atomic_package_cutover(
         beats = 0
         reader = sqlite3.connect(reports_path)
         factory = recovery._repository_factory
+        opened: list[SQLiteMetadataReportRepository] = []
 
-        def short_wait_repository():
+        def recorded_repository():
             bound = factory()
-            cast(SQLiteMetadataReportRepository, bound)._connection.execute(
-                "PRAGMA busy_timeout=1"
-            )
+            opened.append(cast(SQLiteMetadataReportRepository, bound))
             return bound
 
-        recovery._repository_factory = short_wait_repository
+        recovery._repository_factory = recorded_repository
 
         def heartbeat() -> None:
             nonlocal beats
@@ -11372,8 +11371,9 @@ def test_recovery_successor_uses_normal_projection_and_atomic_package_cutover(
             }[heartbeat_fault]
             if beats == boundary:
                 if heartbeat_fault == "settlement":
-                    reader.execute("BEGIN")
-                    reader.execute("SELECT * FROM review_preparation_work").fetchall()
+                    # Writes are refused for good; a held database would be
+                    # waited out instead (#2963).
+                    opened[-1]._connection.execute("PRAGMA query_only=ON")
                 elif heartbeat_fault == "other_owner":
                     # Another lane's startup failure closes admission while
                     # this real staged successor still owns its proposal.
@@ -14130,7 +14130,9 @@ def _sqlite_failure(code: object, message: str = "SQL_PRIVATE") -> sqlite3.Error
 
 
 def test_sqlite_error_code_allow_list_covers_every_runtime_error_constant() -> None:
-    from mechanical_librarian.application.review_pipeline import _SQLITE_ERROR_CODES
+    from mechanical_librarian.application.failure_diagnostics import (
+        _SQLITE_ERROR_CODES,
+    )
 
     # SQLite's 28 documented primary error result names, in code order; the
     # module also exposes authorizer constants in the same numeric range.
@@ -15301,6 +15303,7 @@ def test_a_library_that_cannot_be_read_stores_and_shows_why(
             "code": code,
             "event": "preparation_discovery_failed",
             "level": "warning",
+            "sqlite_error_code": None,
         }
     ]
 
@@ -15438,7 +15441,7 @@ def test_discovery_events_swallow_a_failing_sink() -> None:
     )
     with patch.object(sys, "stderr") as stderr:
         stderr.write.side_effect = OSError("closed")
-        _log_discovery_failure(action, "response_unreadable")
+        _log_discovery_failure("response_unreadable", ValueError())
         _log_unread_items(action, (_unread("missing", "no_media"),))
     assert stderr.write.call_count == 2
 
@@ -15450,19 +15453,10 @@ def test_discovery_failure_event_names_only_closed_values(
         _log_discovery_failure,
     )
 
-    action = PipelineAction(
-        "review_scan_" + "a" * 64,
-        "review_scan_" + "a" * 64,
-        "discovery",
-        1,
-        "Primary Connection",
-        "fiction",
-        "lib-1",
-        _PRODUCER,
-    )
-    _log_discovery_failure(action, "something else")
+    _log_discovery_failure("something else", ValueError("private value"))
     assert capsys.readouterr().err == (
-        '{"code":"unknown","event":"preparation_discovery_failed","level":"warning"}\n'
+        '{"code":"unknown","event":"preparation_discovery_failed",'
+        '"level":"warning","sqlite_error_code":null}\n'
     )
 
 

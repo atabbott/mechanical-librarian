@@ -108,6 +108,22 @@ def released_plain_busy(error: BaseException, scope: TransactionScope) -> bool:
         return False
 
 
+def plain_busy_cause(error: BaseException) -> bool:
+    """Whether the first SQLite failure behind ``error`` is plain ``SQLITE_BUSY``.
+
+    For an attempt whose own connection is already closed, however its reads
+    wrapped the failure (#2963).
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, sqlite3.Error):
+            return getattr(current, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _deny_sqlite(*_args: object) -> int:
     return sqlite3.SQLITE_DENY
 

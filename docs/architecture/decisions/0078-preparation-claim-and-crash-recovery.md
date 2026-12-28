@@ -144,3 +144,27 @@ The envelope reader also admits:
 - A synced header with no records, as the last of two or more segments.
 
 A lone segment without records, or one followed by more, still refuses.
+
+## Amendment 3: wait out a held database instead of stopping (2026-12-28)
+
+- Status: proposed. It narrows the uncommittable settlement in the body above.
+
+Another connection can hold the database for longer than SQLite's five-second
+wait. The attempt that met it then changed nothing, so what is stored is known
+and a restart adds nothing.
+
+Preparation keeps its claim, waits and records the same outcome again, for as
+long as the database is held, only when both are true:
+
+- SQLite answered plain `SQLITE_BUSY`.
+- The attempt is proven rolled back and its transaction released.
+
+This covers starting and saving a scan's listing, recording that a scan or a
+book failed, and returning a claim to its queue when Audiobookshelf stops
+answering. With nothing claimed, opening the database or reading scan status
+is tried again on the next pass by the same rule; an open must also have
+closed its own connection.
+
+Every other failure still stops preparation until a restart, as the body
+says: any other SQLite code, an extended busy code, or a release that cannot
+be proven. Each stop writes one log line with its closed code and stage.

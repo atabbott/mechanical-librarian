@@ -59,7 +59,9 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPipelineGuardContention,
+    ReviewPipelineReadContention,
     ReviewPipelineScanRequestContention,
+    ReviewPipelineSettlementContention,
     ReviewPipelineStartContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
@@ -718,6 +720,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             transaction.rollback()
             if isinstance(error, MetadataReportError):
                 raise
+            if released_plain_busy(error, transaction):
+                raise ReviewPipelineReadContention() from error
             raise MetadataReportError(
                 "review preparation persistence failed"
             ) from error
@@ -1379,6 +1383,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "target connection condition is unavailable"
                 ) from error
@@ -1448,6 +1454,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "target connection condition is unavailable"
                 ) from error
