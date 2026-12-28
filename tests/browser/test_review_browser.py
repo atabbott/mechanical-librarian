@@ -9595,6 +9595,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("group", name="Audnexus cover evidence")
                 ).to_have_count(0)
+                # Adding a source moves focus to its switch a frame later. A key
+                # pressed before that would go to the switch.
+                expect(segment("Use Audnexus", "On")).to_be_focused()
                 audible_cover_on = segment("Audible cover evidence", "On")
                 expect(segment("Use Audible", "On")).to_have_attribute(
                     "aria-pressed", "true"
