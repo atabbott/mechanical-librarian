@@ -1,0 +1,12 @@
+{
+  "body": {
+    "library": "ebooks",
+    "replayed": false,
+    "restarted": 2,
+    "revision": 1,
+    "schema_version": "genre-list-change-v1"
+  },
+  "method": "POST",
+  "path": "/api/v1/library/genres/changes",
+  "status": 200
+}

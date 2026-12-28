@@ -153,7 +153,7 @@ AI.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped
   contributor evidence never becomes a partial narrator list.
-- **Genres** are read through the shipped genre list ([ADR-0118](../architecture/decisions/0118-a-genre-list-for-each-library.md)): each source's names become the genres they mean, in the list's order, and a left-out or unknown name is dropped. Audnexus `genre` and `tag` claims are read together, Hardcover's `Genre` names alone. Sources whose lists share a genre form one alternative. Automatic's genre projection reads the same sources without the list.
+- **Genres** are read through the library's genre list ([ADR-0118](../architecture/decisions/0118-a-genre-list-for-each-library.md)): the shipped list with the owner's changes, which are ledger rows. A set read under an owner's changes has a derived row naming the list revision it was read under; every recomputation of a stored set reads that revision, and a set the current revision reads differently is out of date. Each source's names become the genres they mean, in the list's order, and a left-out or unknown name is dropped. Audnexus `genre` and `tag` claims are read together, Hardcover's `Genre` names alone. Sources whose lists share a genre form one alternative. Automatic's genre projection reads the same sources without the list.
 - **Description, genres and tags** are never merged, replaced or cleaned when
   populated; candidates may only fill an empty field. Grouped description
   evidence uses an eligible provider's exact text when one exists. A populated

@@ -948,7 +948,7 @@ def test_an_unmapped_admission_error_rolls_back_and_releases_the_admission(
         # case is written: a document that does not decode, say.
         connection = repository._connection
 
-        def undecodable(*_: object) -> None:
+        def undecodable(*_: object, **__: object) -> None:
             raise json.JSONDecodeError("not json", "{not json", 1)
 
         monkeypatch.setattr(

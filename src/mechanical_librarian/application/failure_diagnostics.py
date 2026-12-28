@@ -509,7 +509,9 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
 # the source, the lane and closed outcomes, and bounded counts. Never the query
 # text, a title, a record identity, an item id, a URL or a path.
 _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
-    "event": one_of("owner_search", "owner_link", "identifier_import"),
+    "event": one_of(
+        "owner_search", "owner_link", "identifier_import", "genre_list_change"
+    ),
     "adapter": one_of(
         "hardcover", "open_library", "google_books", "inventaire", "audible_catalog"
     ),
@@ -554,14 +556,41 @@ _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "import_withdrawn",
         "nothing_to_withdraw",
         "unavailable",
+        # Genre list changes (#1347): their closed refusals.
+        "invalid",
+        "name_too_long",
+        "name_unsafe",
+        "library_unknown",
+        "genre_list_changed",
+        "genre_exists",
+        "name_has_meaning",
+        "owner_rows_full",
+        "changes_full",
     ),
     "cards": bounded_integer(0, 10),
     "dropped": bounded_integer(0, 11),
     "more": bounded_integer(0, 1),
     "scope": one_of("work", "edition", "recording"),
-    "action": one_of("link", "replace", "withdraw", "preview", "import"),
+    "action": one_of(
+        "link",
+        "replace",
+        "withdraw",
+        "preview",
+        "import",
+        # A genre list change's kind (#1347).
+        "map_name",
+        "leave_out",
+        "make_unknown",
+        "undo_name",
+        "add_genre",
+        "rename_genre",
+        "remove_genre",
+        "undo_genre",
+    ),
     "rows": bounded_integer(0, 5000),
     "linked": bounded_integer(0, 5000),
+    # The works a genre list change prepared again.
+    "restarted": bounded_integer(0, 1_000_000),
 }
 
 

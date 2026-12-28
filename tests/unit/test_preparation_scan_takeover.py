@@ -389,7 +389,7 @@ def test_a_transition_reading_a_work_again_requeues_the_latest_scan(
     activation needs a verified write that the read-again rule refuses
     (ADR-0034), which this test does not exercise.
     """
-    from mechanical_librarian.adapters.persistence.metadata_policy import (
+    from mechanical_librarian.adapters.persistence.review_sql import (
         _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
     )
 

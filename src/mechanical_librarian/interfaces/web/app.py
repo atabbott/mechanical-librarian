@@ -91,6 +91,15 @@ from mechanical_librarian.application.file_health import (
     MAX_FILE_HEALTH_AUTHORS,
     ReviewFileHealthSchemaVersion,
 )
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreListChangeSchemaVersion,
+    GenreListRefused,
+    ReviewGenreListSchemaVersion,
+    ReviewGenreSearchSchemaVersion,
+    ReviewGenreUnknownSchemaVersion,
+    ReviewGenreWorksSchemaVersion,
+)
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
     LiveUpdateSubscription,
@@ -2740,6 +2749,165 @@ class _NameWorksResponse(_ClosedModel):
     works: list[_NameWork] = Field(max_length=20)
 
 
+_GenreId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_GenreLibrary = Annotated[str, Field(min_length=1, max_length=128)]
+_GenreChange = Literal[
+    "map_name",
+    "leave_out",
+    "make_unknown",
+    "undo_name",
+    "add_genre",
+    "rename_genre",
+    "remove_genre",
+    "undo_genre",
+]
+
+
+class _GenreMeaningGenres(_ClosedModel):
+    genres: list[_GenreId] = Field(min_length=1, max_length=2)
+    kind: Literal["genres"]
+
+
+class _GenreMeaningLeftOut(_ClosedModel):
+    kind: Literal["left_out"]
+    reason: Literal[
+        "yours",
+        "format",
+        "too_broad",
+        "says_nothing",
+        "different_things",
+        "subject",
+        "place_language",
+    ]
+
+
+class _GenreMeaningUnknown(_ClosedModel):
+    kind: Literal["unknown"]
+
+
+_GenreMeaning = Annotated[
+    _GenreMeaningGenres | _GenreMeaningLeftOut | _GenreMeaningUnknown,
+    Field(discriminator="kind"),
+]
+
+
+class _GenreListLibrary(_ClosedModel):
+    label: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+
+
+class _GenreListGenre(_ClosedModel):
+    id: _GenreId
+    name: _NameText
+    # Null for a genre the owner added.
+    starter_name: _NameText | None
+    state: Literal["starter", "renamed", "added", "removed"]
+    works: int = Field(ge=0)
+
+
+class _GenreListName(_ClosedModel):
+    meaning: _GenreMeaning
+    mine: bool
+    name: _NameText
+    # Null for a name the starter list does not hold.
+    starter: _GenreMeaning | None
+    token: _NameToken
+    works: int = Field(ge=0)
+
+
+class _GenreUnknownName(_ClosedModel):
+    held: int = Field(ge=0)
+    name: _NameText
+    # Works that do not hold the name but a source sends it for.
+    offered: int = Field(ge=0)
+    token: _NameToken
+
+
+class _GenreUnknownNames(_ClosedModel):
+    cursor: str | None = Field(max_length=128)
+    names: list[_GenreUnknownName] = Field(max_length=100)
+    total: int = Field(ge=0)
+
+
+class _GenreListResponse(_ClosedModel):
+    """One library's genre list, its names and its unknown names (#1347)."""
+
+    genres: list[_GenreListGenre] = Field(max_length=2100)
+    # Null when no library is configured.
+    library: str | None = Field(max_length=512)
+    libraries: list[_GenreListLibrary] = Field(max_length=256)
+    names: list[_GenreListName] = Field(max_length=2700)
+    owner_rows: int = Field(ge=0, le=2000)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreListSchemaVersion
+    unknown: _GenreUnknownNames
+
+
+class _GenreUnknownResponse(_ClosedModel):
+    cursor: str | None = Field(max_length=128)
+    library: str = Field(max_length=512)
+    names: list[_GenreUnknownName] = Field(max_length=100)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreUnknownSchemaVersion
+    total: int = Field(ge=0)
+
+
+class _GenreSearchName(_ClosedModel):
+    meaning: _GenreMeaning
+    mine: bool
+    name: _NameText
+    token: _NameToken
+    works: int = Field(ge=0)
+
+
+class _GenreSearchResponse(_ClosedModel):
+    exact_genre_id: _GenreId | None
+    exact_token: _NameToken | None
+    genres: list[_GenreId] = Field(max_length=2100)
+    library: str = Field(max_length=512)
+    names: list[_GenreSearchName] = Field(max_length=40)
+    names_total: int = Field(ge=0)
+    revision: int = Field(ge=0, le=20000)
+    schema_version: ReviewGenreSearchSchemaVersion
+
+
+class _GenreWork(_ClosedModel):
+    authors: list[_NameText] = Field(max_length=16)
+    connection: str = Field(max_length=512)
+    item_id: str = Field(min_length=1, max_length=512)
+    review_case_id: str | None = Field(pattern=r"^review_case_[0-9a-f]{64}$")
+    title: str = Field(min_length=1, max_length=512)
+    # The Library row the work opens, as Names gives it.
+    work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
+
+
+class _GenreWorksResponse(_ClosedModel):
+    library: str = Field(max_length=512)
+    schema_version: ReviewGenreWorksSchemaVersion
+    total: int = Field(ge=0)
+    works: list[_GenreWork] = Field(max_length=4)
+
+
+class _GenreListChangeRequest(_ClosedModel):
+    change: _GenreChange
+    genre_id: _GenreId | None = None
+    genres: list[_GenreId] | None = Field(default=None, min_length=1, max_length=2)
+    library: _GenreLibrary
+    # Typed text: its length and safety answer their own codes, not `invalid`.
+    name: str | None = Field(default=None, min_length=1)
+    name_token: _NameToken | None = None
+    replace: bool = False
+    revision: int = Field(ge=0, le=20000)
+
+
+class _GenreListChangeResponse(_ClosedModel):
+    library: str = Field(max_length=512)
+    replayed: bool
+    restarted: int = Field(ge=0)
+    revision: int = Field(ge=1, le=20000)
+    schema_version: GenreListChangeSchemaVersion
+
+
 class _CoverCalibrationResponse(_ClosedModel):
     """The works calibration offers now, in the order to pick (#1372 PR 3)."""
 
@@ -4451,6 +4619,8 @@ _BODY_PATH_LIMITS = {
     "/api/v1/library/find/searches": 16_384,
     # A work's address and a link row id (#1477).
     "/api/v1/library/link/withdraw": 4_096,
+    # One genre list change: a 512-code-point name and two genre ids (#1347).
+    "/api/v1/library/genres/changes": 4_096,
 }
 # A Find this book choice, a position and a scope, stays at the default.
 _BODY_PATTERN_LIMITS = (
@@ -4797,6 +4967,9 @@ def _register_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
     _register_name_routes(app, application, session_cookie)
+    _register_genre_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
     file_census.register_routes(
         app, application, session_cookie, _require_session, _ErrorResponse
     )
@@ -7452,6 +7625,183 @@ def _register_name_routes(
         return await _browse_response(request, read)
 
 
+_GENRE_STATUS: Final = {
+    "invalid": 422,
+    "name_too_long": 422,
+    "name_unsafe": 422,
+    "library_unknown": 404,
+    "idempotency_conflict": 409,
+    "genre_list_changed": 409,
+    "genre_exists": 422,
+    "name_has_meaning": 422,
+    "owner_rows_full": 409,
+    "changes_full": 409,
+}
+
+
+def _genre_call(call: Callable[[], _Result]) -> _Result:
+    """Answer a genre list refusal with its code alone, never a name."""
+    try:
+        return call()
+    except GenreListRefused as refused:
+        raise HTTPException(
+            _GENRE_STATUS.get(refused.code, 503),
+            detail={
+                "code": refused.code if refused.code in _GENRE_STATUS else "persistence"
+            },
+        ) from None
+    except (ReviewWebError, ReviewApplicationError) as error:
+        raise HTTPException(503, detail={"code": error.code}) from None
+
+
+def _register_genre_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Library → Genres: one library's genre list and the owner's changes (#1347)."""
+    refusals = (401, 404, 422, 503)
+
+    @app.get(
+        "/api/v1/library/genres",
+        response_model=_GenreListResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genres(
+        request: Request,
+        library: str | None = Query(default=None, min_length=1, max_length=512),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreListResponse | Response:
+        """One library's genres, names and unknown names; the first by label
+        when none is named."""
+        _closed_query(request, ("library",))
+
+        def read(check_active: Callable[[], None]) -> _GenreListResponse:
+            _require_session(application, ml_session)
+            return _GenreListResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_list(library, check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/unknown",
+        response_model=_GenreUnknownResponse,
+        responses={status: {"model": _ErrorResponse} for status in (*refusals, 409)},
+    )
+    async def library_genre_unknown(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreUnknownResponse | Response:
+        """A further page of unknown names, bound to the list's revision."""
+        _closed_query(request, ("library", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _GenreUnknownResponse:
+            _require_session(application, ml_session)
+            return _GenreUnknownResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_unknown(
+                        library, cursor, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/search",
+        response_model=_GenreSearchResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genre_search(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        q: str = Query(min_length=1, max_length=2048),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreSearchResponse | Response:
+        """Genres and names whose folded name holds the folded query."""
+        _closed_query(request, ("library", "q"))
+
+        def read(check_active: Callable[[], None]) -> _GenreSearchResponse:
+            _require_session(application, ml_session)
+            return _GenreSearchResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_search(
+                        library, q, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/genres/works",
+        response_model=_GenreWorksResponse,
+        responses={status: {"model": _ErrorResponse} for status in refusals},
+    )
+    async def library_genre_works(
+        request: Request,
+        library: str = Query(min_length=1, max_length=512),
+        name: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _GenreWorksResponse | Response:
+        """The first works holding one name, named by its token only."""
+        _closed_query(request, ("library", "name"))
+
+        def read(check_active: Callable[[], None]) -> _GenreWorksResponse:
+            _require_session(application, ml_session)
+            return _GenreWorksResponse.model_validate(
+                _genre_call(
+                    lambda: application.genre_works(
+                        library, name, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.post(
+        "/api/v1/library/genres/changes",
+        response_model=_GenreListChangeResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 413, 422, 503)
+        },
+    )
+    def change_genre_list(
+        payload: _GenreListChangeRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+        idempotency_key: str = Header(min_length=16, max_length=128),
+    ) -> _GenreListChangeResponse:
+        """Keep one change to a library's genre list; nothing is written to a work."""
+        _require_session(application, ml_session, x_csrf_token)
+        return _GenreListChangeResponse.model_validate(
+            _genre_call(
+                lambda: application.change_genre_list(
+                    GenreListChangeRequest(
+                        library=payload.library,
+                        revision=payload.revision,
+                        change=payload.change,
+                        name=payload.name,
+                        name_token=payload.name_token,
+                        genre_id=payload.genre_id,
+                        genres=None
+                        if payload.genres is None
+                        else tuple(payload.genres),
+                        replace=payload.replace,
+                    ),
+                    idempotency_key,
+                )
+            )
+        )
+
+
 def _register_upgrade_notice_routes(
     app: FastAPI,
     application: ReviewApplication,
@@ -8192,6 +8542,9 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "offer_changed": 409,
             # The book link changed since the case's report (#1477 Q6).
             "link_changed": 409,
+            # The library's genre list reads a genres question differently
+            # since its case was prepared (#1347).
+            "genre_list_changed": 409,
             # A keep of a description whose formatting can't be written back
             # (#1424).
             "restore_unavailable": 409,

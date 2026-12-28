@@ -26,6 +26,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
 )
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
     human_review_destinations,
@@ -309,6 +310,7 @@ def live_proposal_set(
     policy: ResolvedMetadataPolicy,
     level: WorkIdentityLevel,
     derived_epoch: int,
+    genre_list: GenreList | None = None,
 ) -> ProposalSet:
     """The set that decides a report now, under the policy and the level.
 
@@ -319,7 +321,11 @@ def live_proposal_set(
     """
     destinations = human_review_destinations(policy)
     live = evaluate_report(
-        report, policy.resolved_id, destinations, derived_epoch=derived_epoch
+        report,
+        policy.resolved_id,
+        destinations,
+        derived_epoch=derived_epoch,
+        genre_list=genre_list,
     )
     if level is WorkIdentityLevel.IDENTIFIER:
         return live
@@ -332,6 +338,7 @@ def live_proposal_set(
         destinations,
         work_identity_level=level,
         derived_epoch=derived_epoch,
+        genre_list=genre_list,
     )
     evidence = cast("LevelEvidence", level_evidence(report, level))
     admitted = evidence.references()
@@ -469,12 +476,13 @@ def derive_level(
     policy_generation: int,
     level: WorkIdentityLevel,
     policy_destinations: Mapping[str, str] | None = None,
+    genre_list: GenreList | None = None,
 ) -> LevelDerivation:
     """Derive one case's level set, notes and offer at one wider level (S10).
 
     ``live`` and ``case`` are the live set and its case, unchanged. The level
-    set is evaluated with the same resolved policy; its decision set is
-    computed and never stored. A live manual field the level offers other
+    set is evaluated with the same resolved policy and the live set's genre
+    list; its decision set is computed and never stored. A live manual field the level offers other
     alternatives for, one of which would change the value, is substituted; the title, subtitle and series group is
     substituted whole or not at all, and not at all when any member is
     decided automatically. A field decided automatically keeps its live
@@ -497,6 +505,7 @@ def derive_level(
         policy_destinations,
         work_identity_level=level,
         derived_epoch=live.derived_epoch,
+        genre_list=genre_list,
     )
     lineage = _lineage(level_set, evidence)
     identity, document = level_proposal_set_document(live, level_set, level, lineage)
