@@ -94,6 +94,7 @@ from mechanical_librarian.application import cover_policy
 from mechanical_librarian.application.cover_consideration import (
     SCHEMA_VERSION as CONSIDERATION_SCHEMA,
 )
+from mechanical_librarian.application.proposal_sets import CreateProposalSet
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_evidence import (
     EpubCoverFallback,
@@ -106,7 +107,6 @@ from mechanical_librarian.domain.cover_rules import (
 )
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
-    human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -122,7 +122,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     audiobook_review_scope,
     canonical_target_fields,
-    evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import _REASON_CODES, ShadowOutcomeSet
@@ -356,13 +355,13 @@ def prepare(repository: SQLiteMetadataReportRepository, report: MetadataReport) 
         policy = resolve_policy(
             MetadataPolicyProfile.from_data(json.loads(document)), report.target.library
         )
-    proposal = evaluate_report(
-        report,
-        policy.resolved_id,
-        human_review_destinations(policy),
-        derived_epoch=repository.derived_epoch(),
+    # The build's own proposal step, so the set is the one its admission expects
+    # whatever that build adds to it, such as Book matching's fills.
+    proposal = ProposalSet.from_json(
+        CreateProposalSet(repository, lambda _: True, lambda _: policy).run(
+            report.report_id
+        )
     )
-    repository.publish_proposal(proposal)
     case = json.loads(repository.admit_review_case(proposal)).get("review_case_id")
     if case is not None:
         repository.reconcile_case_level(case, _AT)

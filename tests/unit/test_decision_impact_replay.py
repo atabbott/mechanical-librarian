@@ -20,12 +20,14 @@ import pytest
 import scripts.decision_impact_replay as replay
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application import proposal_sets
 from mechanical_librarian.domain.cover_evidence import (
     EpubCoverFallback,
     EpubCoverRecovery,
     EpubCoverRecoveryRefusal,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.audiobook_reports import asserted_asin_report
 from tests.support.cold_start_stores import publish_current_cover_consideration
 from tests.support.correctness_stores import (
@@ -35,6 +37,7 @@ from tests.support.correctness_stores import (
     plain_store,
     title_report,
 )
+from tests.support.level_answers import _refused, _report, _synopsis
 
 ROOT = Path(__file__).resolve().parents[2]
 _RULE = "        2 if provider_consensus_title and not field_support else 1\n"
@@ -317,6 +320,23 @@ def test_a_recording_nothing_identifies_is_replayed_without_a_case(
     assert {field["state"] for field in work["fields"].values()} == {"none"}
 
 
+def test_a_field_the_book_matching_level_fills_is_replayed(tmp_path: Path) -> None:
+    """Admission refuses a set without the level's fills, so a work that gains
+    one would otherwise count as a failed replay (#2971)."""
+    report = _report(_refused(_synopsis()))
+    database = tmp_path / "copy" / "application.sqlite3"
+    database.parent.mkdir(mode=0o700)
+    with closing(open_repository(database)) as repository:
+        repository.align_book_matching(WorkIdentityLevel.TITLE_AND_CREATOR.value, 0)
+        replay.prepare(repository, report)
+
+    emission = _emit(database, tmp_path)
+
+    assert emission["not_replayed"] == {}
+    (work,) = emission["works"].values()
+    assert work["fields"]["description"]["state"] == "fills"
+
+
 def test_reports_of_another_schema_are_counted_and_never_upgraded(
     tmp_path: Path, store: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -332,7 +352,7 @@ def test_one_work_that_fails_does_not_hide_the_others(
     tmp_path: Path, store: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = _emit(store, tmp_path)
-    evaluate = replay.evaluate_report
+    evaluate = proposal_sets.live_proposal_set
 
     def failing(report: MetadataReport, *arguments: Any, **options: Any) -> Any:
         if report.target.item == "b":
@@ -340,7 +360,7 @@ def test_one_work_that_fails_does_not_hide_the_others(
         return evaluate(report, *arguments, **options)
 
     # The work is published by now, so the copy holds it with nothing decided.
-    monkeypatch.setattr(replay, "evaluate_report", failing)
+    monkeypatch.setattr(proposal_sets, "live_proposal_set", failing)
     after = _emit(store, tmp_path, "b" * 40)
     assert after["not_replayed"] == {"replay_failed": 1}
     total = replay.summarise([before, after])[0]["total"]
