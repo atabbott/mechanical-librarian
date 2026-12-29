@@ -297,6 +297,15 @@ export const selectedAutomaticLanguageForm = (field: ReviewField) =>
   !field.proposedValues.some((value) =>
     sameSelectedValue(value, field.automaticDecision?.selected_value),
   )
+// Under Year only an audiobook's date is written as its year, and the cards
+// offer the date as the sources give it (#2992).
+export const selectedAutomaticYear = (field: ReviewField) =>
+  field.destination === 'publishedDate' &&
+  field.humanDecision === null &&
+  field.automaticDecision?.outcome === 'candidate' &&
+  !field.proposedValues.some((value) =>
+    sameSelectedValue(value, field.automaticDecision?.selected_value),
+  )
 // Tidy and add writes the book's own genres, renamed, beside what the sources
 // give, and the cards offer only the sources' (#1347).
 export const automaticGenresOnNoCard = (field: ReviewField) =>

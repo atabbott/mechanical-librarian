@@ -218,8 +218,9 @@ def _automatic_work_evidence(
     (#1355, S10); the live derivation passes no level.
     """
 
-    if result.destination is TargetDestination.DESCRIPTION and _target_empty(
-        report, TargetDestination.DESCRIPTION
+    if result.destination is TargetDestination.DESCRIPTION and (
+        _target_empty(report, TargetDestination.DESCRIPTION)
+        or _ebook_description_missing(report)
     ):
         return _fill_evidence(report, result, retained_claims, level, "description")
 
@@ -377,6 +378,25 @@ def _competes_for_empty_genres(
 def _target_empty(report: MetadataReport, destination: TargetDestination) -> bool:
     return any(
         field.destination is destination and field.state in EMPTY_TARGET_STATES
+        for field in report.target.fields
+    )
+
+
+def _missing_synopsis(value: object) -> bool:
+    """Whether a text holds no description: a placeholder, or cut off."""
+    return cut_off_synopsis(value) or synopsis_missing(value, None)
+
+
+def _ebook_description_missing(report: MetadataReport) -> bool:
+    """Whether an ebook's description is a placeholder or a cut-off text.
+
+    It is filled as an empty one is, so it needs the same proven record
+    (#1311, #2992).
+    """
+    return report.audio is None and any(
+        field.destination is TargetDestination.DESCRIPTION
+        and field.state is TargetFieldState.VALUE
+        and _missing_synopsis(field.value)
         for field in report.target.fields
     )
 
@@ -1302,10 +1322,18 @@ def _unprojectable_preview(
                 # Prefer ISBN-13 may write an ebook's ISBN-10 as its ISBN-13
                 # (#2992); `_isbn` keeps it otherwise.
                 (proposal.media_kind != "audiobook" and not (
-                    option == "prefer_isbn13" and _isbn10(current)
+                    option == "prefer_isbn13" and is_isbn10(current)
                 ))
                 or any(alt.value.value == current for alt in result.alternatives)
             )
+        )
+        or (
+            # An ebook's placeholder or cut-off description is missing text, as
+            # an audiobook's is; any other is kept (#2992).
+            field == "description_fill"
+            and option != "replace_safe_plain_text"
+            and proposal.media_kind != "audiobook"
+            and not _missing_synopsis(current)
         )
         or (field == "asin" and proposal.media_kind != "audiobook")
         or (
@@ -1359,10 +1387,6 @@ def _description_fill_preview(
             field, option, target, result, retained_claims, automatic_work
         )
     cut_off = cut_off_synopsis(current)
-    # An ebook's placeholder or cut-off description is missing text, as an
-    # audiobook's is; any other is kept (#2992).
-    if ebook and not cut_off and not recognized_synopsis_placeholder(current):
-        return _preserved(field, option, target, current)
     if (
         not ebook
         and not plain_audiobook_synopsis(current)
@@ -1371,7 +1395,7 @@ def _description_fill_preview(
     ):
         return _abstain(field, option, target, current, "target_state_unusable")
     if automatic_work is not None:
-        refusal = _description_source_refusal(automatic_work, retained_claims)
+        refusal = _description_source_refusal(automatic_work)
         if refusal is not None:
             return _abstain(field, option, target, current, refusal)
     # A placeholder incumbent is missing knowledge under either option
@@ -2105,9 +2129,7 @@ def _eligible_ebook_synopsis(value: object) -> TypeGuard[str]:
     ) is None
 
 
-def _description_source_refusal(
-    evidence: _AutomaticWorkEvidence, retained_claims: dict[str, _RetainedClaim],
-) -> str | None:
+def _description_source_refusal(evidence: _AutomaticWorkEvidence) -> str | None:
     """Refuse a source record holding two descriptions.
 
     An unsafe or cut-off source is left out of the candidates instead, on both
@@ -2125,7 +2147,7 @@ def _automatic_description_candidate(
     evidence: _AutomaticWorkEvidence,
     retained_claims: dict[str, _RetainedClaim],
 ) -> tuple[ProposalAlternative | None, tuple[str, ...], str | None]:
-    refusal = _description_source_refusal(evidence, retained_claims)
+    refusal = _description_source_refusal(evidence)
     if refusal is not None:
         return None, (), refusal
     candidates: list[tuple[ProposalAlternative, tuple[str, ...]]] = []
@@ -2450,7 +2472,7 @@ def _audiobook_isbn_refusal(report: MetadataReport) -> str:
     return "source_value_absent"
 
 
-def _isbn10(value: object) -> bool:
+def is_isbn10(value: object) -> bool:
     """Whether a value is a valid ISBN written in its ten-character form."""
     return (
         type(value) is str
@@ -2459,7 +2481,7 @@ def _isbn10(value: object) -> bool:
     )
 
 
-def _isbn13_of_current(
+def isbn13_of_current(
     report: MetadataReport, result: ProposalResult, current: object
 ) -> tuple[ProposalAlternative, str] | None:
     """The ISBN-13 an accepted source states for an ebook's current ISBN-10.
@@ -2492,8 +2514,8 @@ def _isbn(
     result: ProposalResult,
     report: MetadataReport,
 ) -> RichFieldPreview:
-    if target.state is TargetFieldState.VALUE and _isbn10(target.value) and report.audio is None:
-        rewrite = _isbn13_of_current(report, result, target.value)
+    if target.state is TargetFieldState.VALUE and is_isbn10(target.value) and report.audio is None:
+        rewrite = isbn13_of_current(report, result, target.value)
         if rewrite is None:
             return _preserved(field, option, target, target.value)
         alternative, value = rewrite
@@ -2956,6 +2978,8 @@ __all__ = [
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
     "SourcelessGenreTidy",
+    "is_isbn10",
+    "isbn13_of_current",
     "select_isbn_representation",
     "series_claim_pairs",
     "sourceless_genre_tidy",

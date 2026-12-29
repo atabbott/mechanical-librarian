@@ -11,6 +11,7 @@ import tempfile
 import threading
 from collections import Counter
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
+from scripts.decision_impact_replay import read_covers
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
@@ -9366,6 +9368,10 @@ def test_audio_cover_fill_is_persisted_reopened_and_never_lends_replacement_auth
     repository.close()
     repository = open_repository(database)
     assert repository.get_review_case_decisions(case_id) == documents
+    # The library replay counts the fill as this build would make it.
+    with closing(sqlite3.connect(database)) as connection:
+        (cover,) = read_covers(connection)[0].values()
+    assert cover["automatic"] is not populated
     if not populated:
         decision = CoverAutomaticDecision.from_json(documents[0])
         assert (

@@ -247,6 +247,8 @@ def test_covers_are_decided_again_from_their_stored_comparison(
     # A cover is never counted as a field, asking or not.
     assert document["total"]["changed_fields"] == 0
     assert "cover" not in document["total"]["attention"]["after"]["by_field"]
+    # The current cover is there and unreadable, so nothing fills unasked.
+    assert document["total"]["covers"]["after"]["automatic"] == 0
 
     def failing(*_arguments: Any, **_options: Any) -> Any:
         raise ValueError("a surprising comparison")

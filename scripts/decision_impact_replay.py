@@ -34,9 +34,9 @@ only a title and author match offers, and same-art groups (#1355, #1362,
 #1363). EPUB covers recovered from a malformed declaration, and each refusal,
 are counted from the stored reports, as the reading build left them (#1357).
 A rule that reads the file or asks a source again cannot show here. A cover
-is ``automatic`` when the build may fill it without asking: the stage fills an
-empty cover, on an ebook or on a recording whose fill its qualification record
-names (#2992).
+is ``automatic`` when the build may fill it without asking where Policy sets
+Cover to Automatic: the stage fills an empty cover, on an ebook or on an
+accepted recording whose fill the qualification record names (#2992).
 
 ``--option FIELD=OPTION`` decides every work as if the owner had picked that
 Policy option and set the field to Automatic, in every build. A build that does
@@ -105,6 +105,9 @@ from mechanical_librarian.application.cover_consideration import (
     SCHEMA_VERSION as CONSIDERATION_SCHEMA,
 )
 from mechanical_librarian.application.proposal_sets import CreateProposalSet
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_COVER_FILL_IDENTITY,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -122,6 +125,7 @@ from mechanical_librarian.domain.cover_rules import (
     CoverExclusion,
     CoverOutcome,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -578,6 +582,7 @@ def cover_stage(report_text: str, comparison: Mapping[str, Any]) -> Json:
             provider_fetching=comparison["provider_fetching"],
             work_identity_level=WorkIdentityLevel(comparison["work_identity_level"]),
         )
+    book = MetadataReport.from_json(report_text)
     decided = json.loads(report.document)
     stage = decided["stage"]
     met = {
@@ -591,9 +596,13 @@ def cover_stage(report_text: str, comparison: Mapping[str, Any]) -> Json:
         "automatic": stage["outcome"] == "fill"
         and decided["actual_target_state"] == "known_empty"
         and decided["status"] == "recommended"
+        and not automatic_excluded_format(book.file.format)
         and (
-            json.loads(report_text)["audio"] is None
-            or F46_COVER_FILL_IDENTITY in F46_PASSING_AUTOMATIC_OPTIONS
+            book.audio is None
+            or (
+                F46_COVER_FILL_IDENTITY in F46_PASSING_AUTOMATIC_OPTIONS
+                and admitted_audiobook_identity(book)
+            )
         ),
         "excluded": sorted({row["exclusion"] for row in stage["exclusions"]}),
         "same_art": bool(stage["groups"]),

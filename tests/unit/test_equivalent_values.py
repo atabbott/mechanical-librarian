@@ -392,8 +392,7 @@ def test_a_respelling_is_written_automatically_and_another_language_is_not(
             for value in InspectCurrentReviewCase(repository).run(case_id)["fields"]
             if value["destination"] == "language"
         )
-    # Dropping a region on an audiobook is a replace F46 never measured.
-    if automatic and not (audio and "-" in current):
+    if automatic:
         assert field["automatic_decision"]["selected_value"] == {
             "kind": "text",
             "value": "English",

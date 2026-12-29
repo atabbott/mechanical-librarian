@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -2116,3 +2117,45 @@ def test_first_refusal_follows_the_check_order() -> None:
         == "target_work_contradicted"
     )
     assert len(set(REFUSAL_PRECEDENCE)) == len(REFUSAL_PRECEDENCE)
+
+
+@pytest.mark.parametrize(
+    ("proven", "others", "book", "outcome"),
+    [
+        (_candidate("catalogue"), (), {}, "projected"),
+        (_candidate("catalogue"), (), {"failed_lookup": True}, "abstain"),
+        (
+            _candidate("catalogue", subtitle="Slough House Part 3", series=None),
+            (),
+            {},
+            "abstain",
+        ),
+        (
+            _candidate("catalogue", title="Real Tigers Part 3"),
+            (),
+            {"title": "Real Tigers Part 3"},
+            "abstain",
+        ),
+        (
+            _candidate("catalogue", title="Slough House Book 3", series=None),
+            (_candidate("other-0", series=None),),
+            {"title": "Slough House Book 3"},
+            "abstain",
+        ),
+    ],
+    ids=("proven", "failed_lookup", "part_subtitle", "own_part_title", "contradicted"),
+)
+def test_an_ebook_placeholder_needs_the_record_an_empty_description_needs(
+    proven: ProviderCandidate,
+    others: tuple[ProviderCandidate, ...],
+    book: dict[str, Any],
+    outcome: str,
+) -> None:
+    """A placeholder counts as empty, so what refuses an empty description
+    refuses it too (#1311, #2992)."""
+    empty = _preview(_ebook(proven, *others, **book))["description_fill"]
+    placeholder = _preview(
+        _ebook(proven, *others, **book, description="No description available")
+    )["description_fill"]
+    assert placeholder[:2] == empty[:2]
+    assert empty[0] == outcome

@@ -31,6 +31,7 @@ import {
   askedAgainPicture,
   questionReason,
   selectedAutomaticLanguageForm,
+  selectedAutomaticYear,
   automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
@@ -582,6 +583,7 @@ export function FieldDecisionCanvas({
               <>
                 {combinedAutomaticTags(selected, mediaKind) ||
                 selectedAutomaticLanguageForm(selected) ||
+                selectedAutomaticYear(selected) ||
                 automaticGenresOnNoCard(selected) ? (
                   <RecordedOutcome
                     field={selected}
