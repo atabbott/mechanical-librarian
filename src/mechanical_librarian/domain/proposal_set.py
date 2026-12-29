@@ -10521,7 +10521,7 @@ def _duplicates_bibliographic_component(
             else ()
         )
         if any(
-            _contains_exact_component(
+            contains_exact_component(
                 title_tokens,
                 bibliographic_tokens(value),
             )
@@ -10564,7 +10564,7 @@ def bibliographic_tokens(value: str) -> tuple[str, ...]:
     )
 
 
-def _contains_exact_component(
+def contains_exact_component(
     title: tuple[str, ...],
     component: tuple[str, ...],
 ) -> bool:

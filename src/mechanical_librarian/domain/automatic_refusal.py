@@ -48,6 +48,7 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",
         "series_conflicting_membership": "The sources disagree about the series.",
         "series_provider_evidence_required": "No source confirms this series.",
+        "series_repeats_title": "The title already contains this series' name, so adding the series is left to you.",
         "series_several_offered": "A source lists more than one series for this book, so the choice is left to you.",
         "subtitle_local_corroboration_required": "No other source confirms this subtitle.",
         "subtitle_restates_series": "The proposed subtitle only repeats the series, so it is never written for you.",

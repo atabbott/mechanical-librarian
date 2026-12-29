@@ -153,3 +153,31 @@ def test_automatic_fills_the_series(
         "candidate",
         "unique_supported_candidate",
     )
+
+
+def test_a_series_held_by_its_label_in_the_title_says_so(tmp_path: Path) -> None:
+    """One source, one series: nothing disagrees, the title states the name."""
+    report = same_name_series_report(
+        "ebook",
+        name="Tide Cycle",
+        ebook_title="The Glass Harbour (Tide Cycle)",
+        positions=(None,),  # type: ignore[arg-type]  # reason: a series without a number.
+    )
+    with closing(open_repository(tmp_path / "series.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository,
+            report,
+            ("series", "title_layout"),
+            selected_options={
+                "series": "primary_narrative",
+                "title_layout": "preserve",
+            },
+        )
+        outcomes = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+    series = next(v for v in outcomes.outcomes if v.destination == "series")
+    assert (series.disposition, series.reason_code) == (
+        "abstention",
+        "series_repeats_title",
+    )

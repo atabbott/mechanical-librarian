@@ -192,6 +192,7 @@ _RICH_REFUSAL_REASONS = {
             "series_membership_incomplete",
             "series_conflicting_membership",
             "series_provider_evidence_required",
+            "series_repeats_title",
             "series_several_offered",
             "series_provider_failure_isbn",
             "series_provider_failure_work",
