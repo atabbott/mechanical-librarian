@@ -63,6 +63,8 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
+from mechanical_librarian.domain.cover_evidence import CoverSource
+from mechanical_librarian.domain.cover_rules import CoverMeasures
 from mechanical_librarian.domain.cover_taste import avoidable_tie_in
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
@@ -393,37 +395,76 @@ def test_a_fault_free_cover_switches_only_without_protection(
         assert _selections(library.repository) == []
 
 
+def _colours(grey: int, layout: tuple[int, int, int]) -> CoverMeasures:
+    colour = [0] * 64
+    colour[0], colour[63], colour[48] = grey - 1, 1, 100 - grey
+    return CoverMeasures("0" * 16, "0" * 16, tuple(colour), layout * 16)
+
+
 @pytest.mark.parametrize(
-    ("chosen_label", "other_label", "held"),
+    ("grey", "layout", "colourless"),
     (
-        ("present", "absent", True),
-        ("present", None, True),
-        ("present", "present", False),
-        ("absent", "present", False),
-        (None, "absent", False),
+        (100, (90, 90, 90), True),
+        (99, (90, 91, 90), True),
+        # A small coloured mark, and a cream scan, are colour.
+        (98, (90, 90, 90), False),
+        (100, (240, 236, 220), False),
     ),
 )
-def test_a_film_or_tv_cover_waits_while_another_could_be_chosen(
-    chosen_label: str | None, other_label: str | None, held: bool
+def test_a_colourless_cover_is_grey_throughout(
+    grey: int, layout: tuple[int, int, int], colourless: bool
 ) -> None:
-    """ADR-0095's #1418 amendment, on the shared check."""
+    assert _colours(grey, layout).colourless is colourless
 
-    def candidate(label: str | None, **changes: object) -> dict[str, object]:
+
+@pytest.mark.parametrize(
+    ("chosen", "current", "other", "held"),
+    (
+        ("tie_in", "good", "good", True),
+        ("tie_in", "good", "unobserved", True),
+        ("tie_in", "good", "tie_in", False),
+        # A cover without colour or a placeholder is worth neither waiting for
+        # nor keeping.
+        ("tie_in", "good", "grey", False),
+        ("tie_in", "good", "placeholder", False),
+        ("tie_in", "grey", "good", False),
+        ("tie_in", "placeholder", "good", False),
+        ("good", "good", "tie_in", False),
+        ("unobserved", "good", "good", False),
+    ),
+)
+def test_a_film_or_tv_cover_waits_only_between_good_covers(
+    chosen: str, current: str, other: str, held: bool
+) -> None:
+    """ADR-0095's #1418 amendment, on the check every path shares."""
+
+    def source(grey: bool) -> CoverSource:
+        measures = _colours(100, (90, 90, 90) if grey else (200, 40, 40))
+        artifact = SimpleNamespace(artifact_id=f"cover_{grey}", measures=measures)
+        return cast(CoverSource, SimpleNamespace(artifact=artifact))
+
+    def candidate(kind: str, **changes: object) -> dict[str, object]:
+        labels = {
+            "tie_in_branding": "present" if kind == "tie_in" else "absent",
+            "placeholder": "present" if kind == "placeholder" else "absent",
+        }
         return {
+            "artifact_id": f"cover_{kind == 'grey'}",
             "incumbent": False,
             "selectable": True,
-            "observation": label and {"tie_in_branding": label},
+            "observation": None if kind == "unobserved" else labels,
             **changes,
         }
 
-    chosen = candidate(chosen_label)
-    # Neither the current cover nor an unselectable one is another choice.
+    pick = candidate(chosen)
     beside = [
-        candidate("absent", incumbent=True),
-        candidate("absent", selectable=False),
+        candidate(current, incumbent=True, selectable=False),
+        # An unselectable cover is no other choice.
+        candidate("good", selectable=False),
     ]
-    assert avoidable_tie_in([chosen, *beside, candidate(other_label)], chosen) is held
-    assert not avoidable_tie_in([chosen, *beside], chosen)
+    sources = [source(True), source(False)]
+    assert avoidable_tie_in([pick, *beside, candidate(other)], pick, sources) is held
+    assert not avoidable_tie_in([pick, *beside], pick, sources)
 
 
 def test_a_held_film_or_tv_cover_mints_nothing(
@@ -431,8 +472,8 @@ def test_a_held_film_or_tv_cover_mints_nothing(
 ) -> None:
     asked = []
 
-    def held(candidates: list[object], chosen: object) -> bool:
-        asked.append(chosen in candidates)
+    def held(candidates: list[object], chosen: object, sources: object) -> bool:
+        asked.append(chosen in candidates and bool(sources))
         return True
 
     monkeypatch.setattr(cover_considerations, "avoidable_tie_in", held)

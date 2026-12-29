@@ -171,8 +171,7 @@ def taste_switch_candidate(
     """The candidate a taste verdict would switch to, or None (K4 gates 4-6).
 
     The verdict chooses a selectable candidate still in the comparison,
-    other than the current cover, with a rank key and citations, and no film
-    or TV cover while another could be chosen; the stage
+    other than the current cover, with a rank key and citations; the stage
     kept a fault-free cover and `protection` lets a preferred cover replace
     it, or the stage would replace a fault the judge cures; and the current
     cover's state is one the taste identity may change. Admission passes the
@@ -197,7 +196,6 @@ def taste_switch_candidate(
         or not candidate.get("deterministic_citations")
         or type(candidate.get("deterministic_rank_key")) is not list
         or type(stage) is not dict
-        or avoidable_tie_in(value["candidates"], candidate)
     ):
         return None
     if not (
@@ -546,9 +544,13 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             verdict[2],
             json.loads(value["policy_document"]).get("current_protection"),
         )
-        if candidate is None or not replacement_checked(
-            audiobook=report.audio is not None,
-            target_state=policy_report.get("actual_target_state"),
+        if (
+            candidate is None
+            or not replacement_checked(
+                audiobook=report.audio is not None,
+                target_state=policy_report.get("actual_target_state"),
+            )
+            or avoidable_tie_in(value["candidates"], candidate, report.cover_sources)
         ):
             return False
         current = self._connection.execute(

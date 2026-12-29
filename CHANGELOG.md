@@ -22,8 +22,9 @@ brackets are GitHub issues.
 ## 0.40.0 — Upgrades without a command
 
 - **Derived regeneration required.** With Cover on Automatic, a cover with a
-  fault is now replaced, and with "When another is preferred" so is any cover
-  another is preferred to. The old cover is kept to put back. An audiobook's
+  fault is now replaced, and with "When another is preferred" and "Prefer the
+  edition's cover" so is a cover the book's own edition has a better match
+  for. The old cover is kept to put back. An audiobook's
   confirmed cover is still only given a suggestion. To keep replacing covers
   yourself, set Current covers to Never before upgrading (#1418).
 - **Derived regeneration required.** A record your book link brings in counts

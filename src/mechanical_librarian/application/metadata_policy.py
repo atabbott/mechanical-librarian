@@ -261,13 +261,15 @@ class PolicyPreviewCover:
 
     ``outcome`` is the measured stage's, or None when the comparison is stale,
     belongs to another report or predates the stage. ``fillable`` says a
-    confirmed cover is recommended for a cover known to be empty.
+    confirmed cover is recommended for a cover known to be empty, and
+    ``replaceable`` that Automatic may put one in the current cover's place.
     """
 
     fetching: bool
     outcome: str | None
     reason: str | None
     fillable: bool
+    replaceable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,8 +666,8 @@ def _cover_field(
 
     Only the setting varies with a draft, so the stored stage answers both
     policies with no request and no image. A fill is written only for an
-    ebook with a known-empty cover; a replacement is a suggestion, because
-    none is automatic in this release. Holds, earlier owner choices, posture
+    ebook with a known-empty cover, and a replacement never over an
+    audiobook's confirmed cover (#1418). Holds, earlier owner choices, posture
     and safety are live state the preview does not read. No reference,
     artifact id or digest is carried: the values are words.
     """
@@ -693,6 +695,8 @@ def _cover_field(
             if setting == "automatic" and cover.fillable and report.audio is None
             else ("suggested", "Suggests a confirmed cover", None)
         )
+    elif setting == "automatic" and cover.replaceable:
+        result = ("projected", "Replaces the current cover", cover.reason)
     else:
         outcome, words, reason = _COVER_STAGES[cover.outcome]
         result = (outcome, words, cover.reason or reason)

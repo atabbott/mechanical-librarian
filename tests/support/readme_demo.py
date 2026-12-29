@@ -6,10 +6,11 @@ files and cover images are synthetic and written here or drawn at run time.
 
 Audiobookshelf is a small fake HTTP server on loopback in the calling process.
 The service runs in a child process (`python -m tests.support.readme_demo`)
-with four patches and nothing else changed: the provider clients answer
+with five patches and nothing else changed: the provider clients answer
 through an httpx MockTransport, provider cover downloads come from the same
-table, the frontend is read from a given build, and the deployment bootstrap
-is the demo's own. Nothing reaches a live library, provider or service.
+table, the frontend is read from a given build, the deployment bootstrap is
+the demo's own, and Current covers starts at Never, so Covers has a switch for
+the owner to choose (#1418). Nothing reaches a live library, provider or service.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ from mechanical_librarian.adapters.providers.remote_cover import (
     RemoteCoverError,
 )
 from mechanical_librarian.bootstrap import composition
+from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
+from mechanical_librarian.domain.setup_state import SetupStateDocument
 from mechanical_librarian.infrastructure.first_boot import FirstBootMode
 from mechanical_librarian.infrastructure.settings_authority import (
     REVIEW_BOOTSTRAP_SCHEMA,
@@ -56,6 +59,7 @@ from tests.support.epub_packages import epub_bytes
 from tests.support.ports import ReservedPort
 
 ROOT = Path(__file__).resolve().parents[2]
+_complete_owner_document = SetupStateDocument.complete_owner_document
 LIBRARY_ID = "lib-books"
 SERVICE_ROOT = "/audiobookshelf/books"
 AUDIOBOOKSHELF_KEY = "demo-audiobookshelf-key"
@@ -854,6 +858,13 @@ def demo_service(root: Path, port: int, assets: Path | None) -> Iterator[None]:
                 functools.partial(_fixed_bootstrap, bootstrap),
             )
         )
+        stack.enter_context(
+            patch.object(
+                SetupStateDocument,
+                "complete_owner_document",
+                _keep_covers_for_the_owner,
+            )
+        )
         yield
 
 
@@ -871,6 +882,16 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
             port,
             first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
         )
+
+
+def _keep_covers_for_the_owner(state: SetupStateDocument) -> OwnerSettingsDocument:
+    """The document setup completes with, its Current covers at Never."""
+
+    document = _complete_owner_document(state)
+    preferences = document.cover_preferences.model_copy(
+        update={"current_protection": "proposals_only"}
+    )
+    return document.model_copy(update={"cover_preferences": preferences})
 
 
 def _fixed_bootstrap(

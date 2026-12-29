@@ -1066,7 +1066,7 @@ def test_cover_rows_come_from_each_stored_stage_without_a_write_or_an_identity(
         ({"outcome": "fill"}, PolicyPreviewCover(False, "fill", None, True)),
         (
             {"outcome": "replace", "reason": "below_floor"},
-            PolicyPreviewCover(False, "replace", "below_floor", False),
+            PolicyPreviewCover(False, "replace", "below_floor", False, True),
         ),
         (
             {"outcome": "suggest", "reason": "sharper_copy"},
@@ -1141,7 +1141,7 @@ def test_cover_rows_come_from_each_stored_stage_without_a_write_or_an_identity(
     ]
     assert [
         ("projected", "Fills the empty cover", True),
-        ("suggested", "Suggests a replacement", False),
+        ("projected", "Replaces the current cover", True),
         ("suggested", "Suggests a replacement", False),
         ("no_op", "Current cover kept", False),
         ("no_op", "Current cover kept", False),

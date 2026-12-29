@@ -282,8 +282,7 @@ PINNED: dict[int, tuple[str, int]] = {
     80: ("4c4ffbef313dd20fe98a8594691a8ca6848c9035895e12c74cea18e45e9bc56a", 1347),
     # Tidy and add also acts where no source offers the book a genre (#1347).
     81: ("c8c2d88ec11684f999559b0249677b58c13336b7fef8af83b998d20790338fee", 1347),
-    # Automatic replaces an ebook's confirmed cover with a close, larger copy of
-    # the same picture, under its own record (#1418).
+    # Automatic makes the cover replacements the replay checked (#1418).
     82: ("0f18a1bc0a97eb2f9d881d9f4e9da832422934865d4beecf9a323eec916c9039", 1418),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}

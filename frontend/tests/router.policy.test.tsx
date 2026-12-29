@@ -2705,9 +2705,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
     'true',
   )
   expect(
-    within(region).getByText(
-      'A cover with a fault is replaced. Other covers are kept.',
-    ),
+    within(region).getByText('A cover with a fault is replaced. Other covers are kept.'),
   ).toBeVisible()
   expect(within(region).getByRole('status')).toBeEmptyDOMElement()
   const user = userEvent.setup()

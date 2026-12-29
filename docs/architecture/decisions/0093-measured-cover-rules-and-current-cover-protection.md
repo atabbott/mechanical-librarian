@@ -422,5 +422,5 @@ choose, except over an audiobook's confirmed cover. A replay over a full
 library, judged by AI with examples checked by the owner, replaces the
 qualification asked for before. No switch chose another book's cover.
 
-A switch by taste to a film or TV cover is automatic only when no other cover
-could be chosen.
+A switch by taste to a film or TV cover is automatic only over a
+black-and-white or placeholder cover, or when every other choice is one too.

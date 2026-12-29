@@ -5,6 +5,13 @@ from typing import Any, cast
 
 import pytest
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.persistence import field_effect_validation
+from mechanical_librarian.adapters.persistence.cover_taste_judge import (
+    recording_decides,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_IDENTITIES_BY_DESTINATION,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -41,6 +48,7 @@ from mechanical_librarian.domain.deterministic_cover_election import (
     CoverActualTargetState,
     CoverElectionCandidate,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.support.audiobook_covers import (
     SYNTHETIC_MEASURED_RECORD,
     SYNTHETIC_UNCONFIRMED_RECORD,
@@ -313,6 +321,9 @@ def test_an_audiobooks_confirmed_cover_is_only_suggested(tmp_path):
     ) as state:
         assert _stage(state)["outcome"] == "replace"
         assert state.decisions == []
+        # The taste preview and the Policy preview read the same answer.
+        assert not recording_decides(state.report, "confirmed")
+        assert recording_decides(state.report, "unknown")
     with audiobook_cover_environment(
         tmp_path / "unconfirmed",
         [(200, 200), (600, 600)],
@@ -321,6 +332,23 @@ def test_an_audiobooks_confirmed_cover_is_only_suggested(tmp_path):
         confirmed_checked=False,
     ) as state:
         assert len(state.decisions) == 1
+
+
+def test_a_planned_write_refuses_an_audiobooks_confirmed_cover(tmp_path, monkeypatch):
+    # The check runs again at the write, whatever admission let through (#1418).
+    with audiobook_cover_environment(
+        tmp_path / "case",
+        [(200, 200), (600, 600)],
+        measured_record=measured_replacement_record(),
+    ) as state:
+        (decision,) = state.decisions
+        authority = PersistedFieldEffectAuthority(state.repo)
+        assert authority.resolve(decision)
+        monkeypatch.setattr(
+            field_effect_validation, "replacement_checked", replacement_checked
+        )
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            authority.resolve(decision)
 
 
 def test_measured_record_never_admits_a_kept_cover(tmp_path):

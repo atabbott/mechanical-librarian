@@ -945,7 +945,9 @@ def _cover_automatic_decision_value(
     ):
         raise FieldEffectError("authority_binding")
     if taste:
-        if avoidable_tie_in(consideration["candidates"], candidate):
+        if avoidable_tie_in(
+            consideration["candidates"], candidate, report.cover_sources
+        ):
             raise FieldEffectError("authority_binding")
         _taste_decision_binding(
             connection, decision, consideration, policy_report, stage

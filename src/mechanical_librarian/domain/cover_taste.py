@@ -11,10 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal, cast, get_args
 
+from mechanical_librarian.domain.cover_evidence import CoverSource
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
@@ -385,23 +386,47 @@ def merge_taste_rebuild(
     return profile, len(built.rules) - len(fresh)
 
 
-def _shows_tie_in(candidate: object) -> bool:
+def _observed(candidate: object, label: str) -> bool:
     observation = candidate.get("observation") if type(candidate) is dict else None
-    return type(observation) is dict and observation.get("tie_in_branding") == "present"
+    return type(observation) is dict and observation.get(label) == "present"
 
 
-def avoidable_tie_in(candidates: Iterable[object], chosen: object) -> bool:
-    """Whether the chosen cover is a film or TV one and another is on offer.
+def avoidable_tie_in(
+    candidates: Sequence[object], chosen: object, sources: Iterable[CoverSource]
+) -> bool:
+    """Whether a film or TV cover would replace a good one, or beat a good one.
 
-    Such a switch stays a suggestion (ADR-0095's #1418 amendment). An
-    unobserved alternative counts as another cover, so doubt asks the owner.
+    Such a switch stays a suggestion (ADR-0095's #1418 amendment). A cover
+    without colour or a placeholder is worth neither keeping nor waiting for.
+    An unobserved alternative counts as a good cover, so doubt asks the owner.
     """
-    return _shows_tie_in(chosen) and any(
-        type(other) is dict
-        and other.get("incumbent") is False
-        and other.get("selectable") is True
-        and not _shows_tie_in(other)
-        for other in candidates
+    if not _observed(chosen, "tie_in_branding"):
+        return False
+    colourless = {
+        source.artifact.artifact_id
+        for source in sources
+        if source.artifact is not None
+        and source.artifact.measures is not None
+        and source.artifact.measures.colourless
+    }
+    good = [
+        candidate
+        for candidate in candidates
+        if type(candidate) is dict
+        and candidate.get("artifact_id") not in colourless
+        and not _observed(candidate, "placeholder")
+    ]
+    poor_current = any(
+        type(candidate) is dict
+        and candidate.get("incumbent") is True
+        and candidate not in good
+        for candidate in candidates
+    )
+    return not poor_current and any(
+        candidate.get("incumbent") is False
+        and candidate.get("selectable") is True
+        and not _observed(candidate, "tie_in_branding")
+        for candidate in good
     )
 
 
