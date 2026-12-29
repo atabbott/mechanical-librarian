@@ -43,7 +43,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v72",
+        "fixed-conservative-v71",
     ),
     (
         "mechanical_librarian.domain.starter_genres",

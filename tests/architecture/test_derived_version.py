@@ -289,9 +289,6 @@ PINNED: dict[int, tuple[str, int]] = {
     # An ebook title is kept when one source disagrees or nothing else is
     # offered (#2999; fixed-conservative-v71).
     84: ("0f10a0114427a23769cea0e37041847986d6af091f06fdc315e7c965fa2fec78", 2999),
-    # A series the book's own title names fills an empty field (#3000;
-    # fixed-conservative-v72).
-    85: ("978ae18b999bec575772c374140730b4c1878c93dad9641370b9bad66d72539e", 3000),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

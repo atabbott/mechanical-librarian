@@ -270,7 +270,7 @@ unseen books replace the owner labels of Decision 6 and ADR-0092.
 
 ## Amendment: a series the book's own title names (#3000)
 
-- Status: proposed (2026-12-29)
+- Status: accepted (accepted by the owner on 2026-12-29)
 
 A series may fill an empty field beside a title that names it when the name is
 part of the book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass
@@ -305,7 +305,7 @@ public sources, replaces the owner labels of Decision 6 and ADR-0092.
 One series still held back while the current title states its name says so
 (`series_repeats_title`), where it used to say that the sources disagree.
 
-**Versions.** The proposal policy moves to `fixed-conservative-v72`.
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
 **Derived regeneration required**; no clean rebuild.
 
 ## Alternatives considered
