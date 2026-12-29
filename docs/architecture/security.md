@@ -631,8 +631,7 @@ draft, and old proposals then fail as stale.
 Automation replaces a populated cover only for a fault the measured cover
 rules record or on a [taste verdict](ai-boundary.md#taste-judge), under Current
 covers, whose settings change stales any switch planned before it, and a
-qualification. The measured rules have theirs, except over an audiobook's
-confirmed cover; taste has none yet
+qualification of its own, never over an audiobook's confirmed cover
 ([ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md),
 [ADR-0094](decisions/0094-unconfirmed-current-covers-take-part.md)). Identity
 never replaces a cover, and one whose sources name another book is held.
