@@ -1168,6 +1168,7 @@ def test_the_preview_leaves_out_what_automatic_would_only_suggest(
     """An audiobook's confirmed cover, and a film or TV cover that should wait
     (#1418): the preview asks what admission asks."""
     _judge(previewed, _PREVIEW_PLAN)
+    shown = {row.reference for row in _walk(previewed, "unprotected").switches}
     asked = []
 
     def shared(*arguments: object) -> bool:
@@ -1179,6 +1180,8 @@ def test_the_preview_leaves_out_what_automatic_would_only_suggest(
     assert len(asked) == len(_PREVIEW_PLAN)
     if check == "recording_decides":
         assert {state for _report, state in asked} <= {"confirmed", "unknown"}
+    else:
+        assert {chosen["reference"] for _covers, chosen, _sources in asked} == shown
 
 
 def test_protected_shows_only_switches_that_cure_a_fault(previewed) -> None:

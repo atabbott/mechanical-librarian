@@ -415,7 +415,7 @@ for that read.
 
 ## Amendment: Automatic makes the checked replacements (#1418)
 
-- Status: proposed. It also applies to ADR-0094 and ADR-0095.
+- Status: accepted 2026-12-29. It also applies to ADR-0094 and ADR-0095.
 
 Automatic may make every cover replacement these rules or the taste profile
 choose, except over an audiobook's confirmed cover. A replay over a full

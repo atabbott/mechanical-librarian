@@ -923,7 +923,8 @@ def test_the_write_binding_reads_the_verdict_row(
         if tamper == "tie_in":
             # Nothing is changed but the answer of the shared check, which the
             # write asks about the comparison's own covers.
-            def held(candidates: object, chosen: object, sources: object) -> bool:
+            def held(candidates: object, chosen: dict, sources: object) -> bool:
+                assert chosen["reference"] == decision.candidate_reference
                 assert candidates == library.considerations["wrong_shape"]["candidates"]
                 assert sources == report.cover_sources
                 return True
