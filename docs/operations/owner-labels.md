@@ -2,8 +2,10 @@
 
 Two tools list the fields where your choice is the evidence a measurement
 needs. Each choice you make on a listed field is one label. Two more check a
-sample of your library's works by eye and score it. All four are workbench
-tools, not part of the installed product. Run them from the checkout you built the install from.
+sample of your library's works by eye and score it. Two more do the same for
+the genres your genre list would write. All six are workbench tools, not part
+of the installed product. Run them from the checkout you built the install
+from.
 
 ## Copy the database
 
@@ -154,6 +156,102 @@ in Audiobookshelf. `--size N` (1 to 500) sets how many works to check,
 `--reserve N` (0 to 500) how many can replace skipped ones, and `--seed N`
 draws another sample; the default is 746. The same seed on a later copy keeps
 the works both copies hold, in the same order.
+
+## Genre list check
+
+Automatic does not write genres read through your
+[genre list](../architecture/decisions/0118-a-genre-list-for-each-library.md)
+until you have checked a sample of what it would write and the check passes.
+Each library has its own list, so the check is for one library. To write the
+sheet:
+
+```
+uv run python scripts/genre_list_sample.py --database "$COPY" \
+    --output ~/ml-labels/genres.html --library "Your library"
+```
+
+`--library` is needed when the copy holds more than one library with works
+to judge; the command names them if you leave it out. It opens the copy
+read-only and writes one file. The sample is 100 works the list would write
+genres on, with 30 more in reserve, drawn from ebooks and audiobooks in
+proportion to how many such works each has. The genres are the ones your
+library's list, with your own changes, reads from the sources, including
+genres your Book matching level fills. A work whose genres you decided is
+left out, and so is one whose sources share no genre, where Automatic chooses
+nothing. So is an audiobook whose recording nobody accepted: Automatic
+writes no genres there, except in place of genres that name only the
+recording's format. Genres Tidy and add would remove from a book are not
+judged. The
+command prints the library, these counts for each medium and the seed, never
+a title, genre, link or path. When the library has fewer works to judge than
+the size, the command and the sheet say so: the check cannot pass at that
+size.
+
+Each sheet has a new random seed. The sheet and its labels file keep it.
+`--seed` makes the same sheet again, for example after losing the file. Never
+use it after you change the list: a sheet you used to correct the list would
+then be judged a second time, and it would measure those same works.
+
+Open the file in Chrome or Firefox. It shows one work at a time: its title,
+authors and medium, the genres the list would write, any genre on the book it
+would rename, the genres the book holds now and the source names they were
+read from. Say whether every genre it would write belongs to the book: Right
+when every one belongs, Wrong when any does not. A missing genre is not
+wrong. Not sure brings in the next work from the reserve. Your answers save in
+the browser as you go. Save labels downloads them as
+`genre-list-check-labels.json`, and Load labels file reads that file back.
+An answer is kept with the genres it was given for. When the sheet opens or
+loads a file, it drops each answer whose genres the list now writes otherwise
+and says how many works to judge again.
+
+An AI with web search can judge first. Give it the sheet, and ask it for a
+labels file in the form Save labels writes, with `by` set to `ai`. It should
+check each book against at least one public source other than the ones the
+sheet names, answer `right` or `wrong`, and put what it found in `note`, at
+most 1,000 characters. For a book it cannot settle, `answer` is `null`. It
+should judge the reserve too, since your Not sure brings those in. Load that
+file into the sheet. It opens on the first book the AI left, shows what it
+found, and passes the books it judged; Previous work shows those too, and your
+answer replaces the AI's. The AI and its searches see your books' titles and
+authors.
+
+To score the labels, give the same copy the sheet was made from:
+
+```
+uv run python scripts/genre_list_score.py --database "$COPY" \
+    --labels ~/Downloads/genre-list-check-labels.json
+```
+
+It draws the sheet's sample again from the library, seed, size and reserve in
+the labels file, and counts only the works the sheet asked about, in the
+sheet's order. A reserve work counts only in place of one you were not sure
+of. Labels for other works are counted apart, as not in this sample. A later
+copy with new or changed works needs a new sheet: when the works the list
+would write genres on have changed since the sheet was made, or the labels
+file was edited, the sample cannot be drawn again and the command refuses.
+It refuses labels from another library's sheet. When you marked so many works
+Not sure that the reserve ran out, it says so: make a sheet with a larger
+`--reserve`.
+
+It prints the library, the seed and the size, how many works are judged,
+right, wrong and not sure, how many of them you and an AI judged if one did,
+and how many changed since you judged them, then the share right with its
+Wilson 95% lower limit, and PASS, FAIL, NOT FINISHED or CANNOT PASS. A label
+counts only while the list would still write the genres you judged. When any
+label changed since, it says "The list changed after these books were judged.
+Make a new sheet." and never gives PASS. The size and pass mark are yours to
+set. Until you set them, the check passes with 100 works judged and at most 4
+wrong, and fails as soon as 5 are wrong. `--wrong-list
+~/ml-labels/genres-wrong.tsv` also writes the wrong works, with their genres
+and source names, so you can correct the list. A field that starts with `=`,
+`+`, `-` or `@` begins with `'` there, so a spreadsheet shows it as text.
+After you correct the list, make a new sheet to check it.
+
+The sheet and the wrong list hold your library's titles and genres. Only your
+user account can read them, and the tools refuse a path inside the checkout
+or one where a file already exists. Delete them when you have finished.
+`--size` and `--reserve` work as for the correctness sheet. `--origin` works
+as under Options below, for each work's Library link.
 
 ## Options
 

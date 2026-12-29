@@ -1,6 +1,7 @@
 # ADR-0118: Give each library a genre list, starting from a shipped one
 
-- Status: accepted (2026-12-27, the owner's own answer)
+- Status: accepted (2026-12-27, the owner's own answer; decision 10's AI
+  judge accepted by the owner on 2026-12-28)
 - Date: 2026-12-27
 - Owners: project maintainers
 - Issues: #1347
@@ -131,7 +132,10 @@ names the sources send.
     Automatic's existing genre operations do not read the list. The check
     samples books, shows the genres the list would write and records Right,
     Wrong or Not sure for each. Its size and pass mark are the owner's to set
-    before it runs.
+    before it runs. An AI may judge the sampled books first, each from at least
+    one public source other than the one its genres came from. The books it
+    cannot settle stay in the sample and are the owner's to judge. The result
+    says how many each judged, and the pass mark is the same.
 11. **Storage and upgrades.** The owner's changes and the record of each
     applied answer are ledger rows (ADR-0108), added by a **Ledger migration**.
     The proposals change, so the upgrade needs **Derived regeneration

@@ -989,6 +989,12 @@ brackets are GitHub issues.
   Pinned works, works you changed, works without write permission and works
   that would hold more than 32 genres are skipped and counted, and Activity
   shows each apply (#1347).
+- Tooling: two workbench scripts check the genres one library's genre list
+  would write on a random sample of its works. One writes a private sheet,
+  with a new seed each time, where you say Right, Wrong or Not sure for each
+  work. An AI can judge first and leave you the works it cannot settle. The
+  other scores only the works that sheet asked about and says whether the
+  check passes (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 

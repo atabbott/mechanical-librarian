@@ -67,7 +67,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Protocol, TextIO, TypeVar, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.persistence.decisions import (
@@ -448,10 +448,18 @@ def read_library(connection: sqlite3.Connection) -> list[Work]:
         connection.execute("ROLLBACK")
 
 
-def draw(works: list[Work], seed: int, count: int) -> list[Work]:
+class Keyed(Protocol):
+    @property
+    def key(self) -> str: ...
+
+
+Drawn = TypeVar("Drawn", bound=Keyed)
+
+
+def draw(works: list[Drawn], seed: int, count: int) -> list[Drawn]:
     """The first `count` works by sha256 of the seed and key: bottom-k."""
 
-    def rank(work: Work) -> str:
+    def rank(work: Drawn) -> str:
         return hashlib.sha256(f"{seed}\0{work.key}".encode()).hexdigest()
 
     return sorted(works, key=rank)[:count]
@@ -796,6 +804,31 @@ def render_sheet(works: list[Work], seed: int, size: int, origin: str | None) ->
     )
 
 
+def private_target(
+    path: Path,
+    inside: str = _INSIDE_CHECKOUT,
+    exists: str = _EXISTS,
+) -> Path:
+    """The absolute path for a private file, or the refusal for a path inside
+    the checkout or one where a file already is."""
+    target = path.expanduser().absolute()
+    if target.resolve().is_relative_to(ROOT):
+        raise SystemExit(inside)
+    if target.exists() or target.is_symlink():
+        raise SystemExit(exists)
+    return target
+
+
+def write_private(target: Path, text: str, exists: str = _EXISTS) -> None:
+    """Write a new file only the owner's account can read, never over one."""
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as error:
+        raise SystemExit(exists) from error
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
 def _seed(value: str) -> int:
     try:
         return int(value)
@@ -849,22 +882,13 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     )
     arguments = parser.parse_args(argv)
     output = sys.stdout if stdout is None else stdout
-    target: Path = arguments.output.expanduser().absolute()
-    if target.resolve().is_relative_to(ROOT):
-        raise SystemExit(_INSIDE_CHECKOUT)
-    if target.exists() or target.is_symlink():
-        raise SystemExit(_EXISTS)
+    target = private_target(arguments.output)
     works = read_copy(arguments.database)
     sampled = draw(works, arguments.seed, arguments.size + arguments.reserve)
     page = render_sheet(
         sampled, arguments.seed, arguments.size, arguments.audiobookshelf_origin
     )
-    try:
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError as error:
-        raise SystemExit(_EXISTS) from error
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(page)
+    write_private(target, page)
     to_check = min(arguments.size, len(sampled))
     unreadable = sum(
         field.group == "unreadable" for work in works for field in work.fields.values()
