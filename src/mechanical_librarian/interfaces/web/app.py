@@ -144,6 +144,8 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessRepositoryError,
     ReviewerAccessView,
     ReviewerLabAccessView,
+    ReviewerSpendingView,
+    TestedDescriptionModel,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterPublicFailure,
@@ -196,7 +198,6 @@ from mechanical_librarian.domain.review_field_classification import (
 from mechanical_librarian.domain.reviewer_access import (
     AnthropicFamily,
     CoverModelMetadata,
-    DescriptionModelMetadata,
     LabEngine,
     OpenAIFamily,
     OpenRouterModelId,
@@ -659,6 +660,25 @@ class _ReviewerRevisionRequest(_ClosedModel):
     expected_revision: StrictInt = Field(ge=1)
 
 
+class _SpendingLimitRequest(_ClosedModel):
+    """The monthly limit in whole US dollars, or null for none, at the
+    revision the owner saw (ADR-0120)."""
+
+    limit: StrictInt | None = Field(ge=1, le=10_000)
+    expected_revision: StrictInt = Field(ge=0, le=2**53 - 1)
+
+
+class _SpendingAskRequest(_ClosedModel):
+    """The press, Ask until the limit, at the limit revision the owner saw
+    (ADR-0120 decision 13)."""
+
+    expected_revision: StrictInt = Field(ge=0, le=2**53 - 1)
+
+
+# The owner's answer at a click that starts paid work, when the estimate did
+# not fit what is left; none is a read nobody confirmed (decision 12).
+_SpendingAnswer = Literal["ask", "without"] | None
+
 _ReviewerTaskName = Literal[
     "cover_observation", "description_rewrite", "cover_taste_build", "cover_taste_judge"
 ]
@@ -666,6 +686,7 @@ _ReviewerTaskName = Literal[
 
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
+    spending: _SpendingAnswer = None
     # Turning a task off is the only selection made here; OpenRouter is chosen
     # with its key and model through its own route (ADR-0109).
     engine: None
@@ -682,6 +703,7 @@ class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved key; without a model only the key is saved.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     model: OpenRouterModelId | None = None
+    spending: _SpendingAnswer = None
 
 
 # A lab write names a family and task together, or neither to save only the
@@ -691,6 +713,7 @@ class _AnthropicWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved Anthropic key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     family: AnthropicFamily | None = None
+    spending: _SpendingAnswer = None
 
 
 class _OpenAIWriteRequest(_ReviewerRevisionRequest):
@@ -698,6 +721,7 @@ class _OpenAIWriteRequest(_ReviewerRevisionRequest):
     # Empty reuses the saved OpenAI key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     family: OpenAIFamily | None = None
+    spending: _SpendingAnswer = None
 
 
 class _SeriesValue(_ClosedModel):
@@ -1055,10 +1079,15 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
-    # The daily limit's refusal is never a provider's (#2773).
-    reviewer_failure_code: OpenRouterPublicFailure | Literal["daily_limit"] | None = (
-        None
-    )
+    # The daily and monthly limits' refusals, and a pause for charges the
+    # service did not confirm, are never a provider's (#2773, ADR-0120).
+    reviewer_failure_code: (
+        OpenRouterPublicFailure
+        | Literal[
+            "daily_limit", "spending_limit", "spending_held", "unconfirmed_charges"
+        ]
+        | None
+    ) = None
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
     supersedes_id: str | None
@@ -1080,7 +1109,16 @@ class _DescriptionAdviceResponse(_ClosedModel):
     # owner's choice carries from an earlier reading (#2172).
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"] | None
     failure: (
-        Literal["unavailable", "invalid_output", "daily_limit", "interrupted"] | None
+        Literal[
+            "unavailable",
+            "invalid_output",
+            "daily_limit",
+            "spending_limit",
+            "spending_held",
+            "unconfirmed_charges",
+            "interrupted",
+        ]
+        | None
     )
     engine: Literal["anthropic", "openai", "openrouter"] | None
     model: str | None = Field(max_length=256)
@@ -3783,12 +3821,14 @@ class _PreparationThrottling(_ClosedModel):
 
 
 class _ReviewerPause(_ClosedModel):
-    """A reviewer service paused after it refused for credit (#2279):
-    `next_check_at` is when its next question goes through, null when no
-    failed cover comparison a projection will reach waits on it."""
+    """A reviewer service paused after it refused for credit (#2279), or,
+    while a monthly limit is set, after 3 questions in a row whose cost it did
+    not confirm (ADR-0120): `next_check_at` is when its next question goes
+    through, null when no failed cover comparison a projection will reach
+    waits on it."""
 
     service: Literal["anthropic", "openai", "openrouter"]
-    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    reason: Literal["quota_exhausted", "spend_limit_reached", "unconfirmed_charges"]
     next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
 
 
@@ -4612,6 +4652,8 @@ _BODY_PATH_LIMITS = {
     # surrogate pairs, plus its version, number and framing (#1372 PR 2).
     "/api/v1/covers/taste/rules": 8_192,
     "/api/v1/reviewer-access/selection": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/reviewer-spending/limit": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/reviewer-spending/ask": DEFAULT_BODY_LIMIT_BYTES,
     # Three maximum passwords may each expand sixfold under JSON escaping.
     "/api/v1/session/password": 3 * 1_024 * 6 + 128,
     # A work's address, a title and four authors of 512 code points each,
@@ -4844,6 +4886,12 @@ def create_review_app(
             ):
                 return _error(403, "csrf")
             return _error(422, "policy_validation")
+        if request.scope["path"].startswith("/api/v1/reviewer-spending/"):
+            if any(
+                item.get("loc") == ("header", "x-csrf-token") for item in error.errors()
+            ):
+                return _error(403, "csrf")
+            return _error(422, "spending_invalid")
         return _error(422, "invalid")
 
     _document_boundary_answers(app)
@@ -5179,7 +5227,7 @@ def _register_reviewer_access_routes(
 
     @app.post(
         "/api/v1/reviewer-access/description-model/test",
-        response_model=DescriptionModelMetadata,
+        response_model=TestedDescriptionModel,
         responses={
             status: {"model": _ErrorResponse}
             for status in (401, 403, 409, 413, 422, 503)
@@ -5189,7 +5237,7 @@ def _register_reviewer_access_routes(
         request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
-    ) -> DescriptionModelMetadata:
+    ) -> TestedDescriptionModel:
         _require_session(application, ml_session, x_csrf_token)
         try:
             return authority().test_description_model(
@@ -5213,7 +5261,7 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().configure_openrouter(
+            view = authority().configure_openrouter(
                 expected_revision=request.expected_revision,
                 api_key=request.api_key.get_secret_value(),
                 model=request.model,
@@ -5224,6 +5272,8 @@ def _register_reviewer_access_routes(
             # commit as a typed failure, so anything else may follow the saved
             # key and must be an uncertain 500, never a refusal.
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
     @app.delete(
         "/api/v1/reviewer-access/openrouter",
@@ -5245,6 +5295,101 @@ def _register_reviewer_access_routes(
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
+
+    def answered(answer: Literal["ask", "without"] | None) -> None:
+        """Keep the owner's answer to a save's estimate once the save has
+        queued its work; the save stands if this fails (ADR-0120 S8)."""
+        if answer is None:
+            return
+        try:
+            authority().answer_spending(answer)
+        except _REVIEWER_FAILURES:
+            return
+        application.updates.publish("preparation")
+
+    def spending() -> ReviewerAccessOperations:
+        value = application.reviewer_access
+        if value is None:
+            raise HTTPException(503, detail={"code": "spending_unavailable"})
+        return value
+
+    def spending_problem(error: Exception) -> HTTPException:
+        if isinstance(error, ReviewerAccessRepositoryError):
+            message = str(error)
+            code = (
+                "spending_stale"
+                if message.endswith("stale")
+                else "spending_invalid"
+                if message.endswith("invalid")
+                else "spending_unavailable"
+            )
+        else:
+            code = "spending_unavailable"
+        return HTTPException(
+            {"spending_stale": 409, "spending_invalid": 422}.get(code, 503),
+            detail={"code": code},
+        )
+
+    @app.get(
+        "/api/v1/reviewer-spending",
+        response_model=ReviewerSpendingView,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def reviewer_spending(
+        ml_session: str = Depends(authenticated_session_cookie),
+    ) -> ReviewerSpendingView:
+        """The month's reviewer figures and its limit (ADR-0120)."""
+        _require_session(application, ml_session)
+        try:
+            return spending().spending()
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+
+    @app.put(
+        "/api/v1/reviewer-spending/limit",
+        response_model=ReviewerSpendingView,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def write_spending_limit(
+        request: _SpendingLimitRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerSpendingView:
+        """Set, change or remove the monthly limit (ADR-0120)."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            view = spending().set_monthly_limit(
+                request.limit, request.expected_revision
+            )
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+        application.updates.publish("preparation")
+        return view
+
+    @app.post(
+        "/api/v1/reviewer-spending/ask",
+        response_model=ReviewerSpendingView,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def ask_until_the_limit(
+        request: _SpendingAskRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerSpendingView:
+        """The press: ask the waiting questions until the limit (ADR-0120)."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            view = spending().ask_until_the_limit(request.expected_revision)
+        except _REVIEWER_FAILURES as error:
+            raise spending_problem(error) from None
+        application.updates.publish("preparation")
+        return view
 
     @app.get(
         "/api/v1/reviewer-access/labs",
@@ -5268,7 +5413,7 @@ def _register_reviewer_access_routes(
     ) -> ReviewerLabAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().configure_lab(
+            view = authority().configure_lab(
                 engine,
                 request.expected_revision,
                 request.api_key.get_secret_value(),
@@ -5278,6 +5423,8 @@ def _register_reviewer_access_routes(
         except _REVIEWER_FAILURES as error:
             # As OpenRouter's write: anything untyped may follow the saved key.
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
     def clear_lab(
         engine: LabEngine,
@@ -5358,11 +5505,13 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            return authority().select_none(
+            view = authority().select_none(
                 expected_revision=request.expected_revision, task=request.task
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
+        answered(request.spending)
+        return view
 
 
 def _register_operations_routes(

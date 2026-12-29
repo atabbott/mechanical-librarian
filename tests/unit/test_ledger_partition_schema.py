@@ -120,6 +120,11 @@ DERIVED_TABLES = frozenset(
         "reviewer_requests",
         # A reviewer service paused after a credit refusal (#2279).
         "reviewer_service_holds",
+        # Where the monthly limit stands, each question's largest worst case
+        # and a service's run of unconfirmed charges (#2278).
+        "reviewer_spending_state",
+        "reviewer_question_bounds",
+        "reviewer_unconfirmed_runs",
         "shadow_decision_outcomes",
         "shadow_outcome_field_facts",
     }

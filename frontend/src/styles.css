@@ -1006,6 +1006,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .attention-rail { align-self: stretch; min-width:0; padding: 24px 18px; border-left: 1px solid var(--line); background: var(--page); }.attention-rail header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap:12px; margin-bottom: 14px; }.attention-rail header > div { flex: 1 1 8rem; min-width: 0; }.attention-rail h2,.attention-rail header p { margin: 0; }.attention-rail h2 + p { margin-top:.45rem; }.attention-rail header p { color:var(--soft); font-size:.75rem; }.attention-rail header button { flex:none; min-width:44px; min-height: 44px; white-space:nowrap; border: 0; background: transparent; color: var(--accent-strong); font-weight: 700; }.attention-work-group { padding: 13px 0; border-bottom: 1px solid var(--line); }.attention-work-identity { display: grid; grid-template-columns:24px minmax(0,1fr) auto; align-items:start; gap:9px; }.attention-work-identity > span:nth-child(2), .attention-work-identity strong, .attention-work-identity small { display:block; min-width:0; overflow-wrap:break-word; }.attention-work-identity small { margin-top:3px; color:var(--soft); font-size:.75rem; font-weight:500; }.attention-position { display:grid; width:22px; height:22px; place-items:center; border-radius:50%; background:var(--surface); color:var(--soft); font-size:.75rem; font-weight:700; }.attention-work-count { color:var(--soft); font-size:.75rem; white-space:nowrap; }
 /* Where the rail is narrow for its text, as at 200%, a work's count goes under its title so the title keeps the width (#1530). */
 .attention-rail { container:attention-rail / inline-size; }
+.attention-spending { display:grid; justify-items:start; gap:8px; margin:0 0 16px; }.attention-spending > p { margin:0; }
 @container attention-rail (max-width:20em) { .attention-work-identity { grid-template-columns:auto minmax(0,1fr); }.attention-work-count { grid-column:2; } }.attention-field-rows { display:grid; gap:4px; margin: 7px 0 0; padding: 0; list-style: none; }.attention-queue-item { display: flex; width: 100%; min-height:44px; align-items:center; padding: 8px 8px 8px 32px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); text-align: left; }
 /* Every field row has the same edge; the open one is marked as the chosen card is, with an accent edge, and its work's number fills. */
 .attention-queue-item[aria-current='true'] { border-color:var(--accent); box-shadow:inset 3px 0 0 var(--accent); }
@@ -1623,6 +1624,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 }
 .settings-reviewer h3 { margin:0; font-size:1.05rem; line-height:1.35; }
 .settings-reviewer h4 { margin:0; font-size:.9rem; line-height:1.4; }
+.settings-reviewer-limit h4 { margin-top:.75rem; }
 .settings-reviewer-actions { display:grid; gap:.5rem; min-width:0; }
 .settings-reviewer-facts { display:grid; gap:.75rem; min-width:0; margin:.5rem 0; font-size:.8rem; line-height:1.5; }
 .settings-reviewer-facts dt { font-weight:650; }
@@ -1634,7 +1636,9 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .settings-reviewer .settings-field-control > p[role='alert'] { color:var(--danger); font-weight:650; }
 .settings-reviewer-openrouter { display:grid; gap:.65rem; min-width:0; margin-top:.25rem; padding-top:.75rem; border-top:1px solid var(--line); }
 .settings-reviewer-openrouter > p { margin:0; color:var(--soft); font-size:.75rem; line-height:1.45; overflow-wrap:anywhere; }
-@media (max-width:760px) { .settings-reviewer-heading { padding-inline:.85rem; } }
+.settings-reviewer-note { margin:0; padding:.75rem 1.25rem; color:var(--soft); font-size:.8rem; line-height:1.45; }
+.settings-reviewer-task .settings-reviewer-note { padding:0; }
+@media (max-width:760px) { .settings-reviewer-heading, .settings-reviewer-note { padding-inline:.85rem; } }
 
 .description-choice-content { padding:20px clamp(12px,3vw,24px) 0; }
 .description-value { max-width:68ch; min-width:0; }
@@ -2788,3 +2792,14 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .names-list li.is-current { background:transparent; box-shadow:none; }
   .names-back { display:inline-flex; }
 }
+/* The monthly limit's question at a model change (ADR-0120, #2278). */
+.spending-dialog { box-sizing:border-box; width:min(32rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem 1.5rem; color:var(--ink); background:var(--surface); border:1px solid var(--line-strong); border-radius:.75rem; box-shadow:var(--shadow); }
+.spending-dialog::backdrop { background:rgb(23 32 30 / .45); }
+:root[data-theme='dark'] .spending-dialog { background:var(--surface-strong); border-color:var(--soft); }
+:root[data-theme='dark'] .spending-dialog::backdrop { background:rgb(0 0 0 / .65); }
+.spending-dialog h2 { margin:0 0 .6rem; font-size:1.15rem; line-height:1.3; }
+.spending-dialog p { margin:0 0 1rem; line-height:1.5; }
+.spending-dialog-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
+@media (max-width:390px) { .spending-dialog { padding:1rem; } .spending-dialog-actions { flex-direction:column; } }
+.settings-reviewer-removal { display:flex; flex-wrap:wrap; gap:.5rem; }
+.settings-reviewer-removal > p { flex-basis:100%; margin:0; font-size:.85rem; line-height:1.45; }

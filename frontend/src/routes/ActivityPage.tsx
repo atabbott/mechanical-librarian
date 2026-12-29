@@ -49,8 +49,7 @@ import {
 } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
-import { activityPauseCopy } from '../reviewerPauses'
-import { activityLimitCopy, dailyLimitPill, useHoldingLimits } from '../reviewerLimits'
+import { useReviewerConditions } from '../reviewerConditions'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -226,8 +225,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   )
   const throttled = throttles.length > 0
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
-  // A reviewer service out of credit is said after a limiting source (#2279).
-  const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
   const ledger = data.ledger
@@ -754,10 +751,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
-  // A reviewer task at its daily limit is said after a reviewer out of credit,
-  // and not while writes are off, which is the owner's to change (#2773).
-  const holdingLimits = useHoldingLimits(preparation?.reviewer_limits ?? [])
-  const reviewerLimit = writesHeld ? activityLimitCopy(holdingLimits, new Date()) : null
+  // A reviewer service out of credit is said after a limiting source (#2279).
+  const reviewer = useReviewerConditions(http, preparation, writesHeld)
+  const reviewerPause = reviewer.pause
+  const reviewerLimit = reviewer.limit
   // Changes that only preparation can move wait for the owner while they have
   // it paused; with writes off, permission comes first (#2260).
   const preparationPaused =
@@ -878,8 +875,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                           ? 'Action needed'
                           : preparationPill
                             ? preparationPausedPill
-                            : limitPill
-                              ? dailyLimitPill
+                            : limitPill && reviewer.limitPill
+                              ? reviewer.limitPill
                               : consentState === 'enabling'
                                 ? 'Turning writes on'
                                 : consentState === 'applying' ||

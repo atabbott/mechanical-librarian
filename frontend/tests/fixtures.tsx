@@ -22,6 +22,7 @@ import type {
   PolicyStateView,
   PreparationView,
   ReviewHttp,
+  ReviewerSpendingView,
   WritePlanView,
   PreviewPostureView,
   PreviewSampleView,
@@ -384,6 +385,22 @@ export const unofferedLinkView: OwnerLinkView = {
   link: null,
   schema_version: 'owner-link-view-v3',
 }
+// No monthly limit and nothing spent this month (ADR-0120).
+export const noLimitSpending: ReviewerSpendingView = {
+  revision: 0,
+  limit: null,
+  month: '2026-12',
+  used: 0,
+  left: null,
+  unconfirmed: { questions: 0, amount: 0 },
+  unpriced_questions: 0,
+  unpriced_tasks: [],
+  reached: null,
+  read: null,
+  waiting: null,
+  estimates: [],
+  taste: { build: null, suggestions_held: false },
+}
 export const createHttp = (): ReviewHttp => ({
   getOwnerLinkView: vi.fn(async () => unofferedLinkView),
   searchOwnerLink: vi.fn(async () => {
@@ -439,6 +456,13 @@ export const createHttp = (): ReviewHttp => ({
     throw new Error('not configured')
   }),
   getReviewerLabAccess: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  getReviewerSpending: vi.fn(async () => noLimitSpending),
+  askUntilTheLimit: vi.fn(async () => {
+    throw new Error('not used')
+  }),
+  setMonthlyLimit: vi.fn(async () => {
     throw new Error('not configured')
   }),
   configureLab: vi.fn(async () => {

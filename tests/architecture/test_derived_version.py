@@ -270,6 +270,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # The genre names each report holds or is sent, and the list revision a
     # set read under an owner's changes was read under (#1347).
     77: ("2b7389b5dfcc62b79a0c8312902d180e532de909d27b272fad27fad4aa276a7a", 1347),
+    # Where the monthly limit stands, each question's largest worst case, the
+    # unconfirmed run that pauses a service, and the codes of a question left
+    # out at the limit (#2278).
+    78: ("5fcdf614079898762387826c1043bec90ff49d51046336c046e7e559c5c04fa3", 2278),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -159,6 +159,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         self.counted.append(sent is not None)
         if self.unsent is not None:
@@ -194,7 +195,13 @@ class _Access:
     def current_taste_judge_model(self) -> str | None:
         return "example/vision"
 
-    def open_taste_judge(self):
+    def suggestions_cleared(self, due: int) -> bool:
+        return True
+
+    def no_suggestions_due(self) -> None:
+        return None
+
+    def open_taste_judge(self, *, cleared: bool = False):
         if self.out:
             raise ReviewerAccessApplicationError("unreachable")
         return self.engine, "example/vision", b"profile", self.client
@@ -415,17 +422,21 @@ def test_an_engine_that_cannot_open_pauses_without_recording(library) -> None:
     assert service.wake(NOW + TASTE_JUDGE_OUTAGE_PAUSE_SECONDS)
 
 
-def test_a_check_another_question_took_pauses_without_recording(library) -> None:
+@pytest.mark.parametrize("code", ["quota_exhausted", "spending_limit"])
+def test_a_check_another_question_took_pauses_without_recording(
+    library, code: str
+) -> None:
     """While its service is out of credit, a judgement whose turn another
     question took is refused unsent as its charge opens: not counted or
-    recorded, and tried again after the outage pause (#2817, ADR-0120)."""
+    recorded, and tried again after the outage pause (#2817, ADR-0120). One
+    refused at the monthly limit stays due the same way (#2278)."""
     _version(library.repository)
     client = _Client(library)
     clock = _Clock()
     service, _access = _service(library, client, clock)
     ledger = client.charging
     client.charging = lambda: RecordingCharge(
-        refuse=ReviewerAccessApplicationError("quota_exhausted")
+        refuse=ReviewerAccessApplicationError(cast("Any", code))
     )
     service.wake(NOW)
     assert (client.opened, client.items) == (1, [])

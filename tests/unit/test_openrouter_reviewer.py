@@ -1958,6 +1958,37 @@ def test_a_slow_count_never_turns_a_lost_answer_into_a_timeout() -> None:
     assert sent == [1]
 
 
+def test_a_slow_charge_open_never_turns_an_answer_into_a_timeout() -> None:
+    """Opening the charge is a database write that can wait on a busy store.
+    The time it takes is added to the completion's deadline, so a wait
+    longer than the whole budget still lets the answer through, settled at
+    its reported cost (ADR-0120)."""
+    now = [0.0]
+
+    def busy() -> None:
+        now[0] += 60.0
+
+    charge = RecordingCharge(on_open=busy)
+    transport = _bounded(
+        lambda _request: httpx.Response(200, json={"answer": "kept"}),
+        monotonic=lambda: now[0],
+    )
+    try:
+        response = transport.completion(
+            "/api/v1/chat/completions",
+            1024,
+            transport.deadline(),
+            {"question": 1},
+            worst_case=_WORST_CASE,
+            charge=charge,
+            usage=_usage,
+        )
+    finally:
+        transport.close()
+    assert response == {"answer": "kept"}
+    assert charge.calls == [("open", _WORST_CASE), ("settle", 7)]
+
+
 def test_a_slow_count_at_the_written_body_keeps_the_answer() -> None:
     """On a real socket the count comes when the body is written, before the
     server answers; a count longer than the whole budget still keeps it."""

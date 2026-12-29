@@ -859,7 +859,7 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
 
     # One an earlier day's limit left out keeps saying so: only a preparation
     # that may ask asks it again (#2798).
-    def limited(_identity):
+    def limited(_identity, *, owner=False):
         raise ReviewerAccessApplicationError("daily_limit")
 
     access.dispatch_description_rewrite = limited

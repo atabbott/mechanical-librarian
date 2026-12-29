@@ -16,7 +16,7 @@ const count = (limit: number) => limit.toLocaleString('en-GB')
 
 // When the limit was reached: today's clock time, or the day and time, never
 // "5 minutes ago", which "at" cannot introduce.
-const reachedTime = (seconds: number, now: Date) => {
+export const reachedTime = (seconds: number, now: Date) => {
   const sameDay = formatDate(seconds, now) === formatDate(now.getTime() / 1000, now)
   return sameDay ? formatClock(seconds) : `${formatDate(seconds, now)}, ${formatClock(seconds)}`
 }

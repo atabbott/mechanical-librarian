@@ -421,6 +421,18 @@ def _create_genre_list_changes(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+# --- Format 14 -> 15: the reviewer's monthly spending limit (ADR-0120, #2278)
+# The limit and the owner's latest answer, frozen as format 15 creates them.
+# It starts with no row, which is no limit: none is the state after an
+# upgrade (decision 1).
+V15_REVIEWER_SPENDING_LIMIT_SQL = "CREATE TABLE reviewer_spending_limit (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1), limit_dollars INTEGER CHECK(limit_dollars IS NULL OR (typeof(limit_dollars)='integer' AND limit_dollars BETWEEN 1 AND 10000)), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1), changed_at INTEGER NOT NULL CHECK(typeof(changed_at)='integer' AND changed_at>=0), answer TEXT CHECK(answer IS NULL OR answer IN ('ask','without')), answer_month TEXT CHECK(answer_month IS NULL OR (typeof(answer_month)='text' AND length(answer_month)=7 AND answer_month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')), answer_revision INTEGER CHECK(answer_revision IS NULL OR (typeof(answer_revision)='integer' AND answer_revision>=1)), answered_at INTEGER CHECK(answered_at IS NULL OR (typeof(answered_at)='integer' AND answered_at>=0)), pressed INTEGER NOT NULL DEFAULT 0 CHECK(pressed IN (0,1)), CHECK((answer IS NULL)=(answer_month IS NULL) AND (answer IS NULL)=(answer_revision IS NULL) AND (answer IS NULL)=(answered_at IS NULL)), CHECK(answer IS NOT NULL OR pressed=0))"
+
+
+def _create_reviewer_spending_limit(connection: sqlite3.Connection) -> None:
+    """Create the empty monthly limit table; no row is written."""
+    connection.execute(V15_REVIEWER_SPENDING_LIMIT_SQL)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -461,6 +473,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     12: _V1_CONSENT_ENVELOPE,
     13: _V1_CONSENT_ENVELOPE,
     14: _V1_CONSENT_ENVELOPE,
+    15: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -576,6 +589,11 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
                 *(("trigger", name) for name in V14_GENRE_LIST_CHANGE_TRIGGERS),
             }
         ),
+    ),
+    LedgerMigration(
+        14,
+        _create_reviewer_spending_limit,
+        created=frozenset({("table", "reviewer_spending_limit")}),
     ),
 )
 

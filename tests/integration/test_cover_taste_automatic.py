@@ -114,6 +114,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         if sent is not None:
             sent()
@@ -159,7 +160,15 @@ class _Access:
     def current_taste_judge_model(self) -> str | None:
         return "example/vision"
 
-    def open_taste_judge(self) -> tuple[str, str, bytes, _Client]:
+    def suggestions_cleared(self, due: int) -> bool:
+        return True
+
+    def no_suggestions_due(self) -> None:
+        return None
+
+    def open_taste_judge(
+        self, *, cleared: bool = False
+    ) -> tuple[str, str, bytes, _Client]:
         return "openrouter", "example/vision", b"profile", self.client
 
     def counting(self, _task: str) -> Callable[[], None]:

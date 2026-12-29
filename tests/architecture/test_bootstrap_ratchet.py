@@ -216,7 +216,9 @@ CEILING = {
     # Then +20 since #1344 constructs each generation's file census from the
     # mount walk, its store and the catalogue: three imports and one
     # constructor call (straight-line wiring).
-    "composition.py": 3304,
+    # 3305 since #2278 gives the cover reviewer its owner dispatch: one
+    # partial (wiring).
+    "composition.py": 3305,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -368,7 +370,7 @@ RESIDUAL: dict[str, int | None] = {
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79
     # since #2150 passes the reviewer-answer store to the service.
-    _C + "_compose_cover_considerations": 79,
+    _C + "_compose_cover_considerations": 80,
     # Fail-closed session store for run_cover_review, its only user; the
     # optional move to application was not taken (A-U4). 43 since #1385's
     # end_review_sessions_except refusal; 48 since #1385's sign-out refusal,

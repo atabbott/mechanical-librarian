@@ -822,6 +822,16 @@ def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
     repository.close()
 
 
+def _asking(repository: Any) -> None:
+    """Open the read window, so a monthly limit limits and holds nothing
+    (ADR-0120 S8)."""
+    repository._connection.execute(
+        "INSERT INTO reviewer_spending_state(singleton,asking,asking_since) "
+        "VALUES(1,1,0) ON CONFLICT(singleton) DO UPDATE SET asking=1,asking_since=0"
+    )
+    repository._connection.commit()
+
+
 def _charges(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
     return store._connection.execute(
         "SELECT month,task,engine,model,worst_case,opened_at "
@@ -879,6 +889,37 @@ def test_a_daily_count_survives_a_restart_and_records_its_first_refusal(
         for value in store.limits_reached(day + 100)
     ] == [("cover_observation", 2, day + 40)]
     assert store.limits_reached(day + 86_400) == ()
+    repository.close()
+
+
+@pytest.mark.parametrize("task", ("cover_taste_build", "cover_taste_judge"))
+def test_a_taste_day_stopped_by_an_unknown_charge_refuses_at_open(
+    tmp_path: Path, task: str
+) -> None:
+    """A taste day stopped by an unknown charge refuses its next question in
+    the charge's own transaction too, below its limit, opening no charge
+    and counting nothing; the next UTC day asks again (ADR-0120)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    day = 5 * 86_400
+    store._connection.execute(
+        "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+        "VALUES(?,5,1,'unknown_charge')",
+        (task,),
+    )
+    assert _ask(store, day + 10, task=task, limit=100) == "daily_limit"
+    assert _charges(store) == []
+    assert _counts(store) == [(task, 5, 1, "unknown_charge", None, None)]
+    assert _checked(_ask(store, day + 86_400, task=task, limit=100)) is False
+    assert [row[1:4] for row in _counts(store)] == [
+        (5, 1, "unknown_charge"),
+        (6, 1, None),
+    ]
+    assert len(_charges(store)) == 1
     repository.close()
 
 
@@ -1192,4 +1233,398 @@ def test_a_kill_leaves_the_month_at_or_above_what_was_spent(
             *((1, 300, 0, 0, 0) if stopped == "opening" else (2, 300, 1, 5_000, 0)),
         )
     ]
+    repository.close()
+
+
+# --- The monthly limit (ADR-0120, #2278) --------------------------------------
+
+
+_DOLLAR = 1_000_000_000
+_DIGESTS = ("a" * 64, "b" * 64, "c" * 64)
+
+
+def _state(store: ReviewerAccessStore) -> tuple[object, ...] | None:
+    return cast(
+        "tuple[object, ...] | None",
+        store._connection.execute(
+            "SELECT reached_at,reached_month,reached_revision,too_large,"
+            "too_large_month,too_large_revision FROM reviewer_spending_state"
+        ).fetchone(),
+    )
+
+
+def _bounds(store: ReviewerAccessStore) -> list[tuple[object, ...]]:
+    return store._connection.execute(
+        "SELECT task,engine,model,worst_case FROM reviewer_question_bounds "
+        "ORDER BY task,engine,model"
+    ).fetchall()
+
+
+def test_a_monthly_limit_is_none_until_set_and_a_save_changes_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """The limit is 1 to 10,000 whole dollars or none, none until set; each
+    save moves its revision, a stale one is refused, and it survives a
+    restart. A save ends no pause, uncounts no question and closes no charge
+    (ADR-0120 decisions 1 and 20)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.application.reviewer_access import SpendingLimit
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    assert store.spending_limit() == SpendingLimit(None, 0)
+    store.record_refusal("openrouter", "quota_exhausted", 1, 100, checked=False)
+    opened = _ask(store, _JANUARY_END, revision=1, early=True)
+    assert isinstance(opened, OpenedQuestion)
+    before = (_holds(store), _counts(store), _charges(store))
+    for invalid in (0, 10_001, True, 1.5, "30"):
+        with pytest.raises(ReviewerAccessStoreError, match="invalid"):
+            store.set_spending_limit(cast("Any", invalid), 0, 200)
+    assert store.set_spending_limit(30, 0, 200).limit == SpendingLimit(30, 1)
+    with pytest.raises(
+        ReviewerAccessStoreError, match="^reviewer spending limit is stale$"
+    ):
+        store.set_spending_limit(40, 0, 300)
+    assert store.set_spending_limit(10_000, 1, 300).limit == SpendingLimit(10_000, 2)
+    assert (_holds(store), _counts(store), _charges(store)) == before
+    repository.close()
+    repository = open_repository(path, create=False)
+    store = repository.reviewer_access_store()
+    assert store.spending_limit() == SpendingLimit(10_000, 2)
+    assert store.set_spending_limit(None, 2, 400).limit == SpendingLimit(None, 3)
+    assert store.spending_limit() == SpendingLimit(None, 3)
+    assert (_holds(store), _counts(store), _charges(store)) == before
+    repository.close()
+
+
+def test_questions_racing_for_the_last_of_the_limit_send_one(tmp_path: Path) -> None:
+    """Eight connections ask at once with room for exactly one worst case:
+    one charge opens and seven are refused at the limit (validation 1)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    repository.reviewer_access_store().set_spending_limit(1, 0, 100)
+    _asking(repository)
+    repository.close()
+    # The database admits one repository: eight raw connections to its file.
+    connections = [
+        sqlite3.connect(path, isolation_level=None, timeout=60, check_same_thread=False)
+        for _ in range(8)
+    ]
+    barrier = threading.Barrier(8)
+    answers: list[OpenedQuestion | QuestionRefusal] = []
+
+    def ask(store: ReviewerAccessStore) -> None:
+        barrier.wait()
+        answers.append(_ask(store, _JANUARY_END, revision=1, worst_case=_DOLLAR))
+
+    threads = [
+        threading.Thread(target=ask, args=(ReviewerAccessStore(each),))
+        for each in connections
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert sorted(type(answer).__name__ for answer in answers) == [
+        "OpenedQuestion",
+        *["str"] * 7,
+    ]
+    assert [answer for answer in answers if isinstance(answer, str)] == [
+        "spending_limit"
+    ] * 7
+    assert [row[4] for row in _charges(ReviewerAccessStore(connections[0]))] == [
+        _DOLLAR
+    ]
+    for each in connections:
+        each.close()
+
+
+def test_a_refusal_at_the_limit_writes_only_its_own_mark(tmp_path: Path) -> None:
+    """A question that does not fit is refused before it is counted: the
+    day's count, a pause and the open charges stay as they were; the first
+    such refusal of the month and limit is kept, and is used up until a new
+    month (decisions 2, 4 and 14)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(1, 0, 100)
+    _asking(repository)
+    store.record_refusal("anthropic", "quota_exhausted", 1, 100, checked=False)
+    assert store.spending_used_up(_JANUARY_END) is False
+    first = _ask(store, _JANUARY_END - 20, revision=1, worst_case=600_000_000)
+    assert isinstance(first, OpenedQuestion)
+    before = (_counts(store), _holds(store), _charges(store))
+    for now in (_JANUARY_END - 10, _JANUARY_END):
+        assert _ask(store, now, revision=1, worst_case=600_000_000) == "spending_limit"
+    assert (_counts(store), _holds(store), _charges(store)) == before
+    assert _state(store) == (_JANUARY_END - 10, "2026-01", 1, None, None, None)
+    assert store.spending_used_up(_JANUARY_END) is True
+    # A smaller question that fits still goes out; a new month starts again.
+    assert isinstance(
+        _ask(store, _JANUARY_END, revision=1, worst_case=400_000_000), OpenedQuestion
+    )
+    assert store.spending_used_up(_JANUARY_END + 1) is False
+    repository.close()
+
+
+def test_the_month_is_used_up_when_its_figure_reaches_the_limit(
+    tmp_path: Path,
+) -> None:
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    opened = _ask(store, _JANUARY_END, revision=1, worst_case=_DOLLAR)
+    assert isinstance(opened, OpenedQuestion)
+    store.settle_question(opened.charge_id, _DOLLAR)
+    assert store.spending_used_up(_JANUARY_END) is False
+    store.set_spending_limit(1, 0, 100)
+    _asking(repository)
+    assert store.spending_used_up(_JANUARY_END) is True
+    store.set_spending_limit(2, 1, 100)
+    assert store.spending_used_up(_JANUARY_END) is False
+    repository.close()
+
+
+def test_a_model_without_a_usable_price_is_not_asked_while_a_limit_is_set(
+    tmp_path: Path,
+) -> None:
+    """With a limit, a question with no worst case is refused and marks its
+    model as unpriced, never the limit reached; without one it is asked and
+    the month counts it unpriced; a priced question clears the mark
+    (decisions 2 and 8, the settled no-price reading)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    unpriced = frozenset({("cover_observation", "openrouter", "example/vision")})
+    opened = _ask(store, _JANUARY_END, revision=1, worst_case=None)
+    assert isinstance(opened, OpenedQuestion)
+    store.settle_question(opened.charge_id, None)
+    month = store.spending_month(_JANUARY_END)
+    assert (month.unpriced_questions, month.unpriced) == (1, unpriced)
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    before = (_counts(store), _charges(store))
+    assert _ask(store, _JANUARY_END, revision=1, worst_case=None) == "spending_limit"
+    assert (_counts(store), _charges(store)) == before
+    month = store.spending_month(_JANUARY_END)
+    assert (month.reached_at, month.too_large, month.unpriced) == (
+        None,
+        None,
+        unpriced,
+    )
+    assert store.spending_used_up(_JANUARY_END) is False
+    assert isinstance(
+        _ask(store, _JANUARY_END, revision=1, worst_case=700), OpenedQuestion
+    )
+    assert isinstance(
+        _ask(store, _JANUARY_END, revision=1, worst_case=500), OpenedQuestion
+    )
+    assert _bounds(store) == [
+        ("cover_observation", "openrouter", "example/vision", 700)
+    ]
+    assert store.spending_month(_JANUARY_END).unpriced == frozenset()
+    repository.close()
+
+
+def test_a_question_dearer_than_the_whole_limit_is_refused_as_too_large(
+    tmp_path: Path,
+) -> None:
+    """One whose worst case is more than the whole limit is refused, its
+    largest worst case of the month and limit kept, and the limit is not
+    reached by it (decisions 11 and 14)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(1, 0, 100)
+    _asking(repository)
+    for worst_case in (1_260_000_000, 1_100_000_000):
+        assert (
+            _ask(store, _JANUARY_END, revision=1, worst_case=worst_case)
+            == "spending_limit"
+        )
+    month = store.spending_month(_JANUARY_END)
+    assert (month.too_large, month.reached_at, month.used) == (1_260_000_000, None, 0)
+    assert store.spending_used_up(_JANUARY_END) is False
+    assert _counts(store) == [] and _charges(store) == [] and _bounds(store) == []
+    store.set_spending_limit(2, 1, 100)
+    assert store.spending_month(_JANUARY_END).too_large is None
+    assert isinstance(
+        _ask(store, _JANUARY_END, revision=1, worst_case=1_260_000_000), OpenedQuestion
+    )
+    repository.close()
+
+
+def _unconfirmed(store: ReviewerAccessStore, question: str, now: int) -> None:
+    opened = _ask(store, now, revision=1, worst_case=1_000)
+    assert isinstance(opened, OpenedQuestion), opened
+    store.settle_question(opened.charge_id, None, question=question, now=now)
+
+
+def test_three_different_unconfirmed_questions_in_a_row_pause_their_service(
+    tmp_path: Path,
+) -> None:
+    """While a limit is set, a service that leaves three different questions
+    in a row unconfirmed is paused with its own reason from the third; the
+    same question again does not count, a confirmed answer starts the run
+    again, and without a limit nothing is counted (decision 10)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    a, b, c = _DIGESTS
+    for question in (a, b, c):
+        _unconfirmed(store, question, 100)
+    assert store.holds() == ()
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    for question in (a, a, a, b, b):
+        _unconfirmed(store, question, 200)
+    assert store.holds() == ()
+    confirmed = _ask(store, 300, revision=1)
+    assert isinstance(confirmed, OpenedQuestion)
+    store.settle_question(confirmed.charge_id, 400, question=c, now=300)
+    for question in (c, a):
+        _unconfirmed(store, question, 400)
+    assert store.holds() == ()
+    _unconfirmed(store, b, 500)
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 1, 4_100)]
+    assert store._connection.execute(
+        "SELECT held_at FROM reviewer_service_holds"
+    ).fetchall() == [(500,)]
+    assert (
+        store._connection.execute("SELECT * FROM reviewer_unconfirmed_runs").fetchall()
+        == []
+    )
+    # Paused: refused with its own reason until the check is due; another
+    # service is asked.
+    assert _ask(store, 600, revision=1) == "unconfirmed_charges"
+    assert _checked(_ask(store, 600, revision=1, engine="anthropic")) is False
+    # The checked question left unconfirmed paces the pause on as it
+    # settles, each time; confirmed, it ends it.
+    checked = _ask(store, 4_100, revision=1)
+    assert isinstance(checked, OpenedQuestion) and checked.checked
+    assert (
+        store.settle_question(
+            checked.charge_id, None, question=a, now=4_100, checked=True
+        )
+        is False
+    )
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 2, 11_300)]
+    assert store.release_hold("openrouter", 1, 4_200, confirmed=False) is False
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 2, 11_300)]
+    checked = _ask(store, 11_300, revision=1)
+    assert isinstance(checked, OpenedQuestion) and checked.checked
+    store.settle_question(checked.charge_id, None, question=b, now=11_300, checked=True)
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 3, 25_700)]
+    assert store.release_hold("openrouter", 1, 25_700) is True
+    assert store.holds() == ()
+    repository.close()
+
+
+def test_a_credit_pause_is_never_replaced_by_unconfirmed_charges(
+    tmp_path: Path,
+) -> None:
+    """While a credit pause stands, unconfirmed answers start no run and
+    neither replace that pause nor reset its pace (decision 10)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    store.record_refusal("openrouter", "quota_exhausted", 1, 100, checked=False)
+    before = _holds(store)
+    for question in _DIGESTS:
+        opened = _ask(store, 200, revision=1, early=True)
+        assert isinstance(opened, OpenedQuestion), opened
+        store.settle_question(opened.charge_id, None, question=question, now=200)
+    assert _holds(store) == before
+    assert before[0][1] == "quota_exhausted"
+    assert (
+        store._connection.execute("SELECT * FROM reviewer_unconfirmed_runs").fetchall()
+        == []
+    )
+    repository.close()
+
+
+def test_confirmed_is_the_stores_reading_of_a_reported_cost(tmp_path: Path) -> None:
+    """A reported cost above ten worst cases counts as no report: the store
+    answers unconfirmed and runs it as one, once (decision 10)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+    store.set_spending_limit(30, 0, 100)
+    _asking(repository)
+    answers = []
+    for question in _DIGESTS:
+        opened = _ask(store, 200, revision=1, worst_case=1_000)
+        assert isinstance(opened, OpenedQuestion), opened
+        answers.append(
+            store.settle_question(opened.charge_id, 10_001, question=question, now=200)
+        )
+        answers.append(store.settle_question(opened.charge_id, 5, now=200))
+    assert answers == [False, None] * 3
+    assert _holds(store) == [("openrouter", "unconfirmed_charges", 1, 3_800)]
+    opened = _ask(store, 3_800, revision=1, worst_case=1_000)
+    assert isinstance(opened, OpenedQuestion)
+    assert store.settle_question(opened.charge_id, 10_000, now=3_800) is True
+    repository.close()
+
+
+def test_without_closes_an_open_window_and_ask_with_no_limit_opens_none(
+    tmp_path: Path,
+) -> None:
+    """'without' at a click holds that click's questions even while a read
+    asks under an earlier 'ask', a release or a press: it closes the window
+    in its own transaction. 'ask' with no limit set opens no window, so a
+    limit set later still holds the read (ADR-0120 decision 12, S8)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    repository = open_repository(tmp_path / "library.sqlite3")
+    store = repository.reviewer_access_store()
+
+    def window() -> tuple[object, ...] | None:
+        return cast(
+            "tuple[object, ...] | None",
+            store._connection.execute(
+                "SELECT asking,asking_since FROM reviewer_spending_state"
+            ).fetchone(),
+        )
+
+    store.answer_spending("ask", 900)
+    assert window() in (None, (0, None))
+    store.set_spending_limit(30, 0, 1_000)
+    store.answer_spending("ask", 1_010)
+    assert store.spending_held("cover_observation") is False
+    store.answer_spending("without", 1_020)
+    assert window() == (0, None)
+    assert store.spending_held("cover_observation") is True
     repository.close()
