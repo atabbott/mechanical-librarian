@@ -437,6 +437,10 @@ brackets are GitHub issues.
   you raise the limit. Questions a scan finds wait for its end and go out if
   they fit, or Activity offers Ask until the limit. A service that does not
   confirm what 3 questions in a row cost is paused (#2278).
+- A database held by another connection just as a reviewer question ends no
+  longer leaves its description unfinished, or the month counting the most the
+  question could cost, until a restart. Questions waiting for a scan's end are
+  still weighed as that scan's when the hold falls there (#2968).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up

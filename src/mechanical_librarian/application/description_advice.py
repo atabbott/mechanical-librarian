@@ -16,6 +16,7 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.failure_diagnostics import (
     emit_reviewer_answer_fault,
 )
+from mechanical_librarian.application.review_pipeline import wait_out_contention
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
@@ -57,6 +58,8 @@ class DescriptionAdviceRepository(Protocol):
 
     The callback must not acquire an owner/access gate or read another store.
     Local request and passive profile checks belong to the repository transaction.
+    Each step raises ``ReviewPipelineContention`` when another connection holds
+    the database and nothing changed.
     """
 
     def begin_attempt(
@@ -203,6 +206,9 @@ class DescriptionAdviceService:
         model and profile is admitted as a live reply would be and no request
         is sent (ADR-0112); a refused one is deleted and the request is sent.
         A retry always asks, and its answer replaces the kept one.
+
+        Each recorded step waits while another connection holds the database:
+        an attempt left started would answer nothing until a restart (#2968).
         """
         identity = self._access.current_description_rewrite_identity()
         if identity is None:
@@ -231,22 +237,26 @@ class DescriptionAdviceService:
             }
         )
 
-        attempt = self._repository.begin_attempt(
-            request_identity,
-            binding,
-            engine,
-            model,
-            self._clock(),
-            case_current,
-            retry=retry and not reuse_only,
-            reuse_only=reuse_only,
+        attempt = wait_out_contention(
+            lambda: self._repository.begin_attempt(
+                request_identity,
+                binding,
+                engine,
+                model,
+                self._clock(),
+                case_current,
+                retry=retry and not reuse_only,
+                reuse_only=reuse_only,
+            )
         )
         if attempt is None:
             return None
         attempt_id, reused, retried = attempt
         if reused is not None:
             return reused
-        if not self._repository.start(attempt_id, self._clock(), case_current):
+        if not wait_out_contention(
+            lambda: self._repository.start(attempt_id, self._clock(), case_current)
+        ):
             return None
 
         def admitted_candidate(document: object) -> DescriptionAdviceCandidate:
@@ -344,12 +354,14 @@ class DescriptionAdviceService:
         except Exception:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None
-        admitted = self._repository.finish(
-            attempt_id,
-            candidate,
-            self._clock(),
-            case_current,
-            failure=failure,
+        admitted = wait_out_contention(
+            lambda: self._repository.finish(
+                attempt_id,
+                candidate,
+                self._clock(),
+                case_current,
+                failure=failure,
+            )
         )
         return candidate if admitted else None
 

@@ -7,7 +7,8 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     case_episode,
@@ -32,8 +33,12 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
+from mechanical_librarian.application.review_pipeline import (
+    ReviewPipelineSettlementContention,
+)
 from mechanical_librarian.application.reviewer_model_families import selection_model
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -1008,7 +1013,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         left in place (#1355). The library's next scan is then asked for, so
         its ordinary projection serves that request (#2062).
         """
-        with self._transaction("description_attempt"):
+        with self._recording("description_attempt"):
             if not case_current() or not self._attempt_is_current(
                 request_identity, binding, engine, model
             ):
@@ -1087,6 +1092,19 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             self._bind(binding, attempt_id, None)
             return attempt_id, None, asked_again
 
+    @contextmanager
+    def _recording(self, step: str) -> Iterator[None]:
+        """One step of an attempt in its own transaction; contention when
+        another connection held the database and nothing changed (#2968)."""
+        transaction = self._transaction(step)
+        try:
+            with transaction:
+                yield
+        except sqlite3.Error as error:
+            if released_plain_busy(error, transaction):
+                raise ReviewPipelineSettlementContention() from error
+            raise
+
     def _bind(
         self,
         binding: DescriptionAdviceBinding,
@@ -1108,7 +1126,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
     ) -> bool:
-        with self._transaction("description_start"):
+        with self._recording("description_start"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=?",
                 (attempt_id,),
@@ -1150,7 +1168,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "unconfirmed_charges",
         }:
             raise ValueError("description result failure mismatch")
-        with self._transaction("description_finish"):
+        with self._recording("description_finish"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=? AND state='running'",
                 (attempt_id,),
