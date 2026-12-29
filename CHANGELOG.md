@@ -28,6 +28,11 @@ brackets are GitHub issues.
   confirmed cover is still only given a suggestion, and so is a cover you set
   in Audiobookshelf after one was written for that book. To keep replacing
   covers yourself, set Current covers to Never before upgrading (#1418).
+- A title, subtitle or series you answered is asked again only when its own
+  choices or its own value in Audiobookshelf changed, no longer when another of
+  the three was offered something new. A changed Book matching setting still
+  asks again. An answer given before this version may be asked once more after
+  the upgrade (#2986).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your
