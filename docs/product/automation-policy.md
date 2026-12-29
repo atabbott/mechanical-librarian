@@ -560,11 +560,10 @@ Norwegian Bokmål or "Multiple languages", needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 
 A current value of `und`, in any letter case, counts as an empty field and is
-never offered as a choice. An empty language is filled with the language the work's own file states. When the file
-states none, or states `und`, the field is filled when at least two
-independent sources name one language and nothing names another. With one
-source alone, or two sources that repeat one record, the field still needs
-your choice. An audiobook is also filled from its matched recording.
+never offered as a choice. An empty language is filled with the language the
+work's own file states. When the file states none, or states `und`, the field
+is filled when at least two independent sources name one language and nothing
+names another. Otherwise it needs your choice. An audiobook is also filled from its matched recording.
 
 ## Description
 
@@ -740,7 +739,7 @@ store is full, the replacement is suggested, unless Audiobookshelf had no image 
 keep. Automatic fills only a cover known to be empty, with a confirmed cover and no lookup for that report running or
 being checked; lookups waiting to retry do not hold it back. An audiobook also needs its
 recording accepted. A cover you choose in To decide
-stays yours, and Automatic never changes it. Once a cover has been written for a
+stays yours. Once a cover has been written for a
 book, another cover set in Audiobookshelf only gets suggestions. Changing Current covers stops any
 automatic change not yet written. When you take a cover over from Automatic
 (Keep, Put back or Others on a switched cover), the work offers Resume
@@ -803,9 +802,9 @@ How a recording is matched is in the
 - Narrator agreement counts only when every plausible source gives the same
   complete cast, and it never confirms an identifier.
 
-On either medium, a title replacement that deletes a series label asks you. It does not when the
-series is already set or filled automatically in the same outcome, when an
-automatic subtitle split keeps the removed text, or when you are asked about the
+On either medium, a title replacement that deletes a series label asks you. It
+does not when the series is already set or filled automatically with it, when
+an automatic subtitle split keeps the text, or when you are asked about the
 series and it offers the same name and number. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
