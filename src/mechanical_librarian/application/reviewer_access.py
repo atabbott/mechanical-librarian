@@ -2241,6 +2241,8 @@ class ReviewerAccessOperations:
         def opening(
             worst_case: int | None, exempt: bool
         ) -> OpenedQuestion | QuestionRefusal:
+            # Every question passes here, and a taste question only here.
+            self._close_left_open()
             return cast(
                 "OpenedQuestion | QuestionRefusal",
                 self._serialized(
