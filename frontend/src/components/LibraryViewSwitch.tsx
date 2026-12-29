@@ -2,13 +2,13 @@ import { useNavigate } from '@tanstack/react-router'
 
 import { SegmentedControl } from './SegmentedControl'
 
-// Library's Works | Covers | Duplicates | Names | File health switch (#1633,
-// #1342, #1522, #1343), beside each view's heading. Each view keeps its own search, so switching starts the other view at its default, and
+// Library's Works | Covers | Duplicates | Names | Genres | File health switch
+// (#1633, #1342, #1522, #1347, #1343), beside each view's heading. Each view keeps its own search, so switching starts the other view at its default, and
 // focus moves to the view that replaced the page.
 export function LibraryViewSwitch({
   view,
 }: {
-  view: 'works' | 'covers' | 'duplicates' | 'names' | 'file_health'
+  view: 'works' | 'covers' | 'duplicates' | 'names' | 'genres' | 'file_health'
 }) {
   const navigate = useNavigate({ from: '/library' })
   return (
@@ -21,6 +21,7 @@ export function LibraryViewSwitch({
           { value: 'covers', label: 'Covers' },
           { value: 'duplicates', label: 'Duplicates' },
           { value: 'names', label: 'Names' },
+          { value: 'genres', label: 'Genres' },
           { value: 'file_health', label: 'File health' },
         ]}
         onChange={(next) =>

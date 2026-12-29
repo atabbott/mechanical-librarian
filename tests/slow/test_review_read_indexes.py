@@ -17,6 +17,7 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from mechanical_librarian.domain.genre_list import genre_name_digest, genre_name_key
 from mechanical_librarian.domain.name_variants import name_form_digest
 from tests.support import bounded_reads, representative_library
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
@@ -490,5 +491,33 @@ def test_name_variant_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
             assert result, name
             assert steps <= bounded_reads._READ_VM_STEP_BUDGET, name
             assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+    finally:
+        repository.close()
+
+
+def test_genre_reads_stay_within_budget_at_scale(tmp_path: Path) -> None:
+    """The genre list reads (#1347) over 4,100 works: every value the list
+    counts, and one name's works found by its token, each within the read
+    budget."""
+    connection = representative_library._representative_database(
+        tmp_path / "application.sqlite3", works=4_100, genres=True
+    )
+    repository = SQLiteMetadataReportRepository(connection)
+    try:
+        token = genre_name_digest(genre_name_key("Shelf 07"))
+        for name, call in (
+            ("uses", lambda: repository.read_genre_name_uses("books")),
+            ("works", lambda: repository.read_genre_works("books", token, 5)),
+        ):
+            result, steps, elapsed = bounded_reads._call_with_step_limit(
+                connection, bounded_reads._READ_VM_STEP_BUDGET, call
+            )
+            assert result, name
+            assert steps <= bounded_reads._READ_VM_STEP_BUDGET, (name, steps)
+            assert elapsed < bounded_reads._READ_WALL_BUDGET_SECONDS, name
+        uses = repository.read_genre_name_uses("books")
+        assert len(uses) == 8_200
+        total, works = repository.read_genre_works("books", token, 5)
+        assert (total, len(works)) == (82, 5)
     finally:
         repository.close()

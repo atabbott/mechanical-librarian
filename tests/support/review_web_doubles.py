@@ -40,6 +40,12 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.file_health import FileHealthPage
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeOutcome,
+    GenreListChangeRequest,
+    GenreNameUse,
+    GenreWork,
+)
 from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
@@ -88,6 +94,10 @@ from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.field_effect import LIST_DESTINATIONS
+from mechanical_librarian.domain.genre_list import (
+    EffectiveGenreList,
+    starter_effective_list,
+)
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_SCHEMA,
     HumanDecision,
@@ -1325,6 +1335,26 @@ class FakeReviewRepository:
             ("works", connection, library, role, form_digest, limit, offset)
         )
         return self.name_works
+
+    # No library holds a genre value and no owner has changed a list (#1347).
+    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]:
+        return 0, starter_effective_list()
+
+    def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]:
+        return ()
+
+    def read_genre_works(
+        self, library: str, name_token: str, limit: int
+    ) -> tuple[int, tuple[GenreWork, ...]]:
+        return 0, ()
+
+    def record_genre_list_change(
+        self,
+        request: GenreListChangeRequest,
+        idempotency_digest: str,
+        created_at: int,
+    ) -> GenreListChangeOutcome:
+        return GenreListChangeOutcome(request.revision + 1, False, 0)
 
 
 class FakePreparation:

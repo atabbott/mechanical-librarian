@@ -267,10 +267,15 @@ PINNED: dict[int, tuple[str, int]] = {
     # A record an owner's link keeps decides like any other match, so the
     # link's own outcomes, reason and note are gone (#2893).
     76: ("aa0b578162776b3d5d91ea89701169435f5010a48fce44ee66acd0c9e758bee0", 2893),
+    # The genre names each report holds or is sent, and the list revision a
+    # set read under an owner's changes was read under (#1347).
+    77: ("2b7389b5dfcc62b79a0c8312902d180e532de909d27b272fad27fad4aa276a7a", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
     1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
+    # The genre names' token index (#1347).
+    2: ("d4c844ec640244dc7a1c17863001f0d09ec7356c35384312c5eb6bceaa8344a1", 1347),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -355,6 +360,11 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ),
         (_APPLICATION + "review_web", "REVIEW_ATTENTION_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_LIBRARY_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_LIST_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_UNKNOWN_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_SEARCH_SCHEMA"),
+        (_APPLICATION + "genre_lists", "REVIEW_GENRE_WORKS_SCHEMA"),
+        (_APPLICATION + "genre_lists", "GENRE_LIST_CHANGE_SCHEMA"),
         (_APPLICATION + "review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
         (
             _APPLICATION + "continuous_field_effects",
@@ -683,7 +693,7 @@ def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
     finally:
         connection.close()
     assert plain == build.plain_indexes
-    assert len(plain) == 27
+    assert len(plain) == 28
     assert derived - plain == {
         "cover_taste_judgements_pair",
         "review_preparation_presentation_recent",

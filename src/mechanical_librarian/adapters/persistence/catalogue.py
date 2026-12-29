@@ -837,8 +837,13 @@ class CatalogueReadAdmission:
             uri = f"file:{quote(str(self._path))}?mode=ro"
             try:
                 if self._identity is None:
+                    # The file count opens and closes the catalogue on its own
+                    # thread, and the last close holds the file for a moment.
                     validation = sqlite3.connect(
-                        uri, uri=True, isolation_level=None, timeout=0
+                        uri,
+                        uri=True,
+                        isolation_level=None,
+                        timeout=_BUSY_TIMEOUT_SECONDS,
                     )
                     try:
                         validation.execute("BEGIN")

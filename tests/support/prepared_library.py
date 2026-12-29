@@ -264,13 +264,15 @@ def _resolved(
 def current_proposal(
     repository: SQLiteMetadataReportRepository, report: MetadataReport
 ) -> ProposalSet:
-    """The report's proposal set under its library's active policy and the
-    Book matching level, over the ledger's derived epoch, as `CreateProposalSet` reads them."""
+    """The report's proposal set under its library's active policy, genre list
+    and Book matching level, over the ledger's derived epoch, as
+    `CreateProposalSet` reads them."""
     return live_proposal_set(
         report,
         _resolved(repository, report.target.library),
         repository.book_matching_level(),
         repository.derived_epoch(),
+        repository.current_genre_list(report.target.library)[1],
     )
 
 

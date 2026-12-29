@@ -13118,9 +13118,8 @@ def test_audiobook_work_series_title_owner_journey():
             expect(title).to_have_attribute("aria-checked", "true")
             # Only the book's own fields are offered; the subtitle, cover and
             # recording rows stay out.
-            rail_fields = page.get_by_role("navigation", name="Review fields").locator(
-                "button:not(.field-more)"
-            )
+            rail = page.get_by_role("navigation", name="Review fields")
+            rail_fields = rail.locator("button:not(.field-more)")
             expect(rail_fields).to_have_count(4)
             expect(rail_fields.nth(1)).to_have_attribute("aria-current", "true")
             expect(rail_fields.nth(1)).to_contain_text("Title")
@@ -13135,7 +13134,7 @@ def test_audiobook_work_series_title_owner_journey():
                 ("ASIN", 0),
             ):
                 expect(
-                    page.get_by_role("button", name=re.compile(rf"^{field}\b"))
+                    rail.get_by_role("button", name=re.compile(rf"^{field}\b"))
                 ).to_have_count(count)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
             expect(series).to_have_attribute("aria-checked", "true")

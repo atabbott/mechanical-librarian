@@ -62,7 +62,7 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
       return [['review-preparation']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
-      // it, or the Covers, Duplicates, Names or File health page (with its files on disk) in its place. Never
+      // it, or the Covers, Duplicates, Names, Genres or File health page (with its files on disk) in its place. Never
       // a whole-Library rebuild: these refetch the same cursors and limits the surface already
       // asked for. The upgrade notice too: its reviewer count moves with the
       // background work these frames announce, after it stopped polling
@@ -73,6 +73,7 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['covers'],
         ['duplicates'],
         ['name-variants'],
+        ['genres'],
         ['file-health'],
         ['file-census'],
         ['upgrade-notice'],
@@ -89,6 +90,7 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['covers'],
         ['duplicates'],
         ['name-variants'],
+        ['genres'],
         ['file-health'],
         ['file-census'],
         ['upgrade-notice'],

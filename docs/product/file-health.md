@@ -1,9 +1,9 @@
 # File health
 
-File health is the fifth Library view, beside Works, Covers, Duplicates and
-Names. It lists every work whose files have a finding, and the book files in
-the library folder that are not a work of their own. It is read-only: nothing
-is changed in Audiobookshelf or on disk.
+File health is the sixth Library view, beside Works, Covers, Duplicates, Names
+and Genres. It lists every work whose files have a finding, and the book files
+in the library folder that are not a work of their own. It is read-only:
+nothing is changed in Audiobookshelf or on disk.
 
 A work is listed for one of five causes.
 

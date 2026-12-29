@@ -243,3 +243,14 @@ is the same kind of read: a Library view's collection read, run through the
 shared browse response. If its caller leaves before the read has the
 connection, no projection runs and the answer is 204 with no body; a read that
 has started finishes.
+
+## Amendment: the Genres reads (#1347)
+
+- Status: accepted (2026-12-27, by a decision card)
+
+`GET /api/v1/library/genres`, `/api/v1/library/genres/unknown`,
+`/api/v1/library/genres/search` and `/api/v1/library/genres/works` join the
+routes above, which become fourteen. They are the same kind of read: a Library
+view's collection read, run through the shared browse response. If the caller
+leaves before the read has the connection, no projection runs and the answer is
+204 with no body; a read that has started finishes.

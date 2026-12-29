@@ -86,11 +86,13 @@ WORD_BUDGET = 6000
 # empty-fields rule (#1311), under the same word.
 # Review experience 6,600 since #2418's write permission paragraph took it 20
 # over, under the same word, and 6,700 since the libraries of an added source
-# (#1495) took it 38 over, under the same word.
+# (#1495) took it 38 over, under the same word. SQLite topology 6,600 since
+# the genre list changes and their derived rows (#1347) took it 53 over, under
+# the same word.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6700,
     Path("docs") / "architecture" / "security.md": 6500,
-    Path("docs") / "architecture" / "sqlite-topology.md": 6500,
+    Path("docs") / "architecture" / "sqlite-topology.md": 6600,
     Path("docs") / "product" / "automation-policy.md": 8100,
 }
 

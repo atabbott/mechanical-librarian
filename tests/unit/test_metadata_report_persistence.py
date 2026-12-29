@@ -698,6 +698,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("field_effect_no_changes",),
             ("field_effect_suspensions",),
             ("field_effects",),
+            ("genre_list_changes",),
             ("human_decision_events",),
             ("human_decisions",),
             ("identifier_import_events",),
@@ -714,6 +715,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_browse_authors",),
             ("metadata_report_browse_facts",),
             ("metadata_report_cover_references",),
+            ("metadata_report_genre_names",),
             ("metadata_report_media_health",),
             ("metadata_report_name_forms",),
             ("metadata_report_value_flags",),
@@ -730,6 +732,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("owner_setting_secrets",),
             ("owner_settings",),
             ("proposal_set_browse_facts",),
+            ("proposal_set_genre_lists",),
             ("proposal_sets",),
             ("provider_recovery_outbox",),
             ("regeneration_notice_dismissals",),
@@ -1057,9 +1060,11 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP TABLE metadata_report_value_flags;"
                 "DROP TABLE metadata_report_name_forms;"
                 "DROP TABLE metadata_report_media_health;"
+                "DROP TABLE metadata_report_genre_names;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
+                "DROP TABLE proposal_set_genre_lists;"
                 "DROP TABLE browse_fact_identity;"
                 "DROP INDEX human_decisions_case_destination;"
                 "DROP INDEX metadata_policy_resolutions_resolved;"
@@ -2888,9 +2893,11 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
                     "DROP TABLE metadata_report_media_health;"
+                    "DROP TABLE metadata_report_genre_names;"
                     "DROP TABLE metadata_report_browse_facts;"
                     "DROP TRIGGER proposal_sets_project_browse_facts;"
                     "DROP TABLE proposal_set_browse_facts;"
+                    "DROP TABLE proposal_set_genre_lists;"
                     "DROP TABLE browse_fact_identity;"
                     "DROP INDEX human_decisions_case_destination;"
                     "DROP INDEX metadata_policy_resolutions_resolved;"
@@ -2928,6 +2935,8 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_name_forms;"
                     "DROP TABLE metadata_report_media_health;"
+                    "DROP TABLE metadata_report_genre_names;"
+                    "DROP TABLE proposal_set_genre_lists;"
                     "ALTER TABLE browse_fact_identity DROP COLUMN value_flag_rules;"
                     "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"

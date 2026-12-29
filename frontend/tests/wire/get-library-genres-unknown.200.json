@@ -1,0 +1,20 @@
+{
+  "body": {
+    "cursor": null,
+    "library": "ebooks",
+    "names": [
+      {
+        "held": 1,
+        "name": "Synthetic Weird Tales",
+        "offered": 1,
+        "token": "f05393f1e46094571a44bcf7b503ff345863cc5d6741add6ddb01da24cd61ed4"
+      }
+    ],
+    "revision": 0,
+    "schema_version": "review-genre-unknown-v1",
+    "total": 1
+  },
+  "method": "GET",
+  "path": "/api/v1/library/genres/unknown?library=ebooks",
+  "status": 200
+}

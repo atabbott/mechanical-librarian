@@ -50,6 +50,10 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.catalogue import CatalogueReadAdmission
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    genre_list_current,
+    proposal_genre_list,
+)
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_live_set import (
     level_fills_changed,
@@ -103,6 +107,7 @@ from mechanical_librarian.application.review_web import (
     LibraryLensFilter,
     ReviewLibraryProgress,
 )
+from mechanical_librarian.domain.genre_list import GenreListError
 from mechanical_librarian.domain.human_decision import pinned_field_fingerprint
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import (
@@ -367,6 +372,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 report,
                 current_policy,
                 self._revoke_matching_changed,
+                documents=self._documents,
             )
             outcome = "superseded" if prior_case_id is not None else "admitted"
             self._record_actionable_admission(
@@ -393,6 +399,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             raise
         except (
             sqlite3.Error,
+            GenreListError,
             ProposalValueError,
             ReportValueError,
             ReviewCaseValueError,
@@ -463,6 +470,19 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             "SELECT generation FROM metadata_policy_state WHERE singleton=1"
         ).fetchone()
         current_policy = self.current_resolved_metadata_policy(report.target.library)
+        destinations = (
+            None
+            if current_policy is None
+            else human_review_destinations(current_policy)
+        )
+        # The set is checked under the list it was read under; whether the
+        # library's list has moved on since is staleness, not damage (#1347).
+        _, own_genre_list = proposal_genre_list(
+            self._connection,
+            proposal_set.proposal_set_id,
+            report.target.library,
+            self._documents,
+        )
         if (
             proposal_set.report_id != report.report_id
             or proposal_set.target_fingerprint != report.target.fingerprint
@@ -470,10 +490,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             != evaluate_report(
                 report,
                 proposal_set.resolved_policy_id,
-                None
-                if current_policy is None
-                else human_review_destinations(current_policy),
+                destinations,
                 derived_epoch=derived_epoch(self._connection),
+                genre_list=own_genre_list,
                 level_fills=proposal_set.level_fills,
             ).to_json()
         ):
@@ -485,7 +504,13 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             or proposal_set.resolved_policy_id != current_policy.resolved_id
         ):
             raise ReviewAdmissionStaleError
-        if level_fills_changed(self._connection, report, current_policy, proposal_set):
+        if not genre_list_current(
+            self._connection, proposal_set, report, destinations, self._documents
+        ):
+            raise ReviewAdmissionStaleError
+        if level_fills_changed(
+            self._connection, report, current_policy, proposal_set, self._documents
+        ):
             raise ReviewAdmissionStaleError
         if self._connection.execute(
             "SELECT report_id FROM current_metadata_report_lineages WHERE connection_name=? AND library_name=? AND item_id=?",
@@ -810,6 +835,12 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             )
             report = _validated_report_row(report_row, self._documents.report)
             policy_destinations = self._policy_destinations_for(report, proposal)
+            genre_list_revision, genre_list = proposal_genre_list(
+                self._connection,
+                proposal.proposal_set_id,
+                report.target.library,
+                self._documents,
+            )
             if (
                 proposal.proposal_set_id != case.proposal_set_id
                 or proposal.report_id != case.report_id
@@ -821,6 +852,8 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                     proposal.resolved_policy_id,
                     policy_destinations,
                     derived_epoch=derived_epoch(self._connection),
+                    genre_list_revision=genre_list_revision,
+                    genre_list=genre_list,
                     level_fills=proposal.level_fills,
                 )
                 or report.target.to_data() != case.target
@@ -839,7 +872,13 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 case.review_case_id,
             )
             return case, current
-        except (sqlite3.Error, ReviewCaseValueError, KeyError, TypeError) as error:
+        except (
+            sqlite3.Error,
+            GenreListError,
+            ReviewCaseValueError,
+            KeyError,
+            TypeError,
+        ) as error:
             raise MetadataReportError("review case is unavailable") from error
 
     @local_operation
@@ -1434,6 +1473,38 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 (review_case_id,),
             ).fetchone(),
         ) == (1,)
+
+    def review_case_genre_list_current(self, review_case_id: str) -> bool:
+        """Whether the case's set is what its library's current genre list
+        reads: a genres answer on a stale question is refused (#1347)."""
+        row = self._connection.execute(
+            "SELECT p.proposal_set_id,p.report_id,p.policy_version,p.document,"
+            "c.document FROM review_cases c JOIN proposal_sets p "
+            "ON p.proposal_set_id=c.proposal_set_id WHERE c.review_case_id=?",
+            (review_case_id,),
+        ).fetchone()
+        if row is None:
+            raise MetadataReportError("review case source is unavailable")
+        # The case first: it holds the set it validated, which the set's own
+        # read then takes rather than parsing it again (#2115).
+        try:
+            self._documents.case(row[4])
+        except ReviewCaseValueError as error:
+            raise MetadataReportError("review case is invalid") from error
+        proposal = self._documents.proposal(
+            _validate_proposal_row(row[:4], self._documents.proposal)
+        )
+        report = self._source_report_for_review_case(review_case_id)
+        try:
+            return genre_list_current(
+                self._connection,
+                proposal,
+                report,
+                self._policy_destinations_for(report, proposal),
+                self._documents,
+            )
+        except GenreListError as error:
+            raise MetadataReportError("genre list is unavailable") from error
 
     def _source_report_for_review_case(self, review_case_id: str) -> MetadataReport:
         row = self._connection.execute(

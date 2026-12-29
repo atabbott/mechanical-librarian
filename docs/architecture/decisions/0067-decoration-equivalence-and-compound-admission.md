@@ -533,8 +533,11 @@ record does not carry keeps the title asking.
    the same person. The current spelling stays, except that `Last, First` is
    turned round when at least two independent sources support the list and
    one states the turned list letter for letter, accents included; that
-   source's list is written. The current list also stays when at
-   least two independent sources state it and outnumber every other list.
+   source's list is written. A turned list is written only when
+   Audiobookshelf would store it as sent: authors the book already has keep
+   their order and capitals, and new names come last. Otherwise the field asks
+   (#2880, #2884). The current list also stays when at least two independent
+   sources state it and outnumber every other list.
    Where the contributor-display election above (F38) decides, it still
    does.
 6. *Covers.* The cover's title check uses the same comparison, and a title
