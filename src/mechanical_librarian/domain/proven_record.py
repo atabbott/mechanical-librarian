@@ -280,7 +280,7 @@ def decorated_isbn_proof(
     novels or stories; a series label in brackets or in front that is not one
     the record states, where it states any, or gives another position; a
     record any other lookup found. Where nothing is written differently,
-    main's proof decides alone, and where only the authors are, or they agree
+    main's proof decides alone. Where no label comes off, or the authors agree
     only by `names_one_person`, the lookup must have found one work.
     """
     context = report_work_identity_context(report)
@@ -321,7 +321,7 @@ def decorated_isbn_proof(
         authors, record_authors, names_one_person
     ):
         return False
-    if (same_title or not agree) and any(
+    if (same_title or title_key(title) == title_key(record_title) or not agree) and any(
         member.work_identity != candidate.work_identity
         for lane in lanes
         for member in lane.candidates

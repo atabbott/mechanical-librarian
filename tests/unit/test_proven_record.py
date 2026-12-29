@@ -1510,6 +1510,24 @@ def test_a_name_written_another_way_needs_a_lookup_that_found_one_work(
     assert _decorated_proof(report) is proves
 
 
+@pytest.mark.parametrize(
+    ("title", "record_title"),
+    (("R\u00e9al Tigers", "Real Tigers"), ("Real & Tigers", "Real and Tigers")),
+    ids=("accent", "ampersand"),
+)
+def test_a_title_written_another_way_needs_a_lookup_that_found_one_work(
+    title: str, record_title: str
+) -> None:
+    first = _candidate("catalogue", title=record_title)
+    second = replace(
+        _candidate("catalogue", "edition-2", title=title),
+        work_identity="catalogue-work-2",
+    )
+
+    assert _decorated_proof(_ebook(first, title=title))
+    assert not _decorated_proof(_ebook(first, title=title, same_isbn=(second,)))
+
+
 def test_a_series_label_proves_beside_a_record_that_states_none() -> None:
     report = _ebook(
         _candidate("catalogue", series=None),

@@ -170,8 +170,8 @@ series, any series is allowed unless it names a volume, part or collection.
 The authors are the same people when each name on one side matches one on the
 other and only capitals, accents, "Surname, Forename", the spacing or full
 stops of initials, or one or two middle names differ. A record whose title and
-authors already agree keeps the proof it had. Where the title agrees and only
-the authors are written another way, or a middle name or joined initials
+authors already agree keeps the proof it had. Where no label comes off and the
+title or an author is written another way, or a middle name or joined initials
 differ, the lookup must also have found one work only. Every label is read for
 what the paragraph above refuses, and these refuse too:
 
