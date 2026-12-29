@@ -18,17 +18,13 @@ from typing import Any, Literal
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import decisions, schema
+from mechanical_librarian.adapters.persistence import decisions
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.question_check_runner import (
     ignored_choice_waits,
 )
-from mechanical_librarian.adapters.persistence.regeneration import (
-    SQLiteRegenerationStore,
-)
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
@@ -37,12 +33,10 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import TargetDestination
-from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support.author_evidence import author_report
 from tests.support.automatic_title import activate_policy as _activate
 from tests.support.automatic_title import title_profile as _profile
 from tests.support.decorated_titles import _DECORATED, _title_report
-from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     record_recomputes,  # noqa: F401
@@ -66,6 +60,7 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.support.question_outcomes import regenerate_store as _regenerate_store
 
 
 def _outcomes(library: Library) -> list[tuple[str, str, str | None]]:
@@ -742,34 +737,6 @@ def test_a_check_a_kill_or_the_store_stopped_is_retried_at_the_next_start(
 
 
 # --- Amendment 1, R3: the decoration tidy, across upgrades ---------------------------
-
-
-def _not_configured() -> Any:
-    raise FileNotFoundError
-
-
-def _regenerate_store(store: OwnerStore) -> OwnerStore:
-    """Stop an `OwnerStore`, run `regenerate-derived` over its file as an
-    upgrade leaves it, and open it again under the same policy."""
-    resolved, ticks = store.resolved, store.ticks
-    store.close()
-    path = store.root / "owner.sqlite"
-    assert (
-        rewrite(
-            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
-        )
-        == 1
-    )
-    lines: list[str] = []
-    outcome = regenerate_derived(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000 + ticks),
-        retire_pending=False,
-        configuration=_not_configured,
-    )
-    assert cli.render(outcome, lines.append) == 0, lines
-    reopened = OwnerStore(store.root, None)
-    reopened.resolved, reopened.ticks = resolved, ticks
-    return reopened
 
 
 def test_an_answer_on_the_tidied_case_is_asked_once_across_upgrades(
