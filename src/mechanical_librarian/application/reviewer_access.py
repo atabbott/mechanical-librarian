@@ -22,6 +22,7 @@ from typing import (
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
+from mechanical_librarian.application.cover_taste_check import TASTE_CHECK_PICKS
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
@@ -1062,6 +1063,27 @@ def _waiting(
             )
         )
     return waiting
+
+
+def _profile_estimate(
+    group: SpendingGroup, document: ReviewerAccessDocument
+) -> int | None:
+    """One taste profile with its check on the owner's picks, which the
+    profile's own model answers while no suggestion model is chosen."""
+    if document.cover_taste_judge is None:
+        document = document.model_copy(
+            update={
+                "cover_taste_judge": document.cover_taste_build,
+                "judge_metadata": document.taste_metadata,
+            }
+        )
+    build, check = (
+        waiting.per_question
+        for waiting in _waiting(
+            group, document, {"cover_taste_build": 1, "cover_taste_judge": 1}
+        )
+    )
+    return None if build is None or check is None else build + TASTE_CHECK_PICKS * check
 
 
 def _weigh(
@@ -2558,7 +2580,7 @@ class ReviewerAccessOperations:
                 _estimate_row(task, service, model, prices, group)
                 for service, model, prices in chosen
             )
-        build = _waiting(group, document, {"cover_taste_build": 1})[0].per_question
+        build = _profile_estimate(group, document)
         return (
             waiting,
             rows,

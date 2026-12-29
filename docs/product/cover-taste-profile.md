@@ -34,7 +34,9 @@ failed in one line under "No taste profile yet", or above the profile in use,
 such as "The taste profile could not be written." ("could not be updated"
 beside a profile), and offers Try again. A daily limit or an unconfirmed charge
 names the local time to try again after, and Try again waits until then; after
-that time it reads as a build that was not written. A build refused because the
+that time it reads as a build that was not written. A new profile is first
+tried on up to 12 of your picks. One that goes against most of them is not
+used, and reads as one that could not be written or updated. A build refused because the
 model's service is out of credit is sent again when you choose Try again, which
 does not wait for the [paused service](../operations/review-case.md#covers).
 Try again counts against the daily limit, and focus moves to the build's state.

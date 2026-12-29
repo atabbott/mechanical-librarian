@@ -33,6 +33,11 @@ brackets are GitHub issues.
   the three was offered something new. A changed Book matching setting still
   asks again. An answer given before this version may be asked once more after
   the upgrade (#2986).
+  confirmed cover is still only given a suggestion. To keep replacing covers
+  yourself, set Current covers to Never before upgrading (#1418).
+- A new taste profile is tried on up to 12 of your picks before it is used. One
+  that goes against most of them is not kept. This adds a few cents to each
+  profile (#1418).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your
