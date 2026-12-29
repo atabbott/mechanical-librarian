@@ -21,6 +21,9 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
+from mechanical_librarian.domain.cover_qualification_policy import (
+    measured_replacement_covers,
+)
 from mechanical_librarian.domain.cover_rules import (
     EDITION_PREFERENCE,
     STAGE_REASONS,
@@ -800,6 +803,16 @@ def close_copy_of_current(report: MetadataReport, artifact_id: object) -> bool:
             )
         )
     )
+
+
+def measured_replacement_allows(report: MetadataReport, artifact_id: object) -> bool:
+    """Whether the measured record covers replacing the confirmed current cover.
+
+    Admission and the last check before the write both ask this.
+    """
+    return measured_replacement_covers(
+        "ebook" if report.audio is None else "audiobook"
+    ) and close_copy_of_current(report, artifact_id)
 
 
 def _larger_copy(

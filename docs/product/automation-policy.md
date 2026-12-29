@@ -715,7 +715,7 @@ Policy → Curation → Current covers says what happens to a current cover:
 
 | Replace a current cover | What happens |
 | --- | --- |
-| Only with a fault (default) | A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault gets a suggested replacement. Other covers are kept. |
+| Only with a fault (default) | A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault gets a suggested replacement. |
 | When another is preferred | A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault or preferred cover gets a suggestion, even over a cover you set in Audiobookshelf. |
 | Never | Covers are never replaced automatically. A cover with a fault gets a suggested replacement. |
 

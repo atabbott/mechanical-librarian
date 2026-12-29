@@ -38,6 +38,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.application import cover_policy
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
@@ -63,7 +64,10 @@ from mechanical_librarian.domain.cover_rules import (
     LAYOUT_VALUES,
     CoverMeasures,
 )
-from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.domain.field_effect import (
+    FieldEffectError,
+    FieldEffectOperation,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -967,6 +971,26 @@ def test_the_shipped_record_takes_only_a_close_copy_of_the_same_picture(
         )
 
 
+@pytest.mark.parametrize("refusal", ("medium", "picture"))
+def test_planning_checks_the_measured_rule_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    # A stored switch outside the record's medium, or not a close copy, is
+    # refused when its write is planned.
+    with _prepared(tmp_path) as prepared:
+        assert [row["kind"] for row in _selections(prepared.repository)] == [
+            "automatic"
+        ]
+        if refusal == "medium":
+            monkeypatch.setattr(
+                cover_qualification_policy, "MEASURED_REPLACEMENT_MEDIA", frozenset()
+            )
+        else:
+            monkeypatch.setattr(cover_policy, "close_copy", lambda *_args: False)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            _planned(prepared)
+
+
 def test_the_shipped_record_covers_no_audiobook() -> None:
     assert cover_qualification_policy.measured_replacement_covers("ebook")
     assert not cover_qualification_policy.measured_replacement_covers("audiobook")
@@ -977,7 +1001,7 @@ def test_without_the_larger_copy_the_undersized_cover_is_kept(
 ) -> None:
     # Negative control: with no larger copy offered, the same case keeps the
     # undersized cover, as before the fix.
-    from mechanical_librarian.application import cover_consideration, cover_policy
+    from mechanical_librarian.application import cover_consideration
 
     monkeypatch.setattr(cover_policy, "larger_copy_source", lambda *_args: None)
     monkeypatch.setattr(cover_consideration, "larger_copy_source", lambda *_args: None)
@@ -1052,9 +1076,11 @@ def _larger_copy_artifact(prepared: _Prepared) -> str:
     return duplicate.artifact.artifact_id
 
 
+@pytest.mark.parametrize("measured", (True, False))
 def test_a_larger_copy_switch_is_planned_and_applied_to_verified(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured: bool
 ) -> None:
+    # Without measures, the shared preview alone shows it is one picture.
     # The larger copy goes past selection: under the test qualification record
     # its automatic decision plans and writes through the guarded path.
     monkeypatch.setattr(
@@ -1063,7 +1089,10 @@ def test_a_larger_copy_switch_is_planned_and_applied_to_verified(
         SYNTHETIC_MEASURED_RECORD,
     )
     with _prepared(
-        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375)
+        tmp_path,
+        duplicate_size=(1200, 1800),
+        candidate_size=(250, 375),
+        different_art=not measured,
     ) as prepared:
         application, operation, target = _planned(prepared)
         _service(prepared)

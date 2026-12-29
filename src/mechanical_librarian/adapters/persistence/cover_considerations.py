@@ -54,7 +54,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as POLICY_REPORT_SCHEMA_VERSION,
 )
-from mechanical_librarian.application.cover_policy import close_copy_of_current
+from mechanical_librarian.application.cover_policy import measured_replacement_allows
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -75,7 +75,6 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
-    measured_replacement_covers,
     replacement_record,
     taste_replacement_record,
 )
@@ -399,13 +398,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 replacement_record(qualification_identity) is None
                 or (
                     qualification_identity == MEASURED_REPLACEMENT_IDENTITY
-                    and (
-                        not measured_replacement_covers(
-                            "ebook" if report.audio is None else "audiobook"
-                        )
-                        or not close_copy_of_current(
-                            report, candidate.get("artifact_id")
-                        )
+                    and not measured_replacement_allows(
+                        report, candidate.get("artifact_id")
                     )
                 )
                 or (
