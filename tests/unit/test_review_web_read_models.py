@@ -6730,6 +6730,42 @@ def test_a_work_route_date_reads_as_the_books_first_publication(
     ]
 
 
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    (
+        ("1999", "Your settings write this date as its year."),
+        ("1999-05-01", "Your settings choose this value."),
+    ),
+)
+def test_a_date_written_as_its_year_says_so_on_its_card(
+    written: str, reason: str
+) -> None:
+    """The card holds the whole date, so it never says it is what is written
+    (#2992)."""
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.hardcover_work_route import hardcover_work_report
+
+    report = hardcover_work_report(release_date="1999-05-01")
+    data = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "publishedDate"
+    ).to_data()
+    alternatives = cast("list[dict[str, object]]", data["alternatives"])
+    contexts = _choice_contexts(
+        alternatives,
+        data,
+        report,
+        {"state": "missing", "value": None},
+        {
+            "outcome": "candidate",
+            "candidate_id": alternatives[0]["alternative_id"],
+            "selected_value": {"kind": "text", "value": written},
+        },
+    )
+    assert contexts[1]["recommendation_reason"] == reason
+
+
 def _retained_cover_candidate(**changed: object) -> dict[str, object]:
     """A retained candidate the decoder refused, as the API states it (#1362)."""
     return {

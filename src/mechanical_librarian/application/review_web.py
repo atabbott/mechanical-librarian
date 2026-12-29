@@ -4594,6 +4594,24 @@ def _level_admitted(
     }
 
 
+def _recommendation_reason(
+    alternative: dict[str, object],
+    result: dict[str, object],
+    automatic_decision: dict[str, object] | None,
+) -> str:
+    """Why Automatic's choice is recommended. An audiobook's date may be
+    written as its year, so the card holds more than is written (#2992)."""
+    offered = cast("dict[str, object]", alternative["value"]).get("value")
+    selected = (automatic_decision or {}).get("selected_value")
+    if (
+        result.get("destination") == "publishedDate"
+        and type(selected) is dict
+        and selected.get("value") != offered
+    ):
+        return "Your settings write this date as its year."
+    return "Your settings choose this value."
+
+
 def _choice_contexts(
     alternatives: list[dict[str, object]],
     result: dict[str, object],
@@ -4724,9 +4742,11 @@ def _choice_contexts(
                 "limitations": _choice_limitations(alternative, result),
                 "rationale": _choice_rationale(rows),
                 "recommendation": "recommended" if recommended else "no_recommendation",
-                "recommendation_reason": (
-                    "Your settings choose this value." if recommended else ""
-                ),
+                "recommendation_reason": _recommendation_reason(
+                    alternative, result, automatic_decision
+                )
+                if recommended
+                else "",
                 "selection": "proposed",
                 "match_basis": "title_and_author"
                 if alternative_id in level_admitted

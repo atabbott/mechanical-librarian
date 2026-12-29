@@ -464,6 +464,9 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     // An ebook's ISBN-10 is written as the ISBN-13 a source gives (#2992).
     if (media === 'ebook' && field.key === 'isbn_form' && option === 'prefer_isbn13')
       return 'Fills an empty ISBN, or writes an ISBN-10 as its ISBN-13.'
+    // An ebook's empty subtitle is filled under Fill only when empty (#2992).
+    if (media === 'ebook' && field.key === 'subtitle' && option === 'replace_descriptive')
+      return 'Replaces a subtitle that is only an award, bestseller or adaptation announcement.'
     // Genres are read through the library's genre list (#1347).
     if (field.key === 'genres')
       return option === 'add'

@@ -799,8 +799,8 @@ describe('Policy route', () => {
     const language = await screen.findByRole('region', { name: 'Language' })
     const scope = language.querySelector('.cm-policy-media-scope')
     expect(scope).not.toBeNull()
-    // A language the sources contradict is replaced too (#2992).
-    const label = 'Fill empty, respell the same language or replace one the sources contradict'
+    // A language two sources contradict is replaced too (#2992).
+    const label = 'Fill empty, respell the same language or replace one that two sources contradict'
     expect(scope).toHaveTextContent(`Automatic on ebooks: ${label}.`)
     expect(scope).toHaveTextContent(`Automatic on audiobooks: ${label}.`)
     expect(scope?.textContent.split(label)).toHaveLength(3)
@@ -1188,7 +1188,7 @@ describe('Policy route', () => {
     const helpLines = within(description).getAllByRole('listitem')
     expect(helpLines).toHaveLength(3)
     expect(helpLines[0]).toHaveTextContent(
-      'Fill empty with plain text: Fills an empty Description and keeps existing text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
+      'Fill empty with plain text: Fills an empty Description or one that is only a placeholder, and keeps useful text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
     )
     expect(helpLines[1]).toHaveTextContent(
       'Google Books text: Fills an empty Description only. Makes no change without Google Books text, and never uses Hardcover instead.',

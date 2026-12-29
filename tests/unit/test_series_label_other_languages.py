@@ -33,7 +33,7 @@ def test_an_audiobook_title_that_loses_a_series_label_asks(
     )
     title = _recording_outcomes(report, ("title_layout",))["title"]
 
-    assert _routing(title) == ("ask", "manual", "title_and_subtitle")
+    assert _routing(title) == ("automatic", "abstention", "title_and_subtitle")
 
 
 @pytest.mark.parametrize(

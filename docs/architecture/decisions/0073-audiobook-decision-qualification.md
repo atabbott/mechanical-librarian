@@ -238,7 +238,9 @@ that is unsafe or cut off is left out, where it used to stop the field.
 
 Two audiobook checks now guard ebooks too. A title replacement that would drop
 a series label asks while the series is kept nowhere else, and marketing copy
-is never written as a subtitle.
+is never written as a subtitle. On both media the label also counts as kept
+when the owner is asked about the series and that question offers the same name
+and number: one question then covers both fields.
 
 An audiobook's publisher is still only filled. Replacing one would need the
 file to name the publisher too, and no publisher is read from an audiobook's

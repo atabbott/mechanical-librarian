@@ -593,7 +593,8 @@ On both media, a description that opens with "Praise for", or that is mostly
 attributed praise, is never automatic or recommended. Mostly means quoted,
 attributed passages cover at least half its non-space characters. Nor is a
 note under 200 characters opening with "Originally published" or "Includes an
-excerpt". A current description of praise is kept.
+excerpt", or a line under 100 opening with "Sequel to". A current description of
+praise is kept.
 
 ## Genres and tags
 
@@ -801,8 +802,9 @@ How a recording is matched is in the
   complete cast, and it never confirms an identifier.
 
 On either medium, a title replacement that deletes a series label asks you. It does not when the
-series is already set or filled automatically in the same outcome, or when an
-automatic subtitle split keeps the removed text. The removed text is read in
+series is already set or filled automatically in the same outcome, when an
+automatic subtitle split keeps the removed text, or when you are asked about the
+series and it offers the same name and number. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.

@@ -285,7 +285,9 @@ Status: proposed (waits for the owner's acceptance) (#2992)
 An audiobook's language is now replaced as an ebook's is under the #2256
 amendment, on sources confirmed for its recording. An ebook's title
 replacement now asks when it would drop a series label the book keeps nowhere
-else, as an audiobook's does. No relaxation of Decision 5 is switched on. The
+else, as an audiobook's does. On both, the title is written without asking when
+the owner is asked about the series and that question offers the label's own
+name and number. No relaxation of Decision 5 is switched on. The
 decision policy moves to `deterministic-shadow-decision-policy-v46`.
 
 ## Alternatives considered

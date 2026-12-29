@@ -31,9 +31,12 @@ brackets are GitHub issues.
   - On ebooks, Automatic no longer writes marketing copy as a subtitle, and asks
     before a new title drops a series name the book keeps nowhere else.
     Attention lists such a title on audiobooks too, where it was held back
-    without asking. It fills over a placeholder or cut-off description. "Replace
-    a promotional subtitle" now works, and "Prefer ISBN-13" writes an ISBN-10 as
-    its ISBN-13 when a source states it.
+    without asking. When you are asked about the series and it offers that
+    name and number, the title is written and only the series asks. It fills
+    over a placeholder or cut-off description. "Replace a promotional subtitle"
+    now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
+    source states it.
+  - A one-line "Sequel to…" note is never the description Automatic chooses.
 - A title, subtitle or series you answered is asked again only when its own
   choices or its own value in Audiobookshelf changed, no longer when another of
   the three was offered something new. A changed Book matching setting still

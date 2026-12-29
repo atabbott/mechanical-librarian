@@ -2703,7 +2703,8 @@ _UNDERSCORE_STRIP: dict[str, Any] = {
 @pytest.mark.parametrize(
     "variant,routing",
     (
-        ("series_empty", _WITHHELD_TITLE),
+        ("series_asked", _REPLACED_TITLE),
+        ("another_number_asked", _WITHHELD_TITLE),
         ("series_populated", _REPLACED_TITLE),
         ("named_by_a_subtitle_label", _WITHHELD_TITLE),
     ),
@@ -2712,9 +2713,14 @@ def test_an_underscore_strip_deleting_an_unpreserved_series_label_is_asked(
     variant, routing, monkeypatch
 ):
     """ "Title_ A <Series> Novel" loses its label after the underscore, read as a
-    part like a colon; the series may be named only by a subtitle label (#1616)."""
+    part like a colon; the series may be named only by a subtitle label (#1616).
+    A series question that offers what the label says keeps it (#2992)."""
     variants: dict[str, dict[str, Any]] = {
-        "series_empty": {"source_series": ("Saltmarsh Chronicles", "1")},
+        "series_asked": {"source_series": ("Saltmarsh Chronicles", "1")},
+        "another_number_asked": {
+            "title": "Saltmarsh_ Saltmarsh Chronicles, Book 2",
+            "source_series": ("Saltmarsh Chronicles", "1"),
+        },
         "series_populated": {
             "source_series": ("Saltmarsh Chronicles", "1"),
             "target_series": ("Saltmarsh Chronicles", "1"),
@@ -2738,12 +2744,12 @@ def test_an_underscore_strip_deleting_an_unpreserved_series_label_is_asked(
 @pytest.mark.parametrize(
     "variant,routing",
     (
-        ("series_not_elected", _WITHHELD_TITLE),
+        ("series_asked", _REPLACED_TITLE),
         ("series_elected", _REPLACED_TITLE),
         ("series_populated", _REPLACED_TITLE),
     ),
 )
-def test_a_combined_title_strip_asks_unless_its_series_is_kept_or_elected(
+def test_a_combined_title_strip_asks_unless_its_series_is_kept_elected_or_asked(
     variant, routing, monkeypatch
 ):
     """A sourced series binds the title into a combination with it, the shape
@@ -2775,6 +2781,15 @@ def test_a_combined_title_strip_asks_unless_its_series_is_kept_or_elected(
     assert _routing(_recording_outcomes(report, automatic)["title"]) == (
         _REPLACED_TITLE
     )
+
+
+def test_a_title_strip_asks_while_the_series_is_ignored():
+    """Nothing asks about an ignored series, so its label would be lost (#2992)."""
+    report = synthetic_audiobook_bibliographic_report(
+        **_SERIES_STRIP, source_series=("Saltmarsh Chronicles", "1")
+    )
+    title = _recording_outcomes(report, ("title_layout",), ignored=("series",))["title"]
+    assert _routing(title) == _WITHHELD_TITLE
 
 
 @pytest.mark.parametrize(

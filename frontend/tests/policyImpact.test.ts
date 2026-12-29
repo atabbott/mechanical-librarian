@@ -446,14 +446,14 @@ describe('policy impact projections', () => {
       'writes the display name of the language the evidence names, such as English; keeps a current value already spelled that way',
     )
     expect(language.effect).toBe(
-      "Automatic writes the language's name into an empty or unknown field, and respells the same language written another way",
+      "Automatic writes the language's name into an empty or unknown field, respells the same language written another way, and replaces a language that two sources contradict",
     )
     expect(language.fallback).toBe(
-      'keeps the current form when a language has no name, and never writes a different or unknown language',
+      'keeps the current form when a language has no name, and never writes an unknown language',
     )
     expect(policyRepresentationGuidance['language_rendering:preserve']).toBeUndefined()
     expect(policyRepresentationGuidance['date_precision:year']?.effect).toBe(
-      'Automatic writes only the selected publication date or year',
+      'Automatic writes only the selected publication date or year. Audiobooks get the year alone',
     )
     expect(policyRepresentationGuidance['date_precision:full_date']?.effect).toBe(
       'Automatic writes only the selected publication date or year',
