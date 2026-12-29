@@ -1901,7 +1901,7 @@
               "selection": "proposed"
             }
           ],
-          "consideration_id": "cover_consideration_ecc6b61d4cfb60d7814419818dad7514ad7b6cb4fa17fd8868985856bbbfea21",
+          "consideration_id": "cover_consideration_087485d14bf9cf0d01bcf661267af4c8963a4a75f985f4dd4f839df4e9410898",
           "current": true,
           "incumbent": {
             "reference": "cover_ref_e0454d5fa6d5b55f1f6a378cc6f0e322802d06fc53d4495d480060564c000e38",
@@ -1920,7 +1920,7 @@
             "observation_report_sha256": null,
             "observation_taxonomy_reference": "cover_taxonomy_2d0840acea1a8fadc096cf3f66749e3e089b69fb56e583b3f00c6124154ea081",
             "owner_ready": true,
-            "policy_reference": "cover_policy_dbf24b8e6523f02bfe774a5205bfcebde0a4a3bb1e3eadc30bbed153cd672907",
+            "policy_reference": "cover_policy_ddbe73137d5d030d7e7b1550f60af22cf9b9b0cfa3f57939f8027b842da227ab",
             "reasons": ["below_floor"],
             "recommended_candidate_reference": "cover_ref_663ac0626e02cd4e5d8a907f878a83a14e9fe8c4954b6354aa9c6876bbfaed35",
             "stage": {
@@ -1930,7 +1930,7 @@
               "groups": [],
               "issues": ["below_floor"],
               "language": null,
-              "outcome": "replace",
+              "outcome": "suggest",
               "reason": "below_floor"
             },
             "status": "recommended"
@@ -1938,11 +1938,11 @@
           "policy_preferences": {
             "avoid_promotional_text": false,
             "avoid_tie_in_branding": false,
-            "current_protection": "unprotected",
+            "current_protection": "proposals_only",
             "prefer_edition": false,
             "prefer_minimal_composition": false
           },
-          "policy_reference": "cover_policy_dbf24b8e6523f02bfe774a5205bfcebde0a4a3bb1e3eadc30bbed153cd672907",
+          "policy_reference": "cover_policy_ddbe73137d5d030d7e7b1550f60af22cf9b9b0cfa3f57939f8027b842da227ab",
           "provider_fetching": false,
           "ready": true,
           "reviewer_access_revision": null,

@@ -73,10 +73,11 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
     replacement_record,
     taste_replacement_record,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.deterministic_cover_election import (
     strictly_better_cover_rank,
 )
@@ -391,8 +392,16 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 keeps_original = cover_pre_value(report) is not None
             except FieldEffectError:
                 return
-            if replacement_record(qualification_identity) is None or (
-                keeps_original and not retained_cover_store_has_room(self._connection)
+            if (
+                replacement_record(qualification_identity) is None
+                or not replacement_checked(
+                    audiobook=report.audio is not None,
+                    target_state=policy_report.get("actual_target_state"),
+                )
+                or (
+                    keeps_original
+                    and not retained_cover_store_has_room(self._connection)
+                )
             ):
                 return
             if (
@@ -535,7 +544,14 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             verdict[2],
             json.loads(value["policy_document"]).get("current_protection"),
         )
-        if candidate is None:
+        if (
+            candidate is None
+            or not replacement_checked(
+                audiobook=report.audio is not None,
+                target_state=policy_report.get("actual_target_state"),
+            )
+            or avoidable_tie_in(value["candidates"], candidate, report.cover_sources)
+        ):
             return False
         current = self._connection.execute(
             "SELECT json_extract(json_extract(selection.document,'$.decision_document'),"

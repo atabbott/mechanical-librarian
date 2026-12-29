@@ -24,12 +24,11 @@ const protections: readonly Segment<Protection>[] = [
   { value: 'unprotected', label: 'When another is preferred' },
   { value: 'proposals_only', label: 'Never' },
 ]
-// What each setting does today: no release has the qualification to replace
-// a cover automatically, so every replacement is a suggestion (ADR-0093).
+// What each setting lets Automatic do (ADR-0093, #1418).
 const protectionLines = {
-  protected: 'A cover with a fault gets a suggested replacement. Other covers are kept.',
+  protected: 'A cover with a fault is replaced. Other covers are kept.',
   unprotected:
-    'A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf.',
+    'A cover is replaced when another is preferred, including a cover you set in Audiobookshelf.',
   proposals_only:
     'Covers are never replaced automatically. A cover with a fault gets a suggested replacement.',
 } satisfies Record<Protection, string>

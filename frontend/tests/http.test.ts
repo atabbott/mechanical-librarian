@@ -8744,7 +8744,7 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     [
       'a suggested switch',
       closeLinkSwitchCapture,
-      'replace',
+      'suggest',
       ['acceptable', 'excluded', 'recommended'],
     ],
     [

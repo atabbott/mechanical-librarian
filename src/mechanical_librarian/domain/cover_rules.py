@@ -198,6 +198,20 @@ class CoverMeasures:
         ):
             raise ValueError("cover measures are invalid")
 
+    @property
+    def colourless(self) -> bool:
+        """Whether the picture is black, white and grey throughout (#1418).
+
+        At least 99% of its pixels have the same red, green and blue quarter,
+        and no layout cell's mean is more than one step from grey. A cream
+        scan or a small coloured mark is colour, so doubt reads as a cover.
+        """
+        cells = [self.layout[at : at + 3] for at in range(0, LAYOUT_VALUES, 3)]
+        return (
+            100 * sum(self.colour[:: COLOUR_BINS // 3]) >= 99 * sum(self.colour)
+            and max(max(cell) - min(cell) for cell in cells) <= 1
+        )
+
     def to_data(self) -> dict[str, object]:
         return {
             "colour": list(self.colour),
