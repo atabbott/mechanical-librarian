@@ -29,8 +29,8 @@ characters, and a library holds at most 2,000 names and genres of your own.
 Once you have answered for a name, Apply writes that answer to the works that
 hold it, up to 200 at a time, first by title. Each work's genres keep every
 other genre it holds; the name is replaced where it stood by the genre or
-genres it means, or removed when you left it out, and a work whose only genre
-is that name keeps it. Pinned works, works whose genres you chose here or
+genres it means, or removed when you left it out; a work whose only genre is a
+name you left out keeps it. Pinned works, works whose genres you chose here or
 changed in Audiobookshelf, works in a library without write permission and
 works that would hold more than 32 genres are skipped and counted. Each work's
 change is your choice for that work, written and checked like any other and

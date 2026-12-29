@@ -504,33 +504,34 @@ def test_the_question_check_carries_an_applied_choice_only_beside_its_row(
             connection.execute("DROP TRIGGER genre_answer_application_works_no_delete")
             connection.execute("DELETE FROM genre_answer_application_works")
     base = genre_work_report(0, ("Fantasy",), ("Drama", NAME))
-    later = MetadataReport.create(
-        target=base.target,
-        file=FileFacts(0, "9" * 64, "8" * 64),
-        local_claims=base.local_claims,
-        local_reasons=base.local_reasons,
-        providers=base.providers,
-    )
-    repository.publish(later, lambda: True)
-    _, reader = repository.current_genre_list(LIBRARY)
-    proposal = evaluate_report(later, genre_list=reader)
-    repository.publish_proposal(proposal)
-    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
-    (document,) = connection.execute(
-        "SELECT document FROM review_cases WHERE review_case_id=?", (case_id,)
-    ).fetchone()
-    with connection:
-        repository._check_record_answers(ReviewCase.from_json(document), 3_000)
-    carried = connection.execute(
-        "SELECT document FROM human_decisions WHERE review_case_id=? "
-        "AND carried_from IS NOT NULL",
-        (case_id,),
-    ).fetchall()
-    if bound:
-        (row,) = carried
-        assert _value(row[0]) == ["Drama", "Horror"]
-    else:
-        assert carried == []
+    # Prepared again three times: each later case carries the choice on from
+    # the case before it, not only the first from the press's own.
+    for content, identity in (("9", "8"), ("7", "6"), ("5", "4")):
+        later = MetadataReport.create(
+            target=base.target,
+            file=FileFacts(0, content * 64, identity * 64),
+            local_claims=base.local_claims,
+            local_reasons=base.local_reasons,
+            providers=base.providers,
+        )
+        repository.publish(later, lambda: True)
+        _, reader = repository.current_genre_list(LIBRARY)
+        proposal = evaluate_report(later, genre_list=reader)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        (document,) = connection.execute(
+            "SELECT document FROM review_cases WHERE review_case_id=?", (case_id,)
+        ).fetchone()
+        with connection:
+            repository._check_record_answers(ReviewCase.from_json(document), 3_000)
+        carried = connection.execute(
+            "SELECT document FROM human_decisions WHERE review_case_id=? "
+            "AND carried_from IS NOT NULL",
+            (case_id,),
+        ).fetchall()
+        assert [_value(row[0]) for row in carried] == (
+            [["Drama", "Horror"]] if bound else []
+        )
 
 
 def test_a_left_out_name_is_removed_and_a_work_with_no_other_keeps_it(
@@ -709,6 +710,31 @@ def test_the_case_page_and_attention_read_an_applied_choice(tmp_path: Path) -> N
     assert waiting() == []
 
 
+def test_a_work_no_source_offers_genres_is_answered_too(tmp_path: Path) -> None:
+    """The work holds the name and no source states any genre for it: its row
+    takes no typed genres, but the owner's answer for the name reaches it."""
+    repository, (case_id,) = _store(tmp_path, (((), ("Drama", NAME)),))
+
+    def genres() -> dict[str, Any]:
+        fields = InspectCurrentReviewCase(repository).run(case_id)["fields"]
+        return next(field for field in fields if field["destination"] == "genres")
+
+    assert genres()["inventory_role"] == "contextual"
+    typed: dict[str, object] = {"kind": "list", "value": ["Drama", "Horror"]}
+    with pytest.raises(ReviewWebError) as refused:
+        _owner(repository, case_id, "owner_entered", typed)
+    assert refused.value.code == "unsupported"
+
+    response = (
+        _answers(repository)
+        .apply(LABELS, _request(_offer(repository)), "genre-apply-key-000054", _section)
+        .response
+    )
+
+    assert response["chosen"] == 1, response["skipped"]
+    assert genres()["human_decision"]["selected_value"] == typed
+
+
 def test_two_overlapping_sends_of_one_key_decide_each_work_once(
     tmp_path: Path,
 ) -> None:
@@ -828,7 +854,7 @@ def test_each_chosen_case_is_announced_when_a_later_work_fails(
         calls.append(review_case_id)
         return real(review_case_id, **fields)
 
-    announced: list[str] = []
+    announced: list[str | None] = []
     with pytest.raises(_Interrupted):
         _answers(repository, fail_second).apply(
             LABELS,
@@ -837,7 +863,136 @@ def test_each_chosen_case_is_announced_when_a_later_work_fails(
             _section,
             announced.append,
         )
-    assert announced == calls and len(_decisions(repository)) == 1
+    # The press itself first, then the case it chose.
+    assert announced == [None, *calls] and len(_decisions(repository)) == 1
+
+
+def test_a_press_that_fails_part_way_reports_what_it_committed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The owner event of a failed press holds the works sent and the ones
+    chosen and skipped before it failed, and its retry under the same key
+    counts them too."""
+    repository, cases = _store(
+        tmp_path, tuple((("Fantasy",), ("Drama", NAME)) for _ in range(4))
+    )
+    offer = _offer(repository)
+    listed = [work["review_case_id"] for work in offer["works"]]
+    offer["works"][1]["review_case_id"] = None
+    real = RecordHumanDecision(repository, _clock).run
+
+    def fail_third(review_case_id: str, **fields: Any) -> dict[str, object]:
+        if review_case_id == listed[2]:
+            raise _Interrupted
+        return real(review_case_id, **fields)
+
+    capsys.readouterr()
+    for _ in range(2):
+        with pytest.raises(_Interrupted):
+            _answers(repository, fail_third).apply(
+                LABELS, _request(offer), "genre-apply-key-000050", _section
+            )
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [
+        (event["outcome"], event["listed"], event["chosen"], event["skipped"])
+        for event in events
+        if event["event"] == "genre_answer_apply"
+    ] == [("failed", 4, 1, 1)] * 2
+
+
+def test_a_retry_that_fails_reports_the_press_it_retried(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository, _ = _store(tmp_path, ((("Fantasy",), ("Drama", NAME)),))
+    applied = (
+        _answers(repository)
+        .apply(LABELS, _request(_offer(repository)), "genre-apply-key-000051", _section)
+        .response
+    )
+    sections: list[None] = []
+
+    def fail_last(call: Callable[[], Any]) -> Any:
+        sections.append(None)
+        if len(sections) == 4:
+            raise _Interrupted
+        return call()
+
+    capsys.readouterr()
+    with pytest.raises(_Interrupted):
+        _answers(repository).retry(
+            str(applied["application_id"]), lambda _plan: None, fail_last
+        )
+    (event,) = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert (event["action"], event["outcome"]) == ("retry", "failed")
+    assert (event["listed"], event["chosen"], event["skipped"]) == (1, 1, 0)
+
+
+def test_permission_taken_back_during_the_press_skips_the_works_after_it(
+    tmp_path: Path,
+) -> None:
+    """Consent is read for each work, not once for the press."""
+    repository, _ = _store(
+        tmp_path, tuple((("Fantasy",), ("Drama", NAME)) for _ in range(3))
+    )
+    consent = [True]
+    real = RecordHumanDecision(repository, _clock).run
+
+    def revoke_after(review_case_id: str, **fields: Any) -> dict[str, object]:
+        decided = real(review_case_id, **fields)
+        consent[0] = False
+        return decided
+
+    response = (
+        GenreAnswers(repository, revoke_after, lambda *_: consent[0], _clock)
+        .apply(LABELS, _request(_offer(repository)), "genre-apply-key-000052", _section)
+        .response
+    )
+    assert response["chosen"] == 1
+    assert response["skipped"]["no_permission"] == 2
+    assert len(_decisions(repository)) == 1
+
+
+def test_a_list_change_that_prepares_the_next_work_again_stops_the_press(
+    tmp_path: Path,
+) -> None:
+    """The next work is being prepared again because the list moved: it is left
+    unreached with the rest, not counted as preparing."""
+    repository, _ = genre_store(
+        tmp_path / "store",
+        (
+            (("Fantasy",), ("Drama", NAME)),
+            (("Cowpunk",), ("Drama", NAME)),
+            (("Cowpunk",), ("Drama", NAME)),
+        ),
+    )
+    horror = (genre_id_for_starter("Horror"),)
+    repository.record_genre_list_change(
+        GenreListChangeRequest(LIBRARY, 0, "map_name", name=NAME, genres=horror),
+        "a" * 64,
+        10,
+    )
+    real = RecordHumanDecision(repository, _clock).run
+
+    def change_after(review_case_id: str, **fields: Any) -> dict[str, object]:
+        decided = real(review_case_id, **fields)
+        restarted = repository.record_genre_list_change(
+            GenreListChangeRequest(
+                LIBRARY, 1, "map_name", name="Cowpunk", genres=horror
+            ),
+            "b" * 64,
+            20,
+        ).restarted
+        assert restarted == 2
+        return decided
+
+    response = (
+        _answers(repository, change_after)
+        .apply(LABELS, _request(_offer(repository)), "genre-apply-key-000053", _section)
+        .response
+    )
+    assert (response["listed"], response["chosen"]) == (3, 1)
+    assert set(response["skipped"].values()) == {0}
+    assert response["stopped"] == "genre_list_changed"
 
 
 def test_a_verified_write_leaves_the_name_until_a_later_reading(
@@ -995,7 +1150,7 @@ def test_the_press_status_names_the_activity_search_for_its_own_row(
     )
     assert response["chosen"] == 2
     assert response["activity"] == {
-        "q": f"Chose Horror for {NAME} on 2 works",
+        "q": f"Chose Horror for {NAME} on",
         "range_days": 30,
     }
     activity = cast("dict[str, Any]", response["activity"])

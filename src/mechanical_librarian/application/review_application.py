@@ -2098,13 +2098,16 @@ class ReviewApplication:
         one ordinary owner decision each, each work its own serialized
         section, so the applier and other requests run in between (#1347)."""
         answers = self._require_genre_answers()
-        announced: list[str] = []
+        committed = False
 
-        def announce(review_case_id: str) -> None:
+        def announce(review_case_id: str | None) -> None:
+            nonlocal committed
+            committed = True
+            if review_case_id is None:
+                return
             # As after any recorded decision: the worker reads this case's
             # pending decision as soon as it has committed (#2115), even if
             # the press fails at a later work.
-            announced.append(review_case_id)
             if isinstance(self._field_application, ContinuousGuardedApplication):
                 self._field_application.case_changed(review_case_id)
             self._updates.publish("case", review_case_id)
@@ -2117,8 +2120,12 @@ class ReviewApplication:
                 self.serialized,
                 announce,
             ).response
+        except (MetadataReportError, FieldEffectError):
+            raise ReviewApplicationError("persistence") from None
         finally:
-            if announced:
+            # The press's own row and count change with each work it reaches,
+            # skipped ones too.
+            if committed:
                 self._updates.publish("library")
                 self._updates.publish("activity")
 
@@ -2139,9 +2146,13 @@ class ReviewApplication:
                     raise
                 application.wake()
 
-        result = answers.retry(application_id, retry, self.serialized)
-        self._updates.publish("activity")
-        return result
+        try:
+            return answers.retry(application_id, retry, self.serialized)
+        except (MetadataReportError, FieldEffectError):
+            raise ReviewApplicationError("persistence") from None
+        finally:
+            # A retry that fails part way has still put earlier writes back.
+            self._updates.publish("activity")
 
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None

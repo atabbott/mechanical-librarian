@@ -190,6 +190,8 @@ def test_the_works_an_ai_left_open_come_to_the_owner() -> None:
                     {"by": None},
                     {"answer": "not_sure"},
                     {"note": ""},
+                    # The same work twice, with two answers.
+                    {"key": good["works"][2]["key"], "answer": "wrong"},
                 ):
                     bad = json.loads(json.dumps(good))
                     bad["works"][0].update(change)

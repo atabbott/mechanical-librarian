@@ -18,6 +18,9 @@ from mechanical_librarian.application.genre_answers import (
     GENRE_ANSWER_APPLICATION_SCHEMA,
 )
 from mechanical_librarian.application.genre_lists import REVIEW_GENRE_WORKS_SCHEMA
+from mechanical_librarian.application.live_updates import LiveUpdateChannel
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from tests.support.genre_list_store import LIBRARY, name_token, prepare_again
 from tests.support.genre_list_web import SENTINEL, _live
@@ -294,7 +297,7 @@ def test_the_press_status_leads_to_its_own_activity_row(tmp_path: Path) -> None:
         assert pressed.status_code == 200, pressed.text
         answer = pressed.json()
         assert answer["activity"] == {
-            "q": f"Chose Horror for {SENTINEL} on 0 works",
+            "q": f"Chose Horror for {SENTINEL} on",
             "range_days": 30,
         }
         assert _works(live)["apply"]["latest"]["activity"] == answer["activity"]
@@ -309,4 +312,115 @@ def test_the_press_status_leads_to_its_own_activity_row(tmp_path: Path) -> None:
         assert found.status_code == 200, found.text
         (row,) = found.json()["events"]
         assert row["event_id"] == answer["application_id"]
-        assert row["change"] == answer["activity"]["q"]
+        assert row["change"] == f"{answer['activity']['q']} 0 works"
+
+
+def _change(live: _Live, revision: int, key: str, **change: object) -> dict[str, Any]:
+    response = _post(live, {"library": LIBRARY, "revision": revision, **change}, key)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("removed", (False, True))
+def test_a_press_with_the_longest_names_reads_in_activity(
+    tmp_path: Path, removed: bool
+) -> None:
+    """A name and genres of 500 characters: Activity's page, whose change
+    holds 512, still answers, and the press's own search finds its row."""
+    held = "N" + "x" * 499
+    genres = [letter + "y" * 499 for letter in "GH"]
+    with _live(tmp_path, activity=True, name=held) as live:
+        for index, genre in enumerate(genres):
+            _change(
+                live,
+                index,
+                f"genre-change-key-050{index}",
+                change="add_genre",
+                name=genre,
+            )
+        listed = live.client.get(
+            f"/api/v1/library/genres?library={LIBRARY}", headers=live.headers
+        ).json()
+        ids = [
+            next(row["id"] for row in listed["genres"] if row["name"] == genre)
+            for genre in genres
+        ]
+        answer: dict[str, object] = (
+            {"change": "leave_out"}
+            if removed
+            else {"change": "map_name", "genres": ids, "replace": False}
+        )
+        _change(live, 2, "genre-change-key-0502", name_token=name_token(held), **answer)
+        prepare_again(live.repository, ("item-0", "item-1"))
+        address = f"library={LIBRARY}&name={name_token(held)}"
+        _, _, _, works = live.call("GET", f"/api/v1/library/genres/works?{address}")
+        offer = works["apply"]
+        pressed = _apply(
+            live,
+            _body(offer, name_token=name_token(held)),
+            "genre-apply-key-0501",
+        )
+        assert pressed.status_code == 200, pressed.text
+        search = pressed.json()["activity"]
+        found = live.client.get("/api/v1/activity", params=search, headers=live.headers)
+        assert found.status_code == 200, found.text
+        (row,) = found.json()["events"]
+        assert row["event_id"] == pressed.json()["application_id"]
+        assert row["change"].startswith(search["q"])
+        assert row["change"].endswith(" 0 works")
+        assert len(row["change"]) <= 512 and len(row["change_detail"]) <= 512
+
+
+def test_a_press_that_skips_every_work_refreshes_the_screens_that_count_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The press's row and its skips are recorded, so Library and Activity
+    hear of it; no case was decided, so no case does. A replay records
+    nothing and says nothing."""
+    with _live(tmp_path) as live:
+        _answer(live, 0, "genre-change-key-0601")
+        offer = _works(live)["apply"]
+        told: list[tuple[str, str | None]] = []
+        publish = LiveUpdateChannel.publish
+
+        def spy(
+            channel: LiveUpdateChannel, topic: str, subject: str | None = None
+        ) -> int | None:
+            told.append((topic, subject))
+            return publish(channel, topic, subject)
+
+        monkeypatch.setattr(LiveUpdateChannel, "publish", spy)
+        pressed = _apply(live, _body(offer), "genre-apply-key-0601")
+        assert pressed.json()["skipped"]["no_permission"] == 1, pressed.text
+        assert told == [("library", None), ("activity", None)]
+        told.clear()
+        assert _apply(live, _body(offer), "genre-apply-key-0601").status_code == 200
+        assert told == []
+
+
+@pytest.mark.parametrize(
+    "error", (MetadataReportError("private"), FieldEffectError("persistence"))
+)
+def test_a_store_that_fails_answers_the_persistence_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    with _live(tmp_path) as live:
+        _answer(live, 0, "genre-change-key-0701")
+        offer = _works(live)["apply"]
+
+        def fail(*_: object, **__: object) -> None:
+            raise error
+
+        monkeypatch.setattr(live.repository, "genre_answer_application", fail)
+        for response in (
+            _apply(live, _body(offer), "genre-apply-key-0701"),
+            live.client.post(
+                "/api/v1/library/genres/applications/" + "a" * 64 + "/retry",
+                headers=live.headers,
+            ),
+        ):
+            assert (response.status_code, response.json()["error"]["code"]) == (
+                503,
+                "persistence",
+            ), response.text
+            assert "private" not in response.text

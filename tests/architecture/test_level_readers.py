@@ -80,6 +80,10 @@ _READERS: dict[str, str] = {
     # an earlier report matched is still listed, refused or not; it prints
     # aggregates only and is not installed.
     "scripts/match_dropout_measurement.py::_listed": "offline_measurement",
+    # The owner-run genre check names the source of each genre the list would
+    # write, a level's fill included (#1347): the claims the elected value
+    # already cites, on a private sheet, never an offer. It is not installed.
+    "scripts/genre_list_sample.py::_source_names": "cited_source_name",
 }
 
 

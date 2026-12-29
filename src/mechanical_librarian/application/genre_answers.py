@@ -25,7 +25,7 @@ from typing import Final, Literal, Protocol, TypeVar
 
 from mechanical_librarian.application.failure_diagnostics import emit_owner_events
 from mechanical_librarian.application.review_web import ReviewWebError
-from mechanical_librarian.domain.activity_records import genre_answer_change
+from mechanical_librarian.domain.activity_records import genre_answer_words
 from mechanical_librarian.domain.genre_list import (
     AppliedGenreAnswer,
     EffectiveGenreList,
@@ -255,14 +255,15 @@ _DAY: Final = 86_400
 
 
 def activity_address(
-    application: GenreAnswerApplicationRow, chosen: int, now: int
+    application: GenreAnswerApplicationRow, now: int
 ) -> dict[str, object]:
     """Where Activity shows this press's own row, by the means its page has:
     the row's own words as its search, and the days that reach back to it.
 
-    The words are the row's change as Activity reads it, cut to what the
+    The words are the start of the row's change as Activity reads it, without
+    its count of works, which moves while the press runs, and cut to what the
     search takes; a cut start of the words still finds the row."""
-    words = genre_answer_change(application.name, application.genres, chosen).compact
+    words = genre_answer_words(application.name, application.genres)
     while len(words) > _ACTIVITY_SEARCH_LENGTH or (
         len(search_fold(words)) > _ACTIVITY_SEARCH_LENGTH
     ):
@@ -321,7 +322,7 @@ def status(
             "preparing": outcomes.count("preparing"),
             "no_case": outcomes.count("no_case"),
         },
-        "activity": activity_address(application, len(writes), now),
+        "activity": activity_address(application, now),
     }
 
 
@@ -421,6 +422,25 @@ class GenreAnswerOutcome:
     chosen_cases: tuple[str, ...]
 
 
+@dataclass(slots=True)
+class _Counts:
+    """What a press has listed and committed so far, for its owner event: a
+    press that fails part way still says how far it got."""
+
+    listed: int
+    chosen: int = 0
+    skipped: int = 0
+
+    def read(
+        self,
+        application: GenreAnswerApplicationRow,
+        states: tuple[GenreAnswerWorkState, ...],
+    ) -> None:
+        self.listed = application.listed
+        self.chosen = sum(state.outcome == "chosen" for state in states)
+        self.skipped = len(states) - self.chosen
+
+
 class GenreAnswers:
     """Applies the owner's answer for a name to the works a press listed."""
 
@@ -442,16 +462,18 @@ class GenreAnswers:
         request: GenreAnswerRequest,
         idempotency_key: str,
         section: Section,
-        announce: Callable[[str], None] = lambda _case: None,
+        announce: Callable[[str | None], None] = lambda _case: None,
     ) -> GenreAnswerOutcome:
         """Record the press, then decide each listed work it has not reached,
-        each in its own serialized section, announcing each chosen case as
-        it commits; one owner event either way."""
+        each in its own serialized section. What it commits is announced as it
+        commits: the case of a chosen work, None for the press itself or a
+        skipped work. One owner event either way, with what was committed."""
         code = "failed"
-        counts: dict[str, object] = {}
+        counts = _Counts(len(request.works))
         try:
-            outcome = self._apply(labels, request, idempotency_key, section, announce)
-            counts = outcome.response
+            outcome = self._apply(
+                labels, request, idempotency_key, section, announce, counts
+            )
             replayed = outcome.response["replayed"]
             code = (
                 "stopped"
@@ -469,7 +491,9 @@ class GenreAnswers:
                 genre_answer_event,
                 action="apply",
                 outcome=code,
-                **_event_counts(counts),
+                listed=counts.listed,
+                chosen=counts.chosen,
+                skipped=counts.skipped,
             )
 
     def _apply(
@@ -478,7 +502,8 @@ class GenreAnswers:
         request: GenreAnswerRequest,
         idempotency_key: str,
         section: Section,
-        announce: Callable[[str], None],
+        announce: Callable[[str | None], None],
+        counts: _Counts,
     ) -> GenreAnswerOutcome:
         if request.library not in {library for _, library in labels}:
             raise GenreAnswerRefused("library_unknown")
@@ -534,13 +559,13 @@ class GenreAnswers:
             return application, False
 
         application, replayed = section(begin)
-        reached = {
-            state.work
-            for state in section(
-                lambda: self._store.genre_answer_work_states(application.application_id)
-            )
-        }
-        consent: dict[str, bool] = {}
+        if not replayed:
+            announce(None)
+        states = section(
+            lambda: self._store.genre_answer_work_states(application.application_id)
+        )
+        counts.read(application, states)
+        reached = {state.work for state in states}
         chosen: list[str] = []
         for position, (connection, item, listed) in enumerate(request.works):
             if (connection, item) in reached:
@@ -552,24 +577,28 @@ class GenreAnswers:
                     position,
                     (connection, item),
                     listed,
-                    consent,
                 )
             )
             if decided is _LIST_MOVED:
                 break
             if decided is _ALREADY_REACHED:
                 continue
-            if type(decided) is str:
+            if decided is None:
+                counts.skipped += 1
+            else:
+                counts.chosen += 1
                 chosen.append(decided)
-                # The write worker hears of it now, so a press that fails
-                # later leaves no committed choice waiting unannounced.
-                announce(decided)
+            # The write worker hears of it now, so a press that fails later
+            # leaves no committed choice waiting unannounced.
+            announce(decided)
 
         def read_status() -> dict[str, object]:
             revision, _ = self._store.read_genre_list(application.library)
+            states = self._store.genre_answer_work_states(application.application_id)
+            counts.read(application, states)
             return status(
                 application,
-                self._store.genre_answer_work_states(application.application_id),
+                states,
                 revision,
                 self._consented,
                 int(self._clock()),
@@ -591,7 +620,6 @@ class GenreAnswers:
         position: int,
         work: Work,
         listed: str | None,
-        consent: dict[str, bool],
     ) -> str | None:
         """Decide one work in the caller's section: its case id when chosen,
         the list-moved marker to stop, otherwise None with its skip row."""
@@ -603,6 +631,11 @@ class GenreAnswers:
         )
         if reached is not None:
             return _ALREADY_REACHED
+        # A list that moved since the press began leaves this work and the
+        # rest unreached: none is counted as skipped for another reason.
+        revision, _ = self._store.read_genre_list(library)
+        if revision != application.revision:
+            return _LIST_MOVED
         current = self._store.current_work_review_case(work[0], library, work[1])
         at = int(self._clock())
 
@@ -617,9 +650,9 @@ class GenreAnswers:
         if current != listed:
             skip("changed", listed)
             return None
-        if work[0] not in consent:
-            consent[work[0]] = self._consented(work[0], library)
-        if not consent[work[0]]:
+        # Read for each work: the owner may take the permission back while
+        # the press runs.
+        if not self._consented(work[0], library):
             skip("no_permission", current)
             return None
         # A hold is counted before the work is found preparing or its value
@@ -628,7 +661,7 @@ class GenreAnswers:
         if held is not None:
             skip(held, current)
             return None
-        # A genres question read before the list changed is answered once
+        # A genres question read before the last list change is answered once
         # its work is prepared again (contract 2.3); the screen offers it then.
         if not self._store.review_case_genre_list_current(current):
             skip("preparing", current)
@@ -695,7 +728,7 @@ class GenreAnswers:
         """Try once more each write of the application that stopped because
         its Audiobookshelf did not answer, through the owner's own retry."""
         code = "failed"
-        counts: dict[str, object] = {}
+        counts = _Counts(0)
         try:
             application = section(
                 lambda: self._store.genre_answer_application(
@@ -709,6 +742,7 @@ class GenreAnswers:
             states = section(
                 lambda: self._store.genre_answer_work_states(application_id)
             )
+            counts.read(application, states)
             for state in states:
                 if state.write == "stopped_connection" and state.plan_id is not None:
                     retry(state.plan_id)
@@ -724,7 +758,6 @@ class GenreAnswers:
                 )
 
             current = section(read_status)
-            counts = current
             code = "recorded"
             return {
                 "schema_version": GENRE_ANSWER_APPLICATION_SCHEMA,
@@ -739,17 +772,10 @@ class GenreAnswers:
                 genre_answer_event,
                 action="retry",
                 outcome=code,
-                **_event_counts(counts),
+                listed=counts.listed,
+                chosen=counts.chosen,
+                skipped=counts.skipped,
             )
-
-
-def _event_counts(counts: Mapping[str, object]) -> dict[str, int]:
-    skipped = counts.get("skipped")
-    return {
-        "listed": int(counts.get("listed", 0)),  # type: ignore[call-overload]
-        "chosen": int(counts.get("chosen", 0)),  # type: ignore[call-overload]
-        "skipped": sum(skipped.values()) if type(skipped) is dict else 0,
-    }
 
 
 def genre_answer_event(

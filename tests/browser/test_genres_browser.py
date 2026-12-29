@@ -350,6 +350,17 @@ class _Served:
         )
 
 
+_SEQUENCE = itertools.count(1)
+
+
+def _frame(topic: str, subject: str | None = None) -> str:
+    """One live update frame, each its own sequence as the stream numbers
+    them."""
+    sequence = next(_SEQUENCE)
+    data = json.dumps({"sequence": sequence, "subject": subject, "topic": topic})
+    return f"retry: 200\nid: test-{sequence}\nevent: {topic}\ndata: {data}\n\n"
+
+
 @contextmanager
 def _served(
     browser: Browser,
@@ -403,6 +414,14 @@ def _served(
             react_asset_loader=ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
             **composition,
         ) as live:
+            if library is not None and library.worker is not None:
+                publish = library.worker._announce
+
+                def announce(topic: str, subject: str | None) -> None:
+                    publish(topic, subject)
+                    frames.append(_frame(topic, subject))
+
+                library.worker.attach_updates(announce)
 
             def forward(route: Route) -> None:
                 request = route.request
@@ -411,12 +430,14 @@ def _served(
                     # Each answer ends the stream, and the browser connects
                     # again after `retry`, so the page stays live and a frame
                     # queued meanwhile arrives within that time.
+                    # The write worker queues frames from its own thread, so
+                    # only what this answer carries is taken.
+                    queued = [frames.pop(0) for _ in range(len(frames))]
                     route.fulfill(
                         status=200,
                         headers={"Content-Type": "text/event-stream"},
-                        body="retry: 300\n\n" + "".join(frames),
+                        body="retry: 300\n\n" + "".join(queued),
                     )
-                    frames.clear()
                     return
                 if urlsplit(path).path == _CHANGES:
                     changes.append(request.post_data or "")
@@ -865,8 +886,7 @@ def _prepare_again(served: _Served, index: int) -> str:
     successor = str(
         json.loads(served.repository.admit_review_case(proposal))["review_case_id"]
     )
-    data = json.dumps({"sequence": 1, "subject": successor, "topic": "library"})
-    served.frames.append(f"retry: 200\nid: test-1\nevent: library\ndata: {data}\n\n")
+    served.frames.append(_frame("library", successor))
     return successor
 
 
@@ -1055,7 +1075,6 @@ def test_every_word_meets_its_contrast(
 
 
 _NAME = "Weird West"
-_SEQUENCE = itertools.count(2)
 
 
 def _answered(repository: Any, published: list[Any]) -> None:
@@ -1095,24 +1114,23 @@ def _holding(count: int) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
     return tuple((("Fantasy",), ("Drama", _NAME)) for _ in range(count))
 
 
-def _settled(served: _Served) -> dict[str, Any]:
-    """Wait until no work of the latest press is still writing, then say so
-    on the live stream as the worker's activity frame does."""
+def _settled(served: _Served, changed: int = 0) -> dict[str, Any]:
+    """Wait until no work of the latest press is still writing and at least
+    `changed` of them are written. The worker's own frames tell the page.
+
+    A write tried again can stay counted as stopped until the worker plans it
+    anew, so after Try again the test names the count it waits for."""
     for _ in range(200):
         _, _, _, works = served.live.call(
             "GET",
             f"/api/v1/library/genres/works?library={LIBRARY}&name={name_token(_NAME)}",
         )
         latest = cast("dict[str, Any]", works)["apply"]["latest"]
-        if latest is not None and latest["writing"] == 0:
-            # Each frame its own sequence, as the stream numbers them.
-            sequence = next(_SEQUENCE)
-            data = json.dumps(
-                {"sequence": sequence, "subject": None, "topic": "activity"}
-            )
-            served.frames.append(
-                f"retry: 200\nid: test-{sequence}\nevent: activity\ndata: {data}\n\n"
-            )
+        if (
+            latest is not None
+            and latest["writing"] == 0
+            and latest["changed"] >= changed
+        ):
             return cast("dict[str, Any]", latest)
         served.page.wait_for_timeout(50)
     raise AssertionError("the press's writes did not settle")
@@ -1214,7 +1232,7 @@ def test_a_press_stopped_part_way_says_so_and_try_again_finishes_it(
         served.library.down = set()
         retry.click()
         expect(result).to_be_focused()
-        latest = _settled(served)
+        latest = _settled(served, changed=3)
         assert (latest["changed"], latest["stopped_connection"]) == (3, 0)
         expect(result).to_have_text("Changed 3 works.")
         expect(retry).to_have_count(0)
@@ -1512,9 +1530,11 @@ def test_the_result_line_keeps_its_place_and_focus_from_part_way_to_done(
         )
         served.library.down = set()
         _press(page, retry, keyboard)
+        # The button goes once a read finds the write planned again, at the
+        # latest with the worker's activity frame.
+        _settled(served, changed=3)
         expect(retry).to_have_count(0)
         expect(result).to_be_focused()
-        _settled(served)
         expect(result).to_have_text("Changed 3 works.", timeout=_SETTLE_MS)
         expect(result).to_have_attribute("data-same", "yes")
         expect(result).to_be_focused()
