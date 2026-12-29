@@ -5,8 +5,9 @@ from __future__ import annotations
 import calendar
 import hashlib
 import time
+from collections import deque
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.resources import files
 from threading import RLock
@@ -179,6 +180,10 @@ class ReviewerAccessApplicationError(RuntimeError):
 
 class ReviewerAccessRepositoryError(RuntimeError):
     """Value-free persistence contract failure."""
+
+
+class ReviewerAccessBusyError(ReviewerAccessRepositoryError):
+    """Another connection held the database, and nothing changed (#2968)."""
 
 
 CreditRefusal = Literal["quota_exhausted", "spend_limit_reached"]
@@ -1158,6 +1163,11 @@ class ReviewerAccessOperations:
         # so the first idle wake after a start weighs once.
         self._weighed: object = None
         self._suggestions_held = False
+        # The limit's revision a read ended under, until the group it left
+        # is settled; and each charge whose closing met a held database, its
+        # row still open, so its id is not another question's (#2968).
+        self._read_ended: int | None = None
+        self._unclosed: deque[Callable[[], object]] = deque()
         # The owner's presses since the start, so a held suggestion goes out
         # at the next wake after one.
         self._presses = 0
@@ -2224,7 +2234,8 @@ class ReviewerAccessOperations:
     ) -> _QuestionCharge:
         """The question's charge: opened in one ledger transaction with its
         daily count and its paused service's check, on this clock; closed
-        best effort, since the answer's outcome stands (ADR-0120)."""
+        best effort, since the answer's outcome stands, and again at the
+        next question or background wake when it met a held database."""
         revision, engine, model = identity[0], identity[1], identity[2]
 
         def opening(
@@ -2254,19 +2265,25 @@ class ReviewerAccessOperations:
             question: str | None,
             checked: bool,
         ) -> bool | None:
-            return self._best_effort(
-                (
-                    lambda: self._repository.settle_question(
+            def close() -> bool | None:
+                if settled:
+                    return self._repository.settle_question(
                         charge_id,
                         cost,
                         question=question,
                         now=int(self._clock()),
                         checked=checked,
                     )
-                )
-                if settled
-                else (lambda: self._repository.release_question(charge_id))
-            )
+                self._repository.release_question(charge_id)
+                return None
+
+            try:
+                return cast("bool | None", self._serialized(close))
+            except ReviewerAccessBusyError:
+                self._unclosed.append(close)
+            except Exception:  # noqa: BLE001 - the question's outcome stands
+                pass
+            return None
 
         return _QuestionCharge(identity, opening, closing, exempt=exempt)
 
@@ -2283,6 +2300,7 @@ class ReviewerAccessOperations:
         read may ask, unless ``exempt``; at its task's daily limit, or with
         the monthly limit already used up, it is refused before any lookup;
         its charge counts it just before it is sent (#2773, ADR-0120)."""
+        self._close_left_open()
         now = int(self._clock())
         try:
             held = not exempt and cast(
@@ -2357,6 +2375,23 @@ class ReviewerAccessOperations:
             return cast("Result", self._serialized(write))
         except Exception:  # noqa: BLE001 - the question's outcome stands
             return None
+
+    def _close_left_open(self) -> None:
+        """Close each charge whose closing met a held database, as it was
+        reported, so the month stops counting the most it could cost (#2968).
+        Held again, the rest wait for the next question or wake."""
+        for _ in range(len(self._unclosed)):
+            try:
+                close = self._unclosed.popleft()
+            except IndexError:
+                return
+            try:
+                self._serialized(close)
+            except ReviewerAccessBusyError:
+                self._unclosed.append(close)
+                return
+            except Exception:  # noqa: BLE001 - left for the next start
+                pass
 
     def paused_services(
         self, libraries: Collection[tuple[str, str]] | None = None
@@ -2628,6 +2663,7 @@ class ReviewerAccessOperations:
         """At each background wake: where a read begins or ends, and the
         group weighed when it ended, the month or the limit moved, or it
         changed since it was last weighed; whether it was released."""
+        self._close_left_open()
         now = int(self._clock())
         group = cast(
             "SpendingGroup | None",
@@ -2637,6 +2673,13 @@ class ReviewerAccessOperations:
         )
         if group is None:
             return False
+        if group.ended:
+            self._read_ended = group.limit.revision
+        elif self._read_ended == group.limit.revision:
+            # That read's group is not settled yet: weighed as at its end.
+            group = replace(group, ended=True)
+        # Until it is settled, the next wake weighs it again.
+        self._weighed = None
         document, _engines = cast(
             "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
             self._serialized(self._repository.read),
@@ -2644,14 +2687,17 @@ class ReviewerAccessOperations:
         release = _weigh(group, document)
         if release is None:
             # Weighed again only once something it rests on moves.
-            self._weighed = group.marker
+            self._weighed, self._read_ended = group.marker, None
             return False
-        # Settled, what the group then rests on; moved, or a settle that
-        # failed, the next wake weighs it again.
+        # Settled, what the group then rests on; moved, the next wake
+        # weighs it again.
         self._weighed = self._serialized(
             lambda: self._repository.settle_spending_group(now, group.token, release)
         )
-        return self._weighed is not None and release != "none"
+        if self._weighed is None:
+            return False
+        self._read_ended = None
+        return release != "none"
 
     def revision_is_current(self, revision: int) -> bool:
         return cast(
@@ -2866,6 +2912,7 @@ __all__ = [
     "ReviewerAccessFailure",
     "LabClient",
     "LabFactory",
+    "ReviewerAccessBusyError",
     "ReviewerAccessRepositoryError",
     "ReviewerAccessView",
     "ReviewerDispatch",
