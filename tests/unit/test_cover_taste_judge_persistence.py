@@ -55,7 +55,7 @@ from mechanical_librarian.application.cover_taste_judge import (
 from mechanical_librarian.application.cover_taste_judge_contract import (
     AdmittedTasteJudgeRequest,
     TasteJudgeReply,
-    taste_judge_answer_key,
+    taste_judge_answer_keys,
 )
 from mechanical_librarian.application.cover_taste_switching import (
     PREVIEW_CHECKED,
@@ -1523,7 +1523,7 @@ def test_a_kept_verdict_naming_a_picture_not_sent_is_refused_and_judged_again(
     planted: list[str] = []
 
     def plant(_item: str, request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
-        key = taste_judge_answer_key(
+        key, *_ = taste_judge_answer_keys(
             request, "openrouter", "example/vision", b"profile"
         )
         planted.append(key)

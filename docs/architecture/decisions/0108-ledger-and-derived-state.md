@@ -488,9 +488,11 @@ An owner's chosen description has halves of its own (step 5).
    advice request the case's report asks under the current cleanup choices
    (the source descriptions, the instruction and the output schema), naming
    no engine, model, key or access revision, so a change of reviewer alone
-   never asks it again; a report with nothing to advise, or an audiobook
-   whose recording is not admitted, asks no question. The target part is
-   the case's description, as for any description answer. The field is
+   never asks it again. The digest matches in this release's wording or any
+   earlier one's, so a reworded instruction or schema does not ask it again
+   either (#2973, accepted 2026-12-29); a report with nothing to advise, or
+   an audiobook whose recording is not admitted, asks no question. The
+   target part is the case's description, as for any description answer. The field is
    actionable where it offers the owner a choice with advice. A chosen
    description recorded without halves, before ledger format 3, is asked
    again once (`asked_again`); the owner's next choice records them. The
@@ -1679,8 +1681,9 @@ to step 4's rule for what a chosen description writes under.
    target and policy generation are current, its candidate still answers
    the advice request its report asks under the current cleanup choices,
    and the description reviewer, model and profile are the ones that wrote
-   it (ADR-0062). It no longer holds to the reviewer access revision or to
-   any description setting other than the cleanup choices, so a save for
+   it (ADR-0062), or are what a later release runs the same model family on
+   (#2973, accepted 2026-12-29). It no longer holds to the reviewer access
+   revision or to any description setting other than the cleanup choices, so a save for
    another reviewer task or the automatic-application switch leaves it
    writing. A changed cleanup choice, description reviewer
    or profile asks it again by decision 2. A carried row still names no

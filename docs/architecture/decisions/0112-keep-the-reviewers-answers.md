@@ -11,8 +11,8 @@
 - Amended by: [ADR-0113](0113-keep-downloaded-covers.md) (accepted 2026-12-13:
   decision 11); [ADR-0108](0108-ledger-and-derived-state.md) (#2244, accepted
   2026-12-16: a file of another schema is set aside); this record's own
-  amendment (#2277, accepted 2026-12-27: decisions 2 and 3 for cover
-  observations)
+  amendments (#2277, accepted 2026-12-27: decisions 2 and 3 for cover
+  observations; #2973, accepted 2026-12-29: decision 2, what a release changes)
 
 ## Context
 
@@ -232,3 +232,50 @@ a changed instruction, schema, engine, model or profile asks again; a kept set
 answer is used only under its own key; one refused observation asks again for
 one picture; every label set to every value leaves the cover policy's result
 unchanged.
+
+## Amendment: a release never asks an answered question again (#2973)
+
+- Status: accepted (owner, 2026-12-29)
+
+A release that reworded an instruction, or ran a model family on a newer model,
+asked every question of that kind again, and the owner paid for it. #2958
+reworded the description instruction, so every description was asked again.
+This replaces "Anything else changed is a new question and is asked" in
+decision 2. Every key stays as it is.
+
+1. **What makes a question new.** A kept answer is used while two things are
+   unchanged. The first is what was asked about: the source descriptions and
+   cleanup choices; the picture; or the taste profile's rules, the medium and
+   the pictures. The second is the reviewer the owner chose: a lab's model
+   family, or an OpenRouter model.
+2. **What a release changes.** An instruction, an output schema, a family's
+   exact model and a reviewer profile are the release's, not the owner's. A
+   release that changes one asks new questions with the new one, and lists
+   what it replaced. A question is looked up as this release asks it, then as
+   each listed release asked it, newest first. A test fails when one of them
+   changes and the one before it is not listed.
+3. **Checked and named as before.** Decision 4 holds for every answer found.
+   A description or taste verdict taken from one names the model that wrote
+   it, and a description the instruction it was written under. A cover
+   comparison names the reviewer in use, as today.
+4. **A change that must ask again.** A release whose change would refuse many
+   kept answers, such as new cover labels, or change which source texts are
+   sent for many books, is shown to the owner first, with how many questions
+   it asks again and an estimate of what they cost.
+5. **What still asks.** A changed source text or cleanup choice, a new picture,
+   changed taste rules, another reviewer chosen by the owner, Retry description
+   advice, a taste Try again and Retry visual review ask as before. Lookups at
+   free sources are not affected.
+
+A description already written therefore keeps its form when the instruction
+improves, until its sources change or the owner presses Retry description
+advice. A newer model in a family answers only new questions.
+
+Validation: `tests/unit/test_reviewer_answer_keys.py` holds every input of the
+three keys to its listed history;
+`tests/integration/test_reviewer_answer_reuse.py` changes the instruction and
+moves a family to a newer model, and neither sends a request, nor does a
+question the product repeats itself after a limit or a taste answer kept under
+the schema before #2861;
+`tests/integration/test_authored_description_carry.py` keeps a chosen
+description through a reworded instruction.

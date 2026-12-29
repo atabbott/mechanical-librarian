@@ -23,6 +23,7 @@ import pytest
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
+from mechanical_librarian.application import cover_observation
 from mechanical_librarian.application.contained_reviewer_contract import (
     admit_cover_review_request,
     canonical_json,
@@ -362,6 +363,42 @@ def test_a_changed_observer_or_reviewer_asks_every_picture(
     assert [len(sent) for sent in asked.sent] == [3]
 
 
+@pytest.mark.parametrize("answered", ("picture", "set"))
+def test_a_family_on_a_newer_model_asks_only_about_new_pictures(
+    store: SQLiteReviewerAnswerStore, answered: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the family's earlier model answered, for a picture or a whole
+    set, is used and stays kept under that model (#2973)."""
+    monkeypatch.setattr(
+        cover_observation,
+        "earlier_reviewers",
+        lambda task, engine, model: (
+            ((_MODEL, _PROFILE),)
+            if (task, engine, model) == ("cover_observation", _ENGINE, "newer/vision")
+            else ()
+        ),
+    )
+    if answered == "picture":
+        _observe(KeptCoverObservations(store), (1, 2), _Reviewer())
+    else:
+        _main_set_answer(store, (1, 2))
+    before = _rows(store)
+    asked = _Reviewer()
+    newer = {"model": "newer/vision", "profile": b"newer-profile"}
+    kept = KeptCoverObservations(store)
+    _observe(kept, (1, 2, 3), asked, **newer)  # type: ignore[arg-type]  # reason: each option is one keyword of its own type
+    assert [len(sent) for sent in asked.sent] == [1]
+    # Only the new picture's answer is kept, under the newer model's key.
+    assert _rows(store) - before == {
+        cover_observation_answer_key(
+            (_digest(3),), _ENGINE, "newer/vision", b"newer-profile"
+        )
+    }
+    silent = _Reviewer()
+    _observe(kept, (1, 2, 3), silent, **newer)  # type: ignore[arg-type]  # reason: each option is one keyword of its own type
+    assert silent.sent == []
+
+
 def test_with_every_picture_new_the_request_is_the_full_packets(
     kept: KeptCoverObservations,
 ) -> None:
@@ -575,7 +612,7 @@ def test_set_answers_are_read_once_per_reviewer(
     _observe(kept, (1, 2), _Reviewer(), model="synthetic/other-vision")
     assert counting.scans == 2
     _observe(kept, (5,), _Reviewer())
-    assert counting.scans == 3
+    assert counting.scans == 2
 
     fresh = _Counting(store)
     _observe(KeptCoverObservations(fresh), (1, 2), _Reviewer())

@@ -546,8 +546,8 @@ def test_description_sites_check_their_declared_sets(
         C.DESCRIPTION_FLOOR,
     )
     manifest = (
-        "description_qualification_manifest",
-        lambda _cleanup: "f" * 64,
+        "description_qualification_manifests",
+        lambda _cleanup: ("f" * 64,),
         C.QUALIFICATION_CURRENT,
     )
 

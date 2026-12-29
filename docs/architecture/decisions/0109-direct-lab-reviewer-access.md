@@ -73,7 +73,9 @@ model ID that ran, as it does for OpenRouter today.
 When a lab releases a newer model in a family, a release updates the table.
 The newer model inherits the family's qualification without a new run
 (owner, 2026-11-29). A different tier is a different family and is qualified
-on its own.
+on its own. The table keeps the model and pins it replaced, and an answer that
+model gave is used instead of being paid for again (#2973, accepted 2026-12-29;
+[ADR-0112](0112-keep-the-reviewers-answers.md#amendment-a-release-never-asks-an-answered-question-again-2973)).
 
 The table holds only families whose current model accepts image input and
 strict structured output. OpenRouter keeps free model IDs for everything

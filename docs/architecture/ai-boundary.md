@@ -22,7 +22,9 @@ Setup is in [deployment](../operations/deployment.md#optional-reviewers). A
 question the reviewer answered before is answered from its kept answer, which
 passes the same checks as a live reply. Cover observations are kept per
 picture, so a comparison asks only about the pictures the reviewer has not
-described
+described. A release that rewords an instruction or runs a model family on a
+newer model lists what it replaced, and the answers given to that are still
+used, so an upgrade does not pay for them again
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 **Cover observation.** A reviewer looks at report-bound cover previews and

@@ -10,23 +10,39 @@ before this change) the same read asks every question again.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import description_advice
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
+from mechanical_librarian.application import (
+    cover_observation,
+    cover_taste_judge,
+    cover_taste_judge_contract,
+)
+from mechanical_librarian.application import description_advice as service
 from mechanical_librarian.application.contained_reviewer_contract import (
     canonical_json,
 )
+from mechanical_librarian.application.reviewer_contracts import (
+    openrouter_cover_profile,
+    openrouter_profile,
+    openrouter_taste_judge_profile,
+)
+from mechanical_librarian.domain import description_advice as domain
+from tests.support.description_wording import reword
 from tests.support.reviewer_answer_volume import (
     KEY,
+    MODEL,
     TASKS,
     _access,
     _limit,
@@ -149,55 +165,205 @@ def test_a_work_gaining_a_picture_asks_about_that_picture_alone(
     assert volume.pictures == [1]
 
 
-def _change(volume: _Volume, change: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Make one change a reviewer answer depends on; returns the task that
-    must ask again."""
-    if change == "instruction":
-        # A new build's instruction, everywhere the build reads it.
-        from mechanical_librarian.adapters.persistence import description_advice
-        from mechanical_librarian.adapters.reviewers import lab, openrouter
-        from mechanical_librarian.application import description_advice as service
-        from mechanical_librarian.domain import description_advice as domain
+def test_a_reworded_instruction_asks_only_new_questions(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that rewords the description instruction uses each kept
+    answer to the old one, naming what wrote it, and asks a book whose
+    source text changed in the new wording (#2973, ADR-0112)."""
+    rows = _first_read_and_regeneration(volume)
+    before = domain.DESCRIPTION_INSTRUCTION
+    reword(monkeypatch)
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == volume.counted() == dict.fromkeys(TASKS, 0)
+    assert volume.published() == dict.fromkeys(TASKS, 2)
+    assert volume.kept_rows() == rows
+    assert _instructions(volume) == {before}
 
-        changed = domain.DESCRIPTION_INSTRUCTION + " Keep it short."
-        for module in (domain, service, description_advice, openrouter, lab):
-            monkeypatch.setattr(module, "DESCRIPTION_INSTRUCTION", changed)
-        return "description_rewrite"
+    volume.regenerate()
+    volume.reports["item-1"] = _report(
+        "item-1", "A changed synthetic description.", (1, 2)
+    )
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == {**dict.fromkeys(TASKS, 0), "description_rewrite": 1}
+    assert _instructions(volume) == {before, domain.DESCRIPTION_INSTRUCTION}
+
+
+def test_a_wording_a_release_does_not_list_is_asked_again(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: without the earlier wording listed, every description is
+    asked and paid for again."""
+    _first_read_and_regeneration(volume)
+    reword(monkeypatch, listed=False)
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == {**dict.fromkeys(TASKS, 0), "description_rewrite": 2}
+
+
+def test_a_question_the_product_repeats_itself_uses_its_kept_answer(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that did not list the earlier wording left the descriptions
+    unasked at the daily limit. When the limit resets, a build that lists it
+    uses the kept answer: only the owner's Retry pays again (#2973)."""
+    listed = domain.DESCRIPTION_WORDINGS
+    _first_read_and_regeneration(volume)
+    reword(monkeypatch, listed=False)
+    volume.description_daily_requests = 1
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == dict.fromkeys(TASKS, 0)
+    with sqlite3.connect(volume.database) as connection:
+        # An earlier day's: attempts carry the wall clock, not the volume's.
+        assert (
+            connection.execute(
+                "UPDATE description_advice_attempts SET created_at=10,updated_at=10 "
+                "WHERE state='failed' AND failure='daily_limit'"
+            ).rowcount
+            == 2
+        )
+
+    wordings = (*domain.DESCRIPTION_WORDINGS, *listed)
+    for module in (domain, description_advice, service):
+        monkeypatch.setattr(module, "DESCRIPTION_WORDINGS", wordings)
+    volume.description_daily_requests = 5_000
+    volume.now += 30 * 86_400
+    for _ in range(2):
+        with volume.composed(kept=True):
+            pass
+        assert volume.taken() == dict.fromkeys(TASKS, 0)
+    assert volume.published()["description_rewrite"] == 2
+
+
+def test_a_cover_suggestion_kept_under_an_earlier_schema_is_used(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2861 bounded the schema's confidence; suggestions kept before it are
+    still used (#2973)."""
+    with monkeypatch.context() as earlier:
+        earlier.setattr(
+            cover_taste_judge_contract,
+            "TASTE_JUDGE_SCHEMA_SHA256",
+            cover_taste_judge_contract._EARLIER_SCHEMAS[0],
+        )
+        rows = _first_read_and_regeneration(volume)
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == dict.fromkeys(TASKS, 0)
+    assert volume.published() == dict.fromkeys(TASKS, 2)
+    assert volume.kept_rows() == rows
+
+
+def _instructions(volume: _Volume) -> set[str]:
+    """The wording each stored description answered."""
+    known = {
+        hashlib.sha256(wording.instruction.encode()).hexdigest(): wording.instruction
+        for wording in domain.DESCRIPTION_WORDINGS
+    }
+    with sqlite3.connect(volume.database) as connection:
+        return {
+            known[digest]
+            for (digest,) in connection.execute(
+                "SELECT json_extract(document,'$.instruction_digest') "
+                "FROM description_advice_candidates"
+            )
+        }
+
+
+_PROFILES = {
+    "description_rewrite": openrouter_profile,
+    "cover_observation": openrouter_cover_profile,
+    "cover_taste_judge": openrouter_taste_judge_profile,
+}
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_a_family_moved_to_a_newer_model_asks_nothing_again(
+    volume: _Volume, task: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that runs the owner's family on a newer model uses what the
+    earlier model answered, and each stored result names the model that
+    wrote it; the store still opens (#2973, ADR-0112)."""
+    rows = _first_read_and_regeneration(volume)
+    newer = "synthetic/newer-reviewer"
+    _select(volume, task, newer)
+
+    def earlier(asked: str, _engine: str, model: str) -> tuple[tuple[str, bytes], ...]:
+        return ((MODEL, _PROFILES[asked](MODEL)),) if model == newer else ()
+
+    for module in (service, description_advice, cover_observation, cover_taste_judge):
+        monkeypatch.setattr(module, "earlier_reviewers", earlier)
+    for _ in range(2):
+        with volume.composed(kept=True):
+            pass
+        assert volume.taken() == volume.counted() == dict.fromkeys(TASKS, 0)
+        assert volume.published() == dict.fromkeys(TASKS, 2)
+    assert volume.kept_rows() == rows
+    with sqlite3.connect(volume.database) as connection:
+        assert set(
+            connection.execute(
+                "SELECT attempt.model,json_extract(candidate.document,'$.model') "
+                "FROM description_advice_attempts attempt "
+                "JOIN description_advice_candidates candidate "
+                "ON candidate.attempt_id=attempt.attempt_id"
+            )
+        ) == {(MODEL, MODEL)}
+        assert set(
+            connection.execute(
+                "SELECT judgement.model,json_extract(verdict.document,'$.model') "
+                "FROM cover_taste_judgements judgement JOIN cover_taste_verdicts "
+                "verdict ON verdict.judgement_id=judgement.judgement_id"
+            )
+        ) == {(MODEL, MODEL)}
+
+
+def _select(volume: _Volume, task: str, model: str) -> None:
     repository = open_repository(volume.database, cross_thread=True)
     try:
-        if change == "taste_rules":
-            repository._connection.execute(
-                "INSERT INTO cover_taste_profile_versions "
-                "SELECT 2,NULL,0,json_set(document,'$.version',2,"
-                "'$.rules[0].text','Warm colour.') "
-                "FROM cover_taste_profile_versions WHERE version=1"
-            )
-            repository._connection.commit()
-            return "cover_taste_judge"
-        task = {
-            "description_model": "description_rewrite",
-            "cover_model": "cover_observation",
-        }[change]
         access = volume.access(repository)
         access.configure_openrouter(
             expected_revision=access.read().revision,
             api_key=KEY,
-            model="synthetic/other-reviewer",
-            task=task,  # type: ignore[arg-type]  # reason: both are reviewer tasks
+            model=model,
+            task=task,  # type: ignore[arg-type]  # reason: a reviewer task
         )
-        return task
     finally:
         repository.close()
 
 
-@pytest.mark.parametrize(
-    "change", ("description_model", "cover_model", "instruction", "taste_rules")
-)
-def test_a_changed_model_instruction_or_profile_asks_only_its_task(
-    volume: _Volume, change: str, monkeypatch: pytest.MonkeyPatch
+def _change(volume: _Volume, change: str) -> str:
+    """Make one change a reviewer answer depends on; returns the task that
+    must ask again."""
+    if change != "taste_rules":
+        task = {
+            "description_model": "description_rewrite",
+            "cover_model": "cover_observation",
+        }[change]
+        _select(volume, task, "synthetic/other-reviewer")
+        return task
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        repository._connection.execute(
+            "INSERT INTO cover_taste_profile_versions "
+            "SELECT 2,NULL,0,json_set(document,'$.version',2,"
+            "'$.rules[0].text','Warm colour.') "
+            "FROM cover_taste_profile_versions WHERE version=1"
+        )
+        repository._connection.commit()
+        return "cover_taste_judge"
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("change", ("description_model", "cover_model", "taste_rules"))
+def test_a_model_or_rules_the_owner_changed_ask_only_their_task(
+    volume: _Volume, change: str
 ) -> None:
     _first_read_and_regeneration(volume)
-    task = _change(volume, change, monkeypatch)
+    task = _change(volume, change)
     with volume.composed(kept=True):
         pass
     assert volume.taken() == {name: 2 if name == task else 0 for name in TASKS}

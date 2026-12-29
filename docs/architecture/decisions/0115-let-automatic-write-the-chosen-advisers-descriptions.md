@@ -48,8 +48,10 @@ model.
    Advice prepared beside a source that only the owner's book link kept is
    admitted like any other since 2026-12-27
    ([ADR-0104](0104-owner-identity-links.md#amendment-a-linked-record-counts-like-any-other-match-2893)).
-   The write also needs the stored decision's manifest to match this version's
-   instruction, output schema and cleanup choices. The book link condition is
+   The write also needs the stored decision's manifest to match the cleanup
+   choices and this version's instruction and output schema, or an earlier
+   version's that this one still accepts answers from (#2973, accepted
+   2026-12-29). The book link condition is
    new for Automatic: until now only the owner's own choice was refused after
    the link changed.
 3. **The write path is unchanged.** Consent, backup readiness, plan

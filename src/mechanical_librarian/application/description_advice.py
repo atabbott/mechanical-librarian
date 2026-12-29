@@ -25,19 +25,22 @@ from mechanical_librarian.application.reviewer_answers import (
     ReviewerAnswerStore,
     reviewer_answer_key,
 )
-from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
+from mechanical_librarian.application.reviewer_contracts import (
+    OpenRouterReviewerError,
+    earlier_reviewers,
+)
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.description_advice import (
-    DESCRIPTION_INSTRUCTION,
-    DESCRIPTION_OUTPUT_SCHEMA,
+    DESCRIPTION_WORDINGS,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
     DescriptionAdviceFailure,
     DescriptionAdviceInput,
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
+    DescriptionPreferences,
     DescriptionRetry,
     description_digest,
     description_document,
@@ -131,6 +134,21 @@ class DescriptionPreparationRepository(Protocol):
     def description_advice_store(self) -> DescriptionAdviceStore: ...
 
 
+def description_requests(
+    report: MetadataReport, preferences: DescriptionPreferences
+) -> tuple[ContainedReviewRequest, ...]:
+    """The advice request `report` asks under these cleanup choices, then the
+    same question as each earlier release worded it, newest first. Raises
+    `ValueError` where the report offers nothing to advise."""
+    document = description_document(
+        DescriptionAdviceInput.from_report(report, preferences).model_dump()
+    )
+    return tuple(
+        ContainedReviewRequest(wording.instruction, document, wording.output_schema)
+        for wording in DESCRIPTION_WORDINGS
+    )
+
+
 def admit_description_reply(
     request: ContainedReviewRequest, document: object
 ) -> DescriptionAdviceOutput:
@@ -202,10 +220,12 @@ class DescriptionAdviceService:
         preparation serves it (#2062). A report with nothing to advise
         removes the case's pending request, which nothing could serve.
 
-        With an answer store, an answer kept for the same request, engine,
-        model and profile is admitted as a live reply would be and no request
-        is sent (ADR-0112); a refused one is deleted and the request is sent.
-        A retry always asks, and its answer replaces the kept one.
+        With an answer store, an answer kept for the same question and the
+        owner's choice of reviewer is admitted as a live reply would be and no
+        request is sent, whichever release asked it (ADR-0112); a refused one
+        is deleted. The candidate names the wording and model that wrote it.
+        The owner's Retry always asks, and its answer replaces the kept one;
+        an attempt the product repeats itself uses the kept one.
 
         Each recorded step waits while another connection holds the database:
         an attempt left started would answer nothing until a restart (#2968).
@@ -217,15 +237,11 @@ class DescriptionAdviceService:
         settings = self._settings()
         preferences = settings.cleanup()
         try:
-            projected = DescriptionAdviceInput.from_report(report, preferences)
-            request = ContainedReviewRequest(
-                DESCRIPTION_INSTRUCTION,
-                description_document(projected.model_dump()),
-                DESCRIPTION_OUTPUT_SCHEMA,
-            )
+            requests = description_requests(report, preferences)
         except ValueError:
             self._repository.discard_pending(binding.review_case_id)
             return None
+        request = requests[0]
         revision, engine, model, profile = identity
         request_identity = description_digest(
             {
@@ -259,39 +275,54 @@ class DescriptionAdviceService:
         ):
             return None
 
-        def admitted_candidate(document: object) -> DescriptionAdviceCandidate:
+        def admitted_candidate(
+            document: object,
+            asked: ContainedReviewRequest = request,
+            wrote: tuple[str, bytes] = (model, profile),
+        ) -> DescriptionAdviceCandidate:
             return DescriptionAdviceCandidate.create(
                 attempt_id=attempt_id,
                 request_identity=request_identity,
-                request_digest=request.digest,
+                request_digest=asked.digest,
                 instruction_digest=hashlib.sha256(
-                    request.instruction.encode()
+                    asked.instruction.encode()
                 ).hexdigest(),
-                schema_digest=hashlib.sha256(
-                    request.output_schema.encode()
-                ).hexdigest(),
+                schema_digest=hashlib.sha256(asked.output_schema.encode()).hexdigest(),
                 preferences_digest=description_digest(preferences.model_dump()),
-                profile_digest=hashlib.sha256(profile).hexdigest(),
+                profile_digest=hashlib.sha256(wrote[1]).hexdigest(),
                 engine=engine,
-                model=model,
+                model=wrote[0],
                 access_revision=revision,
-                output=admit_description_reply(request, document),
+                output=admit_description_reply(asked, document),
                 created_at=self._clock(),
             )
 
-        candidate = None
-        key = description_rewrite_answer_key(request, engine, model, profile)
-        kept = (
+        def kept_candidate(
+            answers: ReviewerAnswerStore,
+        ) -> DescriptionAdviceCandidate | None:
+            for asked in requests:
+                for wrote in (
+                    (model, profile),
+                    *earlier_reviewers("description_rewrite", engine, model),
+                ):
+                    key = description_rewrite_answer_key(asked, engine, *wrote)
+                    kept = answers.get("description_rewrite", key)
+                    if kept is None:
+                        continue
+                    try:
+                        return admitted_candidate(kept, asked, wrote)
+                    except (ValueError, ContainedReviewerError):
+                        answers.discard("description_rewrite", key, kept)
+                        emit_reviewer_answer_fault(
+                            "description_rewrite", "answer_refused"
+                        )
+            return None
+
+        candidate = (
             None
-            if self._answers is None or retried
-            else self._answers.get("description_rewrite", key)
+            if self._answers is None or retried == "owner"
+            else kept_candidate(self._answers)
         )
-        if kept is not None and self._answers is not None:
-            try:
-                candidate = admitted_candidate(kept)
-            except (ValueError, ContainedReviewerError):
-                self._answers.discard("description_rewrite", key, kept)
-                emit_reviewer_answer_fault("description_rewrite", "answer_refused")
         failure: DescriptionAdviceFailure | None = (
             None if candidate is not None else "unavailable"
         )
@@ -321,7 +352,11 @@ class DescriptionAdviceService:
                 failure = "invalid_output"
                 candidate = admitted_candidate(document)
                 if self._answers is not None:
-                    self._answers.put("description_rewrite", key, document)
+                    self._answers.put(
+                        "description_rewrite",
+                        description_rewrite_answer_key(request, engine, model, profile),
+                        document,
+                    )
                 failure = None
         except ContainedReviewerError as error:
             failure = (
