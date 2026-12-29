@@ -392,13 +392,13 @@ kept this way only if both cite the same evidence and neither is part of a
 combination. Otherwise it stays your choice. When the current title and a
 different one each have enough support to be chosen, the title is your choice.
 
-When the ISBN and title explicitly conflict on something material, the title
-stays your choice even if a proposed value equals the current title. The
-current title is kept in three cases: two or more sources state it and
-outnumber every other; your file and two sources state it, one found by the
-book's own ISBN, and one source disagrees; or no other title is offered, nor
-given by the book's own ISBN. The last two ask for a different edition.
-Automatic records the conflict without suspending automatic titles.
+When the ISBN and title conflict on something material, the title stays your
+choice even if a proposed value equals the current title. The current title is
+kept in three cases: two or more sources state it and outnumber every other;
+your file and two sources state it, one found by the book's own ISBN, and one
+source disagrees; or no other title is offered, nor given by the book's own
+ISBN. The last two still ask when a record is of another edition. Automatic
+records the conflict without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
 series beside a kept title. That grants no title change, sequence exemption or

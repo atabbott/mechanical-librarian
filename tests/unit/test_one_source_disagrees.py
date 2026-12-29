@@ -210,9 +210,11 @@ def test_a_title_with_no_rival_never_outvotes_the_linked_book() -> None:
         reason=None,
         anchor=("Linked Title", ("Ada Author",)),
     )
+    linked = link_record_identity(facts.lookup)
+    assert linked is not None
     record = ProviderCandidate(
         edition,
-        link_record_identity(facts.lookup),
+        linked,
         tuple(
             _claim(provider, edition, kind, value, scope=scope, role=role, order=order)
             for order, (kind, value, scope, role) in enumerate(
@@ -318,7 +320,7 @@ def test_a_title_kept_over_another_work_still_holds_that_works_cover(
     options, unoffered_record, held
 ) -> None:
     """The cover is held exactly where it was before #2999 (ADR-0093)."""
-    report = isbn_title_report(**{**_STRAY, **options})  # type: ignore[arg-type]  # reason: the builder's keywords are typed one by one.
+    report = isbn_title_report(**{**_STRAY, **options})
     if unoffered_record:
         report = _another_record(report)
     assert _result(report).outcome is ProposalOutcome.KEEP
