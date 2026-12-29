@@ -1055,7 +1055,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         The third element says whether the new attempt is a retry, and whose,
         so the owner's asks the reviewer rather than reuse a kept answer
         (ADR-0112). An explicit `retry` is the owner's; a pending one is the
-        owner's or the product's, as it was recorded (#2833).
+        owner's or the product's, as it was recorded (#2833). One the product
+        repeats for an owner's Retry that a limit or a pause refused is still
+        the owner's.
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
@@ -1119,6 +1121,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "WHERE c.request_identity=? AND a.state='succeeded' ORDER BY a.rowid DESC LIMIT 1",
                 (request_identity,),
             ).fetchone()
+            if (
+                asked_again == "product"
+                and candidate_row is not None
+                and prior is not None
+                and prior[1] == "failed"
+            ):
+                # An answered question fails later only on the owner's Retry,
+                # which must not get back the answer it was pressed to replace.
+                asked_again = "owner"
             if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)

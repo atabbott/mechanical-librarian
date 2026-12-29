@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,71 @@ def test_a_question_the_product_repeats_itself_uses_its_kept_answer(
             pass
         assert volume.taken() == dict.fromkeys(TASKS, 0)
     assert volume.published()["description_rewrite"] == 2
+
+
+@pytest.mark.parametrize("refused_by", ["daily", "credit"])
+def test_an_owners_retry_repeated_after_a_refusal_still_asks(
+    volume: _Volume, refused_by: str
+) -> None:
+    """The owner's Retry asks for a new answer. One refused at the daily limit
+    or without credit is repeated by the product, and is still the owner's: it
+    never gets back the kept answer it was pressed to replace (#2973)."""
+    with volume.composed(kept=True):
+        pass
+    assert volume.taken() == dict.fromkeys(TASKS, 2)
+    failure = "daily_limit" if refused_by == "daily" else "unavailable"
+    if refused_by == "daily":
+        volume.description_daily_requests = 2
+    else:
+        volume.refusal[0] = "quota_exhausted"
+    _retry_one_description(volume)
+    with volume.composed(kept=True):
+        pass
+    volume.taken()
+    with sqlite3.connect(volume.database) as connection:
+        # An earlier day's: attempts carry the wall clock, not the volume's.
+        assert (
+            connection.execute(
+                "UPDATE description_advice_attempts SET created_at=10,updated_at=10 "
+                "WHERE state='failed' AND failure=?",
+                (failure,),
+            ).rowcount
+            == 1
+        )
+
+    volume.description_daily_requests = 5_000
+    volume.refusal[0] = None
+    volume.now += 30 * 86_400
+    if refused_by == "credit":
+        _release_hold(volume)
+    asked = 0
+    for _ in range(3):
+        with volume.composed(kept=True):
+            pass
+        asked += volume.taken()["description_rewrite"]
+    assert asked == 1
+
+
+def _retry_one_description(volume: _Volume) -> None:
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        (case_id,) = repository._connection.execute(
+            "SELECT review_case_id FROM current_description_advice ORDER BY 1"
+        ).fetchone()
+        repository.description_advice_store().request_retry(case_id, int(time.time()))
+    finally:
+        repository.close()
+
+
+def _release_hold(volume: _Volume) -> None:
+    """End the service's pause as an answer from it does."""
+    repository = open_repository(volume.database, cross_thread=True)
+    try:
+        store = repository.reviewer_access_store()
+        revision = store.read()[0].revision
+        assert store.release_hold("openrouter", revision, volume.now)
+    finally:
+        repository.close()
 
 
 def test_a_cover_suggestion_kept_under_an_earlier_schema_is_used(
