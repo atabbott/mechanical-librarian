@@ -180,6 +180,38 @@ def test_a_charge_that_met_a_held_database_closes_at_what_it_cost(
         assert _month(connection) == closed
 
 
+def test_a_charge_whose_closing_failed_otherwise_is_not_closed_later(
+    volume: _Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether it closed is then unknown, and its id could be another
+    question's by the next wake: a failure after the commit is not repeated."""
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        store = ReviewerAccessStore(connection)
+        operations = ReviewerAccessOperations(
+            store,
+            openrouter_factory=lambda *_args: None,  # type: ignore[arg-type]
+            clock=lambda: volume.now,
+        )
+        identity = (operations.read().revision, "openrouter", "synthetic/reviewer", b"")
+        settle = store.settle_question
+
+        def after(*args: Any, **kwargs: Any) -> None:
+            settle(*args, **kwargs)
+            raise RuntimeError("transaction serialization release failed")
+
+        first = operations._charge("description_rewrite", identity)
+        first.open(1_000)
+        with monkeypatch.context() as patched:
+            patched.setattr(store, "settle_question", after)
+            first.settle(400)
+        second = operations._charge("description_rewrite", identity)
+        second.open(2_000)
+        operations.resume_after_spending()
+        assert _month(connection) == (1, 1, 400, 0)
+        second.settle(700)
+        assert _month(connection) == (0, 2, 1_100, 0)
+
+
 @pytest.mark.parametrize("lowered_after", (False, True))
 def test_a_reads_end_is_kept_until_its_group_is_settled(
     volume: _Volume, holder: sqlite3.Connection, monkeypatch: Any, lowered_after: bool

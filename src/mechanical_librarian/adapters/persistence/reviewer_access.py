@@ -24,12 +24,14 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     release_spending_covers,
     spending_cover_members,
 )
+from mechanical_librarian.adapters.persistence.transactions import released_plain_busy
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
     HoldReason,
     LimitedTask,
     OpenedQuestion,
     QuestionRefusal,
+    ReviewerAccessBusyError,
     ReviewerAccessRepositoryError,
     ReviewerDailyLimit,
     ReviewerHold,
@@ -721,8 +723,12 @@ class ReviewerAccessStore(ReviewerRequestCounting):
                         )
                     self._unconfirmed_run(engine, question, confirmed, now)
                 transaction.commit()
-            except BaseException:
+            except BaseException as error:
                 transaction.rollback()
+                if released_plain_busy(error, transaction):
+                    raise ReviewerAccessBusyError(
+                        "reviewer access is unavailable"
+                    ) from error
                 raise
             return confirmed
 

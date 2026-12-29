@@ -182,6 +182,10 @@ class ReviewerAccessRepositoryError(RuntimeError):
     """Value-free persistence contract failure."""
 
 
+class ReviewerAccessBusyError(ReviewerAccessRepositoryError):
+    """Another connection held the database, and nothing changed (#2968)."""
+
+
 CreditRefusal = Literal["quota_exhausted", "spend_limit_reached"]
 # Why a service is paused: it refused for credit, or, while a monthly limit
 # is set, did not confirm what 3 different questions in a row cost (ADR-0120
@@ -1160,8 +1164,8 @@ class ReviewerAccessOperations:
         self._weighed: object = None
         self._suggestions_held = False
         # The limit's revision a read ended under, until the group it left
-        # is settled; and each charge whose closing failed, its row still
-        # open, so its id is not another question's (#2968).
+        # is settled; and each charge whose closing met a held database, its
+        # row still open, so its id is not another question's (#2968).
         self._read_ended: int | None = None
         self._unclosed: deque[Callable[[], object]] = deque()
         # The owner's presses since the start, so a held suggestion goes out
@@ -2231,7 +2235,7 @@ class ReviewerAccessOperations:
         """The question's charge: opened in one ledger transaction with its
         daily count and its paused service's check, on this clock; closed
         best effort, since the answer's outcome stands, and again at the
-        next question or background wake when that fails (ADR-0120)."""
+        next question or background wake when it met a held database."""
         revision, engine, model = identity[0], identity[1], identity[2]
 
         def opening(
@@ -2275,9 +2279,11 @@ class ReviewerAccessOperations:
 
             try:
                 return cast("bool | None", self._serialized(close))
-            except Exception:  # noqa: BLE001 - the question's outcome stands
+            except ReviewerAccessBusyError:
                 self._unclosed.append(close)
-                return None
+            except Exception:  # noqa: BLE001 - the question's outcome stands
+                pass
+            return None
 
         return _QuestionCharge(identity, opening, closing, exempt=exempt)
 
@@ -2371,9 +2377,9 @@ class ReviewerAccessOperations:
             return None
 
     def _close_left_open(self) -> None:
-        """Close each charge whose closing failed, as it was reported, so the
-        month stops counting the most it could cost (#2968). The first that
-        fails again waits, with the rest, for the next question or wake."""
+        """Close each charge whose closing met a held database, as it was
+        reported, so the month stops counting the most it could cost (#2968).
+        Held again, the rest wait for the next question or wake."""
         for _ in range(len(self._unclosed)):
             try:
                 close = self._unclosed.popleft()
@@ -2381,9 +2387,11 @@ class ReviewerAccessOperations:
                 return
             try:
                 self._serialized(close)
-            except Exception:  # noqa: BLE001 - kept for the next question or wake
+            except ReviewerAccessBusyError:
                 self._unclosed.append(close)
                 return
+            except Exception:  # noqa: BLE001 - left for the next start
+                pass
 
     def paused_services(
         self, libraries: Collection[tuple[str, str]] | None = None
@@ -2904,6 +2912,7 @@ __all__ = [
     "ReviewerAccessFailure",
     "LabClient",
     "LabFactory",
+    "ReviewerAccessBusyError",
     "ReviewerAccessRepositoryError",
     "ReviewerAccessView",
     "ReviewerDispatch",
