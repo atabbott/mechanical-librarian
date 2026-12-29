@@ -33,9 +33,6 @@ brackets are GitHub issues.
 - Descriptions the adviser writes from now on come in paragraphs instead of one
   block. One already written keeps its form until its sources change or you
   press "Retry description advice" on its book (#2895).
-- Descriptions the adviser writes come in paragraphs instead of one block. The
-  instruction asks for them, so each description is asked for once more, at
-  your provider's price, and you are asked again about one you chose (#2895).
 - Book matching starts at "Same title and any author" instead of "Confirmed
   matches only". A value saved in Policy is kept. A file-managed install that
   leaves `review.work_identity` out moves to the wider value: its first start
