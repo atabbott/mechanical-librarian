@@ -1163,17 +1163,17 @@ def test_a_surprising_replay_document_is_a_fixed_refusal(document: str) -> None:
     assert _SENTINEL not in refused.value.message
 
 
-def _product_case(tmp_path: Path) -> Path:
-    """A product-built case: a kept title that holds the series name."""
+def _product_case(tmp_path: Path, title: str = "Vantry Codex (Quillmarsh)") -> Path:
+    """A product-built case: a kept title with the series name as a label."""
     database = tmp_path / "application.sqlite3"
     repository = open_repository(database)
     report = _bibliographic_report(
-        current_title="Quillmarsh Vantry Codex",
+        current_title=title,
         providers=(
             _bibliographic_source(
                 "catalogue",
                 "edition-1",
-                titles=("Quillmarsh Vantry Codex",),
+                titles=(title,),
                 series="Quillmarsh",
             ),
         ),
@@ -1209,6 +1209,22 @@ def test_the_child_replays_a_product_case_and_the_mirror_agrees(tmp_path: Path) 
     )
     assert not a3.stale_for_main(replay)
     assert a3.relax_r1(replay, _case()).admitted == ("series",)
+
+
+def test_the_mirror_agrees_on_a_series_the_books_own_title_names(
+    tmp_path: Path,
+) -> None:
+    """The name inside the book's own title vetoes nothing (#3000)."""
+    database = _product_case(tmp_path, "Quillmarsh and the Vantry Codex")
+    probe = a3.child_a3(REPOSITORY, database)
+    assert probe.failed == 0
+    (replay,) = probe.cases.values()
+    assert (replay.replay, replay.a3) == ("equal", ())
+    assert replay.combinations
+    assert not any(item.verdict for item in replay.combinations)
+    assert not any(
+        a3.clauses(item, same_name_rule=True) for item in replay.combinations
+    )
 
 
 def test_the_child_reports_a_stored_set_altered_off_the_a3_fields(
@@ -1257,19 +1273,20 @@ def test_the_child_reads_a_source_without_the_same_name_rule(
     signature = (
         "    results: dict[TargetDestination, ProposalResult],\n"
         "    title_kept: bool,\n"
+        "    record_titles: frozenset[str] = frozenset(),\n"
         ") -> bool:\n"
-        "    alternatives = {"
     )
     call = (
-        "_duplicates_bibliographic_component(selections, targets, results, title_kept)"
+        "_duplicates_bibliographic_component(\n"
+        "        selections, targets, results, title_kept, record_titles\n"
+        "    )"
     )
     assert text.count(signature) == 1 and text.count(call) == 1
     text = text.replace(
         signature,
         "    results: dict[TargetDestination, ProposalResult],\n"
         ") -> bool:\n"
-        "    title_kept = False\n"
-        "    alternatives = {",
+        "    title_kept, record_titles = False, frozenset()\n",
     ).replace(call, "_duplicates_bibliographic_component(selections, targets, results)")
     module.write_text(text, encoding="utf-8")
     probe = a3.child_a3(old, database)

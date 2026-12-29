@@ -1,0 +1,155 @@
+"""A series whose name is part of the book's own title may fill its field (#3000)."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain import proposal_set
+from mechanical_librarian.domain.dropped_volume import series_name_in_own_title
+from mechanical_librarian.domain.metadata_report import TargetDestination
+from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
+from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.support.audiobook_reports import publish_audiobook_preview
+from tests.support.same_name_series import same_name_series_report
+from tests.unit.test_bibliographic_bundles import _bibliographic_report
+from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
+
+_TITLE = "Tide Cycle and the Glass Harbour"
+
+
+@pytest.mark.parametrize(
+    ("title", "name"),
+    (
+        (_TITLE, "Tide Cycle"),
+        ("Harbour 2033", "Harbour"),
+        ("Harbour's End", "Harbour"),
+        ("The Harbour Mystery", "Harbour"),
+        ("Return to the Tide-Cycle", "Tide Cycle"),
+        ("Tide Cycle Rising: A Novel", "The Tide Cycle"),
+    ),
+)
+def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
+    assert series_name_in_own_title(title, name)
+
+
+@pytest.mark.parametrize(
+    ("title", "name"),
+    (
+        ("Tide Cycle", "Tide Cycle"),
+        ("The Tide Cycle Trilogy", "Tide Cycle"),
+        ("The Glass Harbour (Tide Cycle)", "Tide Cycle"),
+        ("(Tide Cycle) The Glass Harbour", "Tide Cycle"),
+        ("The Glass Harbour: Tide Cycle", "Tide Cycle"),
+        ("Tide Cycle: The Glass Harbour", "Tide Cycle"),
+        ("The Glass Harbour, a Tide Cycle Novel", "Tide Cycle"),
+        ("The Glass Harbour a Tide Cycle Novel", "Tide Cycle"),
+        ("Tide Cycle 02 - The Glass Harbour", "Tide Cycle"),
+        ("Tide Cycle 2 The Glass Harbour", "Tide Cycle"),
+        ("Tide Cycle Book Two", "Tide Cycle"),
+        ("Book 2 of the Tide Cycle", "Tide Cycle"),
+        ("The Glass Harbour Tide Cycle II", "Tide Cycle"),
+        ("The Glass Harbour", "Tide Cycle"),
+        ("Tidecycles", "Tide Cycle"),
+        ("The Glass Harbour", ""),
+    ),
+)
+def test_a_label_or_another_word_is_not(title, name) -> None:
+    assert not series_name_in_own_title(title, name)
+
+
+def _series(title: str, record_title: str, name: str, sequence: str | None = "1"):
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=title,
+            providers=(
+                _bibliographic_source(
+                    "catalogue",
+                    "edition-1",
+                    titles=(record_title,),
+                    series=name,
+                    sequence=sequence,
+                ),
+            ),
+        )
+    )
+    return {value.destination: value for value in proposal.results}, proposal
+
+
+def test_the_series_is_offered_beside_the_kept_title() -> None:
+    results, proposal = _series(_TITLE, _TITLE, "Tide Cycle")
+    assert results[TargetDestination.TITLE].outcome is ProposalOutcome.KEEP
+    assert (
+        results[TargetDestination.SERIES].outcome
+        is not ProposalOutcome.UNRESOLVED_CHOICE
+    )
+    assert len(proposal.bibliographic_combinations) == 1
+
+
+@pytest.mark.parametrize(
+    ("title", "record_title", "name", "sequence"),
+    (
+        ("The Glass Harbour (Tide Cycle)",) * 2 + ("Tide Cycle", "1"),
+        # The title gives the series number too.
+        ("Tide Cycle and the 7 Harbours",) * 2 + ("Tide Cycle", "7"),
+    ),
+    ids=("label", "number_in_title"),
+)
+def test_a_title_that_states_the_series_still_holds_it(
+    title, record_title, name, sequence
+) -> None:
+    results, proposal = _series(title, record_title, name, sequence)
+    assert results[TargetDestination.SERIES].reasons == (
+        "no_safe_bibliographic_combination",
+    )
+    assert proposal.bibliographic_combinations == ()
+
+
+@pytest.mark.parametrize(
+    ("record_titles", "vouched"),
+    (
+        ({_TITLE}, True),
+        ({"Tide Cycle and the Glass Harbor"}, True),
+        ({"The Glass Harbour"}, False),
+        ({"The Glass Harbour (Tide Cycle)"}, False),
+        (set(), False),
+    ),
+)
+def test_the_record_that_gives_the_series_writes_the_name_in_its_title(
+    record_titles, vouched
+) -> None:
+    named = proposal_set._series_named_in_title(
+        _TITLE, "Tide Cycle", frozenset(record_titles)
+    )
+    assert named is vouched
+
+
+@pytest.mark.parametrize(
+    ("media", "title", "name"),
+    (("ebook", _TITLE, "Tide Cycle"), ("audiobook", "", "Synthetic")),
+)
+def test_automatic_fills_the_series(
+    tmp_path: Path, media: str, title: str, name: str
+) -> None:
+    report = same_name_series_report(media, name=name, ebook_title=title)
+    with closing(open_repository(tmp_path / "series.sqlite")) as repository:
+        case_id, _ = publish_audiobook_preview(
+            repository,
+            report,
+            ("series", "title_layout"),
+            selected_options={
+                "series": "primary_narrative",
+                "title_layout": "preserve",
+            },
+        )
+        outcomes = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 4)
+        )
+    series = next(v for v in outcomes.outcomes if v.destination == "series")
+    assert (series.disposition, series.reason_code) == (
+        "candidate",
+        "unique_supported_candidate",
+    )
