@@ -56,13 +56,16 @@ def _settings() -> OwnerSettingsOperations:
 
 
 @contextmanager
-def _live(tmp_path: Path, *, activity: bool = False) -> Iterator[_Live]:
-    """With `activity`, Activity's ledger reads the same store."""
+def _live(
+    tmp_path: Path, *, activity: bool = False, name: str = SENTINEL
+) -> Iterator[_Live]:
+    """With `activity`, Activity's ledger reads the same store; `name` is the
+    unknown name."""
     repository, _ = genre_store(
         tmp_path / "store",
         (
-            ((SENTINEL, "Fantasy"), (SENTINEL,)),
-            ((SENTINEL,), None),
+            ((name, "Fantasy"), (name,)),
+            ((name,), None),
         ),
         cross_thread=True,
     )

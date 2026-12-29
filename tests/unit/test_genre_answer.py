@@ -281,18 +281,34 @@ def _press(
 @pytest.mark.parametrize(
     ("name", "genres", "expected"),
     (
-        ("Weird West", ("Horror",), "Chose Horror for Weird West on 2 works"),
-        ("Weird West", None, "Chose to remove Weird West from 2 works"),
+        ("Weird West", ("Horror",), "Chose Horror for Weird West on"),
+        ("Weird West", None, "Chose to remove Weird West from"),
     ),
 )
 def test_the_activity_search_is_the_press_rows_own_words(
     name: str, genres: tuple[str, ...] | None, expected: str
 ) -> None:
-    """S-8: the words are the change the press's Activity row reads."""
+    """S-8: the words start the change the press's Activity row reads, and
+    leave out its count, which moves while the press still runs."""
 
-    address = activity_address(_press(name, genres, 0), 2, 0)
+    address = activity_address(_press(name, genres, 0), 0)
     assert address == {"q": expected, "range_days": 30}
-    assert genre_answer_change(name, genres, 2).compact == expected
+    for chosen, works in ((0, "0 works"), (1, "1 work"), (200, "200 works")):
+        change = genre_answer_change(name, genres, chosen)
+        assert change.compact == f"{expected} {works}"
+
+
+@pytest.mark.parametrize("genres", (("G" * 512, "H" * 512), ("G" * 512,), None))
+def test_a_change_with_long_names_fits_an_activity_row(
+    genres: tuple[str, ...] | None,
+) -> None:
+    """An Activity change holds 512 characters: long names are cut, and the
+    count and the search still read."""
+    change = genre_answer_change("N" * 512, genres, 200)
+    assert len(change.compact) <= 512 and len(change.sentence) <= 512
+    assert change.compact.endswith(" 200 works") and "N…" in change.compact
+    q = str(activity_address(_press("N" * 512, genres, 0), 0)["q"])
+    assert change.compact.startswith(q)
 
 
 def test_a_long_name_is_cut_to_what_activity_search_takes() -> None:
@@ -300,7 +316,7 @@ def test_a_long_name_is_cut_to_what_activity_search_takes() -> None:
     of the row's words that Activity's route takes as typed and folded."""
 
     name = "Ŀ" * 500
-    q = str(activity_address(_press(name, ("Horror",), 0), 1, 0)["q"])
+    q = str(activity_address(_press(name, ("Horror",), 0), 0)["q"])
     assert 1 <= len(q) <= 128 and len(search_fold(q)) <= 128
     words = genre_answer_change(name, ("Horror",), 1).compact
     assert words.startswith(q) and search_fold(q) in search_fold(words)
@@ -314,5 +330,5 @@ def test_the_activity_days_reach_back_to_the_press_with_a_day_to_spare(
 ) -> None:
 
     now = 100 * 86_400
-    address = activity_address(_press("Weird West", ("Horror",), now - age), 1, now)
+    address = activity_address(_press("Weird West", ("Horror",), now - age), now)
     assert address["range_days"] == days

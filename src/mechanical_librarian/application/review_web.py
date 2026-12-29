@@ -3445,8 +3445,10 @@ class RecordHumanDecision:
             previous = None
             written: tuple[object] | None = None
             if outcome == "owner_entered":
-                # A contextual row offers no owner entry, so it takes none.
-                if any(
+                # A contextual row offers no owner entry, so it takes none. An
+                # applied genre answer is not one typed there: a work holds
+                # the name whether or not a source offers it genres (#1347).
+                if applied is None and any(
                     field["destination"] == destination
                     and field["inventory_role"] == "contextual"
                     for field in cast(

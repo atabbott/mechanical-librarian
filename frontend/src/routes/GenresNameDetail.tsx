@@ -253,7 +253,6 @@ const applyCopy = {
   noAnswer: (name: string) =>
     `Mechanical Librarian did not answer. Try again to finish applying the answer for ${isolated(name)}.`,
   notRetried: 'Nothing was tried again.',
-  noAnswerRetry: 'Mechanical Librarian did not answer, so nothing was tried again.',
   more: (n: number, name: string) =>
     `${number(n)} more still ${n === 1 ? 'holds' : 'hold'} ${isolated(name)}.`,
 }
@@ -402,7 +401,7 @@ function ApplyResult({ status }: { status: GenreApplyStatus }) {
     status.writing > 0
       ? status.changed > 0
         ? applyCopy.soFar(status.changed, status.chosen)
-        : applyCopy.writing(status.chosen)
+        : applyCopy.writing(status.writing)
       : status.stopped_connection > 0
         ? status.changed > 0
           ? applyCopy.partWay(status.changed, status.chosen)
@@ -551,6 +550,8 @@ function ApplyAnswer({
         failure: next,
         attempt: next === 'silent' || next === 'refused' ? attempt : null,
       })
+      // A retry with no answer may have moved works on: read how they stand.
+      if (attempt.kind === 'retry' && next === 'silent') void refresh()
     }
   }
   const apply = () => {
@@ -588,6 +589,13 @@ function ApplyAnswer({
         .find((element) => element?.isConnected && element.textContent) ?? owner.home.current(),
   )
   const partWay = status?.writing === 0 && status.stopped_connection > 0
+  // A retry with no answer that did reach the server: once the works read shows
+  // it moved on, the result line says how it went.
+  const retryOvertaken =
+    press.attempt?.kind === 'retry' && !sending && failure !== undefined && !partWay
+  useEffect(() => {
+    if (retryOvertaken) store.set(key, { failure: undefined, attempt: null })
+  }, [retryOvertaken, store, key])
   const applyButton = (
     <button
       type="button"
@@ -705,8 +713,13 @@ function ApplyAnswer({
               , so nothing was saved.
             </p>
           ) : press.attempt?.kind === 'retry' ? (
-            // The part-way box's own button tries again.
-            <p>{failure === 'silent' ? applyCopy.noAnswerRetry : applyCopy.notRetried}</p>
+            // The part-way box's own button tries again. With no answer, the
+            // server may have tried some or all of the works.
+            <p>
+              <Isolates
+                text={failure === 'silent' ? applyCopy.noAnswer(name.name) : applyCopy.notRetried}
+              />
+            </p>
           ) : (
             <>
               <p>
@@ -806,6 +819,21 @@ export function NameDetail({
           <p className="genres-note genres-held-note">
             <Isolates text={copy.stillHeld(holding, name.name)} />
           </p>
+        ) : held.isLoadingError ? (
+          <div className="covers-failure" role="alert">
+            <p>{copy.failed}</p>
+            <button
+              type="button"
+              onClick={() =>
+                // Try again goes with the failure, so focus returns to the name.
+                void held.refetch().then((again) => {
+                  if (!again.isError) focusSoon(() => titleRef.current)
+                })
+              }
+            >
+              {copy.retry}
+            </button>
+          </div>
         ) : null
       ) : null}
       {answering ? (

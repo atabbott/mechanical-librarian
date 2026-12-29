@@ -689,7 +689,32 @@ describe('applying a genre answer: the screen (#1347)', () => {
     expect(screen.queryByRole('button', { name: 'Apply to 2 works' })).toBeNull()
   })
 
-  it('S-15 says a retry that got no answer tried nothing again, and the box keeps its button', async () => {
+  it('counts only the works still being written while others have stopped', async () => {
+    renderRoute(
+      entry('Weird West'),
+      applyHttp({
+        latest: status({ changed: 0, writing: 2, stopped_connection: 5 }),
+        listing: 0,
+      }),
+    )
+    expect(await resultLine('Writing genres to 2 works…')).toBeVisible()
+  })
+
+  it('says a failed first read of the works, and Try again reads them', async () => {
+    const user = userEvent.setup()
+    const http = applyHttp()
+    http.getGenreWorks.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    renderRoute(entry('Weird West'), http)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Genres could not be loaded.')
+    expect(screen.queryByRole('button', { name: /^Apply to/u })).toBeNull()
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: 'Apply to 9 works' })).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Weird West' })).toHaveFocus())
+  })
+
+  it('S-15 says a retry got no answer without saying nothing was tried, and the box keeps its button', async () => {
     const user = userEvent.setup()
     const http = applyHttp({
       latest: status({ changed: 5, writing: 0, stopped_connection: 2 }),
@@ -701,7 +726,7 @@ describe('applying a genre answer: the screen (#1347)', () => {
     await user.click(press)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
-      'Mechanical Librarian did not answer, so nothing was tried again.',
+      'Mechanical Librarian did not answer. Try again to finish applying the answer for Weird West.',
     )
     // No second button: the box's own button tries again.
     expect(within(alert).queryByRole('button')).toBeNull()
@@ -714,6 +739,31 @@ describe('applying a genre answer: the screen (#1347)', () => {
     expect(http.retryGenreApplication).toHaveBeenCalledTimes(2)
     expect(http.retryGenreApplication).toHaveBeenLastCalledWith(applicationId)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('S-15 shows how a retry whose answer was lost went once the works are read again', async () => {
+    const user = userEvent.setup()
+    const http = applyHttp({
+      latest: status({ changed: 5, writing: 0, stopped_connection: 2 }),
+      listing: 0,
+    })
+    http.retryGenreApplication.mockImplementationOnce(async () => {
+      // The server took the retry; its answer never arrived whole.
+      http.state.latest = status({ changed: 6, writing: 1 })
+      throw new UncertainMutationError({
+        operation: 'retry',
+        responseStatus: 200,
+        at: 'x',
+        reason: 'y',
+      })
+    })
+    renderRoute(entry('Weird West'), http)
+    await user.click(await screen.findByRole('button', { name: 'Apply to 2 works' }))
+    const line = await resultLine('Changed 6 of 7 works so far.')
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(line).toHaveFocus()
+    expect(document.body.textContent).not.toMatch(/nothing was tried/iu)
+    expect(http.retryGenreApplication).toHaveBeenCalledTimes(1)
   })
 
   it.each([

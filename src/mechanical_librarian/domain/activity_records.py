@@ -61,6 +61,7 @@ __all__ = [
     "activity_result_label",
     "activity_search_text",
     "genre_answer_change",
+    "genre_answer_words",
     "readable_activity_event",
     "project_readable_activity_event",
     "say_last_try",
@@ -778,25 +779,41 @@ _GENRE_ANSWER_SKIPS = (
 )
 
 
+# A name or genre may be 512 characters long and an Activity change holds 512
+# in all, so each of the three it can name is cut to leave room for its words.
+_GENRE_WORDS_LENGTH = 150
+
+
+def _genre_word(value: str) -> str:
+    text = plain_text(value) or ABSENT
+    if len(text) <= _GENRE_WORDS_LENGTH:
+        return text
+    return text[: _GENRE_WORDS_LENGTH - 1].rstrip() + "…"
+
+
+def genre_answer_words(name: str, genres: Sequence[str] | None) -> str:
+    """How the row of a press that applied a genre name's answer starts, up to
+    its count of works: Activity's search finds the row by it, however many
+    works the press has reached (#1347, N16)."""
+    named = _genre_word(name)
+    if genres:
+        return f"Chose {' and '.join(map(_genre_word, genres))} for {named} on"
+    return f"Chose to remove {named} from"
+
+
 def genre_answer_change(
     name: str, genres: Sequence[str] | None, chosen: int
 ) -> ReadableChange:
     """What a press that applied a genre name's answer changed, as its
-    Activity row reads; its compact form finds that row by Activity's search
-    (#1347, N16)."""
-    named = plain_text(name) or ABSENT
-    labels = [plain_text(genre) or ABSENT for genre in genres or ()]
+    Activity row reads (#1347, N16)."""
     works = _counted(chosen, "work", "works")
-    if labels:
-        chose = " and ".join(labels)
+    compact = f"{genre_answer_words(name, genres)} {works}"
+    if genres:
+        chose = " and ".join(map(_genre_word, genres))
         return ReadableChange(
-            f"Chose {chose} for {named} on {works}",
-            f"Chose {chose} in place of {named} on {works}.",
+            compact, f"Chose {chose} in place of {_genre_word(name)} on {works}."
         )
-    return ReadableChange(
-        f"Chose to remove {named} from {works}",
-        f"Chose to remove {named} from {works}.",
-    )
+    return ReadableChange(compact, f"{compact}.")
 
 
 def _genre_answer_facts(
