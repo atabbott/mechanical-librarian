@@ -31,8 +31,7 @@ brackets are GitHub issues.
   - On ebooks, Automatic no longer writes marketing copy as a subtitle, and asks
     before a new title drops a series name the book keeps nowhere else.
     Attention lists such a title on audiobooks too, where it was held back
-    without asking. When you are asked about the series and it offers that
-    name and number, the title is written and only the series asks. It fills
+    without asking. Once the book has a series, the title is written. It fills
     over a placeholder or cut-off description. "Replace a promotional subtitle"
     now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
     source states it.

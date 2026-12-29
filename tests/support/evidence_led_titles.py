@@ -128,7 +128,6 @@ def isbn_title_report(
     target_series: tuple[TargetSeries, ...] = (),
     lane_statuses: Mapping[tuple[str, int], ProviderStatus] | None = None,
     each_provider_authors: tuple[tuple[str, ...], ...] | None = None,
-    provider_series: tuple[str, str] | None = None,
 ) -> MetadataReport:
     local = [
         consensus_local_title(current),
@@ -303,15 +302,6 @@ def isbn_title_report(
                     ),
                 ]
             )
-            if provider_series is not None:
-                claims.extend(
-                    _claim(name, identity, kind, value, scope=ClaimScope.WORK, order=9)
-                    for kind, value in zip(
-                        (ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE),
-                        provider_series,
-                        strict=True,
-                    )
-                )
             if provider_languages and provider_languages[i] is not None:
                 claims.append(
                     _claim(

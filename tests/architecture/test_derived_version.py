@@ -288,7 +288,7 @@ PINNED: dict[int, tuple[str, int]] = {
     83: ("15f4fcba4e77ec1b81a9b8d78c86078032bae789e2daf4262b5debfc07513ad9", 1418),
     # Ebooks and audiobooks share ten automatic rules (#2992;
     # fixed-conservative-v71, deterministic-shadow-decision-policy-v46).
-    84: ("f3630e60c3972791116529a35b8142f0fcc839c9f13c10cb31428672f38a6506", 2992),
+    84: ("6d4dd72609e8015908b21775cd22c5de5de5cef3f801c378d0747489f350b76a", 2992),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

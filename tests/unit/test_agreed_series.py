@@ -17,10 +17,7 @@ from mechanical_librarian.application.metadata_report import (
     metadata_discovery_plan,
     provider_observation,
 )
-from mechanical_librarian.domain.agreed_series import (
-    agreed_series,
-    label_states_series,
-)
+from mechanical_librarian.domain.agreed_series import agreed_series
 from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
@@ -689,26 +686,3 @@ def test_a_linked_books_own_number_is_read_from_the_linked_title(
     field = _series(_linked(title=title, linked_title=linked_title))
 
     assert field.outcome == outcome
-
-
-@pytest.mark.parametrize(
-    ("label", "name", "sequence", "states"),
-    (
-        ("Saga Book 2", "Saga", "2", True),
-        ("The Saga, Book Two", "Saga", "2.0", True),
-        ("Book II of the Saga Series", "The Saga", "2", True),
-        ("A Saga Novel", "Saga", "2", True),
-        ("A Saga Novel", "Saga", None, True),
-        ("Saga Book 2", "Saga", "3", False),
-        ("Saga Book 2", "Saga", None, False),
-        ("Saga Book 2.5", "Saga", "2", False),
-        ("Book 2", "Saga", "2", False),
-        ("Other Saga Book 2", "Third Saga", "2", False),
-    ),
-)
-def test_a_label_says_no_more_than_the_offered_series(
-    label: str, name: str, sequence: str | None, states: bool
-) -> None:
-    """A title may lose the label only while the series question holds all of
-    it, its number too (#2992)."""
-    assert label_states_series(label, TargetSeries(name, sequence)) is states

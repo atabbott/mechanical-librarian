@@ -277,8 +277,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
   'subtitle:replace_descriptive': {
     admitted: 'a supported descriptive subtitle for this audiobook work',
     transformation: 'replaces only a recognized whole-field promotion',
-    effect:
-      'replaces an award, bestseller or adaptation announcement. On audiobooks it also fills an empty Subtitle',
+    effect: 'replaces a subtitle that is only an award, bestseller or adaptation announcement',
     fallback: 'keeps real descriptive text, and never clears a subtitle because sources lack one',
   },
   'date_precision:year': {

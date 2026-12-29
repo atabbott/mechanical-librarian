@@ -361,22 +361,6 @@ def _numbers(
     return frozenset(found)
 
 
-def label_states_series(label: str, series: TargetSeries) -> bool:
-    """Whether a title's series label says nothing an offered series does not.
-
-    The label holds the series name, and every number in it is the series'
-    own; a number that cannot be read is not (#2992).
-    """
-    text = label.translate(_APOSTROPHES)
-    names = frozenset(
-        {_bare_name(bibliographic_tokens(series.name.translate(_APOSTROPHES)))}
-    )
-    if _without_name(text, names) is None:
-        return False
-    numbers = _numbers((text,), names)
-    return None not in numbers and numbers <= {_number(series.sequence)}
-
-
 def _is_number(word: str) -> bool:
     if any(letter.isnumeric() for letter in word) or _OTHER_NUMBER.fullmatch(word):
         return True
@@ -393,9 +377,4 @@ def _word_number(word: str) -> Decimal | None:
     return Decimal(int(stated)) if stated is not None and isfinite(stated) else None
 
 
-__all__ = [
-    "AgreedSeries",
-    "agreed_series",
-    "label_states_series",
-    "title_gives_another_number",
-]
+__all__ = ["AgreedSeries", "agreed_series", "title_gives_another_number"]

@@ -804,9 +804,8 @@ How a recording is matched is in the
   complete cast, and it never confirms an identifier.
 
 On either medium, a title replacement that deletes a series label asks you. It
-does not when the series is already set or filled automatically with it, when
-an automatic subtitle split keeps the text, or when you are asked about the
-series and it offers the same name and number. The removed text is read in
+does not when the series is already set or filled automatically with it, or
+when an automatic subtitle split keeps the text. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.

@@ -9,7 +9,6 @@ from dataclasses import InitVar, dataclass
 from typing import Final, Literal, cast
 
 from mechanical_librarian.domain import audiobook_decision_qualification
-from mechanical_librarian.domain.agreed_series import label_states_series
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -32,7 +31,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
-    TargetSeries,
     canonical_texts,
     echoed_target_values,
 )
@@ -45,8 +43,6 @@ from mechanical_librarian.domain.proposal_set import (
     PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
     LevelEvidence,
-    ProposalAssessment,
-    ProposalOutcome,
     ProposalSet,
     canonical_target_fields,
     level_evidence,
@@ -493,24 +489,22 @@ def _title_strip_unkept_series(
     carried_subtitle: object,
     report: MetadataReport,
     proposal: ProposalSet,
-    routing: _RichRouting,
+    *,
+    series_preserved: bool,
 ) -> bool:
     """Whether a new title deletes a series label the book keeps nowhere else.
 
     The title, in a combination or not, removes a label while the same outcome
     set leaves the series unpopulated and unfilled. A subtitle the same
     decision writes that is the removed segment moves the label and keeps it
-    (#1252). So does a series question that offers what the label says: the
-    owner is asked about the series, and a second question would say nothing
-    more. Both media ask otherwise (#2992).
+    (#1252). Both media ask then (#2992).
     """
     removed = title_strip_series_label(
         current, desired, strip_series_names(report, proposal)
     )
     return not (
         removed is None
-        or routing.series_preserved
-        or any(label_states_series(removed, series) for series in routing.asked_series)
+        or series_preserved
         or (
             type(carried_subtitle) is str
             and title_identity_key(carried_subtitle) == title_identity_key(removed)
@@ -525,7 +519,8 @@ def _withdrawn_audiobook_identity(
     desired: object,
     report: MetadataReport,
     proposal: ProposalSet,
-    routing: _RichRouting,
+    *,
+    series_preserved: bool,
 ) -> bool:
     """Whether a qualified recording effect must reach the owner instead.
 
@@ -543,7 +538,7 @@ def _withdrawn_audiobook_identity(
             carried_subtitle,
             report,
             proposal,
-            routing,
+            series_preserved=series_preserved,
         )
     if identity == _NARRATORS_REPLACE_IDENTITY and type(desired) in {list, tuple}:
         # An `.opf` or `.nfo` narrator withheld as Audiobookshelf's record
@@ -789,8 +784,6 @@ class _RichRouting:
     rich_fields: tuple[tuple[str, str], ...]
     rich_routes: dict[str, tuple[str, str | None]]
     series_preserved: bool
-    # Every series the owner is asked about in the same outcome set.
-    asked_series: tuple[TargetSeries, ...]
     carried_subtitle: object
 
 
@@ -896,28 +889,6 @@ def _rich_routing(
         and rich["series"].outcome == "projected"
         and rich["series"].source_candidate_id is not None
     )
-    asked_series: tuple[TargetSeries, ...] = ()
-    if not series_preserved and (
-        destinations["series"] == "ask"
-        or (
-            rich_routes["series"][0] == "automatic"
-            and rich["series"].outcome == "abstain"
-        )
-    ):
-        asked_series = tuple(
-            member
-            for result in proposal.results
-            if result.destination is TargetDestination.SERIES
-            and result.outcome
-            in {
-                ProposalOutcome.PROPOSE_CHANGE,
-                ProposalOutcome.ACCEPTABLE_CHOICE,
-                ProposalOutcome.UNRESOLVED_CHOICE,
-            }
-            for alternative in result.alternatives
-            if alternative.assessment is not ProposalAssessment.PRESERVES_TARGET
-            for member in cast("tuple[TargetSeries, ...]", alternative.value.value)
-        )
     # A paired layout moves a stripped title segment into the subtitle fill
     # the same outcome set elects, so that segment is carried, not deleted.
     split_subtitle = (
@@ -960,7 +931,6 @@ def _rich_routing(
         rich_fields=rich_fields,
         rich_routes=rich_routes,
         series_preserved=series_preserved,
-        asked_series=asked_series,
         carried_subtitle=carried_subtitle,
     )
 
@@ -1073,7 +1043,7 @@ def _decision_policy_route(
             None,
             report,
             proposal,
-            routing,
+            series_preserved=routing.series_preserved,
         )
     ):
         drops_series = True
@@ -1113,7 +1083,7 @@ def _decision_policy_route(
             desired,
             report,
             proposal,
-            routing,
+            series_preserved=routing.series_preserved,
         ):
             identity = None
             drops_series = decision.destination == "title"

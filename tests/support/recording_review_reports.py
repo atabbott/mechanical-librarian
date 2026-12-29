@@ -220,8 +220,6 @@ def _recording_outcomes(
     report: MetadataReport,
     automatic: tuple[str, ...],
     options: dict[str, str] | None = None,
-    *,
-    ignored: tuple[str, ...] = (),
 ) -> dict[str, ShadowFieldOutcome]:
     """Project one recording's case under a policy routing `automatic` to Automatic."""
     from mechanical_librarian.domain.metadata_policy import (
@@ -237,7 +235,6 @@ def _recording_outcomes(
         for name in OPTION_CATALOGUE
     }
     destinations.update(dict.fromkeys(automatic, "automatic"))
-    destinations.update(dict.fromkeys(ignored, "ignore"))
     policy = resolve_policy(
         MetadataPolicyProfile.create(
             "F46 tranche", {**DEFAULT_OPTIONS, **(options or {})}, destinations

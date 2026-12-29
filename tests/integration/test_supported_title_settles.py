@@ -61,14 +61,12 @@ CURRENT = "The Ember Tide Protocol"
 LONGER = "The Ember Tide Protocol: A Novel"
 
 
-def _automatic_store(
-    root: Path, report: MetadataReport, **destinations: str
-) -> OwnerStore:
+def _automatic_store(root: Path, report: MetadataReport) -> OwnerStore:
     """A real store in Automatic under the built-in policy, before the report."""
     store = OwnerStore(root, None)
     builtin = MetadataPolicyProfile.builtin()
     profile = MetadataPolicyProfile.create(
-        "Titles", dict(builtin.options), dict(builtin.destinations) | destinations
+        "Titles", dict(builtin.options), dict(builtin.destinations)
     )
     store.activate(profile, report.target.library)
     return store
@@ -180,16 +178,11 @@ def _settled(store: OwnerStore) -> AutomaticDecision | None:
 def _asks_for_the_title(store: OwnerStore) -> bool:
     """Whether Attention lists the title, with every safety switch clear."""
     assert _settled(store) is None
-    return "title" in _asked(store)
-
-
-def _asked(store: OwnerStore) -> set[object]:
-    """Every field Attention lists."""
     page = BrowseReviewLibrary(store.repository).attention(
         search=None, limit=50, cursor=None
     )
     items = cast("list[dict[str, object]]", page["items"])
-    return {item["destination"] for item in items}
+    return "title" in {item["destination"] for item in items}
 
 
 @pytest.mark.parametrize(
@@ -317,21 +310,7 @@ def test_a_title_that_would_lose_the_series_asks_on_both_media(
 ) -> None:
     """The title is neither written nor dropped in silence: Attention lists it
     and the work's page says why (#2992)."""
-    report = (
-        isbn_title_report(
-            current="Example Title (Saga Book 2)",
-            titles=("Example Title",),
-            target_series=(TargetSeries("Saga", "2"),) if held else (),
-        )
-        if medium == "ebook"
-        else synthetic_audiobook_bibliographic_report(
-            title="Saltmarsh: Saltmarsh Chronicles, Book 1",
-            source_title="Saltmarsh",
-            source_subtitle=None if held else "Saltmarsh Chronicles, Book 1",
-            source_series=("Saltmarsh Chronicles", "1") if held else None,
-            target_series=("Saltmarsh Chronicles", "1") if held else None,
-        )
-    )
+    report = _title_with_a_series_label(medium, held)
     store = _automatic_store(tmp_path, report)
     store.publish(report)
     if held:
@@ -350,30 +329,35 @@ def test_a_title_that_would_lose_the_series_asks_on_both_media(
 
 
 @pytest.mark.parametrize("medium", ["ebook", "audiobook"])
-def test_a_title_is_written_while_the_series_question_offers_its_label(
+def test_a_title_held_for_its_series_is_written_once_the_series_is_set(
     tmp_path: Path, medium: str
 ) -> None:
-    """One question, not two: the owner is asked about the series, and the title
-    that no longer repeats it is written (#2992)."""
-    report = (
+    """The sentence on the work's page holds: with the series in the library,
+    the title question ends by itself (#2992)."""
+    report = _title_with_a_series_label(medium, False)
+    store = _automatic_store(tmp_path, report)
+    store.publish(report)
+    assert _asks_for_the_title(store)
+    store.publish(_title_with_a_series_label(medium, True))
+    decision = _title_decision(store)
+    assert decision is not None
+    assert decision.outcome == "candidate"
+    store.close()
+
+
+def _title_with_a_series_label(medium: str, held: bool) -> MetadataReport:
+    return (
         isbn_title_report(
             current="Example Title (Saga Book 2)",
             titles=("Example Title",),
-            provider_series=("Saga", "2"),
+            target_series=(TargetSeries("Saga", "2"),) if held else (),
         )
         if medium == "ebook"
         else synthetic_audiobook_bibliographic_report(
             title="Saltmarsh: Saltmarsh Chronicles, Book 1",
             source_title="Saltmarsh",
-            source_series=("Saltmarsh Chronicles", "1"),
+            source_subtitle=None if held else "Saltmarsh Chronicles, Book 1",
+            source_series=("Saltmarsh Chronicles", "1") if held else None,
+            target_series=("Saltmarsh Chronicles", "1") if held else None,
         )
     )
-    store = _automatic_store(tmp_path, report, series="ask")
-    store.publish(report)
-    decision = _settled(store)
-    assert decision is not None
-    assert decision.outcome == "candidate"
-    asked = _asked(store)
-    assert "series" in asked
-    assert "title" not in asked
-    store.close()
