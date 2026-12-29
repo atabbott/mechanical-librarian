@@ -159,11 +159,12 @@ the works both copies hold, in the same order.
 
 ## Genre list check
 
-Automatic does not write genres read through your
+Automatic writes genres read through your
 [genre list](../architecture/decisions/0118-a-genre-list-for-each-library.md)
-until you have checked a sample of what it would write and the check passes.
-Each library has its own list, so the check is for one library. To write the
-sheet:
+because a check like this one passed on a real library before that shipped
+([totals](../reference/qualification-provenance-current.json)). Run it to see
+how well the list reads your own books. Each library has its own list, so the
+check is for one library. To write the sheet:
 
 ```
 uv run python scripts/genre_list_sample.py --database "$COPY" \
