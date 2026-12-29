@@ -228,3 +228,46 @@ def test_a_refusal_names_no_file(tmp_path: Path) -> None:
     assert raised.value.__cause__ is None and raised.value.__suppress_context__
     assert not store._connection.in_transaction
     store.close()
+
+
+def test_a_store_of_the_first_version_is_refused_and_walked_again(
+    tmp_path: Path,
+) -> None:
+    """#1344's hashing step moved the store to mount-census-v2: a v1 file,
+    without the hash tables, is not this build's and is set aside."""
+    path = _path(tmp_path)
+    store = _store(tmp_path)
+    store.close()
+    connection = sqlite3.connect(path)
+    with connection:
+        connection.execute("DROP TABLE census_hash_runs")
+        connection.execute("DROP INDEX census_hashes_digest")
+        connection.execute("DROP TABLE census_hashes")
+        connection.execute("DROP INDEX census_files_size")
+    connection.close()
+    with pytest.raises(MetadataReportError):
+        open_mount_census(path, create=False)
+
+
+def test_only_a_mount_read_by_its_last_walk_and_compared_is_hashed(
+    tmp_path: Path,
+) -> None:
+    """Two mounts: one away at its last walk, then one not its library's
+    folder; the other is read (#1344)."""
+    store = _store(tmp_path)
+    for mount in ("m", "n"):
+        assert not store.hashable(mount)
+        _walk(store, 1, _file(), mount=mount)
+        assert not store.hashable(mount)
+        store.keep_result(mount, CensusResult("a", 2, "ready"), ())
+    assert store.hashable("m") and store.hashable("n")
+    # The mount is away: the walk after the one that read it failed.
+    _walk(store, 3, state="failed", mount="n")
+    assert store.hashable("m") and not store.hashable("n")
+    _walk(store, 4, _file(), mount="n")
+    assert store.hashable("n")
+    store.keep_result("m", CensusResult("b", 5, "folder_mismatch"), ())
+    store.keep_result("n", CensusResult("b", 5, "unavailable"), ())
+    assert not store.hashable("m") and not store.hashable("n")
+    store.keep_result("m", CensusResult("c", 6, "partial"), ())
+    assert store.hashable("m")

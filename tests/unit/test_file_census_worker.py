@@ -110,7 +110,7 @@ class _Catalogue:
     def item_files(self, _: str, library: str) -> Iterator[tuple[str, ItemFile]]:
         yield from sorted(self.lists.get(library, []), key=lambda one: one[1].path)
 
-    def inspect(self, _: str) -> tuple[CatalogueEntry, ...]:
+    def inspect(self, _: str, items: object = None) -> tuple[CatalogueEntry, ...]:
         return tuple(self.entries)
 
     def close(self) -> None:
@@ -314,8 +314,15 @@ def test_a_mount_is_walked_daily_and_a_vanished_file_leaves_the_list(
 def test_a_clock_set_back_walks_again(tmp_path: Path) -> None:
     lane = _settled(tmp_path)
     lane.now -= 2 * _DAY
+    # Its last read is dated ahead, so it says nothing of a file seen since.
+    lane.disk[b"C/C.epub"] = 3
     lane.census.check()
-    assert len(lane.walks) == 2
+    assert (len(lane.walks), lane.names(), lane.mount()["recent"]) == (2, [], 2)
+
+    lane.now += _HOUR
+    lane.catalogue.read("ebooks", lane.now)
+    lane.census.check()
+    assert [name for _, name, _ in lane.names()] == ["B.epub", "C.epub"]
 
 
 def test_a_partial_walk_still_lists_what_it_saw(
@@ -787,3 +794,238 @@ def test_without_a_mount_there_is_no_thread(tmp_path: Path) -> None:
     lane.census.start()
     assert lane.census._thread is None
     assert lane.mount()["state"] == "no_mount"
+
+
+# The day's hashing run (#1344, ADR-0121 as amended).
+
+
+class _Hashing:
+    """A lane whose files have a stored file each, and a read that records."""
+
+    def __init__(self, tmp_path: Path, disk: dict[bytes, int]) -> None:
+        self.lane = _Lane(tmp_path)
+        self.lane.disk = disk
+        self.lane.files = lambda: [  # type: ignore[method-assign]  # reason: one stored file each.
+            CensusFile(path, size, 1, 1, inode)
+            for inode, (path, size) in enumerate(self.lane.disk.items(), 1)
+        ]
+        self.reads: list[bytes] = []
+        self.failure: Exception | None = None
+        self.lane.catalogue.read("ebooks", self.lane.now - 1)
+        self.census = FileCensus(
+            _configuration(("ebooks", "books")),
+            open_store=lambda create: open_mount_census(self.lane.path, create=create),
+            open_catalogue=self.lane.catalogue,
+            walk=self.lane.walk,
+            still_there=self.lane.still_there,
+            works=lambda: {},
+            hash_file=self.read,
+            clock=lambda: self.lane.now,
+        )
+        self.census.attach_updates(self.lane.announced.append)
+
+    def read(
+        self,
+        container_path: str,
+        file: CensusFile,
+        *,
+        part: str,
+        stopped: Callable[[], bool],
+    ) -> str:
+        assert (container_path, part) == ("/media", "full")
+        if self.failure is not None:
+            raise self.failure
+        self.reads.append(file.path)
+        return "0" * 64
+
+
+def test_the_day_s_run_follows_the_walk_and_reads_only_tied_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hashing = _Hashing(tmp_path, {b"A/A.epub": 5, b"B/B.epub": 5, b"C/C.epub": 6})
+    capsys.readouterr()
+    assert hashing.census.check() == 60
+    assert hashing.reads == [b"A/A.epub", b"B/B.epub"]
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        {"event": "mount_census", "outcome": "complete", "code": None},
+        {"event": "mount_census", "outcome": "hashed", "code": None},
+    ]
+    assert hashing.lane.announced[-1] == "library"
+    # The same day, nothing is read again; a day later, nothing has changed.
+    hashing.lane.now += _HOUR
+    hashing.census.check()
+    hashing.lane.now += _DAY
+    hashing.census.check()
+    assert hashing.reads == [b"A/A.epub", b"B/B.epub"]
+
+
+def test_the_comparison_is_finished_only_once_every_mount_set_up_was_read(
+    tmp_path: Path,
+) -> None:
+    hashing = _Hashing(tmp_path, {b"A/A.epub": 5, b"B/B.epub": 5})
+    hashing.census.check()
+    assert hashing.census.same_files().progress == "finished"
+    # A second mount is set up: no run has read it yet.
+    one = _configuration(("ebooks", "books"))
+    two = ApplicationConfiguration(
+        one.connections,
+        (
+            LibraryConfiguration("audio", "primary", "id-audio", "book", "spare", ()),
+            *one.libraries,
+        ),
+        (
+            *one.mounts,
+            MediaMountConfiguration("spare", "/spare", "/spare-books", True),
+        ),
+        (),
+    )
+    census = FileCensus(
+        two,
+        open_store=lambda create: open_mount_census(hashing.lane.path, create=create),
+        open_catalogue=hashing.lane.catalogue,
+        walk=hashing.lane.walk,
+        still_there=hashing.lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: hashing.lane.now,
+    )
+    assert census.same_files().progress == "in_progress"
+
+
+def test_no_run_starts_once_the_worker_is_stopped(tmp_path: Path) -> None:
+    hashing = _Hashing(tmp_path, {b"A/A.epub": 5, b"B/B.epub": 5})
+    hashing.census.stop()
+    hashing.census.check()
+    assert hashing.reads == []
+
+
+def test_a_failed_run_is_one_closed_event_and_the_worker_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hashing = _Hashing(tmp_path, {b"Marker/A.epub": 5, b"Marker/B.epub": 5})
+    hashing.failure = RuntimeError("/media/Marker/A.epub")
+    capsys.readouterr()
+    assert hashing.census.check() == 60
+    err = capsys.readouterr().err
+    assert json.loads(err.splitlines()[-1]) == {
+        "event": "mount_census",
+        "outcome": "failed",
+        "code": "unexpected",
+    }
+    assert "Marker" not in err
+    # The run left unfinished goes on an hour later, and says nothing before.
+    hashing.failure = None
+    hashing.lane.now += _HOUR - 1
+    hashing.census.check()
+    assert (hashing.reads, capsys.readouterr().err) == ([], "")
+    hashing.lane.now += 1
+    hashing.census.check()
+    assert hashing.reads == [b"Marker/A.epub", b"Marker/B.epub"]
+
+
+def test_a_mount_whose_walk_never_ended_holds_back_no_other_s_files(
+    tmp_path: Path,
+) -> None:
+    hashing = _Hashing(tmp_path, {b"A/A.epub": 5, b"B/B.epub": 5})
+
+    def walk(container_path: str, **options: Any) -> WalkOutcome | None:
+        if container_path == "/away":
+            raise MountUnavailableError
+        return hashing.lane.walk(container_path, **options)
+
+    census = FileCensus(
+        _configuration(
+            ("away", "away"),
+            ("ebooks", "books"),
+            others=(MediaMountConfiguration("away", "/away", "/away", True),),
+        ),
+        open_store=lambda create: open_mount_census(hashing.lane.path, create=create),
+        open_catalogue=hashing.lane.catalogue,
+        walk=walk,
+        still_there=hashing.lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: hashing.lane.now,
+    )
+    hashing.lane.catalogue.read("ebooks", hashing.lane.now)
+    hashing.lane.catalogue.read("away", hashing.lane.now, folders=("/away",))
+    census.check()
+    assert hashing.reads == [b"A/A.epub", b"B/B.epub"]
+    assert census.same_files().progress == "in_progress"
+
+
+def test_a_loose_copy_is_shown_under_the_library_whose_folder_holds_it(
+    tmp_path: Path,
+) -> None:
+    """Two libraries on one mount, one in a folder inside the other's."""
+    hashing = _Hashing(
+        tmp_path, {b"E/A/A.epub": 5, b"E/Loose.epub": 5, b"Audio/Loose.epub": 5}
+    )
+    lane = hashing.lane
+    census = FileCensus(
+        _configuration(("audio", "books"), ("ebooks", "books")),
+        open_store=lambda create: open_mount_census(lane.path, create=create),
+        open_catalogue=lane.catalogue,
+        walk=lane.walk,
+        still_there=lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: lane.now,
+    )
+    lane.catalogue.entries = [
+        _entry("ebooks", "A", "E/A", service_path="E/A/A.epub", mount="books")
+    ]
+    lane.catalogue.lists["ebooks"] = [("A", ItemFile("E/A/A.epub", 5, False))]
+    for _ in range(2):
+        lane.catalogue.read("audio", lane.now, folders=("/books/Audio",))
+        lane.catalogue.read("ebooks", lane.now, folders=("/books",))
+        census.check()
+        lane.now += _HOUR
+    assert [(copy.path, copy.library) for copy in census.same_files().copies] == [
+        (b"Audio/Loose.epub", ("primary", "audio")),
+        (b"E/Loose.epub", ("primary", "ebooks")),
+    ]
+
+
+def test_a_loose_copy_in_the_folder_of_a_library_on_another_mount_is_that_library_s(
+    tmp_path: Path,
+) -> None:
+    """One Audiobookshelf names every library's folders alike, so a folder lies
+    inside another's whichever mount its library is set up on."""
+    hashing = _Hashing(
+        tmp_path, {b"A/A.epub": 5, b"Loose.epub": 5, b"Audio/Loose.epub": 5}
+    )
+    lane = hashing.lane
+
+    def walk(container_path: str, **options: Any) -> WalkOutcome | None:
+        if container_path == "/away":
+            return WalkOutcome("complete", None, 0)
+        return lane.walk(container_path, **options)
+
+    census = FileCensus(
+        _configuration(
+            ("audio", "away"),
+            ("ebooks", "books"),
+            others=(MediaMountConfiguration("away", "/away", "/away", True),),
+        ),
+        open_store=lambda create: open_mount_census(lane.path, create=create),
+        open_catalogue=lane.catalogue,
+        walk=walk,
+        still_there=lane.still_there,
+        works=lambda: {},
+        hash_file=hashing.read,
+        clock=lambda: lane.now,
+    )
+    lane.catalogue.entries = [
+        _entry("ebooks", "A", "A", service_path="A/A.epub", mount="books")
+    ]
+    lane.catalogue.lists["ebooks"] = [("A", ItemFile("A/A.epub", 5, False))]
+    for _ in range(2):
+        lane.catalogue.read("audio", lane.now, folders=("/away", "/books/Audio"))
+        lane.catalogue.read("ebooks", lane.now)
+        census.check()
+        lane.now += _HOUR
+    assert [(copy.path, copy.library) for copy in census.same_files().copies] == [
+        (b"Audio/Loose.epub", ("primary", "audio")),
+        (b"Loose.epub", ("primary", "ebooks")),
+    ]

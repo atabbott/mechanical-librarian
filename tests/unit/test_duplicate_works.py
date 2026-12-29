@@ -21,6 +21,7 @@ from mechanical_librarian.domain.duplicate_works import (
     find_duplicates,
     group_key,
     language_name,
+    with_file_copies,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
@@ -627,3 +628,79 @@ def test_seeded_libraries_never_put_a_copy_in_two_groups(seed: int) -> None:
                         assert find_duplicates((left, right), level).groups
         generator.shuffle(copies)
         assert find_duplicates(copies, level) == finding
+
+
+# The census's proof of equal bytes (#1344).
+
+
+def test_census_keys_make_a_same_file_group_as_report_digests_do() -> None:
+    copies = (
+        _copy("a", read=False, file_key="sha256:x", added_at=1),
+        _copy("b", read=False, file_key="sha256:x", added_at=2),
+    )
+    (group,) = find_duplicates(copies, ANY).groups
+    assert (group.tier, group.reason) == (
+        DuplicateTier.SAME_FILE,
+        KeepReason.ADDED_FIRST,
+    )
+    # One copy without a key is not proven the same file.
+    (group,) = find_duplicates((copies[0], _copy("b", read=False)), ANY).groups
+    assert group.tier is DuplicateTier.SAME_WORK
+
+
+def test_file_copies_join_their_work_s_group_or_make_one_of_its_own() -> None:
+    a, b, lone = (
+        _copy("a"),
+        _copy("b"),
+        _copy("c", title="Emma", authors=("Jane Austen",)),
+    )
+    finding = find_duplicates((a, b, lone), ANY)
+    loose = ("", "m", "6c6f6f7365")
+    inside = ("", "m", "696e73696465")
+    found = with_file_copies(
+        finding, {b.identity: (loose,), lone.identity: (inside,)}, (a, b, lone)
+    )
+    joined, alone = sorted(found.groups, key=lambda group: len(group.members))[::-1]
+    assert joined.files == (loose,)
+    assert joined.key == group_key([a.identity, b.identity, loose])
+    assert (
+        alone.members,
+        alone.files,
+        alone.tier,
+        alone.recommended,
+        alone.reason,
+    ) == (
+        (lone,),
+        (inside,),
+        DuplicateTier.SAME_FILE,
+        lone,
+        KeepReason.ONLY_ITEM,
+    )
+    # Same file first, as every other group is ordered.
+    assert found.groups[0] is alone
+
+
+def test_works_proven_to_hold_one_file_are_one_group_whatever_their_titles() -> None:
+    """#1344: the census's key joins works the titles keep apart; a group that
+    joins such a work with a same-title one is only as alike as all of it."""
+    alpha = _copy("a", "Alpha", file_key="sha256:x", added_at=1)
+    omega = _copy("b", "Omega, mistagged", file_key="sha256:x", added_at=2)
+    (group,) = find_duplicates(
+        [alpha, omega], WorkIdentityLevel.TITLE_AND_CREATOR
+    ).groups
+    assert [m.identity[2] for m in group.members] == ["a", "b"]
+    assert (group.tier, group.reason) == (
+        DuplicateTier.SAME_FILE,
+        KeepReason.ADDED_FIRST,
+    )
+    other = _copy("c", "Alpha", file_key="sha256:y", read=False)
+    (group,) = find_duplicates(
+        [alpha, omega, other], WorkIdentityLevel.TITLE_AND_CREATOR
+    ).groups
+    assert [m.identity[2] for m in group.members] == ["a", "b", "c"]
+    # Not every copy holds the one file, and one was never read.
+    assert (group.tier, group.reason) == (DuplicateTier.SAME_WORK, KeepReason.UNREAD)
+    # An audiobook never joins an ebook, whatever its key.
+    audio = _audio("d", title="Delta", file_key="sha256:x")
+    groups = find_duplicates([alpha, omega, audio], WorkIdentityLevel.TITLE_AND_CREATOR)
+    assert [[m.identity[2] for m in g.members] for g in groups.groups] == [["a", "b"]]

@@ -218,6 +218,12 @@ def test_a_name_in_another_unicode_form_is_the_same_file() -> None:
         [_listed("\u00e9\u00e9.epub")],
     )
     assert (neither.added, len(neither.gaps)) == (1, 1)
+    # Two it holds are both of two on disk, whatever form each side gives.
+    pairs = _compare(
+        [_seen("e\u0301\u00e9.epub"), _seen("\u00e9e\u0301.epub")],
+        [_listed("e\u0301e\u0301.epub", "\u00e9\u00e9.epub")],
+    )
+    assert (pairs.added, pairs.gaps) == (2, ())
     # The folder of an item in either form still covers the file.
     for folder in ("Cafe\u0301", "Caf\u00e9"):
         for file in (decomposed, composed):

@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import sys
 import threading
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Iterator, cast
@@ -662,7 +663,13 @@ class SQLiteCatalogueRepository:
         if self._connection.in_transaction:
             self._connection.execute("ROLLBACK")
 
-    def inspect(self, fingerprint: str) -> tuple[CatalogueEntry, ...]:
+    def inspect(
+        self,
+        fingerprint: str,
+        items: Collection[tuple[str, str, str]] | None = None,
+    ) -> tuple[CatalogueEntry, ...]:
+        """The current generation's entries; with `items`, only those
+        (connection, library, item) ones."""
         row = self._connection.execute(
             "SELECT generation, fingerprint FROM catalogue_generations WHERE current=1"
         ).fetchone()
@@ -674,6 +681,11 @@ class SQLiteCatalogueRepository:
             f"SELECT {_ENTRY_COLUMNS} FROM catalogue_entries WHERE generation=?",  # noqa: S608 - fixed column list
             (row[0],),
         ).fetchall()
+        if items is not None:
+            wanted = set(items)
+            values = [
+                value for value in values if (value[0], value[1], value[3]) in wanted
+            ]
         try:
             return tuple(_entry(value) for value in values)
         except (TypeError, ValueError):
