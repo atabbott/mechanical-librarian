@@ -1281,7 +1281,7 @@
           "type": "array"
         },
         "work_identity": {
-          "default": "identifier",
+          "default": "title_and_creator",
           "enum": [
             "identifier",
             "title_and_creator_exact",

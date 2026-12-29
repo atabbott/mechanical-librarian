@@ -75,13 +75,12 @@ admission refuses any value but these three:
 
 | Level | Admits for work-scope fields |
 |---|---|
-| `identifier` (default) | exactly what the product admits today; Context summarises the main paths |
+| `identifier` | exactly what the product admits today; Context summarises the main paths |
 | `title_and_creator_exact` | also a record whose title is equal under the closed title comparison and whose creator set equals the target's |
-| `title_and_creator` | also a record whose title is equal under the decoration grammar of ADR-0067 and that shares at least one creator with the target |
+| `title_and_creator` (default) | also a record whose title is equal under the decoration grammar of ADR-0067 and that shares at least one creator with the target |
 
 The levels are monotone: each admits everything the level before it admits.
-Choosing a level never removes an admission `identifier` makes, so the
-shipped default changes nothing.
+Choosing a level never removes an admission `identifier` makes.
 
 Each added rule is one closed domain predicate over already-admitted claims,
 with no fuzzy distance and no stripping of diacritics. At every level it
@@ -172,10 +171,8 @@ with an optimistic revision; a file-managed value is read-only in the
 browser. A change makes pending work-scope decisions and cover effects stale,
 and none executes under the old level.
 
-The shipped default stays `identifier`. Moving it is the owner's choice from
-#1418's measurements, in its own activation pull request. The 2026-10-24
-measurement recommended `title_and_creator`; that is evidence for the choice,
-not the choice.
+The shipped default is `title_and_creator`, chosen by the owner from #1418's
+measurements. An install that has saved its own value keeps it.
 
 ### Re-qualification
 
@@ -194,9 +191,8 @@ readable in Git history and grant no authority.
 
 - Evidence the product already retrieved can inform covers, series and
   descriptions, at a strictness the owner picks.
-- The shipped default changes nothing. At a wider level only an empty
-  description or genre list is filled automatically before owner labels
-  qualify the rest.
+- At a wider level only an empty description, genre list or agreed series is
+  filled automatically before owner labels qualify the rest.
 - #1380's edition covers and #1481's sidecar check have one predicate to
   bind to instead of defining their own.
 
@@ -233,11 +229,12 @@ work fields already admit work-lane records by title and creator. A literal
 identifier-only rule would remove those admissions on the default, which
 nothing asks for.
 
-### Ship `title_and_creator` as the default now
+### Keep `identifier` as the default
 
-The natural controls cannot measure value correctness or audiobooks, and the
-new series and description writes need F20 re-measurement. The default waits
-for #1418.
+It would leave empty descriptions, genres and series to an owner who never
+opens Policy, although #1418's measurements support filling them. An owner
+who wants confirmed matches only can choose that in Policy, or with
+`review.work_identity` in a file-managed install.
 
 ### Fuzzy title matching
 

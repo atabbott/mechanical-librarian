@@ -29,7 +29,7 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     admit_taste_judge_request,
     admit_taste_verdict,
     kept_taste_reply,
-    taste_judge_answer_key,
+    taste_judge_answer_keys,
     taste_reply_from_kept,
     taste_verdict_document,
 )
@@ -48,6 +48,7 @@ from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStor
 from mechanical_librarian.application.reviewer_contracts import (
     CREDIT_REFUSALS,
     OpenRouterReviewerError,
+    earlier_reviewers,
 )
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
@@ -429,14 +430,23 @@ class CoverTasteJudgeService:
                     due.consideration_id, active.version, self._clock(), "unavailable"
                 )
                 return
-            key = kept = None
-            if self._answers is not None:
-                key = taste_judge_answer_key(request, engine, model, profile)
+            for wrote, key in (
+                (reviewer[0], key)
+                for reviewer in (
+                    (model, profile),
+                    *earlier_reviewers("cover_taste_judge", engine, model),
+                )
+                for key in taste_judge_answer_keys(request, engine, *reviewer)
+            ):
+                if self._answers is None:
+                    break
                 kept = self._answers.get("cover_taste_judge", key)
-            if kept is not None and key is not None and self._answers is not None:
+                if kept is None:
+                    continue
                 # A kept answer is admitted as a reply would be and stored
-                # without a request or a count (ADR-0112); the pair's Try
-                # again, or an earlier attempt, leaves it to the live path.
+                # without a request or a count (ADR-0112), under the model
+                # that gave it; the pair's Try again, or an earlier attempt,
+                # leaves it to the live path.
                 try:
                     verdict = admit_taste_verdict(
                         request, taste_reply_from_kept(request, kept)
@@ -449,16 +459,17 @@ class CoverTasteJudgeService:
                         due.consideration_id,
                         active.version,
                         self._clock(),
-                        model,
+                        wrote,
                         taste_verdict_document(
                             request,
                             verdict,
                             consideration_id=due.consideration_id,
                             engine=engine,
-                            model=model,
+                            model=wrote,
                         ),
                     ):
                         return
+                    break
             claimed = repository.claim(
                 due.consideration_id,
                 active.version,
@@ -523,9 +534,11 @@ class CoverTasteJudgeService:
             if reply.usage_reported:
                 failure = "unavailable"
             # A verdict of unknown charge is used but never kept (ADR-0112, 5).
-            if self._answers is not None and key is not None and reply.usage_reported:
+            if self._answers is not None and reply.usage_reported:
                 self._answers.put(
-                    "cover_taste_judge", key, kept_taste_reply(request, verdict)
+                    "cover_taste_judge",
+                    taste_judge_answer_keys(request, engine, model, profile)[0],
+                    kept_taste_reply(request, verdict),
                 )
             repository.succeed(
                 judgement_id,

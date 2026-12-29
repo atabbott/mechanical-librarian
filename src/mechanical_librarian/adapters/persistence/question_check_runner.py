@@ -72,8 +72,11 @@ class AuthoredCarry(Protocol):
     chosen description (ADR-0108, step 5), as
     `SQLiteDescriptionAdviceRepository` provides it."""
 
-    def carry_question(self, case: ReviewCase) -> tuple[DecisionQuestion | None, bool]:
+    def carry_question(
+        self, case: ReviewCase, held: str | None
+    ) -> tuple[DecisionQuestion | None, bool]:
         """The question a chosen description is given against on ``case``,
+        naming its offer as ``held`` where only a release's wording differs,
         and whether the field offers a choice with advice."""
         ...
 
@@ -324,7 +327,7 @@ def _question(
     the advice request and counts as offered wherever advice can be chosen
     (`_description_choosable`), a field every source repeats included."""
     if answer.source == "authored_description":
-        return authored.carry_question(case)
+        return authored.carry_question(case, answer.offer_digest)
     actionable = connection.execute(
         "SELECT has_owner_decision_actions FROM review_case_field_facts "
         "WHERE review_case_id=? AND destination=?",

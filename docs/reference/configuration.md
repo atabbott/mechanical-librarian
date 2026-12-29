@@ -519,7 +519,7 @@ environment.
 | `cover_taste_judge_daily_requests` | 1–50,000 | 5,000 |
 | `cover_observation_daily_requests` | 1–50,000 | 5,000 |
 | `description_rewrite_daily_requests` | 1–50,000 | 5,000 |
-| `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `identifier` |
+| `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `title_and_creator` |
 
 No password, private-key contents, raw session token or CSRF token is stored
 in configuration or the application database.
@@ -773,9 +773,9 @@ and author search found but did not match, with the source line "same title
 and author". A field decided automatically keeps its live offer. The owner may
 choose in one tap. Automatic chooses from such records only to fill an empty
 description, genre list or [agreed series](../product/automation-policy.md#series),
-and nothing else until #1418. An author
+and nothing else until #1418's qualification passes. An author
 whose dotted initials are written differently ("R.F." for "R. F.") is not a
-contradiction at a wider value. The default changes nothing.
+contradiction at a wider value. The default is `title_and_creator`.
 
 In store mode the value lives in the owner settings' `matching.work_identity`,
 and Policy → Curation saves it on its own, apart from the policy draft. A

@@ -124,6 +124,15 @@ def _checked(value: str) -> str:
     return value
 
 
+class EarlierModel(_Closed):
+    """What an earlier release ran a family on: its model ID and the pins its
+    questions carried. Answers it gave are still found (ADR-0112)."""
+
+    model: LabModelId
+    effort: Literal["none", "low"]
+    thinking: Literal["disabled", "between_tools", "omitted"] | None
+
+
 class ModelFamilyEntry(_Closed):
     family: ModelFamily
     engine: LabEngine
@@ -138,6 +147,9 @@ class ModelFamilyEntry(_Closed):
     effort: Literal["none", "low"]
     # Anthropic only: how thinking is kept to the least the model allows.
     thinking: Literal["disabled", "between_tools", "omitted"] | None
+    # Newest first. A release that changes `model`, `effort` or `thinking`
+    # adds what it replaces here, so no kept answer is paid for again.
+    earlier: tuple[EarlierModel, ...] = ()
 
     _prices_checked = field_validator("prices_checked")(_checked)
 
@@ -205,6 +217,7 @@ def model_entry(engine: LabEngine, model: str) -> ModelFamilyEntry | None:
 __all__ = [
     "FAMILY_ENGINES",
     "REVIEWER_MODEL_FAMILIES_SCHEMA",
+    "EarlierModel",
     "ModelFamilyEntry",
     "ReviewerModelFamilies",
     "family_entry",

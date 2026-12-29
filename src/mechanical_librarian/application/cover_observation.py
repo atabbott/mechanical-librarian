@@ -20,6 +20,7 @@ from .cover_packet_semantics import (
 )
 from .failure_diagnostics import emit_reviewer_answer_fault
 from .reviewer_answers import ReviewerAnswerStore, reviewer_answer_key
+from .reviewer_contracts import earlier_reviewers
 
 SCHEMA_VERSION = "cover-observation-report-v3"
 LEGACY_SCHEMA_VERSION = "cover-observation-report-v1"
@@ -535,8 +536,9 @@ class KeptCoverObservations:
     def __init__(self, store: ReviewerAnswerStore) -> None:
         self.store = store
         self._lock = threading.Lock()
-        self._reviewer: tuple[str, str, str, ObservationContract] | None = None
-        self._latest: dict[str, tuple[int, str]] = {}
+        self._latest: dict[
+            tuple[str, str, str, ObservationContract], dict[str, tuple[int, str]]
+        ] = {}
 
     def set_answer_key(
         self,
@@ -549,7 +551,7 @@ class KeptCoverObservations:
         """The key of the answer kept last for a set holding `digest`."""
         reviewer = (engine, model, hashlib.sha256(profile).hexdigest(), contract)
         with self._lock:
-            if self._reviewer != reviewer:
+            if reviewer not in self._latest:
                 latest: dict[str, tuple[int, str]] = {}
                 for stored_at_us, key, document in self.store.kept("cover_observation"):
                     try:
@@ -567,9 +569,8 @@ class KeptCoverObservations:
                             latest.get(picture, (stored_at_us, key)),
                             (stored_at_us, key),
                         )
-                self._latest = latest
-                self._reviewer = reviewer
-            held = self._latest.get(digest)
+                self._latest[reviewer] = latest
+            held = self._latest[reviewer].get(digest)
         return None if held is None else held[1]
 
     def find(
@@ -581,7 +582,34 @@ class KeptCoverObservations:
         contract: ObservationContract,
     ) -> dict[str, tuple[dict[str, str], bool]]:
         """The kept observation of each picture in `digests` that has one,
-        and whether it was taken from an answer kept for a whole set.
+        and whether it is still to be kept for its picture: it was taken from
+        an answer this reviewer's model gave for a whole set.
+
+        A picture without one of the model in use takes the answer of the
+        model an earlier release ran the same family on, newest first
+        (`earlier_reviewers`); that one stays kept under its own model.
+        """
+        found = self._answered(digests, engine, model, profile, contract)
+        for earlier in earlier_reviewers("cover_observation", engine, model):
+            missing = tuple(digest for digest in digests if digest not in found)
+            found |= {
+                digest: (observation, False)
+                for digest, (observation, _) in self._answered(
+                    missing, engine, *earlier, contract
+                ).items()
+            }
+        return found
+
+    def _answered(
+        self,
+        digests: tuple[str, ...],
+        engine: str,
+        model: str,
+        profile: bytes,
+        contract: ObservationContract,
+    ) -> dict[str, tuple[dict[str, str], bool]]:
+        """What one model answered about `digests`, and whether each was
+        taken from an answer kept for a whole set.
 
         A picture's own answer is used first, and a refused one is deleted
         with one event and the picture asked again. Without one, the answer

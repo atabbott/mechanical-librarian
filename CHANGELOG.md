@@ -26,9 +26,19 @@ brackets are GitHub issues.
   Policy lets it, including beside a recording up to ten minutes from your
   files, where it used to leave them all to you. A book you linked before the
   upgrade is decided again, with nothing to link again (#2893).
-- Descriptions the adviser writes come in paragraphs instead of one block. The
-  instruction asks for them, so each description is asked for once more, at
-  your provider's price, and you are asked again about one you chose (#2895).
+- An upgrade no longer pays again for the reviewer answers it kept. When
+  a release improves an instruction or moves a model family to its newer model,
+  descriptions, cover observations and cover suggestions you have are used as
+  they are, and a description you chose stays chosen (#2973).
+- Descriptions the adviser writes from now on come in paragraphs instead of one
+  block. One already written keeps its form until its sources change or you
+  press "Retry description advice" on its book (#2895).
+- Book matching starts at "Same title and any author" instead of "Confirmed
+  matches only". A value saved in Policy is kept. A file-managed install that
+  leaves `review.work_identity` out moves to the wider value: its first start
+  checks every work with a review case again, and a choice or pending change
+  whose field now offers something else asks again. Set it to `identifier`
+  before upgrading to stay as you are (#1418).
 - A link's status, such as "Linked, preparing", no longer sits against the line
   below it on a work with nothing to decide (#2894).
 - **Derived regeneration required.** Automatic fills an empty series, with its
