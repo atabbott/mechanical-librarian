@@ -275,7 +275,8 @@ def test_a_changed_book_matching_level_still_asks_again(
     changed what the title offers since it was answered: on a later case, on
     the answered case when the book returns to it, and after a time on Ignore,
     whose carried row names a case already at the new level, or, after an
-    upgrade removed the answered case, the only case that keeps the old level.
+    upgrade removed the answered case, a later case than the one that keeps the
+    old level.
     At the same level it is carried on every path."""
     store = _store(tmp_path)
     _change(store, WorkIdentityLevel.IDENTIFIER, 0)
@@ -305,6 +306,9 @@ def test_a_changed_book_matching_level_still_asks_again(
         activate_policy(store, _ASKED, ignore, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
     elif path == "ignored_after_upgrade":
+        # Read on Ignore at the new level too: the first reading keeps the old.
+        store.publish(rewritten(_level_book(), publisher="Still Ignored"))
+        assert _checked(store) == {"series": "carried"}
         activate_policy(store, _ASKED, ignore, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
     elif path == "returned_case":

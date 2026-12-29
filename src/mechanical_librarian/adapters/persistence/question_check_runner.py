@@ -344,6 +344,12 @@ def _question(
     return case_question(case, offer, answer.destination), actionable
 
 
+_GIVEN_ON_SQL = (
+    "SELECT decision.document,given.document FROM human_decisions decision "
+    "JOIN review_cases given USING(review_case_id) WHERE decision.decision_id="
+)
+
+
 def _asked_offer_part(
     connection: sqlite3.Connection,
     case: ReviewCase,
@@ -381,22 +387,20 @@ def _given_offer(
 
     A case keeps the offer of every level it was read at, and the answer the
     digest of the one it answered. An answer carried onto a field on Ignore
-    was offered nothing there, so its root's case is read instead while it is
-    stored."""
-    row = connection.execute(
-        "SELECT decision.document,answered.document FROM human_decisions decision "
-        "JOIN review_cases answered USING(review_case_id) "
-        "WHERE decision.decision_id=?",
-        (answer_id,),
-    ).fetchone()
+    was offered nothing there, so the first case still stored that holds the
+    same answer, its root's or a carried one, is read instead."""
+    row = connection.execute(_GIVEN_ON_SQL + "?", (answer_id,)).fetchone()
     if row is None:
         return None
-    decision = HumanDecision.from_json(row[0])
-    case = ReviewCase.from_json(row[1])
+    decision, case = HumanDecision.from_json(row[0]), ReviewCase.from_json(row[1])
     if decision.carried_from is not None and ignored_field(case.proposals, destination):
-        root = _given_offer(connection, decision.carried_from, destination)
-        if root is not None:
-            return root
+        row = connection.execute(
+            _GIVEN_ON_SQL + "?1 OR decision.carried_from=?1 "
+            "ORDER BY decision.ordinal LIMIT 1",
+            (decision.carried_from,),
+        ).fetchone()
+        decision = HumanDecision.from_json(row[0])
+        case = ReviewCase.from_json(row[1])
     current = current_offer(case, current_level_offer(connection, case.review_case_id))
     answered = decision.offered_alternatives_digest
     if answered == offer_digest(current, destination):
