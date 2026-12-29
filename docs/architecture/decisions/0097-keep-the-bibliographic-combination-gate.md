@@ -289,13 +289,14 @@ lets that series fill an empty field beside the title. All of these must hold:
   way;
 - no other series can be taken, so a series that was filled stays filled.
 
-These words are fixed lists, and "Mystery", "Adventure" and "Thriller" after
-the name count as the title's own ("The Harbour Mystery"). A label with no mark
-before it and a word outside them reads as part of the title. A subtitle or
-series number repeated in the title, a new title and a filled series field are
-refused as before. The kept title beside the series is then settled too, and no
-longer asks. What may then be written is unchanged: Automatic still needs a
-record proven to be this book, and an ebook offered several series is still the
+These words are fixed lists, and "Mystery", "Adventure" and "Thriller" count as
+the title's own when the title opens with the name ("The Harbour Mystery"). A
+straight single quote reads as an apostrophe. A label with no mark before it
+and a word outside them reads as part of the title. A subtitle or series number
+repeated in the title, a new title and a filled series field are refused as
+before. The kept title beside the series is then settled too, and no longer
+asks. What may then be written is unchanged: Automatic still needs a record
+proven to be this book, and an ebook offered several series is still the
 owner's.
 
 Decision 5 said that a relaxation is never built as a formed combination. This
