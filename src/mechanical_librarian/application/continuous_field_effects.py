@@ -1137,9 +1137,16 @@ class ContinuousGuardedApplication:
         actually true of a recorded decision instead of assuming one branch.
         While writes are paused nothing starts applying, so none would (#2609).
         """
+        return not self._repository.field_effect_paused() and (
+            self.destinations_permitted(connection, library, destinations)
+        )
+
+    def destinations_permitted(
+        self, connection: str, library: str, destinations: tuple[str, ...]
+    ) -> bool:
+        """Answer whether any of these destinations has consent, paused or not:
+        a decision recorded now is written at the latest once writes resume."""
         if (connection, library) not in self._applications:
-            return False
-        if self._repository.field_effect_paused():
             return False
         for destination in destinations:
             try:

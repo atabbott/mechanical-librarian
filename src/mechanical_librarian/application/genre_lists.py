@@ -20,6 +20,10 @@ from dataclasses import dataclass, field
 from typing import Final, Literal, Protocol
 
 from mechanical_librarian.application.failure_diagnostics import emit_owner_events
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerStore,
+    genre_answer_offer,
+)
 from mechanical_librarian.application.review_web import (
     ReviewWebError,
     _decode_cursor,
@@ -43,7 +47,7 @@ from mechanical_librarian.domain.validation import owner_text_value
 ReviewGenreListSchemaVersion = Literal["review-genre-list-v1"]
 ReviewGenreUnknownSchemaVersion = Literal["review-genre-unknown-v1"]
 ReviewGenreSearchSchemaVersion = Literal["review-genre-search-v1"]
-ReviewGenreWorksSchemaVersion = Literal["review-genre-works-v1"]
+ReviewGenreWorksSchemaVersion = Literal["review-genre-works-v2"]
 GenreListChangeSchemaVersion = Literal["genre-list-change-v1"]
 REVIEW_GENRE_LIST_SCHEMA: Final[ReviewGenreListSchemaVersion] = "review-genre-list-v1"
 REVIEW_GENRE_UNKNOWN_SCHEMA: Final[ReviewGenreUnknownSchemaVersion] = (
@@ -53,7 +57,7 @@ REVIEW_GENRE_SEARCH_SCHEMA: Final[ReviewGenreSearchSchemaVersion] = (
     "review-genre-search-v1"
 )
 REVIEW_GENRE_WORKS_SCHEMA: Final[ReviewGenreWorksSchemaVersion] = (
-    "review-genre-works-v1"
+    "review-genre-works-v2"
 )
 GENRE_LIST_CHANGE_SCHEMA: Final[GenreListChangeSchemaVersion] = "genre-list-change-v1"
 GENRE_UNKNOWN_PER_PAGE: Final = 100
@@ -134,8 +138,7 @@ class GenreListChangeOutcome:
     restarted: int
 
 
-class GenreListStore(Protocol):
-    def read_genre_list(self, library: str) -> tuple[int, EffectiveGenreList]: ...
+class GenreListStore(GenreAnswerStore, Protocol):
     def read_genre_name_uses(self, library: str) -> tuple[GenreNameUse, ...]: ...
     def read_genre_works(
         self, library: str, name_token: str, limit: int
@@ -283,9 +286,17 @@ def _shaped(request: GenreListChangeRequest) -> None:
 class GenreLists:
     """Reads one library's genre list and keeps the owner's changes to it."""
 
-    def __init__(self, store: GenreListStore, clock: Callable[[], float]) -> None:
+    def __init__(
+        self,
+        store: GenreListStore,
+        clock: Callable[[], float],
+        consented: Callable[[str, str], bool] | None = None,
+    ) -> None:
         self._store = store
         self._clock = clock
+        # Whether a library has genres consent, which a press's unplanned
+        # writes are counted by; without a writer none has.
+        self._consented = consented or (lambda _connection, _library: False)
 
     @staticmethod
     def _library(labels: Labels, library: str | None) -> str | None:
@@ -472,6 +483,15 @@ class GenreLists:
                 }
                 for work in works[:GENRE_WORKS_SHOWN]
             ],
+            # What Apply offers for the name, and the latest press (#1347).
+            "apply": genre_answer_offer(
+                self._store,
+                chosen,
+                token,
+                total,
+                self._consented,
+                int(self._clock()),
+            ),
         }
 
     def change(

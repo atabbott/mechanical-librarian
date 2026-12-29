@@ -498,6 +498,8 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
             "expected_selection_id": None,
             "confirm_unverified_match": False,
         },
+        # An owner's own answer applies no remembered genre answer (#1347).
+        "applied": None,
     }
     assert (
         json.loads(repository.decisions["cover"])["decision_id"]

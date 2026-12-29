@@ -983,6 +983,12 @@ brackets are GitHub issues.
   genres, leave it out or add it as a genre, and rename, add or remove genres.
   The genres offered for your choice follow your list. No work's genres change,
   and Automatic still writes them as the source named them (#1347).
+- **Ledger migration.** In Library → Genres, Apply writes your answer for a
+  name to up to 200 works that hold it at a time, in place of the name. Each
+  work gets your own choice for its genres, written and checked like any other.
+  Pinned works, works you changed, works without write permission and works
+  that would hold more than 32 genres are skipped and counted, and Activity
+  shows each apply (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 

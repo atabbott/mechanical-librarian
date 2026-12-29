@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Final
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.genre_answers import written_away_sql
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_LIBRARY_FROM_SQL,
     _REPORT_AUTHORS_VALUE_SQL,
@@ -283,9 +284,17 @@ _LIBRARY_GENRE_NAMES_SQL = (
     + " JOIN metadata_report_genre_names gn ON gn.report_id=mr.report_id "
     "WHERE COALESCE(c.outcome,'')<>'tombstoned' AND ml.library_name=?"
 )
+# A work an applied answer for the name was written to no longer holds it,
+# until a later reading brings it back (#1347 S-5).
+_STILL_HELD_SQL = (
+    " AND NOT (gn.origin='held' AND "
+    + written_away_sql("ml", "mr.report_id", "gn.name_key")
+    + ")"
+)
 GENRE_NAME_USES_SQL = (
     "SELECT ml.connection_name,ml.item_id,gn.origin,gn.name,gn.name_key "
     + _LIBRARY_GENRE_NAMES_SQL
+    + _STILL_HELD_SQL
 )
 # What a change can move: each offered value with the work and the report
 # Library shows for it.
@@ -310,8 +319,18 @@ GENRE_WORKS_SQL = (
     + " JOIN metadata_report_genre_names gn ON gn.report_id=mr.report_id "
     "AND gn.origin='held' AND gn.name_digest=:token "
     "JOIN metadata_report_browse_facts facts ON facts.report_id=mr.report_id "
-    "WHERE COALESCE(c.outcome,'')<>'tombstoned' AND ml.library_name=:library),"
-    "totals AS (SELECT count(*) AS total FROM held),"
+    "WHERE COALESCE(c.outcome,'')<>'tombstoned' AND ml.library_name=:library "
+    # The key is read only for a work an answer was written to, so the
+    # token's covering index still finds the rest (S-5).
+    "AND NOT "
+    + written_away_sql(
+        "ml",
+        "mr.report_id",
+        "(SELECT held_key.name_key FROM metadata_report_genre_names held_key "
+        "WHERE held_key.report_id=mr.report_id AND held_key.origin='held' "
+        "AND held_key.name_digest=:token)",
+    )
+    + "),totals AS (SELECT count(*) AS total FROM held),"
     "page AS MATERIALIZED (SELECT report_id,connection_name,item_id,"
     "review_case_id,title_key FROM held "
     "ORDER BY title_key,connection_name,item_id LIMIT :limit) "

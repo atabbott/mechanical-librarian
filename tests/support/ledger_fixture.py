@@ -83,8 +83,16 @@ from mechanical_librarian.application.cover_taste_contract import (
     TasteBuildReply,
 )
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
-from mechanical_librarian.application.genre_lists import GenreListChangeRequest
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerRequest,
+    GenreAnswers,
+)
+from mechanical_librarian.application.genre_lists import (
+    GenreListChangeRequest,
+    GenreLists,
+)
 from mechanical_librarian.application.identifier_import import preview_digest
+from mechanical_librarian.application.review_web import RecordHumanDecision
 from mechanical_librarian.application.reviewer_access import (
     LabFactory,
     LimitedTask,
@@ -102,10 +110,15 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
     description_digest,
 )
-from mechanical_librarian.domain.genre_list import genre_id_for_starter
+from mechanical_librarian.domain.genre_list import (
+    genre_id_for_starter,
+    genre_name_digest,
+    genre_name_key,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.identifier_file import classify_identifier_file
 from mechanical_librarian.domain.metadata_report import (
+    FileFacts,
     MetadataReport,
     TargetDestination,
 )
@@ -127,6 +140,7 @@ from tests.support.description_advice import (
     _preserved_description_report,
     select_openrouter_description,
 )
+from tests.support.genre_list_store import genre_work_report
 from tests.support.ledger_documents import DOCUMENTS
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import (
@@ -636,6 +650,60 @@ def _check_the_policy_again(library: Library, at: int) -> None:
     assert transition is not None and transition.state == "processing"
 
 
+def _apply_genre_answer(repository: SQLiteMetadataReportRepository, at: int) -> None:
+    for item in ("item-80", "item-81"):
+        report = genre_work_report(80, ("Fantasy",), ("Drama", "Ledger Fixture West"))
+        report = MetadataReport.create(
+            target=replace(report.target, connection="primary", item=item),
+            file=FileFacts(0, hashlib.sha256(item.encode()).hexdigest(), "f" * 64),
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=report.providers,
+        )
+        repository.publish(report, lambda: True)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+    repository.record_genre_list_change(
+        GenreListChangeRequest(
+            "ebooks",
+            1,
+            "map_name",
+            name="Ledger Fixture West",
+            genres=(genre_id_for_starter("Fantasy"),),
+        ),
+        hashlib.sha256(b"ledger-fixture-genre-answer-list").hexdigest(),
+        at,
+    )
+    labels = {("primary", "ebooks"): "Ebooks"}
+    token = genre_name_digest(genre_name_key("Ledger Fixture West"))
+    offer = GenreLists(repository, lambda: at).works(labels, "ebooks", token)["apply"]
+    assert type(offer) is dict
+    works = [
+        (work["connection"], work["item_id"], work["review_case_id"])
+        for work in offer["works"]
+    ]
+    # The second work is sent as listed with no case, so it reads as changed.
+    works[1] = (works[1][0], works[1][1], None)
+    # Consent is not this fixture's subject: the decision is recorded and its
+    # write waits for a grant.
+    result = GenreAnswers(
+        repository,
+        RecordHumanDecision(repository, lambda: at).run,
+        lambda _connection, _library: True,
+        lambda: at,
+    ).apply(
+        labels,
+        GenreAnswerRequest(
+            "ebooks", offer["revision"], token, offer["group_digest"], tuple(works)
+        ),
+        "ledger-fixture-genre-answer",
+        lambda call: call(),
+    )
+    assert result.response["chosen"] == 1
+    assert result.response["skipped"]["changed"] == 1
+
+
 def generate(root: Path) -> Path:
     """Build the fixture's store under ``root``, which must be a private
     folder, and return its database."""
@@ -764,6 +832,9 @@ def generate(root: Path) -> Path:
             hashlib.sha256(b"ledger-fixture-genre-list").hexdigest(),
             LINKED_AT + 1,
         )
+        # The owner answers for a name two more works hold and applies it:
+        # one work is chosen, the other changed since it was listed (#1347).
+        _apply_genre_answer(library.root, LINKED_AT + 2)
         # A write waiting to be sent, which the run closes, keeping its answer.
         _decide(library, "title", "accept", "ledger-fixture-title-accept", 900)
         library.root.grant_field_effect_consents(

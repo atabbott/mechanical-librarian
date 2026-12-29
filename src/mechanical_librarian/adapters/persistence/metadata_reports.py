@@ -16,6 +16,7 @@ from threading import Event, Lock
 from typing import Any, cast
 from urllib.parse import quote
 
+from mechanical_librarian.adapters.persistence import genre_answers
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
@@ -199,6 +200,10 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.file_health import FileHealthPage
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerApplicationRow,
+    GenreAnswerWorkState,
+)
 from mechanical_librarian.application.genre_lists import (
     GenreListChangeOutcome,
     GenreListChangeRequest,
@@ -274,6 +279,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.genre_list import (
+    AppliedGenreAnswer,
     EffectiveGenreList,
     GenreList,
     GenreListError,
@@ -2230,6 +2236,164 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
 
+    def read_genre_answer_listing(
+        self,
+        library: str,
+        token: str,
+        name_key: str,
+        genres: tuple[str, ...] | None,
+        limit: int,
+    ) -> tuple[int, tuple[tuple[str, str, str | None], ...]]:
+        """The works a press of Apply reaches, first by title (#1347)."""
+        try:
+            with self.browse_observation():
+                return genre_answers.read_listing(
+                    self._connection, library, token, name_key, genres, limit
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_genre_held_forms(self, library: str, token: str) -> tuple[str, ...]:
+        try:
+            return genre_answers.held_forms(self._connection, library, token)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def genre_answer_application(
+        self,
+        *,
+        idempotency_digest: str | None = None,
+        application_id: str | None = None,
+    ) -> GenreAnswerApplicationRow | None:
+        try:
+            if idempotency_digest is not None:
+                return genre_answers.application_by_key(
+                    self._connection, idempotency_digest
+                )
+            assert application_id is not None
+            return genre_answers.application_by_id(self._connection, application_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def latest_genre_answer_application(
+        self, library: str, name_key: str, genres: tuple[str, ...] | None
+    ) -> GenreAnswerApplicationRow | None:
+        try:
+            return genre_answers.latest_application(
+                self._connection, library, name_key, genres
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_work_states(
+        self, application_id: str
+    ) -> tuple[GenreAnswerWorkState, ...]:
+        try:
+            return genre_answers.work_states(self._connection, application_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_work_outcome(
+        self, application_id: str, work: tuple[str, str]
+    ) -> tuple[str, str | None] | None:
+        try:
+            return genre_answers.work_outcome(self._connection, application_id, work)
+        except sqlite3.Error as error:
+            raise MetadataReportError("genre answer is unavailable") from error
+
+    def genre_answer_hold(self, connection: str, library: str, item: str) -> str | None:
+        """What holds a work's genres against an applied answer, read before
+        its value (#1347 contract 3.1); the write transaction reads it again."""
+        try:
+            return genre_answers.genre_hold(self._connection, connection, library, item)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def current_work_review_case(
+        self, connection: str, library: str, item: str
+    ) -> str | None:
+        """The work's current case in this library; None without one."""
+        try:
+            row = self._connection.execute(
+                "SELECT review_case_id FROM current_review_packages "
+                "WHERE connection_name=? AND library_name=? AND item_id=? "
+                "AND outcome IN ('admitted','superseded')",
+                (connection, library, item),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+        return None if row is None else cast(str, row[0])
+
+    def review_case_genre_list_current(self, review_case_id: str) -> bool:
+        """Whether the case's genres question was read under its library's
+        current list: false in the gap a list change leaves (#1347)."""
+        try:
+            return self._review_cases.review_case_genre_list_current(review_case_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def genres_ignored(self, library: str) -> bool:
+        """Whether the library's policy sets genres to Ignore, which takes
+        no owner entry (#1347)."""
+        policy = self.current_resolved_metadata_policy(library)
+        if policy is None:
+            policy = resolve_policy(
+                MetadataPolicyProfile.from_data(
+                    json.loads(self.active_metadata_policy())
+                ),
+                library,
+            )
+        return dict(policy.destinations).get("genres") == "ignore"
+
+    @local_operation
+    def begin_genre_answer_application(
+        self, application: GenreAnswerApplicationRow
+    ) -> None:
+        """Keep one press's ledger row in its own write transaction."""
+        transaction = self._transaction("begin_genre_answer_application")
+        try:
+            transaction.begin()
+            genre_answers.insert_application(self._connection, application)
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("genre answer is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def record_genre_answer_skip(
+        self,
+        application_id: str,
+        work: tuple[str, str],
+        position: int,
+        review_case_id: str | None,
+        outcome: str,
+        recorded_at: int,
+    ) -> None:
+        """Keep one work a press reached and did not decide, in its own
+        small write transaction."""
+        transaction = self._transaction("record_genre_answer_skip")
+        try:
+            transaction.begin()
+            genre_answers.insert_skip(
+                self._connection,
+                application_id,
+                work,
+                position,
+                review_case_id,
+                outcome,
+                recorded_at,
+            )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("genre answer is unavailable") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
     @local_operation
     def record_genre_list_change(
         self,
@@ -3396,11 +3560,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
     ) -> str:
         return self._decisions.record_human_decision(
             decision,
             cover_consideration_id=cover_consideration_id,
             cover_confirmation=cover_confirmation,
+            applied=applied,
         )
 
     def automatic_safety_state(self) -> AutomaticSafetyState:

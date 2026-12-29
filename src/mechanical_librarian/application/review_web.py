@@ -71,7 +71,12 @@ from mechanical_librarian.domain.field_effect import (
     decision_value_kind,
 )
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
-from mechanical_librarian.domain.genre_list import EffectiveGenreList
+from mechanical_librarian.domain.genre_list import (
+    AppliedGenreAnswer,
+    EffectiveGenreList,
+    GenreAnswerSkipped,
+    apply_genre_answer,
+)
 from mechanical_librarian.domain.human_decision import (
     HUMAN_DECISION_EVENT_KINDS,
     OWNER_NAMES_DESTINATIONS,
@@ -271,6 +276,10 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
     from mechanical_librarian.application.file_health import FileHealthPage
+    from mechanical_librarian.application.genre_answers import (
+        GenreAnswerApplicationRow,
+        GenreAnswerWorkState,
+    )
     from mechanical_librarian.application.genre_lists import (
         GenreListChangeOutcome,
         GenreListChangeRequest,
@@ -920,6 +929,53 @@ class ReviewLibraryStore(Protocol):
         idempotency_digest: str,
         created_at: int,
     ) -> GenreListChangeOutcome: ...
+    def read_genre_answer_listing(
+        self,
+        library: str,
+        token: str,
+        name_key: str,
+        genres: tuple[str, ...] | None,
+        limit: int,
+    ) -> tuple[int, tuple[tuple[str, str, str | None], ...]]: ...
+    def read_genre_held_forms(self, library: str, token: str) -> tuple[str, ...]: ...
+    def genre_answer_application(
+        self,
+        *,
+        idempotency_digest: str | None = None,
+        application_id: str | None = None,
+    ) -> GenreAnswerApplicationRow | None: ...
+    def latest_genre_answer_application(
+        self, library: str, name_key: str, genres: tuple[str, ...] | None
+    ) -> GenreAnswerApplicationRow | None: ...
+    def begin_genre_answer_application(
+        self, application: GenreAnswerApplicationRow
+    ) -> None: ...
+    def record_genre_answer_skip(
+        self,
+        application_id: str,
+        work: tuple[str, str],
+        position: int,
+        review_case_id: str | None,
+        outcome: str,
+        recorded_at: int,
+    ) -> None: ...
+    def genre_answer_work_states(
+        self, application_id: str
+    ) -> tuple[GenreAnswerWorkState, ...]: ...
+    def genre_answer_work_outcome(
+        self, application_id: str, work: tuple[str, str]
+    ) -> tuple[str, str | None] | None: ...
+    def genre_answer_hold(
+        self, connection: str, library: str, item: str
+    ) -> str | None: ...
+    def current_work_review_case(
+        self, connection: str, library: str, item: str
+    ) -> str | None: ...
+    def get_review_case(self, review_case_id: str) -> str: ...
+    def review_case_level_offer(self, review_case_id: str) -> str | None: ...
+    def review_case_genre_list_current(self, review_case_id: str) -> bool: ...
+    def genres_ignored(self, library: str) -> bool: ...
+    def field_effect_paused(self) -> bool: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -954,6 +1010,7 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
     ) -> str: ...
 
 
@@ -3282,8 +3339,23 @@ class RecordHumanDecision:
         consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
         offered_alternatives_digest: str | None = None,
+        applied: AppliedGenreAnswer | None = None,
     ) -> dict[str, object]:
+        """Record one owner decision through every guard of the case page.
+
+        With ``applied`` (#1347), ``selected_value`` must be None: the value
+        is the work's current genres with the answer applied, formed here from
+        the current value the validation reads, and a work the answer cannot
+        change is refused with its skip (`changed`, `no_other_genre` or
+        `full`). No owner wait is timed: one press decides many works.
+        """
         try:
+            if applied is not None and (
+                selected_value is not None
+                or outcome != "owner_entered"
+                or destination != "genres"
+            ):
+                raise ReviewWebError("invalid")
             idempotency_digest = HumanDecision.idempotency_digest_for(idempotency_key)
             try:
                 replay_document = self._repository.find_human_decision(
@@ -3419,6 +3491,21 @@ class RecordHumanDecision:
                     raise ReviewWebError("persistence") from error
                 if destination in written_values:
                     written = (written_values[destination],)
+            if applied is not None:
+                try:
+                    selected_value = {
+                        "kind": decision_value_kind(destination),
+                        "value": list(
+                            apply_genre_answer(
+                                target_value(case, destination)
+                                if written is None
+                                else written[0],
+                                applied.answer,
+                            )
+                        ),
+                    }
+                except GenreAnswerSkipped as skipped:
+                    raise ReviewWebError(skipped.outcome) from None
             try:
                 # The field's offer as it stands now; the store reads it again
                 # inside the write (#1355, S10).
@@ -3441,6 +3528,7 @@ class RecordHumanDecision:
                 occurred_at=self._clock(),
                 previous=previous,
                 written=written,
+                answer=None if applied is None else applied.answer,
             )
             if outcome == "keep_current" and self._keep_refused(
                 review_case_id, offer, proposal_id
@@ -3452,6 +3540,7 @@ class RecordHumanDecision:
                         decision,
                         cover_consideration_id=consideration_id,
                         cover_confirmation=cover_confirmation,
+                        applied=applied,
                     )
                 )
             except HumanDecisionError:
@@ -3461,7 +3550,8 @@ class RecordHumanDecision:
             if stored.request_digest != decision.request_digest:
                 raise ReviewWebError("persistence")
             if (
-                type(ready_at) is int
+                applied is None
+                and type(ready_at) is int
                 and ready_at >= 0
                 and stored.occurred_at >= ready_at
             ):

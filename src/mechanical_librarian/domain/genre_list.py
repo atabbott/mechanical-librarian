@@ -152,6 +152,8 @@ MOST_OWNER_ROWS: Final = 2_000
 # The longest name a list takes, in code points.
 MOST_NAME_LENGTH: Final = 512
 MOST_GENRES_PER_NAME: Final = 2
+# The most genres a work's field takes from the owner (ADR-0085).
+MOST_HELD_GENRES: Final = 32
 _GENRE_ID = re.compile(r"[0-9a-f]{64}")
 
 
@@ -527,6 +529,83 @@ def refuse_genre_list_change(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class GenreAnswer:
+    """The owner's answer for one name, as it is applied to the works that
+    hold it: the genres it means, in the order the list shows them, or none
+    when the list leaves it out (ADR-0118 decisions 7 and 8)."""
+
+    name_key: str
+    genres: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AppliedGenreAnswer:
+    """One work an owner request applies an answer to: the request's ledger
+    row, the library and list revision it was given at, and the work's place
+    in its listing. The decision recorded with it is bound to `answer`."""
+
+    application_id: str
+    library: str
+    revision: int
+    answer: GenreAnswer
+    position: int
+
+
+GENRE_ANSWER_SKIPS: Final = ("changed", "no_other_genre", "full")
+
+
+class GenreAnswerSkipped(Exception):
+    """A work the answer cannot change: it holds no value the answer covers
+    (`changed`), it would hold no genre (`no_other_genre`), or more than a
+    field takes (`full`)."""
+
+    def __init__(self, outcome: str) -> None:
+        if outcome not in GENRE_ANSWER_SKIPS:
+            raise ValueError("genre answer skip is invalid")
+        super().__init__(outcome)
+        self.outcome = outcome
+
+
+def apply_genre_answer(current: object, answer: GenreAnswer) -> tuple[str, ...]:
+    """A work's genres with the answer applied: each value whose key is the
+    name's is replaced, where the first of them stood, by the answer's genres,
+    or removed when the answer leaves it out.
+
+    An answer genre whose key another value already has is left out, so the
+    work's own spelling stays. Nothing else is removed, reordered or
+    respelled, and a field is never emptied (ADR-0118 decision 9).
+    """
+    values = (
+        [item for item in current if type(item) is str] if type(current) is list else []
+    )
+    covered = [genre_name_key(value) == answer.name_key for value in values]
+    if not any(covered):
+        raise GenreAnswerSkipped("changed")
+    kept = {
+        genre_name_key(value)
+        for value, is_covered in zip(values, covered, strict=True)
+        if not is_covered
+    }
+    result: list[str] = []
+    inserted = False
+    for value, is_covered in zip(values, covered, strict=True):
+        if not is_covered:
+            result.append(value)
+        elif not inserted:
+            inserted = True
+            for genre in answer.genres:
+                key = genre_name_key(genre)
+                if key not in kept:
+                    kept.add(key)
+                    result.append(genre)
+    if not result:
+        raise GenreAnswerSkipped("no_other_genre")
+    if len(result) > MOST_HELD_GENRES:
+        raise GenreAnswerSkipped("full")
+    return tuple(result)
+
+
 def genre_name_digest(name_key: str) -> str:
     """The token a name travels as and is stored by: its key's digest."""
     return hashlib.sha256(name_key.encode("utf-8")).hexdigest()
@@ -635,6 +714,12 @@ __all__ = [
     "GenreMeaning",
     "GenreRow",
     "NameRow",
+    "GENRE_ANSWER_SKIPS",
+    "AppliedGenreAnswer",
+    "MOST_HELD_GENRES",
+    "GenreAnswer",
+    "GenreAnswerSkipped",
+    "apply_genre_answer",
     "apply_genre_list_changes",
     "changed_genre_list",
     "genre_id_for_owner",

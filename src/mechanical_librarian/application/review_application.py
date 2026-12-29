@@ -38,6 +38,10 @@ from mechanical_librarian.application.file_health import (
     FileHealthStore,
     read_file_health,
 )
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerRequest,
+    GenreAnswers,
+)
 from mechanical_librarian.application.genre_lists import (
     GenreListChangeRequest,
     GenreLists,
@@ -137,7 +141,10 @@ from mechanical_librarian.domain.cover_taste import (
     TasteSection,
 )
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
-from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
+from mechanical_librarian.domain.field_effect import (
+    SUPPORTED_DESTINATIONS,
+    FieldEffectError,
+)
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -792,6 +799,7 @@ class ReviewApplication:
         name_variants: NameVariants | None = None,
         file_health: FileHealthStore | None = None,
         genre_lists: GenreLists | None = None,
+        genre_answers: GenreAnswers | None = None,
         file_census: FileCensus | None = None,
     ) -> None:
         self._updates = updates
@@ -846,6 +854,7 @@ class ReviewApplication:
         self._name_variants = name_variants
         self._file_health = file_health
         self._genre_lists = genre_lists
+        self._genre_answers = genre_answers
         self._file_census = file_census
 
     @property
@@ -2077,6 +2086,63 @@ class ReviewApplication:
             self._updates.publish("library")
         return result
 
+    def _require_genre_answers(self) -> GenreAnswers:
+        if self._genre_answers is None:
+            raise ReviewApplicationError("unavailable")
+        return self._genre_answers
+
+    def apply_genre_answer(
+        self, request: GenreAnswerRequest, idempotency_key: str
+    ) -> dict[str, object]:
+        """Apply the owner's answer for a name to the works one press listed:
+        one ordinary owner decision each, each work its own serialized
+        section, so the applier and other requests run in between (#1347)."""
+        answers = self._require_genre_answers()
+        announced: list[str] = []
+
+        def announce(review_case_id: str) -> None:
+            # As after any recorded decision: the worker reads this case's
+            # pending decision as soon as it has committed (#2115), even if
+            # the press fails at a later work.
+            announced.append(review_case_id)
+            if isinstance(self._field_application, ContinuousGuardedApplication):
+                self._field_application.case_changed(review_case_id)
+            self._updates.publish("case", review_case_id)
+
+        try:
+            return answers.apply(
+                self._library_labels(),
+                request,
+                idempotency_key,
+                self.serialized,
+                announce,
+            ).response
+        finally:
+            if announced:
+                self._updates.publish("library")
+                self._updates.publish("activity")
+
+    def retry_genre_answer(self, application_id: str) -> dict[str, object]:
+        """Try once more each write of one application that stopped because
+        Audiobookshelf did not answer, as Activity's Try again does."""
+        answers = self._require_genre_answers()
+
+        def retry(plan_id: str) -> None:
+            application = self._continuous_application()
+            try:
+                application.retry_stopped(plan_id)
+            except FieldEffectError as error:
+                # A plan that is no longer stopped retries on its own: one
+                # stale on its connection is planned again once the worker's
+                # next pass finds the connection answering, so wake it now.
+                if error.code != "not_retryable":
+                    raise
+                application.wake()
+
+        result = answers.retry(application_id, retry, self.serialized)
+        self._updates.publish("activity")
+        return result
+
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None
     ) -> dict[str, object]:
@@ -3272,6 +3338,15 @@ def compose_review_application(
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}
+    decisions = RecordHumanDecision(decision_store, clock, timing)
+
+    def genres_consented(connection: str, library: str) -> bool:
+        """Whether the writer may write genres to this library, now or once
+        paused writes resume (#1347)."""
+        return isinstance(
+            field_application, ContinuousGuardedApplication
+        ) and field_application.destinations_permitted(connection, library, ("genres",))
+
     application = ReviewApplication(
         state_owner=state_owner,
         sessions=OwnerSessionService(
@@ -3284,7 +3359,7 @@ def compose_review_application(
             password_change=owner_password_change,
         ),
         cases=InspectCurrentReviewCase(case_store, cover_considerations),
-        decisions=RecordHumanDecision(decision_store, clock, timing),
+        decisions=decisions,
         browse=BrowseReviewLibrary(
             library_store,
             ValidatedDocumentCache()
@@ -3334,7 +3409,13 @@ def compose_review_application(
             None if file_census is None else file_census.same_files,
         ),
         name_variants=NameVariants(library_store),
-        genre_lists=GenreLists(library_store, clock),
+        genre_lists=GenreLists(library_store, clock, genres_consented),
+        genre_answers=GenreAnswers(
+            library_store,
+            decisions.run,
+            genres_consented,
+            clock,
+        ),
         file_health=library_store,
         file_census=file_census,
         identifier_import=None

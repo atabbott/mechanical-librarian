@@ -2716,6 +2716,18 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .genres-answer-actions .button-secondary[aria-disabled='true'] { color:color-mix(in srgb,var(--ink) 55%,var(--surface)); cursor:not-allowed; }
 .genres-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; padding:.65rem .8rem; border:1px solid var(--line-strong); border-radius:.65rem; background:var(--surface); }
 .genres-confirm p { flex:1 1 16rem; color:var(--ink); }
+/* Applying an answer (#1347): the held note and its button in a box, the
+   confirmation in its place, then the result as plain text. */
+.genres-apply { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; padding:.65rem .8rem; border:1px solid var(--line); border-radius:.65rem; background:var(--surface); }
+.genres-apply p { flex:1 1 16rem; margin:0; color:var(--ink); font-size:.85rem; line-height:1.5; overflow-wrap:anywhere; }
+.genres-confirm .genres-apply-sending { flex-basis:100%; color:var(--soft); }
+.genres-confirm .genres-apply-sending:empty { margin-top:-.5rem; }
+.genres-detail-body, .genres-apply-area, .genres-result-place { display:contents; }
+.genres-result:empty { display:none; }
+.genres-result { margin:0; color:var(--soft); font-size:.85rem; line-height:1.5; overflow-wrap:anywhere; }
+.genres-result:focus { outline:none; }
+.genres-apply .button-secondary[aria-disabled='true'], .genres-confirm .button-secondary[aria-disabled='true'] { color:color-mix(in srgb,var(--ink) 55%,var(--surface)); cursor:not-allowed; }
+.genres-confirm .button-primary[aria-disabled='true'] { color:var(--surface); background:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); border-color:color-mix(in srgb,var(--accent-strong) 55%,var(--surface)); cursor:not-allowed; }
 /* One column no wider than the detail, so a long name or a wide field wraps
    inside it rather than widening the page. */
 .genres-editor { display:grid; grid-template-columns:minmax(0,1fr); gap:.85rem; min-width:0; }
@@ -2741,6 +2753,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .genres-answer-pick { grid-template-columns:minmax(0,1fr); }
   /* Targets of 2.75rem, whose extra height reaches into the row's padding. */
   .genres-name-action { min-height:2.75rem; }
+  .genres-apply button, .genres-confirm button { min-height:2.75rem; }
   .genres-names li, .genres-works .names-work-list > li { padding-block:.6rem; }
   /* A name or a work's title can wrap above its count or its authors, so its
      target reaches only up into the row's padding and ends with the text. */

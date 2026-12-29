@@ -348,6 +348,65 @@ describe('owner-entered values', () => {
     ])
   })
 
+  it('V4 opens Change on a recorded genre list with only the genres the subset offers (#1347)', async () => {
+    const user = userEvent.setup()
+    // An answer applied from Library → Genres: Weird West replaced by Western,
+    // which none of current, proposed or previous holds.
+    const genres: Field = {
+      ...contextTitle,
+      destination: 'genres' as const,
+      classification: 'human_recorded',
+      classificationCause: 'human_decided',
+      classificationReason: 'You decided this field. You can change it here.',
+      editable: true,
+      currentValue: 'Drama, Weird West',
+      currentRaw: ['Drama', 'Weird West'],
+      proposedValues: [{ kind: 'list', value: ['Fantasy'] }],
+      proposalId: 'proposal-genres',
+      targetFingerprint: 'fingerprint-genres',
+      humanDecision: {
+        ...decision('owner_entered', { kind: 'list', value: ['Drama', 'Western'] }),
+        destination: 'genres' as const,
+      },
+      ownerControl: control({
+        current: ['Drama', 'Weird West'],
+        clear: true,
+        withdraw: 'available',
+        subset: {
+          maxItems: 32,
+          options: [
+            { value: 'Drama', current: true, proposed: false, previous: false },
+            { value: 'Weird West', current: true, proposed: false, previous: false },
+            { value: 'Fantasy', current: false, proposed: true, previous: false },
+          ],
+        },
+      }),
+    }
+    const http = owner(() => [genres])
+    renderRoute('/library?lens=all&preview=case-1&field=genres', http)
+    const panel = await screen.findByRole('region', { name: 'Your value for Genres' })
+    await user.click(within(panel).getByRole('button', { name: 'Change' }))
+    const group = within(panel).getByRole('group', { name: 'Choose genres' })
+    expect(
+      within(group)
+        .getAllByRole('checkbox')
+        .filter((box) => (box as HTMLInputElement).checked)
+        .map((box) => box.closest('label')?.textContent),
+    ).toEqual(['DramaCurrent'])
+    // With Drama unchecked no genre is chosen, so the button says it clears,
+    // as pressing it would; a hidden Western must not keep it at Record.
+    await user.click(within(group).getByRole('checkbox', { name: /Drama/u }))
+    expect(within(panel).getByRole('button', { name: 'Clear genres' })).toBeVisible()
+    await user.click(within(group).getByRole('checkbox', { name: /Fantasy/u }))
+    await user.click(within(panel).getByRole('button', { name: 'Record these genres' }))
+    expect(sent(http)).toEqual([
+      expect.objectContaining({
+        outcome: 'owner_entered',
+        selectedValue: { kind: 'list', value: ['Fantasy'] },
+      }),
+    ])
+  })
+
   it('V5 offers Change on a recorded value with no alternatives, prefilled', async () => {
     const user = userEvent.setup()
     const http = owner(() => [enteredTitle])

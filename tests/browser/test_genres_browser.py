@@ -18,6 +18,7 @@ off, and every word on the screen meets its contrast in both themes.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -38,21 +39,47 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.field_effect_fakes import (
+    FakeBackupReadiness,
+    FakeCapabilityObserver,
+    FakeDependencyCurrentness,
+    FakeForwardReevaluation,
+    FakeTargetService,
+    PrivateCoverRecoveryStore,
+)
+from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.application.configuration import LibraryConfiguration
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
+)
+from mechanical_librarian.application.field_effects import (
+    CapabilityObservation,
+    GuardedFieldApplication,
+    TargetObservation,
+    TargetServiceUnavailable,
+)
+from mechanical_librarian.application.genre_lists import GenreListChangeRequest
 from mechanical_librarian.application.owner_settings import (
     FileOwnerSettingsRepository,
     OwnerSettingsOperations,
 )
+from mechanical_librarian.application.review_web import RecordHumanDecision
+from mechanical_librarian.domain.field_effect import FieldEffectPlan
 from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
 from tests.browser.text_size import set_root_text
 from tests.support.genre_list_store import LIBRARY, genre_store, name_token
 from tests.support.review_web_doubles import idle_preparation
-from tests.support.signed_in_app import ORIGIN, _Live, _signed_in
+from tests.support.signed_in_app import NOW, ORIGIN, _Live, _signed_in
 
 _VIEW_URL = f"{ORIGIN}/library?lens=all&view=genres&library={LIBRARY}"
 _CHANGES = "/api/v1/library/genres/changes"
@@ -207,6 +234,88 @@ def browser() -> Iterator[Browser]:
         yield launched
 
 
+_CAPABILITY = "c" * 64
+
+
+class _Observer(FakeCapabilityObserver):
+    """The connection as the worker observes it: lost for a work in `down`
+    once a read of it went unanswered, so its write waits for Try again
+    rather than being planned again at once."""
+
+    def __init__(self, library: _Library) -> None:
+        super().__init__(_CAPABILITY)
+        self.library = library
+
+    def observe(self, plan: FieldEffectPlan) -> CapabilityObservation:
+        if plan.work_id in self.library.down & self.library.unanswered:
+            return CapabilityObservation("connection_unavailable", self.digest, False)
+        return super().observe(plan)
+
+
+class _Library(FakeTargetService):
+    """A fake Audiobookshelf whose works hold the genres their reports read,
+    and whose connection does not answer for the works in `down`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.down: set[str] = set()
+        # The works in `down` whose read went unanswered.
+        self.unanswered: set[str] = set()
+        self.worker: ContinuousGuardedApplication | None = None
+
+    def read(self, plan: FieldEffectPlan) -> TargetObservation:
+        if plan.work_id in self.down:
+            self.unanswered.add(plan.work_id)
+            raise TargetServiceUnavailable("connection")
+        with self._lock:
+            if self._key(plan) not in self._values:
+                self.seed(plan)
+        return super().read(plan)
+
+    def application(self, repository: Any, root: Path) -> ContinuousGuardedApplication:
+        """The write worker over this library, with genres consented."""
+        repository.bind_consent_library_ids(
+            (
+                LibraryConfiguration(
+                    LIBRARY, "primary", "library-id", "ebook", LIBRARY, ()
+                ),
+            )
+        )
+        repository.grant_field_effect_consents("primary", (LIBRARY,), ("genres",), NOW)
+        ticks = [NOW]
+
+        def clock() -> int:
+            ticks[0] += 1
+            return ticks[0]
+
+        observer = _Observer(self)
+        authority = PersistedFieldEffectAuthority(repository)
+        served = ("primary", LIBRARY)
+        self.worker = ContinuousGuardedApplication(
+            repository,
+            {
+                served: GuardedFieldApplication(
+                    repository,
+                    self,
+                    FakeBackupReadiness(),
+                    observer,
+                    authority,
+                    FakeDependencyCurrentness(),
+                    PersistedEffectConsent(repository),
+                    PrivateCoverRecoveryStore(root / "recovery", lambda _: b""),
+                    FakeForwardReevaluation(),
+                    clock,
+                )
+            },
+            {served: observer},
+            authority,
+            (served,),
+            clock,
+            lambda *_: None,
+        )
+        return self.worker
+
+
 @dataclass
 class _Served:
     page: Page
@@ -222,8 +331,10 @@ class _Served:
     # The store, and each work's stored report and case as it was published.
     repository: Any
     published: list[Any]
-    # Live update frames the next subscribe is answered with; empty, it is 204.
+    # Live update frames the next subscribe is answered with.
     frames: list[str]
+    # The fake Audiobookshelf the application writes genres to, when it writes.
+    library: _Library | None = None
 
     def summary(self) -> dict[str, Any]:
         _, _, _, body = self.live.call(
@@ -247,11 +358,16 @@ def _served(
     scheme: str = "light",
     works: tuple[tuple[tuple[str, ...], tuple[str, ...] | None], ...] | None = None,
     url: Callable[[list[Any]], str] | None = None,
+    prepare: Callable[[Any, list[Any]], None] | None = None,
+    writes: bool = False,
 ) -> Iterator[_Served]:
     """A signed-in page on the real application over a real genre store.
 
     By default item 0 holds Weird West and is offered it with Fantasy, item 1
     is offered Weird West, item 2 holds Ghosts and item 3 Dark Academia.
+    `prepare` changes the store before the page opens. With `writes`, genres
+    may be written and the application's own write worker writes them to a
+    fake Audiobookshelf, through every guard a write has.
     """
     os.chmod(tmp_path, 0o700)
     repository, published = genre_store(
@@ -270,6 +386,14 @@ def _served(
     sent: dict[str, str] = {}
     unavailable: list[str] = []
     frames: list[str] = []
+    if prepare is not None:
+        prepare(repository, published)
+    library = _Library() if writes else None
+    composition: dict[str, Any] = (
+        {}
+        if library is None
+        else {"field_application": library.application(repository, tmp_path)}
+    )
     try:
         with _signed_in(
             tmp_path,
@@ -277,21 +401,22 @@ def _served(
             settings=_settings(),
             review_preparation=idle_preparation("primary", LIBRARY),
             react_asset_loader=ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
+            **composition,
         ) as live:
 
             def forward(route: Route) -> None:
                 request = route.request
                 path = request.url.removeprefix(ORIGIN)
                 if path.startswith("/api/v1/updates"):
-                    if frames:
-                        route.fulfill(
-                            status=200,
-                            headers={"Content-Type": "text/event-stream"},
-                            body="".join(frames),
-                        )
-                        frames.clear()
-                    else:
-                        route.fulfill(status=204, body="")
+                    # Each answer ends the stream, and the browser connects
+                    # again after `retry`, so the page stays live and a frame
+                    # queued meanwhile arrives within that time.
+                    route.fulfill(
+                        status=200,
+                        headers={"Content-Type": "text/event-stream"},
+                        body="retry: 300\n\n" + "".join(frames),
+                    )
+                    frames.clear()
                     return
                 if urlsplit(path).path == _CHANGES:
                     changes.append(request.post_data or "")
@@ -359,6 +484,7 @@ def _served(
                     repository,
                     published,
                     frames,
+                    library,
                 )
             finally:
                 context.close()
@@ -925,4 +1051,473 @@ def test_every_word_meets_its_contrast(
         expect(_heading(page, re.compile(r"^Horror and Ghosts"))).to_be_focused()
         page.get_by_role("button", name="Remove", exact=True).click()
         assert page.evaluate(_LOW_CONTRAST) == []
+        assert served.errors == []
+
+
+_NAME = "Weird West"
+_SEQUENCE = itertools.count(2)
+
+
+def _answered(repository: Any, published: list[Any]) -> None:
+    """Weird West means Horror, so the works that hold it can be answered."""
+    repository.record_genre_list_change(
+        GenreListChangeRequest(LIBRARY, 0, "map_name", name=_NAME, genres=(_HORROR,)),
+        "a" * 64,
+        NOW,
+    )
+
+
+def _hold(repository: Any, case_id: str, outcome: str) -> None:
+    """The owner's own answer on one work's genres, as the case page records it."""
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "genres"
+    )
+    RecordHumanDecision(repository, lambda: NOW).run(
+        case_id,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="genres",
+        actor="owner",
+        outcome=outcome,
+        selected_value=None,
+        idempotency_key=f"genre-browser-{outcome}-{case_id[-12:]}",
+    )
+
+
+def _name_url(published: list[Any]) -> str:
+    return f"{_VIEW_URL}&open=name:{name_token(_NAME)}"
+
+
+def _holding(count: int) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    return tuple((("Fantasy",), ("Drama", _NAME)) for _ in range(count))
+
+
+def _settled(served: _Served) -> dict[str, Any]:
+    """Wait until no work of the latest press is still writing, then say so
+    on the live stream as the worker's activity frame does."""
+    for _ in range(200):
+        _, _, _, works = served.live.call(
+            "GET",
+            f"/api/v1/library/genres/works?library={LIBRARY}&name={name_token(_NAME)}",
+        )
+        latest = cast("dict[str, Any]", works)["apply"]["latest"]
+        if latest is not None and latest["writing"] == 0:
+            # Each frame its own sequence, as the stream numbers them.
+            sequence = next(_SEQUENCE)
+            data = json.dumps(
+                {"sequence": sequence, "subject": None, "topic": "activity"}
+            )
+            served.frames.append(
+                f"retry: 200\nid: test-{sequence}\nevent: activity\ndata: {data}\n\n"
+            )
+            return cast("dict[str, Any]", latest)
+        served.page.wait_for_timeout(50)
+    raise AssertionError("the press's writes did not settle")
+
+
+def _result(page: Page) -> Any:
+    return page.locator(".genres-result")
+
+
+def test_an_answer_applies_to_several_works_and_skips_the_ones_the_owner_holds(
+    browser: Browser, tmp_path: Path
+) -> None:
+    """Four works hold Weird West, one pinned and one the owner answered: the
+    press asks first, Escape takes it back, and once pressed the two others
+    are written to the library and the two held are skipped and kept."""
+
+    def prepare(repository: Any, published: list[Any]) -> None:
+        _answered(repository, published)
+        _hold(repository, published[0][1], "pin")
+        _hold(repository, published[1][1], "keep_current")
+
+    with _served(
+        browser,
+        tmp_path,
+        works=_holding(4),
+        url=_name_url,
+        prepare=prepare,
+        writes=True,
+    ) as served:
+        page = served.page
+        expect(_heading(page, re.compile(rf"^{_NAME}"))).to_be_visible()
+        expect(
+            page.get_by_text("No work has changed. 4 still hold Weird West.")
+        ).to_be_visible()
+        apply = page.get_by_role("button", name="Apply to 4 works", exact=True)
+        apply.click()
+        ask = page.get_by_role("group", name="Apply to 4 works")
+        expect(ask).to_be_focused()
+        expect(ask).to_contain_text(
+            "Write Horror in place of Weird West on 4 works? Pinned works and"
+            " works you changed are skipped."
+        )
+        page.keyboard.press("Escape")
+        expect(apply).to_be_focused()
+
+        apply.click()
+        ask.get_by_role("button", name="Apply to 4 works").click()
+        result = _result(page)
+        expect(result).to_be_focused()
+        expect(result).to_contain_text("Skipped 1 pinned and 1 you changed.")
+        latest = _settled(served)
+        assert (latest["changed"], latest["skipped"]["pinned"]) == (2, 1)
+        assert latest["skipped"]["yours"] == 1
+        expect(result).to_have_text(
+            "Changed 2 works. Skipped 1 pinned and 1 you changed."
+        )
+        # Written to the library in place of the name; the held works are not.
+        assert served.library is not None
+        written = sorted(
+            tuple(cast("list[str]", value))
+            for key, value in served.library._values.items()
+            if key[2] in {"item-2", "item-3"}
+        )
+        assert written == [("Drama", "Horror"), ("Drama", "Horror")]
+        assert not {key[2] for key in served.library._values} & {"item-0", "item-1"}
+        assert served.errors == []
+
+
+def test_a_press_stopped_part_way_says_so_and_try_again_finishes_it(
+    browser: Browser, tmp_path: Path
+) -> None:
+    """Audiobookshelf does not answer for one of three works: the line says
+    how far the press got, and its button tries that work again once
+    Audiobookshelf answers, which the worker takes up at once."""
+    with _served(
+        browser,
+        tmp_path,
+        works=_holding(3),
+        url=_name_url,
+        prepare=_answered,
+        writes=True,
+    ) as served:
+        page = served.page
+        assert served.library is not None
+        served.library.down = {"item-2"}
+        page.get_by_role("button", name="Apply to 3 works", exact=True).click()
+        page.get_by_role("group", name="Apply to 3 works").get_by_role(
+            "button", name="Apply to 3 works"
+        ).click()
+        latest = _settled(served)
+        assert (latest["changed"], latest["stopped_connection"]) == (2, 1)
+        result = _result(page)
+        expect(result).to_have_text(
+            "Changed 2 of 3 works, then Audiobookshelf did not answer."
+        )
+        retry = page.locator(".genres-apply").get_by_role(
+            "button", name="Apply to 1 work", exact=True
+        )
+        served.library.down = set()
+        retry.click()
+        expect(result).to_be_focused()
+        latest = _settled(served)
+        assert (latest["changed"], latest["stopped_connection"]) == (3, 0)
+        expect(result).to_have_text("Changed 3 works.")
+        expect(retry).to_have_count(0)
+        assert served.errors == []
+
+
+def test_a_name_on_more_than_200_works_is_answered_200_at_a_time(
+    browser: Browser, tmp_path: Path
+) -> None:
+    with _served(
+        browser, tmp_path, works=_holding(201), url=_name_url, prepare=_answered
+    ) as served:
+        page = served.page
+        expect(
+            page.get_by_text(
+                "No work has changed. 201 still hold Weird West, and one answer"
+                " reaches 200."
+            )
+        ).to_be_visible()
+        expect(
+            page.get_by_role("button", name="Apply to 200 works", exact=True)
+        ).to_be_visible()
+        assert served.errors == []
+
+
+@pytest.mark.parametrize(("width", "text"), [(1440, "100%"), (390, "200%")])
+def test_an_answer_is_applied_by_keyboard_alone(
+    browser: Browser, tmp_path: Path, width: int, text: str
+) -> None:
+    """From the name's heading, Tab reaches Apply, Enter asks, Tab and Enter
+    press it, and focus lands on the result; at 390 pixels with 200% text
+    nothing scrolls sideways or is cut off on the way."""
+    with _served(
+        browser,
+        tmp_path,
+        width=width,
+        works=_holding(2),
+        url=_name_url,
+        prepare=_answered,
+        writes=True,
+    ) as served:
+        page = served.page
+        set_root_text(page, text)
+        heading = _heading(page, re.compile(rf"^{_NAME}"))
+        expect(heading).to_be_visible()
+        heading.focus()
+        apply = page.get_by_role("button", name="Apply to 2 works", exact=True)
+        for _ in range(30):
+            if apply.evaluate("button => button === document.activeElement"):
+                break
+            page.keyboard.press("Tab")
+        expect(apply).to_be_focused()
+        page.keyboard.press("Enter")
+        ask = page.get_by_role("group", name="Apply to 2 works")
+        expect(ask).to_be_focused()
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+        page.keyboard.press("Tab")
+        expect(ask.get_by_role("button", name="Apply to 2 works")).to_be_focused()
+        page.keyboard.press("Enter")
+        result = _result(page)
+        expect(result).to_be_focused()
+        _settled(served)
+        expect(result).to_have_text("Changed 2 works.")
+        expect(result).to_be_focused()
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+        assert served.errors == []
+
+
+_APPLY = "/api/v1/library/genres/apply"
+# How long a settled press may take to reach the line: the live frame waits
+# for the browser to connect again, and a busy machine slows both.
+_SETTLE_MS = 15_000
+# Counts each animation frame in which focus sits on the page body, from the
+# first frame focus is anywhere else. A control that leaves and hands focus on
+# within the same commit is never counted.
+_WATCH_BODY = """() => {
+  window.__bodyFrames = 0
+  let started = false
+  const tick = () => {
+    const body = document.activeElement === document.body || !document.activeElement
+    if (!body) started = true
+    else if (started) window.__bodyFrames += 1
+    requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
+}"""
+
+
+def _body_frames(page: Page) -> int:
+    return cast("int", page.evaluate("() => window.__bodyFrames"))
+
+
+def _press(page: Page, button: Any, keyboard: bool) -> None:
+    """Press a button by keyboard, or by mouse even when it is aria-disabled."""
+    if keyboard:
+        button.focus()
+        page.keyboard.press("Enter")
+    else:
+        button.click(force=True)
+
+
+_WAYS = [
+    pytest.param(1440, False, id="1440-mouse"),
+    pytest.param(390, True, id="390-keyboard"),
+]
+
+
+@pytest.mark.parametrize(("width", "keyboard"), _WAYS)
+def test_a_press_being_sent_cannot_be_cancelled_or_escaped(
+    browser: Browser, tmp_path: Path, width: int, keyboard: bool
+) -> None:
+    """While the request runs, Cancel is disabled and Escape does nothing, so
+    the confirmation stays with its status until the answer arrives; focus
+    never falls to the page body."""
+    with _served(
+        browser,
+        tmp_path,
+        width=width,
+        works=_holding(2),
+        url=_name_url,
+        prepare=_answered,
+        writes=True,
+    ) as served:
+        page = served.page
+        held: list[Route] = []
+        page.route(f"**{_APPLY}", lambda route: held.append(route))
+        page.evaluate(_WATCH_BODY)
+        _press(
+            page,
+            page.get_by_role("button", name="Apply to 2 works", exact=True),
+            keyboard,
+        )
+        ask = page.get_by_role("group", name="Apply to 2 works")
+        expect(ask).to_be_focused()
+        _press(page, ask.get_by_role("button", name="Apply to 2 works"), keyboard)
+        expect(ask.get_by_role("status")).to_have_text("Applying to 2 works…")
+        cancel = ask.get_by_role("button", name="Cancel")
+        expect(cancel).to_have_attribute("aria-disabled", "true")
+        _press(page, cancel, keyboard)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        expect(ask).to_be_visible()
+        expect(ask.get_by_role("status")).to_have_text("Applying to 2 works…")
+        for label in ("Undo", "Change"):
+            expect(
+                page.get_by_role("button", name=label, exact=True)
+            ).to_have_attribute("aria-disabled", "true")
+        assert len(held) == 1
+        held[0].fallback()
+        result = _result(page)
+        expect(result).to_be_focused()
+        expect(ask).to_have_count(0)
+        _settled(served)
+        expect(result).to_have_text("Changed 2 works.", timeout=_SETTLE_MS)
+        assert _body_frames(page) == 0
+        assert served.errors == []
+
+
+@pytest.mark.parametrize(("width", "keyboard"), _WAYS)
+def test_a_press_that_got_no_answer_goes_on_under_its_own_key(
+    browser: Browser, tmp_path: Path, width: int, keyboard: bool
+) -> None:
+    """The server applies the press but its answer is lost: the page says
+    Mechanical Librarian did not answer, and Try again, and Cancel then Apply,
+    each send the same request under the same key, which the server answers
+    as the one application it already made."""
+    with _served(
+        browser,
+        tmp_path,
+        width=width,
+        works=_holding(2),
+        url=_name_url,
+        prepare=_answered,
+        writes=True,
+    ) as served:
+        page = served.page
+        sent: list[tuple[str, str]] = []
+        lose = [2]
+
+        def apply(route: Route) -> None:
+            request = route.request
+            sent.append(
+                (request.headers.get("idempotency-key", ""), request.post_data or "")
+            )
+            if lose[0]:
+                lose[0] -= 1
+                # Reaches the server; the answer never reaches the page.
+                served.live.client.request(
+                    request.method,
+                    request.url.removeprefix(ORIGIN),
+                    headers={
+                        key: value
+                        for key, value in request.headers.items()
+                        if key.lower() not in {"host", "cookie", "content-length"}
+                    },
+                    content=request.post_data_buffer,
+                )
+                route.abort()
+                return
+            route.fallback()
+
+        page.route(f"**{_APPLY}", apply)
+        page.evaluate(_WATCH_BODY)
+        _press(
+            page,
+            page.get_by_role("button", name="Apply to 2 works", exact=True),
+            keyboard,
+        )
+        ask = page.get_by_role("group", name="Apply to 2 works")
+        press = ask.get_by_role("button", name="Apply to 2 works")
+        _press(page, press, keyboard)
+        alert = page.get_by_role("alert")
+        expect(alert).to_have_text(
+            "Mechanical Librarian did not answer. Try again to finish applying the"
+            " answer for Weird West.Try again"
+        )
+        expect(press).to_be_focused()
+        _press(page, alert.get_by_role("button", name="Try again"), keyboard)
+        try_again = alert.get_by_role("button", name="Try again")
+        for _ in range(100):
+            if len(sent) == 2:
+                break
+            page.wait_for_timeout(50)
+        expect(try_again).not_to_have_attribute("aria-disabled", "true")
+        expect(alert).to_contain_text("did not answer")
+        # Cancel keeps the press; the box's Apply asks, and sends it again.
+        _press(page, ask.get_by_role("button", name="Cancel"), keyboard)
+        expect(alert).to_contain_text("did not answer")
+        _press(
+            page,
+            page.get_by_role("button", name="Apply to 2 works", exact=True),
+            keyboard,
+        )
+        _press(page, ask.get_by_role("button", name="Apply to 2 works"), keyboard)
+        result = _result(page)
+        expect(result).to_be_focused()
+        expect(alert).to_have_count(0)
+        _settled(served)
+        expect(result).to_have_text("Changed 2 works.", timeout=_SETTLE_MS)
+        assert len(sent) == 3
+        assert len(set(sent)) == 1
+        applications = served.repository._connection.execute(
+            "SELECT COUNT(*) FROM genre_answer_applications"
+        ).fetchone()[0]
+        assert applications == 1
+        assert _body_frames(page) == 0
+        # The two answers the test lost, and nothing else.
+        assert served.errors == ["Failed to load resource: net::ERR_FAILED"] * 2
+
+
+@pytest.mark.parametrize(("width", "keyboard"), _WAYS)
+def test_the_result_line_keeps_its_place_and_focus_from_part_way_to_done(
+    browser: Browser, tmp_path: Path, width: int, keyboard: bool
+) -> None:
+    """Part way, the line and its button sit in a box; once the button is
+    pressed the button goes, the line stays the same element with focus, and
+    focus is never on the page body."""
+    with _served(
+        browser,
+        tmp_path,
+        width=width,
+        works=_holding(3),
+        url=_name_url,
+        prepare=_answered,
+        writes=True,
+    ) as served:
+        page = served.page
+        assert served.library is not None
+        served.library.down = {"item-2"}
+        _press(
+            page,
+            page.get_by_role("button", name="Apply to 3 works", exact=True),
+            keyboard,
+        )
+        _press(
+            page,
+            page.get_by_role("group", name="Apply to 3 works").get_by_role(
+                "button", name="Apply to 3 works"
+            ),
+            keyboard,
+        )
+        result = _result(page)
+        expect(result).to_be_focused()
+        _settled(served)
+        expect(result).to_have_text(
+            "Changed 2 of 3 works, then Audiobookshelf did not answer.",
+            timeout=_SETTLE_MS,
+        )
+        result.evaluate("line => { line.dataset.same = 'yes' }")
+        page.evaluate(_WATCH_BODY)
+        retry = page.locator(".genres-apply").get_by_role(
+            "button", name="Apply to 1 work", exact=True
+        )
+        served.library.down = set()
+        _press(page, retry, keyboard)
+        expect(retry).to_have_count(0)
+        expect(result).to_be_focused()
+        _settled(served)
+        expect(result).to_have_text("Changed 3 works.", timeout=_SETTLE_MS)
+        expect(result).to_have_attribute("data-same", "yes")
+        expect(result).to_be_focused()
+        assert _body_frames(page) == 0
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
         assert served.errors == []

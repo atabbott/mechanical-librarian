@@ -698,6 +698,8 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("field_effect_no_changes",),
             ("field_effect_suspensions",),
             ("field_effects",),
+            ("genre_answer_application_works",),
+            ("genre_answer_applications",),
             ("genre_list_changes",),
             ("human_decision_events",),
             ("human_decisions",),

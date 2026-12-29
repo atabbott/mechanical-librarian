@@ -1591,7 +1591,9 @@ def test_genre_reads_join_the_facts_by_key_and_find_a_name_by_its_token(
 ) -> None:
     """The genre list reads (#1347): every use and offered value joins the
     genre facts by report, and a name's works and forms start from its token's
-    index; each within the read budget, reading no document but a page's."""
+    index; each within the read budget, reading no document but a page's and
+    the last written plan of a work an applied answer wrote."""
+    kept_plan = "json_extract(last_plan.document,'$.plan.desired_value')"
     connection = _representative_database(
         tmp_path / "application.sqlite3", works=200, genres=True
     )
@@ -1620,11 +1622,12 @@ def test_genre_reads_join_the_facts_by_key_and_find_a_name_by_its_token(
                     for s in plan
                 ), plan
                 sorter, page = statement.split("page AS MATERIALIZED", 1)
-                assert "document" not in sorter
+                assert "document" not in sorter.replace(kept_plan, "")
                 assert "report.document" in page
             else:
                 assert "SEARCH gn USING PRIMARY KEY (report_id=?)" in plan, plan
-                assert "document" not in statement and "json_" not in statement
+                read = statement.replace(kept_plan, "").replace("json_each((", "((")
+                assert "document" not in read and "json_" not in read
         offered = _plan(connection, GENRE_OFFERED_VALUES_SQL, ("books",))
         assert "SEARCH gn USING PRIMARY KEY (report_id=? AND origin=?)" in offered
         forms = _plan(connection, GENRE_TOKEN_FORMS_SQL, ("books", token))

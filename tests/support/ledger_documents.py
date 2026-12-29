@@ -124,6 +124,19 @@ def _genre_ids(document: str) -> object:
     return value
 
 
+def _genre_names(document: str) -> object:
+    """The one or two genre names an applied answer wrote in place of a name,
+    as the list showed them then (#1347)."""
+    value = json.loads(document)
+    if (
+        type(value) is not list
+        or not 1 <= len(value) <= 2
+        or any(type(genre) is not str or not 1 <= len(genre) <= 512 for genre in value)
+    ):
+        raise ValueError("not a list of genre names")
+    return value
+
+
 # An audit row written before the run kept sent writes for their read-back
 # (#2200) has no count of them, one written before ledger format 7 has no
 # consent counts (#2184), and a row may lack both; one written before report
@@ -304,6 +317,9 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
         _labelled(human_decision.COVER_SELECTION_AUTHORITY_SCHEMA),
         _canonical_json,
         (human_decision.COVER_SELECTION_AUTHORITY_SCHEMA,),
+    ),
+    ("genre_answer_applications", "genres"): LedgerDocument(
+        _genre_names, _canonical_json
     ),
     ("genre_list_changes", "genres"): LedgerDocument(_genre_ids, _canonical_json),
     ("owner_field_answers", "value_document"): LedgerDocument(_json, _canonical_json),

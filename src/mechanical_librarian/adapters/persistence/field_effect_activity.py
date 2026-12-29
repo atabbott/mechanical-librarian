@@ -149,6 +149,10 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
+from mechanical_librarian.application.genre_answers import (
+    GENRE_ANSWER_OUTCOMES,
+    MOST_APPLIED_WORKS,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.operations import NEEDS_OWNER
@@ -1192,6 +1196,7 @@ _PLAN_REUSE = 256
 
 
 _IDENTIFIER_IMPORT_ID = re.compile(r"identifier_import_[0-9a-f]{64}")
+_GENRE_ANSWER_ID = re.compile(r"[0-9a-f]{64}")
 _FILE_LINK_IDENTITY = {
     "edition": re.compile(r"97[89][0-9]{10}"),
     "recording": re.compile(r"[0-9A-Z]{10}"),
@@ -1233,6 +1238,7 @@ _ACTIVITY_SOURCE_KINDS = frozenset(
         "policy_transition",
         "owner_link",
         "identifier_import",
+        "genre_answer_application",
     }
 )
 
@@ -1697,6 +1703,23 @@ _IMPORT_READ = (
     "json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,"
     "'linked',held.will_link,'affected',event.affected)"
 )
+# One genre answer application and its works' outcomes, counted (#1347): the
+# rows the press has reached so far, each outcome apart.
+_GENRE_ANSWER_COUNTS = (
+    "(SELECT json_object('listed',applied.listed,'chosen',"
+    "count(CASE WHEN work.outcome='chosen' THEN 1 END),'skipped',json_object("
+    + ",".join(
+        f"'{outcome}',count(CASE WHEN work.outcome='{outcome}' THEN 1 END)"
+        for outcome in GENRE_ANSWER_OUTCOMES
+        if outcome != "chosen"
+    )
+    + ")) FROM genre_answer_application_works work "
+    "WHERE work.application_id=applied.application_id)"
+)
+_GENRE_ANSWER_READ = (
+    "json_object('application_id',applied.application_id,'name',applied.name,"
+    "'genres',json(applied.genres),'counts',json(" + _GENRE_ANSWER_COUNTS + "))"
+)
 _DESCRIPTION_READ = (
     _REPORT_READ + "+(json_extract(decision.document,'$.origin') IS NULL)"
 )
@@ -1788,6 +1811,14 @@ _ACTIVITY_SINGLE_KEYS = (
                    event.event_id, {_read_with(_IMPORT_READ, "'review'")}
               FROM identifier_import_events event
               JOIN identifier_imports held ON held.import_id=event.import_id""",
+    ),
+    (
+        "genre_answer_application",
+        f"""
+            SELECT applied.application_id,
+                   {_read_with(_GENRE_ANSWER_READ, "applied.created_at")},
+                   applied.application_id, {_read_with(_GENRE_ANSWER_READ, "'review'")}
+              FROM genre_answer_applications applied""",
     ),
 )
 # Kinds whose partition can hold more than one row stay ranked, by the
@@ -2290,6 +2321,21 @@ def _identifier_import_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> 
               JOIN identifier_imports held ON held.import_id=event.import_id{scope("identifier_import", "event.event_id", "WHERE")}"""
 
 
+def _genre_answer_application_arm(
+    scope: _ActivityArmScope, scalar: dict[str, str]
+) -> str:
+    """Every press that applied a genre name's answer, one row each (#1347).
+
+    It counts the works the press listed, chose and skipped; each work's
+    decision and write keep their own rows.
+    """
+    return f"""
+            SELECT applied.application_id, NULL, 'genres', applied.library_name, applied.created_at, 'human', NULL,
+                   'owner_entered', 'Genre list', {_GENRE_ANSWER_READ},
+                   'review', 'Genre list', NULL, 'genre_answer_application', NULL, NULL, NULL, applied.application_id, NULL, NULL, 1, NULL, 0, 0
+              FROM genre_answer_applications applied{scope("genre_answer_application", "applied.application_id", "WHERE")}"""
+
+
 def _isbn_refusal_arm(scoped: bool, title: str) -> str:
     """Every ISBN the policy refused, one row per outcome set."""
     # Concatenation reads a BLOB identifier as text, so a BLOB row stays
@@ -2329,6 +2375,7 @@ _ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] =
     _policy_transition_arm,
     _owner_link_arm,
     _identifier_import_arm,
+    _genre_answer_application_arm,
 )
 
 
@@ -5199,6 +5246,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "policy_transition": self._project_policy_transition,
             "owner_link": self._project_owner_link,
             "identifier_import": self._project_identifier_import,
+            "genre_answer_application": self._project_genre_answer_application,
         }
         projected_events: list[dict[str, object]] = []
         for values in rows:
@@ -6217,6 +6265,64 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             rows=raw["rows"],
             linked=raw["linked"],
             affected=raw["affected"],
+        )
+        return _finished_activity_event(row, durable)
+
+    def _project_genre_answer_application(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One press that applied a genre answer: its counts, no work's value.
+
+        The name and the genres are the answer's own, as the press recorded
+        them; the counts are those of the works it has reached so far.
+        """
+        raw = row.raw
+        counts = raw.get("counts")
+        genres = raw.get("genres")
+        skipped = counts.get("skipped") if type(counts) is dict else None
+        skips = tuple(name for name in GENRE_ANSWER_OUTCOMES if name != "chosen")
+        if (
+            set(raw) != {"application_id", "name", "genres", "counts"}
+            or row.state != "owner_entered"
+            or row.destination != "genres"
+            or row.source_document is not None
+            or row.event_id != row.source_identity
+            or row.event_id != raw.get("application_id")
+            or row.connection is not None
+            or row.report_id is not None
+            or _GENRE_ANSWER_ID.fullmatch(row.event_id) is None
+            or type(raw.get("name")) is not str
+            or not 1 <= len(raw["name"]) <= 512
+            or not (
+                genres is None
+                or (
+                    type(genres) is list
+                    and 1 <= len(genres) <= 2
+                    and all(
+                        type(genre) is str and 1 <= len(genre) <= 512
+                        for genre in genres
+                    )
+                )
+            )
+            or type(counts) is not dict
+            or set(counts) != {"listed", "chosen", "skipped"}
+            or type(skipped) is not dict
+            or tuple(sorted(skipped)) != tuple(sorted(skips))
+            or any(
+                type(count) is not int or not 0 <= count <= MOST_APPLIED_WORKS
+                for count in (counts["listed"], counts["chosen"], *skipped.values())
+            )
+            or not 1 <= counts["listed"] <= MOST_APPLIED_WORKS
+            or counts["chosen"] + sum(skipped.values()) > counts["listed"]
+        ):
+            raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable.update(
+            name=raw["name"],
+            genres=genres,
+            listed=counts["listed"],
+            chosen=counts["chosen"],
+            skipped={name: skipped[name] for name in skips},
         )
         return _finished_activity_event(row, durable)
 

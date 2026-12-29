@@ -1,0 +1,32 @@
+{
+  "body": {
+    "activity": {
+      "q": "Chose Horror for Synthetic Weird Tales on 0 works",
+      "range_days": 30
+    },
+    "application_id": "fa16439fc22d296e6c028266d6dcbbe7224426f3949264a3170326ba09a1dba3",
+    "changed": 0,
+    "chosen": 0,
+    "finished": true,
+    "listed": 1,
+    "not_changed": 0,
+    "replayed": false,
+    "schema_version": "genre-answer-application-v1",
+    "skipped": {
+      "changed": 0,
+      "full": 0,
+      "no_case": 0,
+      "no_other_genre": 0,
+      "no_permission": 1,
+      "pinned": 0,
+      "preparing": 0,
+      "yours": 0
+    },
+    "stopped": null,
+    "stopped_connection": 0,
+    "writing": 0
+  },
+  "method": "POST",
+  "path": "/api/v1/library/genres/apply",
+  "status": 200
+}

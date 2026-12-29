@@ -548,6 +548,33 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (503, "*"): "pre-commit",
         (503, "unavailable"): "post-commit",
     },
+    # One press that applies a genre name's answer (#1347): every refusal is
+    # raised by `GenreAnswers._apply` before or inside `begin`, the section
+    # that records the press; a request sent again under its key finds that row
+    # first. Each work then commits its own decision, so any fault after
+    # `begin`, or in the closing status read, is a 503 that can follow one.
+    ("POST", "/api/v1/library/genres/apply"): {
+        (404, "library_unknown"): "pre-commit",
+        (409, "idempotency_conflict"): "pre-commit",
+        (409, "genre_list_changed"): "pre-commit",
+        (409, "genre_group_changed"): "pre-commit",
+        (409, "genres_ignored"): "pre-commit",
+        (409, "writes_paused"): "pre-commit",
+        (422, "not_applicable"): "pre-commit",
+        (503, "persistence"): "post-commit",
+        (503, "*"): "post-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # `GenreAnswers.retry`: an unknown press and paused writes refuse before
+    # the first write is queued again; each stopped write is then retried on
+    # its own, so a later 503 can follow a committed retry.
+    ("POST", "/api/v1/library/genres/applications/{application_id}/retry"): {
+        (404, "not_found"): "pre-commit",
+        (409, "writes_paused"): "pre-commit",
+        (503, "persistence"): "post-commit",
+        (503, "*"): "post-commit",
+        (503, "unavailable"): "post-commit",
+    },
     ("POST", "/api/v1/libraries/{connection}/{library}/identifier-previews"): (
         _IDENTIFIER_PREVIEW
     ),

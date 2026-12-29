@@ -32,6 +32,12 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobookshelf_author_order,
 )
+from mechanical_librarian.domain.genre_list import (
+    MOST_HELD_GENRES,
+    GenreAnswer,
+    GenreAnswerSkipped,
+    apply_genre_answer,
+)
 from mechanical_librarian.domain.letter_case import (
     cased,
     roman_numeral,
@@ -112,7 +118,7 @@ OWNER_ENTRY_DESTINATIONS = (
     SERIES_DESTINATION,
 )
 OWNER_TEXT_MAXIMUM = 512
-OWNER_SUBSET_MAXIMUM = 32
+OWNER_SUBSET_MAXIMUM = MOST_HELD_GENRES
 OWNER_NAMES_MAXIMUM = 32
 # A book with more series than the report reads is oversized, so no more are
 # entered; a number is as long as a write carries, in UTF-8.
@@ -874,6 +880,7 @@ def validate_owner_value(
     selected_value: dict[str, object] | None,
     previous: object = None,
     written: tuple[object] | None = None,
+    answer: GenreAnswer | None = None,
 ) -> None:
     """The case half of an owner-entered value: in the union and a change.
 
@@ -882,13 +889,27 @@ def validate_owner_value(
     write. ``written`` holds what the case's own latest verified write put in
     the field, which is then its current value (#1523, S5). The server
     compares; it never rewrites what was submitted.
+
+    ``answer`` is the owner's applied answer for a genre name, passed only
+    beside the ledger row that binds this decision to it: the genres must
+    then be exactly the current genres with the answer applied, in place of
+    the union (ADR-0085 Amendment 10, ADR-0118 decisions 7 and 8).
     """
     destination = str(proposal["destination"])
     assert type(selected_value) is dict
     value = selected_value["value"]
     current = target_value(case, destination) if written is None else written[0]
+    if answer is not None:
+        if destination != OWNER_SUBSET_DESTINATION:
+            raise HumanDecisionError("owner_value_invalid")
+        try:
+            applied = list(apply_genre_answer(current, answer))
+        except GenreAnswerSkipped:
+            raise HumanDecisionError("owner_value_invalid") from None
+        if value != applied:
+            raise HumanDecisionError("owner_value_invalid")
     # A clear needs no union: an empty field refuses it as unchanged below.
-    if destination == OWNER_SUBSET_DESTINATION and value is not None:
+    elif destination == OWNER_SUBSET_DESTINATION and value is not None:
         order = {
             item: index
             for index, (item, *_) in enumerate(list_union(proposal, current, previous))
@@ -1297,13 +1318,14 @@ class HumanDecision:
         written: tuple[object] | None = None,
         offer: tuple[dict[str, object], ...] | None = None,
         offered_alternatives_digest: str | None = None,
+        answer: GenreAnswer | None = None,
     ) -> Self:
         """Form an owner's choice in the field's current offer.
 
         ``offer`` is the case's ``current_offer`` (its live proposals when
         omitted). ``offered_alternatives_digest`` is the offer the page showed;
-        omitted, it is the current offer's own digest. ``previous`` and
-        ``written`` are as `validate_owner_value` reads them.
+        omitted, it is the current offer's own digest. ``previous``,
+        ``written`` and ``answer`` are as `validate_owner_value` reads them.
         """
         if (
             actor != "owner"
@@ -1332,7 +1354,11 @@ class HumanDecision:
         _require_owner_medium(case, proposal, outcome)
         validate_decision_action(proposal, outcome, selected_value)
         if outcome == "owner_entered":
-            validate_owner_value(case, proposal, selected_value, previous, written)
+            validate_owner_value(
+                case, proposal, selected_value, previous, written, answer
+            )
+        elif answer is not None:
+            raise HumanDecisionError("invalid")
         _require_authors_read_back(case, outcome, destination, selected_value, written)
         _require_pinnable_value(case, outcome, destination)
         value = cls._formed(
@@ -1368,6 +1394,7 @@ class HumanDecision:
         occurred_at: int,
         previous: object = None,
         case_written: tuple[object] | None = None,
+        answer: GenreAnswer | None = None,
     ) -> Self:
         """The question check's copy of ``original`` on a later case or
         episode of the same book asking the same question (ADR-0108, step 4).
@@ -1383,6 +1410,8 @@ class HumanDecision:
         answer, and every keep or reject, is `settled`: the question's own
         equality and the original's outcome shape validate it, not the new
         case's choices, which a written value has turned (questions R2).
+        ``answer`` is the applied genre answer the root original is bound to,
+        which its value is validated against in place of the union.
         Its idempotency digest names the root, the case and the episode, so
         each visit of a work gets one carried row.
         """
@@ -1425,7 +1454,12 @@ class HumanDecision:
             )
             if original.outcome == "owner_entered":
                 validate_owner_value(
-                    case, proposal, original.selected_value, previous, case_written
+                    case,
+                    proposal,
+                    original.selected_value,
+                    previous,
+                    case_written,
+                    answer,
                 )
         root = original.carried_from or original.decision_id
         value = cls._formed(
@@ -1674,12 +1708,13 @@ class HumanDecision:
         previous: object = None,
         offer: tuple[dict[str, object], ...] | None = None,
         written: tuple[object] | None = None,
+        answer: GenreAnswer | None = None,
     ) -> None:
         """Validate a newly submitted command against the current owner envelope.
 
         ``offer`` is the case's current offer (its live proposals when
-        omitted); ``previous`` and ``written`` are as `validate_owner_value`
-        reads them.
+        omitted); ``previous``, ``written`` and ``answer`` are as
+        `validate_owner_value` reads them.
         """
         proposals = case.proposals if offer is None else offer
         proposal = _proposal(proposals, self.destination, self.proposal_id)
@@ -1707,7 +1742,10 @@ class HumanDecision:
                 self.selected_value,
                 previous,
                 written,
+                answer,
             )
+        elif answer is not None:
+            raise HumanDecisionError("invalid")
 
     def _validate_for(
         self,

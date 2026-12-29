@@ -228,7 +228,7 @@ function genresHttp(list = startingList()) {
       const held = current.unknown.names.find((name) => name.token === at.name)?.held
       const total = held ?? (at.name === token('Weird West') ? 9 : 2)
       return {
-        schema_version: 'review-genre-works-v1' as const,
+        schema_version: 'review-genre-works-v2' as const,
         library: 'books',
         total,
         works: [
@@ -249,6 +249,7 @@ function genresHttp(list = startingList()) {
             work_id: `library_work_${'c'.repeat(64)}`,
           },
         ].slice(0, total),
+        apply: null,
       }
     }),
     changeGenreList: vi.fn<ReviewHttp['changeGenreList']>(async (change) => {
@@ -337,10 +338,11 @@ describe('Library → Genres route (#1347)', () => {
         exact_token: null,
       },
       '/api/v1/library/genres/works': {
-        schema_version: 'review-genre-works-v1',
+        schema_version: 'review-genre-works-v2',
         library: 'books',
         total: 0,
         works: [],
+        apply: null,
       },
       '/api/v1/library/genres/changes': {
         schema_version: 'genre-list-change-v1',

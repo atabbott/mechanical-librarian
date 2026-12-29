@@ -141,3 +141,37 @@ def genre_store(
         )
     connection.commit()
     return repository, [(report, case_id) for report, case_id, _ in published]
+
+
+def prepare_again(
+    repository: SQLiteMetadataReportRepository, items: tuple[str, ...]
+) -> list[str]:
+    """Finish preparing each work's current report again under its library's
+    current genre list, as the preparation scan does after a change restarts
+    it: its new case is current and its work complete. Returns the new case
+    ids."""
+    _, reader = repository.current_genre_list(LIBRARY)
+    cases = []
+    for item in items:
+        (report_id,) = repository._connection.execute(
+            "SELECT report_id FROM current_review_packages WHERE item_id=?", (item,)
+        ).fetchone()
+        report = MetadataReport.from_json(repository.get(report_id))
+        proposal = evaluate_report(report, genre_list=reader)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        with repository._connection:
+            repository._connection.execute(
+                "UPDATE review_preparation_work SET stage='complete',"
+                "state='complete',outcome=?,review_case_id=?,proposal_set_id=? "
+                "WHERE connection_name='primary' AND library_name=? AND item_id=?",
+                (
+                    "no_case" if case_id is None else "case",
+                    case_id,
+                    proposal.proposal_set_id,
+                    LIBRARY,
+                    item,
+                ),
+            )
+        cases.append(case_id)
+    return cases

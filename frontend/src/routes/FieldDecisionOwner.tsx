@@ -206,9 +206,14 @@ export function OwnerControls({
       : !recordedClear && control.clear && typeof current === 'string'
         ? current
         : ''
+  // A recorded value can hold genres the subset does not offer, as an answer
+  // applied from Library → Genres does (#1347); sending one back would be
+  // refused, so the subset opens with the offered ones only.
   const subsetOpening: readonly string[] =
     changing && Array.isArray(recordedText)
-      ? (recordedText as string[])
+      ? (recordedText as string[]).filter((value) =>
+          subset?.options.some((option) => option.value === value),
+        )
       : recordedClear
         ? []
         : (subset?.options.filter((option) => option.current).map((option) => option.value) ?? [])

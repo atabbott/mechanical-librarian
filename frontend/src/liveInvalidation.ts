@@ -82,7 +82,9 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
     case 'case':
       return [caseKey(update.subject)]
     case 'activity':
-      return [['activity']]
+      // A genre answer's writes announce themselves here, so an open name in
+      // Genres reads its works and their progress again (#1347).
+      return [['activity'], ['genres', 'works']]
     default:
       return [
         ['review-preparation'],

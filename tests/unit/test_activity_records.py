@@ -2058,3 +2058,71 @@ def test_a_long_copy_is_cut_as_a_copy_within_the_fact_bound() -> None:
     assert formatted.endswith("…</b></p>")
     assert len(event["change"]) <= CHANGE_LIMIT + len(f"{ABSENT} → ")
     assert "<" not in str(event["change"])
+
+
+def _genre_answer_record(
+    genres: list[str] | None, chosen: int, **skipped: int
+) -> dict[str, object]:
+    skips = dict.fromkeys(
+        (
+            "no_case",
+            "changed",
+            "no_permission",
+            "pinned",
+            "owner_answer",
+            "library_edit",
+            "preparing",
+            "no_other_genre",
+            "full",
+        ),
+        0,
+    )
+    skips.update(skipped)
+    record: dict[str, object] = {
+        "source_kind": "genre_answer_application",
+        "name": "Sci Fi",
+        "genres": genres,
+        "listed": chosen + sum(skips.values()),
+        "chosen": chosen,
+        "skipped": skips,
+    }
+    return _project(
+        _event(
+            destination="genres",
+            state="owner_entered",
+            work_id="Genre list",
+            work_label="Genre list",
+            record=record,
+        ),
+        None,
+    )
+
+
+def test_a_genre_answer_press_reads_as_one_row_with_its_counts() -> None:
+    """#1347 N16: the answer in the owner's words, the counts, and only the
+    reasons a work was skipped that have a count."""
+    event = _genre_answer_record(
+        ["Science Fiction", "Fantasy"], 7, pinned=2, owner_answer=1, preparing=3
+    )
+    assert event["category"] == "owner"
+    assert event["field_label"] == "Genres"
+    assert (event["change"], event["change_detail"]) == (
+        "Chose Science Fiction and Fantasy for Sci Fi on 7 works",
+        "Chose Science Fiction and Fantasy in place of Sci Fi on 7 works.",
+    )
+    assert _facts(event) == {
+        "Works": "13",
+        "Chosen": "7",
+        "Skipped": "2 pinned, 1 you changed, 3 being prepared again",
+        "Chosen by": "You",
+        "What happens next": "Each work's genres are written as its own change.",
+    }
+
+
+def test_a_left_out_name_reads_as_removed_and_no_skip_is_not_stated() -> None:
+    event = _genre_answer_record(None, 1)
+    assert (event["change"], event["change_detail"]) == (
+        "Chose to remove Sci Fi from 1 work",
+        "Chose to remove Sci Fi from 1 work.",
+    )
+    assert "Skipped" not in _facts(event)
