@@ -351,7 +351,9 @@ def _unchanged_authors(
     return result
 
 
-def _still_asks(result: ProposalResult, isbn_titles: set[str]) -> bool:
+def _still_asks(
+    report: MetadataReport, result: ProposalResult, isbn_titles: set[str]
+) -> bool:
     return False
 
 

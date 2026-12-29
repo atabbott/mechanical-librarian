@@ -3985,6 +3985,22 @@ def test_the_inspection_reads_no_title_from_a_front_matter_heading(
     assert _opening_titles(_title_page(heading)) == []
 
 
+@pytest.mark.parametrize("heading", ("Copyright", "Table of Contents."))
+def test_the_back_pages_read_no_title_from_a_front_matter_heading(
+    heading: str,
+) -> None:
+    """A copyright page is often at the back of the file (#2999)."""
+    request, (package, opening, _) = _bundle(
+        _xhtml(
+            "<p>All rights reserved</p>"
+            f'<h1 epub:type="title">{heading}</h1><p>ISBN 9780306406157</p>'
+        )
+    )
+    with zipfile.ZipFile(child._SourceIO(request), "r") as archive:
+        facts = _rear_facts(request, package, opening, archive)
+    assert [fact.field.value for fact in facts] == ["isbn"]
+
+
 def test_the_inspection_still_reads_a_real_heading() -> None:
     assert _opening_titles(_title_page("Example Heading")) == ["Example Heading"]
 

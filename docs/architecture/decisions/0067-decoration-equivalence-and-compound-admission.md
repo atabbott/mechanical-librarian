@@ -667,7 +667,8 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 
 - Status: proposed (2026-12-29)
 
-Both rules only keep an ebook's current title. Neither writes or offers one.
+The first two rules only keep an ebook's current title. Neither writes or
+offers one.
 
 1. *One source that disagrees.* The current title is kept
    (`current_title_most_stated`) when all of these hold:
@@ -678,16 +679,20 @@ Both rules only keep an ebook's current title. Neither writes or offers one.
    - no more than one source states any other title, on however many records.
 
    The records that state another title, and the works they name, then set
-   nothing apart. The records that agree still must not differ from the book
-   in language, translator, adapter or abridger, or leave out an author its
-   opening pages name.
+   nothing apart, even one the book's own ISBN found.
 2. *A title with no rival.* ADR-0075's election no longer turns a kept title
    into a question when the current title is the only one offered and every
    record the book's own ISBN found states it. Another title on such a record
-   still asks, because the file may be that other book.
+   still asks, because nothing then outnumbers it.
+3. *Back pages.* Rule 1 of #2250 also covers a heading at the back of the
+   file, where many files keep their copyright page.
 
-The book the owner linked still decides against both, and a title that no
-safe bibliographic combination carries still asks.
+For both keeps, no record that states the current title alone may differ from
+the book in language, translator, adapter or abridger, or leave out an author
+the opening pages name. The book the owner linked still decides against both,
+and a title that no safe bibliographic combination carries still asks. A cover
+is held as before when most covers belong to the other work
+([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
 
 **Evidence.** A replay of the builds before and after over a full library
 copy, with every title it keeps read against the sources.
