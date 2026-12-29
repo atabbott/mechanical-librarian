@@ -668,7 +668,8 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 - Status: proposed (2026-12-29)
 
 The first two rules only keep an ebook's current title. Neither writes or
-offers one.
+offers one. They cover ebooks alone because both answer the ISBN-led election
+of ADR-0075, which a recording's title never goes through.
 
 1. *One source that disagrees.* The current title is kept
    (`current_title_most_stated`) when all of these hold:
