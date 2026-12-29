@@ -1770,6 +1770,9 @@ def test_cover_decision_v6_binds_the_taste_verdict_and_version(
 
     arguments = _taste_arguments()
     # No record: a taste switch cannot be created at all.
+    monkeypatch.setattr(
+        cover_qualification_policy, "TASTE_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
     with pytest.raises(AutomaticDecisionError):
         CoverAutomaticDecision.create(**arguments)
     monkeypatch.setattr(

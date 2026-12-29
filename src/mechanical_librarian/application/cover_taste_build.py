@@ -13,6 +13,13 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
+from mechanical_librarian.application.cover_taste_check import (
+    TASTE_CHECK_ANSWERS,
+    TasteCheckOutcome,
+    TasteCheckPick,
+    taste_check_outcome,
+    taste_check_picks,
+)
 from mechanical_librarian.application.cover_taste_contract import (
     TasteChargeUnknownError,
     TasteContractError,
@@ -21,6 +28,10 @@ from mechanical_librarian.application.cover_taste_contract import (
 from mechanical_librarian.application.cover_taste_inputs import (
     TasteDecisionSource,
     assemble_taste_inputs,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TasteVerdict,
+    admit_taste_verdict,
 )
 from mechanical_librarian.application.cover_taste_switching import (
     TASTE_PROTECTIONS,
@@ -282,9 +293,8 @@ class CoverTasteBuildService:
 
     def _run(self, repository: CoverTasteRepository, build_id: str) -> None:
         try:
-            model, profile, client = self._access.open_taste_build(
-                owner=repository.asked_by_owner(build_id)
-            )
+            owner = repository.asked_by_owner(build_id)
+            model, profile, client = self._access.open_taste_build(owner=owner)
         except ReviewerAccessApplicationError as error:
             _end(
                 repository,
@@ -305,8 +315,9 @@ class CoverTasteBuildService:
         stop_day = False
         try:
             kept, removed = repository.kept()
+            decisions = repository.decisions()
             inputs = assemble_taste_inputs(
-                repository.decisions(), self._read_preview, kept=kept, left_out=removed
+                decisions, self._read_preview, kept=kept, left_out=removed
             )
             # Dropped previews can leave fewer decisions than a build is due
             # on; no profile was measured from fewer picks (ADR-0095), so
@@ -324,6 +335,12 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
+            picks = taste_check_picks(decisions, self._read_preview)
+            refusal = self._check_refusal(repository, picks, owner)
+            if refusal is not None:
+                repository.fail(build_id, self._clock(), refusal)
+                return
+            picks = picks[: self._judge_daily_limit]
             if repository.claim(build_id, self._clock(), model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).
@@ -368,6 +385,25 @@ class CoverTasteBuildService:
                     failure = "invalid_output"
                 repository.fail(build_id, self._clock(), failure, stop_day=stop_day)
                 return
+            try:
+                # No rule of its own beside the owner's: the merge decides.
+                agrees = (
+                    not admitted.rules
+                    or self._checked(admitted, picks, owner) == "agrees"
+                )
+            except TasteChargeUnknownError:
+                # Ended here, so a write refused once is tried once more below.
+                failure, stop_day, agrees = "unknown_charge", True, False
+            except ReviewerAccessApplicationError as error:
+                # A question was refused unsent, so the rest would be too.
+                agrees = False
+                if not stop_day and error.code == "daily_limit":
+                    failure = "ceiling"
+            if not agrees:
+                # The profile goes against most of the owner's picks, or too
+                # few answers came to tell, so the version in use stays.
+                repository.fail(build_id, self._clock(), failure, stop_day=stop_day)
+                return
             # The merge with the owner's rules happens as the version is
             # written; one over a bound ends the build as the unusable reply
             # above would (S7).
@@ -390,6 +426,64 @@ class CoverTasteBuildService:
             raise
         finally:
             client.close()
+
+    def _check_refusal(
+        self,
+        repository: CoverTasteRepository,
+        picks: tuple[TasteCheckPick, ...],
+        owner: bool,
+    ) -> TasteBuildFailure | None:
+        """Why the check of a new profile on `picks` could not be asked today,
+        read before the profile is paid for: the judge's day is stopped or has
+        no room for its questions, its limit allows fewer than the check
+        needs, or its service is paused or out of reach."""
+        if not picks:
+            return None
+        questions = min(len(picks), self._judge_daily_limit)
+        if questions < min(len(picks), TASTE_CHECK_ANSWERS):
+            return "ceiling"
+        room = self._judge_daily_limit - questions + 1
+        stopped = repository.judge_read(self._clock(), room)["stopped"]
+        if stopped is not None:
+            return cast("TasteBuildFailure", stopped)
+        try:
+            *_, client = self._access.open_taste_judge(
+                cleared=True, check=True, owner=owner
+            )
+        except ReviewerAccessApplicationError:
+            return "unavailable"
+        client.close()
+        return None
+
+    def _checked(
+        self, profile: TasteProfile, picks: tuple[TasteCheckPick, ...], owner: bool
+    ) -> TasteCheckOutcome:
+        """Whether the judge, reading only the new rules, ends on the covers
+        the owner chose; raises when a question's charge is unknown, or when
+        one is refused before it is sent."""
+        verdicts: list[TasteVerdict | None] = []
+        for pick in picks:
+            client = None
+            try:
+                request = pick.request(profile)
+                _engine, _model, posture, client = self._access.open_taste_judge(
+                    cleared=True, check=True, owner=owner
+                )
+                reply = client.run_taste_judge(posture, request)
+                if not reply.usage_reported:
+                    # Its charge is unknown, as a build's would be (S9).
+                    raise TasteChargeUnknownError
+                verdicts.append(admit_taste_verdict(request, reply.text))
+            except (TasteChargeUnknownError, ReviewerAccessApplicationError):
+                raise
+            except Exception:  # noqa: BLE001 - every other outcome answered nothing
+                verdicts.append(None)
+            finally:
+                if client is not None:
+                    client.close()
+            if len(picks) - verdicts.count(None) < TASTE_CHECK_ANSWERS <= len(picks):
+                return "unanswered"
+        return taste_check_outcome(picks, verdicts)
 
 
 def _end(

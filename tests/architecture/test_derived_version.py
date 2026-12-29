@@ -286,9 +286,11 @@ PINNED: dict[int, tuple[str, int]] = {
     82: ("2f2c8eed9e73af1c31a9c2d335a19724887b92cb4b163ee82dc8e634dc8a8530", 2983),
     # Automatic makes the cover replacements the replay checked (#1418).
     83: ("15f4fcba4e77ec1b81a9b8d78c86078032bae789e2daf4262b5debfc07513ad9", 1418),
+    # The taste profile switches covers once its owner turns it on (#1418).
+    84: ("8341ed205b554df4b973b84ee4ddd7ebf0a181d727aa58ebce5671e02fabebf9", 1418),
     # Ebooks and audiobooks share ten automatic rules (#2992;
     # fixed-conservative-v71, deterministic-shadow-decision-policy-v46).
-    84: ("6d4dd72609e8015908b21775cd22c5de5de5cef3f801c378d0747489f350b76a", 2992),
+    85: ("e24230d81844f4e80ff16dfaae662db3b85e9cecbdf7b2e18943f867391edc10", 2992),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

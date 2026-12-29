@@ -422,6 +422,9 @@ PR 4b a `choose` verdict is a suggestion the owner sees.
 
 ## Note: automatic switching (#1372 PR 5)
 
+A new profile is first tried on up to 12 of the owner's picks. One that goes
+against at least two thirds of those it decides is not used.
+
 A `choose` verdict can become an automatic
 decision once switching by taste is qualified; until #1418 records that
 qualification, every verdict stays a suggestion.

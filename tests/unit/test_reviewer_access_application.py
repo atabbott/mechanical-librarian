@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -16,6 +17,7 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
     ReviewerAccessView,
+    _profile_estimate,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterFailure,
@@ -2961,6 +2963,24 @@ def test_the_suggestions_due_wait_unless_the_window_is_open_or_the_owner_pressed
     view = operations.ask_until_the_limit(view.revision)
     assert operations.suggestions_cleared(310) is True
     assert operations.spending().taste.suggestions_held is False
+
+
+@pytest.mark.parametrize("judge", ("claude_sonnet", None))
+def test_a_profiles_estimate_includes_its_check_on_the_owners_picks(
+    tmp_path: Any, judge: Any
+) -> None:
+    """#1418: 12 questions of the suggestion model, or of the profile's own
+    while none is chosen; no estimate until both are known."""
+    operations, _now = _held_operations(tmp_path)
+    document = operations._keys()[0]
+    if judge is None:
+        document = document.model_copy(update={"cover_taste_judge": None})
+    build = ("cover_taste_build", "anthropic", "claude-sonnet-5-5")
+    check = ("cover_taste_judge", "anthropic", "claude-sonnet-5-5")
+    group = cast("Any", SimpleNamespace(settled={build: (800, 20)}, bounds={}))
+    assert _profile_estimate(group, document) is None
+    group.settled[check] = (100, 20)
+    assert _profile_estimate(group, document) == 40 + 12 * 5
 
 
 def test_without_holds_the_group_and_only_a_new_month_or_limit_voids_it(

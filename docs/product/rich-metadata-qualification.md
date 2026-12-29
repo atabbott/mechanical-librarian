@@ -57,7 +57,10 @@ above:
   `cover_order:fixed_source_order`.
 - The [cover replacement record](../reference/cover-replacement-qualification-manifest-v1.json)
   grants the replacements the measured cover rules choose, over a confirmed or
-  unconfirmed current cover, except an audiobook's confirmed one.
+  unconfirmed current cover, except an audiobook's confirmed one. The
+  [taste switch record](../reference/cover-taste-replacement-qualification-manifest-v1.json)
+  grants the switches the taste profile chooses, with the same exception, for
+  the builder and judge instructions it names.
 - An empty ebook ISBN chosen from the
   [file's own statement](automation-policy.md#identifiers) needs no record of
   its own ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
