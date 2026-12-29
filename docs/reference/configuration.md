@@ -677,9 +677,8 @@ the owner settings' `cover_preferences`, and Policy → Curation saves them with
 their own button; in file mode they are read-only there. Changing either stales
 any planned automatic cover change before it writes, and a store-mode save
 requests a scan that compares each prepared cover again under the new policy.
-Only an ebook's confirmed cover is replaced automatically, with a larger copy
-of the same picture; `protected` and `unprotected` suggest every other
-replacement they would make (#1418).
+Under `protected` and `unprotected`, a replacement over an audiobook's
+confirmed cover is only suggested (#1418).
 
 `cover_taste_switching` says whether the taste profile may switch covers
 automatically: `suggest_only` keeps every switch it suggests a suggestion, and

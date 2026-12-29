@@ -38,7 +38,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
-from mechanical_librarian.application import cover_policy
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
@@ -64,10 +63,7 @@ from mechanical_librarian.domain.cover_rules import (
     LAYOUT_VALUES,
     CoverMeasures,
 )
-from mechanical_librarian.domain.field_effect import (
-    FieldEffectError,
-    FieldEffectOperation,
-)
+from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -88,7 +84,7 @@ from tests.support.cover_pipeline import (
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
-from tests.support.cover_producers import SAME_PICTURE, incumbent_identity
+from tests.support.cover_producers import incumbent_identity
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.cover_rule_changes import (
     _UNDECODABLE,
@@ -936,72 +932,12 @@ def test_a_larger_copy_of_the_current_picture_replaces_an_undersized_cover(
     assert decision.artifact_id == artifact_id
 
 
-@pytest.mark.parametrize(
-    ("candidate", "switched"),
-    (
-        (SAME_PICTURE, True),
-        # The same art, its colours just too far apart (0.0951).
-        (replace(SAME_PICTURE, colour=(9_049, 951, *((0,) * 62))), False),
-        # Another art.
-        (replace(SAME_PICTURE, phash="5" * 16), False),
-        (None, False),
-    ),
-)
-def test_the_shipped_record_takes_only_a_close_copy_of_the_same_picture(
-    tmp_path: Path, candidate: CoverMeasures | None, switched: bool
-) -> None:
-    # Every case is a switch the measured rules make; without the close-copy
-    # check each one would be written (ADR-0093's #1418 amendment).
-    with _prepared(
-        tmp_path,
-        candidate_size=(800, 1200),
-        shared_measures=None if candidate is None else SAME_PICTURE,
-        candidate_measures=candidate,
-        different_art=candidate is None,
-    ) as prepared:
-        document = prepared.repository.current_cover_consideration_document(
-            prepared.review_case_id
-        )
-        assert document is not None
-        stage = _stage(document)
-        assert (stage["outcome"], stage["reason"]) == ("replace", "below_floor")
-        selections = _selections(prepared.repository)
-        assert [row["kind"] for row in selections] == (
-            ["automatic"] if switched else []
-        )
-
-
-@pytest.mark.parametrize("refusal", ("medium", "picture"))
-def test_planning_checks_the_measured_rule_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
-) -> None:
-    # A stored switch outside the record's medium, or not a close copy, is
-    # refused when its write is planned.
-    with _prepared(tmp_path) as prepared:
-        assert [row["kind"] for row in _selections(prepared.repository)] == [
-            "automatic"
-        ]
-        if refusal == "medium":
-            monkeypatch.setattr(
-                cover_qualification_policy, "MEASURED_REPLACEMENT_MEDIA", frozenset()
-            )
-        else:
-            monkeypatch.setattr(cover_policy, "close_copy", lambda *_args: False)
-        with pytest.raises(FieldEffectError, match="authority_binding"):
-            _planned(prepared)
-
-
-def test_the_shipped_record_covers_no_audiobook() -> None:
-    assert cover_qualification_policy.measured_replacement_covers("ebook")
-    assert not cover_qualification_policy.measured_replacement_covers("audiobook")
-
-
 def test_without_the_larger_copy_the_undersized_cover_is_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Negative control: with no larger copy offered, the same case keeps the
     # undersized cover, as before the fix.
-    from mechanical_librarian.application import cover_consideration
+    from mechanical_librarian.application import cover_consideration, cover_policy
 
     monkeypatch.setattr(cover_policy, "larger_copy_source", lambda *_args: None)
     monkeypatch.setattr(cover_consideration, "larger_copy_source", lambda *_args: None)
@@ -1076,11 +1012,9 @@ def _larger_copy_artifact(prepared: _Prepared) -> str:
     return duplicate.artifact.artifact_id
 
 
-@pytest.mark.parametrize("measured", (True, False))
 def test_a_larger_copy_switch_is_planned_and_applied_to_verified(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Without measures, the shared preview alone shows it is one picture.
     # The larger copy goes past selection: under the test qualification record
     # its automatic decision plans and writes through the guarded path.
     monkeypatch.setattr(
@@ -1089,10 +1023,7 @@ def test_a_larger_copy_switch_is_planned_and_applied_to_verified(
         SYNTHETIC_MEASURED_RECORD,
     )
     with _prepared(
-        tmp_path,
-        duplicate_size=(1200, 1800),
-        candidate_size=(250, 375),
-        different_art=not measured,
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375)
     ) as prepared:
         application, operation, target = _planned(prepared)
         _service(prepared)

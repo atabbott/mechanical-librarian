@@ -24,14 +24,11 @@ const protections: readonly Segment<Protection>[] = [
   { value: 'unprotected', label: 'When another is preferred' },
   { value: 'proposals_only', label: 'Never' },
 ]
-// What each setting does today: Automatic replaces only an ebook's confirmed
-// cover, with a larger copy of the same picture; every other replacement is a
-// suggestion (ADR-0093, #1418).
+// What each setting lets Automatic do (ADR-0093, #1418).
 const protectionLines = {
-  protected:
-    'A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault gets a suggested replacement.',
+  protected: 'A cover with a fault is replaced. Other covers are kept.',
   unprotected:
-    'A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault or preferred cover gets a suggestion, even over a cover you set in Audiobookshelf.',
+    'A cover is replaced when another is preferred, including a cover you set in Audiobookshelf.',
   proposals_only:
     'Covers are never replaced automatically. A cover with a fault gets a suggested replacement.',
 } satisfies Record<Protection, string>

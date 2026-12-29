@@ -21,9 +21,6 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.cover_qualification_policy import (
-    measured_replacement_covers,
-)
 from mechanical_librarian.domain.cover_rules import (
     EDITION_PREFERENCE,
     STAGE_REASONS,
@@ -35,7 +32,6 @@ from mechanical_librarian.domain.cover_rules import (
     CurrentCover,
     CurrentCoverRead,
     MeasuredCoverElection,
-    close_copy,
     elect_measured_covers,
     same_art,
 )
@@ -757,62 +753,6 @@ def larger_copy_source(
     if short_edge(largest) <= short_edge(current):
         return None
     return largest
-
-
-def close_copy_of_current(report: MetadataReport, artifact_id: object) -> bool:
-    """Whether this cover is a larger, closely matching copy of the current one.
-
-    Only such a copy may replace a confirmed current cover automatically
-    (ADR-0093's #1418 amendment). Two originals with one preview show one
-    picture; any other cover whose picture was not measured never qualifies.
-    """
-    current = next(
-        (
-            source.artifact
-            for source in report.cover_sources
-            if source.kind is CoverSourceKind.ABS
-            and source.state is CoverSourceState.RETRIEVED
-        ),
-        None,
-    )
-    chosen = next(
-        (
-            source.artifact
-            for source in report.cover_sources
-            if source.state is CoverSourceState.RETRIEVED
-            and source.artifact is not None
-            and source.artifact.artifact_id == artifact_id
-        ),
-        None,
-    )
-    return (
-        current is not None
-        and chosen is not None
-        and chosen.width * chosen.height > current.width * current.height
-        and (
-            chosen.preview_digest == current.preview_digest
-            or (
-                current.measures is not None
-                and chosen.measures is not None
-                and close_copy(
-                    current.measures,
-                    (current.width, current.height),
-                    chosen.measures,
-                    (chosen.width, chosen.height),
-                )
-            )
-        )
-    )
-
-
-def measured_replacement_allows(report: MetadataReport, artifact_id: object) -> bool:
-    """Whether the measured record covers replacing the confirmed current cover.
-
-    Admission and the last check before the write both ask this.
-    """
-    return measured_replacement_covers(
-        "ebook" if report.audio is None else "audiobook"
-    ) and close_copy_of_current(report, artifact_id)
 
 
 def _larger_copy(

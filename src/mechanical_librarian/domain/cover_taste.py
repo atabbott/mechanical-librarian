@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Final, Literal, cast, get_args
 
@@ -382,6 +383,26 @@ def merge_taste_rebuild(
         )
     )
     return profile, len(built.rules) - len(fresh)
+
+
+def _shows_tie_in(candidate: object) -> bool:
+    observation = candidate.get("observation") if type(candidate) is dict else None
+    return type(observation) is dict and observation.get("tie_in_branding") == "present"
+
+
+def avoidable_tie_in(candidates: Iterable[object], chosen: object) -> bool:
+    """Whether the chosen cover is a film or TV one and another is on offer.
+
+    Such a switch stays a suggestion (ADR-0095's #1418 amendment). An
+    unobserved alternative counts as another cover, so doubt asks the owner.
+    """
+    return _shows_tie_in(chosen) and any(
+        type(other) is dict
+        and other.get("incumbent") is False
+        and other.get("selectable") is True
+        and not _shows_tie_in(other)
+        for other in candidates
+    )
 
 
 __all__ = [

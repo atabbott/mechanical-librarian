@@ -413,14 +413,14 @@ a strictly better cover or a replacement takes its place. A write that may have
 been sent before its connection was lost is read back, and the new write waits
 for that read.
 
-## Amendment: Automatic takes larger copies of the same picture (#1418)
+## Amendment: Automatic makes the checked replacements (#1418)
 
-- Status: proposed.
+- Status: proposed. It also applies to ADR-0094 and ADR-0095.
 
-Automatic may replace an ebook's confirmed current cover only with a larger
-copy of the same art whose colour distance from it is 0.095 or less. Every
-other replacement stays a suggestion. For this one kind of switch, a replay
-over a full library with its cover images replaces the qualification this
-record asked for. In it, no such switch chose another book's cover or a
-visibly worse one. The limit was fixed before it was tested on new pairs,
-where it missed one slightly worse copy.
+Automatic may make every cover replacement these rules or the taste profile
+choose, except over an audiobook's confirmed cover. A replay over a full
+library, judged by AI with examples checked by the owner, replaces the
+qualification asked for before. No switch chose another book's cover.
+
+A switch by taste to a film or TV cover is automatic only when no other cover
+could be chosen.

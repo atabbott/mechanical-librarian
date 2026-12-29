@@ -4,12 +4,10 @@ import math
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
-from math import floor
 
 import pytest
 
 from mechanical_librarian.domain.cover_rules import (
-    AUTOMATIC_COPY_MAX_COLOUR_DISTANCE,
     COLOUR_BINS,
     COVER_FLOOR_SHORT_EDGE,
     LAYOUT_VALUES,
@@ -31,7 +29,6 @@ from mechanical_librarian.domain.cover_rules import (
     CurrentCoverRead,
     MeasuredCoverElection,
     SameArtGroup,
-    close_copy,
     elect_measured_covers,
     same_art,
 )
@@ -402,22 +399,6 @@ def test_every_same_art_bound_must_hold(
 
     assert same_art(_measures(), PORTRAIT, measures, (PORTRAIT[0], height)) is not over
     assert same_art(measures, (PORTRAIT[0], height), _measures(), PORTRAIT) is not over
-
-
-@pytest.mark.parametrize(
-    ("moved", "close"),
-    (
-        (floor(AUTOMATIC_COPY_MAX_COLOUR_DISTANCE * COLOUR_TOTAL), True),
-        (floor(AUTOMATIC_COPY_MAX_COLOUR_DISTANCE * COLOUR_TOTAL) + 1, False),
-    ),
-)
-def test_a_close_copy_is_the_same_art_with_nearly_the_same_colours(
-    moved: int, close: bool
-) -> None:
-    copy = _measures(colour_moved=moved)
-    assert same_art(_measures(), PORTRAIT, copy, PORTRAIT)
-    assert close_copy(_measures(), PORTRAIT, copy, PORTRAIT) is close
-    assert not close_copy(_measures(), PORTRAIT, _measures(art=1), PORTRAIT)
 
 
 def test_a_chain_of_near_matches_never_makes_another_art_a_copy() -> None:

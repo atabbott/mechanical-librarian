@@ -12,6 +12,10 @@ from mechanical_librarian.adapters import cover_artifacts as decoder
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence import (
+    cover_considerations,
+    field_effect_validation,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.cover_consideration import (
@@ -51,22 +55,28 @@ def audiobook_cover_environment(
     option: str = "fixed_source_order",
     measured_record: str | None = None,
     unconfirmed_record: str | None = None,
-    measured_media: frozenset[str] = frozenset({"audiobook", "ebook"}),
+    confirmed_checked: bool = True,
 ) -> Iterator[Any]:
     """Prepare one audiobook comparison; ``measured_record`` and
     ``unconfirmed_record`` stand in for the replacement identities'
-    qualification records. No shipped record covers an audiobook, so the
-    measured one's media are widened by ``measured_media`` (#1418)."""
+    qualification records. No switch over an audiobook's confirmed cover was
+    checked, so one is admitted only here, under ``confirmed_checked`` (#1418)."""
+    checked = cover_qualification_policy.replacement_checked
     with (
+        mock.patch.object(
+            cover_considerations,
+            "replacement_checked",
+            (lambda **_: True) if confirmed_checked else checked,
+        ),
+        mock.patch.object(
+            field_effect_validation,
+            "replacement_checked",
+            (lambda **_: True) if confirmed_checked else checked,
+        ),
         mock.patch.object(
             cover_qualification_policy,
             "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
             measured_record,
-        ),
-        mock.patch.object(
-            cover_qualification_policy,
-            "MEASURED_REPLACEMENT_MEDIA",
-            measured_media,
         ),
         mock.patch.object(
             cover_qualification_policy,

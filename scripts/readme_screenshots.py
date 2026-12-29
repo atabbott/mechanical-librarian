@@ -265,7 +265,13 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.get_by_text("Preparation complete").first.wait_for()
     page.get_by_role("button", name="Close").click()
     shots.open(page, "/activity#activity-consent")
-    page.get_by_role("checkbox", name="Books").check()
+    books = page.get_by_role("checkbox", name="Books")
+    # The service reads its backup again every 30 seconds, and a page opened in
+    # that moment shows it as not confirmed until the page asks again.
+    if books.is_disabled():
+        page.reload()
+        shots.settle(page)
+    books.check()
     page.get_by_role("button", name="Confirm write permissions").click()
     _wait_for_writes(page, shots.origin)
     shots.state = page.context.storage_state()

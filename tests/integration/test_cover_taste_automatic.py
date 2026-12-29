@@ -23,7 +23,10 @@ from mechanical_librarian.adapters.field_effect_authority import (
 )
 from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObserver
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
-from mechanical_librarian.adapters.persistence import retained_covers
+from mechanical_librarian.adapters.persistence import (
+    cover_considerations,
+    retained_covers,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
@@ -60,6 +63,7 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
+from mechanical_librarian.domain.cover_taste import avoidable_tie_in
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -333,6 +337,16 @@ def _taste_selections(library: _Library) -> list[CoverAutomaticDecision]:
     ]
 
 
+@pytest.fixture(autouse=True)
+def _no_rule_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave every fault to the judge: a rule's own switch comes first (#1418)."""
+    for name in (
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        "UNCONFIRMED_REPLACEMENT_QUALIFICATION_SHA256",
+    ):
+        monkeypatch.setattr(cover_qualification_policy, name, None)
+
+
 @pytest.fixture
 def record(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
@@ -377,6 +391,56 @@ def test_a_fault_free_cover_switches_only_without_protection(
         _automatic(library)
         assert not _wake(library)
         assert _selections(library.repository) == []
+
+
+@pytest.mark.parametrize(
+    ("chosen_label", "other_label", "held"),
+    (
+        ("present", "absent", True),
+        ("present", None, True),
+        ("present", "present", False),
+        ("absent", "present", False),
+        (None, "absent", False),
+    ),
+)
+def test_a_film_or_tv_cover_waits_while_another_could_be_chosen(
+    chosen_label: str | None, other_label: str | None, held: bool
+) -> None:
+    """ADR-0095's #1418 amendment, on the shared check."""
+
+    def candidate(label: str | None, **changes: object) -> dict[str, object]:
+        return {
+            "incumbent": False,
+            "selectable": True,
+            "observation": label and {"tie_in_branding": label},
+            **changes,
+        }
+
+    chosen = candidate(chosen_label)
+    # Neither the current cover nor an unselectable one is another choice.
+    beside = [
+        candidate("absent", incumbent=True),
+        candidate("absent", selectable=False),
+    ]
+    assert avoidable_tie_in([chosen, *beside, candidate(other_label)], chosen) is held
+    assert not avoidable_tie_in([chosen, *beside], chosen)
+
+
+def test_a_held_film_or_tv_cover_mints_nothing(
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def held(candidates: list[object], chosen: object) -> bool:
+        asked.append(chosen in candidates)
+        return True
+
+    monkeypatch.setattr(cover_considerations, "avoidable_tie_in", held)
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert not _wake(library)
+        assert _selections(library.repository) == []
+    assert asked and all(asked)
 
 
 def test_a_fault_is_cured_with_the_judges_art(tmp_path: Path, record: None) -> None:
@@ -768,7 +832,9 @@ def test_a_taste_switch_is_refused_at_write(
         assert target.read(operation.plan).value != operation.plan.desired_value
 
 
-@pytest.mark.parametrize("tamper", ("candidate", "verdict", "target_state", "reason"))
+@pytest.mark.parametrize(
+    "tamper", ("candidate", "verdict", "target_state", "reason", "tie_in")
+)
 def test_the_write_binding_reads_the_verdict_row(
     tmp_path: Path, record: None, tamper: str
 ) -> None:
@@ -846,6 +912,21 @@ def test_the_write_binding_reads_the_verdict_row(
         if tamper == "target_state":
             policy["actual_target_state"] = "known_empty"
         consideration = dict(library.considerations["wrong_shape"])
+        if tamper == "tie_in":
+            # The chosen cover is a TV one, and the others are not.
+            consideration["candidates"] = [
+                {
+                    **row,
+                    "observation": {
+                        "tie_in_branding": (
+                            "present"
+                            if row["reference"] == decision.candidate_reference
+                            else "absent"
+                        )
+                    },
+                }
+                for row in consideration["candidates"]
+            ]
         consideration["policy_report_document"] = canonical_json(policy)
         if tamper == "candidate":
             verdict = json.loads(
@@ -869,7 +950,7 @@ def test_the_write_binding_reads_the_verdict_row(
                     separators=(",", ":"),
                     sort_keys=True,
                 )
-                if tamper == "target_state"
+                if tamper in {"target_state", "tie_in"}
                 else document,
             )
 

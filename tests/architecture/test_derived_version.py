@@ -284,7 +284,7 @@ PINNED: dict[int, tuple[str, int]] = {
     81: ("c8c2d88ec11684f999559b0249677b58c13336b7fef8af83b998d20790338fee", 1347),
     # Automatic replaces an ebook's confirmed cover with a close, larger copy of
     # the same picture, under its own record (#1418).
-    82: ("b495f2ae2ec4aeac10356bdc4535588fa8e542aa753cdbaac11d1163bfc66671", 1418),
+    82: ("0f18a1bc0a97eb2f9d881d9f4e9da832422934865d4beecf9a323eec916c9039", 1418),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

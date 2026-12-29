@@ -54,7 +54,6 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as POLICY_REPORT_SCHEMA_VERSION,
 )
-from mechanical_librarian.application.cover_policy import measured_replacement_allows
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -70,15 +69,15 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.cover_qualification_policy import (
-    MEASURED_REPLACEMENT_IDENTITY,
     RECORDED_IDENTITIES,
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
     replacement_record,
     taste_replacement_record,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.deterministic_cover_election import (
     strictly_better_cover_rank,
 )
@@ -172,7 +171,8 @@ def taste_switch_candidate(
     """The candidate a taste verdict would switch to, or None (K4 gates 4-6).
 
     The verdict chooses a selectable candidate still in the comparison,
-    other than the current cover, with a rank key and citations; the stage
+    other than the current cover, with a rank key and citations, and no film
+    or TV cover while another could be chosen; the stage
     kept a fault-free cover and `protection` lets a preferred cover replace
     it, or the stage would replace a fault the judge cures; and the current
     cover's state is one the taste identity may change. Admission passes the
@@ -197,6 +197,7 @@ def taste_switch_candidate(
         or not candidate.get("deterministic_citations")
         or type(candidate.get("deterministic_rank_key")) is not list
         or type(stage) is not dict
+        or avoidable_tie_in(value["candidates"], candidate)
     ):
         return None
     if not (
@@ -313,11 +314,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         A fill of a known-empty cover keeps the fixed-source-order path. A
         replacement of a populated cover is admitted only under a shadow
         identity with its own record: the measured one for a confirmed current
-        cover (ADR-0093), only for an ebook's larger copy of the same picture
-        (#1418), and the unconfirmed one for any other (ADR-0094). It needs
-        room for its original in the retained store, unless the write replaces
-        nothing (a 404 cover), and no owner choice or hold on the field;
-        otherwise it stays the suggestion the policy report records.
+        cover (ADR-0093), the unconfirmed one for any other (ADR-0094). It
+        needs room for its original in the retained store, unless the write
+        replaces nothing (a 404 cover), and no owner choice or hold on the
+        field; otherwise it stays the suggestion the policy report records.
         """
         # The mark is worked out again on each admission of the comparison
         # (K9): it goes first, so an admission that stops short, say while
@@ -396,11 +396,9 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 return
             if (
                 replacement_record(qualification_identity) is None
-                or (
-                    qualification_identity == MEASURED_REPLACEMENT_IDENTITY
-                    and not measured_replacement_allows(
-                        report, candidate.get("artifact_id")
-                    )
+                or not replacement_checked(
+                    audiobook=report.audio is not None,
+                    target_state=policy_report.get("actual_target_state"),
                 )
                 or (
                     keeps_original
@@ -548,7 +546,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             verdict[2],
             json.loads(value["policy_document"]).get("current_protection"),
         )
-        if candidate is None:
+        if candidate is None or not replacement_checked(
+            audiobook=report.audio is not None,
+            target_state=policy_report.get("actual_target_state"),
+        ):
             return False
         current = self._connection.execute(
             "SELECT json_extract(json_extract(selection.document,'$.decision_document'),"

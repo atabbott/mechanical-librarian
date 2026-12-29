@@ -21,11 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
-- **Derived regeneration required.** Automatic replaces an ebook's confirmed
-  cover with a larger copy of the same picture, when their colours match
-  closely, and keeps the old one to put back. Every other replacement is still
-  a suggestion. To keep replacing covers yourself, set Current covers to Never
-  before upgrading (#1418).
+- **Derived regeneration required.** With Cover on Automatic, a cover with a
+  fault is now replaced, and with "When another is preferred" so is any cover
+  another is preferred to. The old cover is kept to put back. An audiobook's
+  confirmed cover is still only given a suggestion. To keep replacing covers
+  yourself, set Current covers to Never before upgrading (#1418).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your

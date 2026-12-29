@@ -711,30 +711,31 @@ a readable cover that has no fault. You can keep a current cover Mechanical
 Librarian could not read, whichever of these happened, and like any cover you
 kept it is never replaced automatically.
 
-Policy → Curation → Current covers says what happens to a current cover:
+Policy → Curation → Current covers says what happens to a current cover when
+Cover is on Automatic:
 
 | Replace a current cover | What happens |
 | --- | --- |
-| Only with a fault (default) | A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault gets a suggested replacement. |
-| When another is preferred | A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault or preferred cover gets a suggestion, even over a cover you set in Audiobookshelf. |
+| Only with a fault (default) | A cover with a fault is replaced. Other covers are kept. |
+| When another is preferred | A cover is replaced when another is preferred, including a cover you set in Audiobookshelf. |
 | Never | Covers are never replaced automatically. A cover with a fault gets a suggested replacement. |
 
 Saving Current covers compares each prepared cover again on the next scan,
 which the save requests.
 
 Prefer the edition's cover, off by default, suggests a cover from the book's
-own edition over a cover of the book in general.
+own edition over a cover of the book in general; only When another is
+preferred lets it switch automatically.
 
-Automatic replaces only an ebook's confirmed cover, and only with a larger copy
-of the same picture whose colours match closely
-([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-takes-larger-copies-of-the-same-picture-1418)).
-Every other replacement is a suggestion in Covers' To decide: a different
-picture, a copy whose colours differ more, a cover that is not confirmed, or an
-audiobook's. Replacing also needs room to keep the replaced cover to put back;
-while that store is full, the replacement is suggested, unless Audiobookshelf had no image to
+An audiobook's cover that is confirmed for its book is never replaced
+automatically, because the check behind these switches held none
+([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418));
+its replacement is a suggestion in Covers' To decide.
+Replacing also needs room to keep the replaced cover to put back; while that
+store is full, the replacement is suggested, unless Audiobookshelf had no image to
 keep. Automatic fills only an ebook cover known to be empty, with a confirmed cover and no lookup for that report running or
-being checked; lookups waiting to retry do not hold it back. An audiobook cover
-is never filled or replaced automatically. A cover you choose in To decide
+being checked; lookups waiting to retry do not hold it back. An empty
+audiobook cover is never filled automatically. A cover you choose in To decide
 stays yours, and Automatic never changes it. Changing Current covers stops any
 automatic change not yet written. When you take a cover over from Automatic
 (Keep, Put back or Others on a switched cover), the work offers Resume
@@ -759,7 +760,7 @@ switch.
 With wider Book matching, a cover from a source record with the book's title
 and author is labelled "Same title and author" for you to choose. Such a cover
 never takes part in an automatic choice, including the deterministic switches
-and fills, until #1418's owner-run qualification passes
+and fills: it did not pass #1418's owner-run check
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.

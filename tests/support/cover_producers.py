@@ -160,10 +160,6 @@ def adapter_cover_value(item: str = "item-1") -> str:
     return hashlib.sha256(path.encode()).hexdigest()
 
 
-# One picture's measures, for images that are copies of each other.
-SAME_PICTURE = CoverMeasures("a" * 16, "b" * 16, (1, *((0,) * 63)), (0,) * 48)
-
-
 def _qualified_cover_report(
     root: Path,
     *,
@@ -176,8 +172,6 @@ def _qualified_cover_report(
     typed_timeout: bool = False,
     readable_current: bool = True,
     shared_measures: CoverMeasures | None = None,
-    different_art: bool = False,
-    candidate_measures: CoverMeasures | None = None,
     abs_state: CoverSourceState | None = None,
     abs_digest: str | None = None,
     target_state: TargetFieldState = TargetFieldState.VALUE,
@@ -186,21 +180,12 @@ def _qualified_cover_report(
 
     A readable current cover is kept without asking (#1310). `shared_measures`
     gives every image the same same-art measures, so the candidate shows the
-    current cover's picture too; an undersized current cover gets it without
-    `different_art`, because Automatic takes only a larger copy (#1418).
-    `candidate_measures` gives the candidate its own measures. With `readable_current=False`, `abs_state`
+    current cover's picture too. With `readable_current=False`, `abs_state`
     is the state Audiobookshelf's read ended in, with `abs_digest` the bytes'
     digest a decoder refusal records; without it there is no read at all
     (#1362). `target_state` is the cover's target state, whose value is the
     adapter's path digest only when it is a value.
     """
-    if (
-        shared_measures is None
-        and not different_art
-        and incumbent_size is not None
-        and min(incumbent_size) < 300
-    ):
-        shared_measures = SAME_PICTURE
     incumbent_payload = _preview(incumbent_index)
     candidate_payload = _preview(candidate_index)
     incumbent_dimensions = incumbent_size or (
@@ -234,7 +219,7 @@ def _qualified_cover_report(
         candidate_payload,
         "image/png",
         *candidate_dimensions,
-        measures=candidate_measures or shared_measures,
+        measures=shared_measures,
     )
     incumbent = replace(
         _source(1, incumbent_payload, incumbent=True),

@@ -52,7 +52,6 @@ WORKS: dict[str, dict[str, object]] = {
     # J1 b: a fault the stage would cure.
     "wrong_shape": {"incumbent_size": (600, 600), "extra": 1},
     "below_floor": {
-        "different_art": True,
         "incumbent_size": (200, 300),
         "incumbent_duplicate_size": (2000, 3000),
     },
@@ -63,7 +62,6 @@ WORKS: dict[str, dict[str, object]] = {
     },
     # Due by the statement, but the full report leaves one alternative.
     "larger_copy_alone": {
-        "different_art": True,
         "incumbent_size": (200, 300),
         "incumbent_duplicate_size": (2000, 3000),
         "drop_candidate": True,

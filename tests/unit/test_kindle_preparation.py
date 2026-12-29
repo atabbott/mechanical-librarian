@@ -727,7 +727,7 @@ def test_no_automatic_authority_binds_to_a_kindle_work() -> None:
             cast("object", None),  # type: ignore[arg-type]
         )
     assert str(raised.value) == "authority_binding"
-    assert not _recording_decides(kindle.to_json())
+    assert not _recording_decides(kindle.to_json(), "unknown")
 
 
 def _as_kindle(report: MetadataReport) -> MetadataReport:

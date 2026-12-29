@@ -21,7 +21,6 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 )
 from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.providers.visible_text import read_description
-from mechanical_librarian.application.cover_policy import measured_replacement_allows
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -46,12 +45,12 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
 )
 from mechanical_librarian.domain.cover_qualification_policy import (
-    MEASURED_REPLACEMENT_IDENTITY,
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceCandidate,
@@ -907,11 +906,6 @@ def _cover_automatic_decision_value(
     if measured or taste:
         if empty:
             raise FieldEffectError("authority_binding")
-        if (
-            decision.qualification_identity == MEASURED_REPLACEMENT_IDENTITY
-            and not measured_replacement_allows(report, decision.artifact_id)
-        ):
-            raise FieldEffectError("authority_binding")
     elif report.audio is not None:
         expected = identity_for_effect(
             "cover",
@@ -945,7 +939,14 @@ def _cover_automatic_decision_value(
         raise FieldEffectError("authority_binding") from error
     policy_report = json.loads(consideration["policy_report_document"])
     stage = policy_report.get("stage")
+    if (measured or taste) and not replacement_checked(
+        audiobook=report.audio is not None,
+        target_state=policy_report.get("actual_target_state"),
+    ):
+        raise FieldEffectError("authority_binding")
     if taste:
+        if avoidable_tie_in(consideration["candidates"], candidate):
+            raise FieldEffectError("authority_binding")
         _taste_decision_binding(
             connection, decision, consideration, policy_report, stage
         )
