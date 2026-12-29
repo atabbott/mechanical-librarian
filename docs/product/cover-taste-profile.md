@@ -18,25 +18,26 @@ start when {n} works have two different covers to pick from." replaces Start 25
 picks, where {n} counts the picks still to make. A first profile needs 25
 recorded choices and a later one 10 more; at most 4 are scheduled a day. A
 choice kept when its work is read again counts once. After an upgrade a profile
-can be built only from choices made since, so the count starts again and, while
-it leaves earlier picks out, reads "{n} of 25 picks saved since the upgrade."
+can be built only from choices made since and choices not yet written that are
+kept when their works are read again, so the count starts again and, while it
+leaves earlier picks out, reads "{n} of 25 picks saved since the upgrade."
 (ADR-0108).
 
 While a first profile is written, and from the 25th choice until its build
 starts, "Writing your taste profile" is the heading. It usually starts within a
 minute or two, also while books are being prepared, and they go on being
-prepared meanwhile. A later profile waits until they are done. Once the build
-has started, the tab checks again every 5 seconds until it ends. A build that
-starts while the tab is open appears without a reload. After 10 seconds without
-input, it appears on your next input. A failed build says what failed in one
-line under "No taste profile yet", or above the profile in use, such as "The
-taste profile could not be written." ("could not be updated" beside a profile),
-and offers Try again. A daily limit or an unconfirmed charge names the local
-time to try again after, and Try again waits until then; after that time it
-reads as a build that was not written. A build refused because the model's
-service is out of credit is sent again when you choose Try again, which does
-not wait for the [paused service](../operations/review-case.md#covers). Try
-again counts against the daily limit, and focus moves to the build's state.
+prepared meanwhile. A later profile normally waits until they are done. Once
+the build has started, the tab checks again every 5 seconds until it ends. A
+build that starts while the tab is open appears without a reload. After 10
+seconds without input, it appears on your next input. A failed build says what
+failed in one line under "No taste profile yet", or above the profile in use,
+such as "The taste profile could not be written." ("could not be updated"
+beside a profile), and offers Try again. A daily limit or an unconfirmed charge
+names the local time to try again after, and Try again waits until then; after
+that time it reads as a build that was not written. A build refused because the
+model's service is out of credit is sent again when you choose Try again, which
+does not wait for the [paused service](../operations/review-case.md#covers).
+Try again counts against the daily limit, and focus moves to the build's state.
 With no model chosen, the tab names Settings instead. Once one is chosen, a
 build that failed for lack of a model reads "could not be written" or "could
 not be updated" and offers Try again. The 10 more choices count from the last
@@ -87,8 +88,8 @@ opens Taste profile, which reads "Writing your taste profile".
 
 Once a profile exists and a suggestion model is set up, each work whose cover
 you can still choose is compared with the profile in use, once per version.
-While books are waiting to be prepared, comparing waits too. A work whose
-comparison names another of its covers is listed under To decide's Switch
+While books are waiting to be prepared, comparing normally waits too. A work
+whose comparison names another of its covers is listed under To decide's Switch
 suggested: Strong first, then Likely, then the measured rules' suggestions. A
 suggestion is Strong when the model is at least 90% confident. A work you
 already answered is never suggested.
