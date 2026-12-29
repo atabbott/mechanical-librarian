@@ -6,7 +6,16 @@ import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead 
 import { Dropdown } from '../components/Dropdown'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
-import { byAuthors, count, formatLabel, pageOf, searchFold, tierLabel } from '../duplicates'
+import {
+  byAuthors,
+  copiesIn,
+  count,
+  formatLabel,
+  linksIn,
+  pageOf,
+  searchFold,
+  tierLabel,
+} from '../duplicates'
 import { isolated, workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
@@ -21,32 +30,53 @@ import { DuplicatesCompare, type Keeps, type Picked } from './DuplicatesCompare'
 
 const defaultMatch: DuplicatesMatch = 'title_and_creator'
 const tiers = ['same_file', 'same_edition', 'same_work'] as const
-const extra = (groups: readonly DuplicateGroup[]) =>
-  groups.reduce((n, g) => n + g.members.length - 1, 0)
+// A link is one stored file with a copy: never an extra copy, and named apart
+// only when there are any (#1344).
+const extra = (groups: readonly DuplicateGroup[]) => groups.reduce((n, g) => n + copiesIn(g) - 1, 0)
+const links = (groups: readonly DuplicateGroup[]) => groups.reduce((n, g) => n + linksIn(g), 0)
+// "2 extra copies and 1 link", or "2 links" alone: never "0 extra copies".
+const extraAndLinks = (groups: readonly DuplicateGroup[], and: string) => {
+  const extras = extra(groups)
+  const linked = links(groups)
+  return [
+    extras || !linked ? count(extras, 'extra copy', 'extra copies') : null,
+    linked ? count(linked, 'link', 'links') : null,
+  ]
+    .filter((part) => part !== null)
+    .join(and)
+}
 const andList = (items: readonly string[]) =>
   items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`
 const copy = {
-  summary: (works: number, copies: number) =>
-    `${works === 1 ? '1 work is' : `${String(works)} works are`} held more than once, with ${count(copies, 'extra copy', 'extra copies')}. Move the copies you do not want out of the library folder, then rescan the library in Audiobookshelf.`,
-  tier: (works: number, copies: number) =>
-    `${count(works, 'work', 'works')}, ${count(copies, 'extra copy', 'extra copies')}`,
+  summary: (groups: readonly DuplicateGroup[]) =>
+    `${groups.length === 1 ? '1 work is' : `${String(groups.length)} works are`} held more than once, with ${extraAndLinks(groups, ' and ')}. Move the copies you do not want out of the library folder, then rescan the library in Audiobookshelf.`,
+  tier: (groups: readonly DuplicateGroup[]) =>
+    `${count(groups.length, 'work', 'works')}, ${extraAndLinks(groups, ', ')}`,
   // N2, pending the owner's approval: the items whose folder is not seen.
   leftOut: (n: number) =>
     n === 1
       ? '1 Audiobookshelf item is not compared because Mechanical Librarian can’t see its folder.'
       : `${n.toLocaleString('en-US')} Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.`,
-  // N3, pending the owner's approval; shown until #1344.
-  notListed:
-    'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
   // N6, pending the owner's approval.
   empty: 'No work is held more than once.',
+  emptySoFar: 'No work is held more than once in the files compared so far.',
+  notFinished:
+    'Mechanical Librarian has not finished comparing the files in the library folders. Copies it has not compared yet are not listed.',
+  unread: (n: number) =>
+    n === 1
+      ? '1 file could not be read, so it is not compared.'
+      : `${n.toLocaleString('en-US')} files could not be read, so they are not compared.`,
+  noMainFile: (n: number) =>
+    n === 1
+      ? '1 Audiobookshelf item holds several books and none is its main file, so it is not compared.'
+      : `${n.toLocaleString('en-US')} Audiobookshelf items hold several books and none is their main file, so they are not compared.`,
   // N8, pending the owner's approval.
   loading: 'Loading duplicates…',
   // N9, pending the owner's approval: the label; the options are Book matching's.
   match: 'Match',
   heading: 'Duplicates',
-  count: (works: number, copies: number) =>
-    `${count(works, 'work', 'works')} · ${count(copies, 'extra copy', 'extra copies')}`,
+  count: (groups: readonly DuplicateGroup[]) =>
+    `${count(groups.length, 'work', 'works')} · ${extraAndLinks(groups, ' · ')}`,
   searchLabel: 'Search title or author',
   searchPlaceholder: 'Search duplicates…',
   pairs: 'Ebook and audiobook pairs',
@@ -61,7 +91,7 @@ const copy = {
 function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
   return (
     <>
-      <p>{copy.summary(groups.length, extra(groups))}</p>
+      <p>{copy.summary(groups)}</p>
       <ul className="dup-tier-counts">
         {tiers.map((tier) => {
           const inTier = groups.filter((g) => g.tier === tier)
@@ -71,7 +101,7 @@ function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
               <span className="dup-tier" data-tier={tier}>
                 {tierLabel[tier]}
               </span>{' '}
-              {copy.tier(inTier.length, extra(inTier))}
+              {copy.tier(inTier)}
             </li>
           ) : null
         })}
@@ -80,11 +110,16 @@ function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
   )
 }
 
-// The notes on what the copies above leave out: pairs, the files not listed
-// yet, the items not compared, and the works resolved since the last scan.
+const unfinished = (read: DuplicatesRead) =>
+  read.comparison === 'in_progress' || read.comparison === 'not_started'
+
+// The notes on what the copies above leave out: a comparison not finished,
+// pairs, the items and files not compared, and the works resolved since the
+// last scan.
 function Others({ read }: { read: DuplicatesRead }) {
   return (
     <div className="dup-others">
+      {unfinished(read) ? <p className="dup-not-finished">{copy.notFinished}</p> : null}
       {read.pairs.length ? (
         <section aria-labelledby="dup-pairs">
           <h2 id="dup-pairs">{copy.pairs}</h2>
@@ -101,8 +136,11 @@ function Others({ read }: { read: DuplicatesRead }) {
           </ul>
         </section>
       ) : null}
-      <p>{copy.notListed}</p>
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
+      {read.no_main_file ? (
+        <p className="dup-no-main-file">{copy.noMainFile(read.no_main_file)}</p>
+      ) : null}
+      {read.unread_files ? <p className="dup-unread">{copy.unread(read.unread_files)}</p> : null}
       {read.resolved.length ? (
         <p className="dup-resolved">
           <Isolates text={copy.resolved(read.resolved.map((work) => isolated(work.title)))} />
@@ -122,9 +160,16 @@ const subscribePhone = (change: () => void) => {
 const isPhone = () =>
   typeof window.matchMedia === 'function' && window.matchMedia(phoneQuery).matches
 
-/** Whether a group's title or authors hold every word of the search. */
+/** Whether a group's title or authors, or a member's, hold every word of
+ * the search: works of one file can differ in both (#1344). */
 const matches = (group: DuplicateGroup, q: string) => {
-  const text = searchFold(`${group.title} ${group.authors.join(' ')}`)
+  const text = searchFold(
+    [
+      group.title,
+      ...group.authors,
+      ...group.members.flatMap((m) => [m.title ?? '', ...m.authors]),
+    ].join(' '),
+  )
   return searchFold(q)
     .split(/\s+/)
     .every((word) => text.includes(word))
@@ -212,7 +257,7 @@ export default function DuplicatesView() {
     <>
       <div className="library-works-heading">
         <h2 id="dup-side-title">{copy.heading}</h2>
-        <span>{copy.count(all.length, extra(all))}</span>
+        <span>{copy.count(all)}</span>
       </div>
       <div className="dup-match">
         <span aria-hidden="true">{copy.match}</span>
@@ -285,7 +330,7 @@ export default function DuplicatesView() {
             all={all}
             open={open}
             named={search.group}
-            empty={copy.empty}
+            empty={unfinished(read.data) ? copy.emptySoFar : copy.empty}
             keeps={keeps}
             onKeeps={setKeeps}
             picked={picked}

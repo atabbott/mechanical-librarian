@@ -9,8 +9,10 @@ radios choose the copy to keep, a work with none recommended cannot be
 selected until one is chosen, and Select all then Copy puts the copies not
 kept on the clipboard, one path per line. The list's checkboxes and buttons
 and a group's Keep radios answer the keyboard. Under the comparison come the
-summary, the pairs, the line on files not listed yet, the count of items not
-compared and the works resolved. On a phone the list and one group take
+summary, the note that the comparison of files is still running, the
+pairs, the counts of items and files not compared and the works resolved. A
+copy that is not a work, an extra file inside a work and a link each say
+where they are and which copy they are the same file as (#1344). On a phone the list and one group take
 turns, the Match control stays in the list column, the notes follow the
 list, and an open group shows only itself; at 320 pixels with 200% text the
 page never scrolls sideways in either theme and the first copy of a group
@@ -78,7 +80,11 @@ _FRAME = """() => {
 # its second copy, in list order: each other work selected keeps its
 # recommended copy, and Lanterns, which recommends none, is not selected.
 _NOT_KEPT = [
+    "/books/R. Calloway/Lamplighter - Stories",
     "/books/Downloads/The Salt Road",
+    "/books/Downloads/The Tidewater Letters.epub",
+    "/books/Ines Calder/The Tidewater Letters/The Tidewater Letters (1).epub",
+    "/books/Shelf/The Tidewater Letters.epub",
     "/audiobooks/Hal Okafor/Night Ferry (MP3)",
     "/books/Lena Moreau/The Cartographer's Daughter",
 ]
@@ -184,7 +190,7 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
             column.get_by_role("heading", name="Duplicates", level=2)
         ).to_be_visible()
         expect(column.locator(".library-works-heading span")).to_have_text(
-            "5 works · 6 extra copies"
+            "7 works · 9 extra copies · 1 link"
         )
         expect(column.get_by_role("combobox", name="Match")).to_have_text(
             "Same title and any author"
@@ -195,28 +201,30 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
 
         # The summary and each tier's counts are the cohort's five groups.
         expect(page.locator(".dup-summary-text > p").first).to_have_text(
-            "5 works are held more than once, with 6 extra copies. Move the "
+            "7 works are held more than once, with 9 extra copies and 1 link. Move the "
             "copies you do not want out of the library folder, then rescan the "
             "library in Audiobookshelf."
         )
         expect(page.locator(".dup-tier-counts li")).to_have_text(
             [
-                "Same file 1 work, 1 extra copy",
+                "Same file 3 works, 4 extra copies, 1 link",
                 "Same edition 1 work, 1 extra copy",
                 "Same work 3 works, 4 extra copies",
             ]
         )
         expect(_list(page).locator(".dup-list-meta")).to_have_text(
             [
+                "Ruth Calloway. Same file, 2 copies",
                 "Mara Venn. Same file, 2 copies",
+                "Ines Calder. Same file, 3 copies, 1 link",
                 "Tomas Reyes. Same edition, 2 copies",
                 "Petra Lund. Same work, 3 copies",
                 "Hal Okafor. Same work, 2 copies",
                 "Lena Moreau. Same work, 2 copies",
             ]
         )
-        # Below the list: the pairs, what is not listed yet, the items not
-        # compared, and the work resolved since the last scan.
+        # Below the list: the pairs, the items not compared, and the work
+        # resolved since the last scan (#1344 lists the other copies).
         others = page.locator(".dup-others")
         expect(
             others.get_by_role("heading", name="Ebook and audiobook pairs")
@@ -226,11 +234,14 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         )
         expect(others.locator("p")).to_have_text(
             [
+                "Mechanical Librarian has not finished comparing the files in the "
+                "library folders. Copies it has not compared yet are not listed.",
                 "These are kept apart from the copies above.",
-                "Extra files inside one Audiobookshelf item, and files "
-                "Audiobookshelf has not added, are not listed yet.",
                 "1,287 Audiobookshelf items are not compared because Mechanical "
                 "Librarian can’t see their folders.",
+                "2 Audiobookshelf items hold several books and none is their main "
+                "file, so they are not compared.",
+                "1 file could not be read, so it is not compared.",
                 "Resolved since the last scan: Paper Moons now has one copy.",
             ]
         )
@@ -287,14 +298,18 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
 
         # The keyboard reaches each row's checkbox and button, in list order,
         # passing over the checkbox that cannot be selected yet.
-        page.get_by_role("button", name="Select all 2").focus()
+        page.get_by_role("button", name="Select all 4").focus()
         reached = []
-        for _ in range(7):
+        for _ in range(11):
             page.keyboard.press("Tab")
             reached.append(page.evaluate(_FOCUSED))
         assert reached == [
+            "Select The Lamplighter",
+            "The Lamplighter",
             "Select The Salt Road",
             "The Salt Road",
+            "Select The Tidewater Letters",
+            "The Tidewater Letters",
             "Winter Orchard",
             "A Field Guide to Lanterns",
             "Select Night Ferry",
@@ -322,11 +337,11 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         expect(cartographer).to_be_checked()
         expect(column.locator(".dup-batch-count")).to_have_text("1 work selected.")
 
-        column.get_by_role("button", name="Select all 3").click()
-        expect(column.locator(".dup-batch-count")).to_have_text("3 works selected.")
-        column.get_by_role("button", name="Copy 3 paths").click()
+        column.get_by_role("button", name="Select all 5").click()
+        expect(column.locator(".dup-batch-count")).to_have_text("5 works selected.")
+        column.get_by_role("button", name="Copy 7 paths").click()
         expect(column.locator(".dup-batch-note")).to_have_text(
-            "Copied 3 paths, one per line. The copies to keep are not in the list."
+            "Copied 7 paths, one per line. The copies to keep are not in the list."
         )
         assert page.evaluate("() => navigator.clipboard.readText()") == "\n".join(
             _NOT_KEPT
@@ -570,5 +585,80 @@ def test_a_page_move_starts_the_next_page_at_its_top_with_focus_on_its_first_wor
             "inColumn": True,
             "inWindow": True,
         }
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_copies_that_are_not_works_say_where_they_are_and_which_file_they_are(
+    browser: Browser, width: int
+) -> None:
+    """The Tidewater Letters is one work whose file is also in a folder not
+    added, an extra file inside the work and a link (#1344): each copy says
+    where it is and which copy it is the same file as, the link is named and
+    counted apart, and the copies that are not works state their library,
+    format and size."""
+    context = _context(browser, width)
+    try:
+        page = _open(context)
+        _row(page, "The Tidewater Letters").click()
+        expect(
+            _detail_heading(page, "The Tidewater Letters by Ines Calder")
+        ).to_be_focused()
+        detail = page.locator(".dup-detail")
+        expect(detail.locator(".dup-group-head")).to_contain_text("3 copies, 1 link")
+        expect(detail.locator(".dup-reason")).to_have_text(
+            "The files are identical. Recommended because it is the only copy "
+            "that is a work in Audiobookshelf."
+        )
+        expect(detail.locator("thead th[scope=col]")).to_have_text(
+            [
+                "Copy 1KeepRecommendedLink to the same file as Copy 4.",
+                "Copy 2Not added to Audiobookshelf. Same file as Copy 1.",
+                "Copy 3Extra file in a work. Same file as Copy 1.",
+                "Copy 4, a linkNot added to Audiobookshelf."
+                "Link to the same file as Copy 1. Removing it frees no space.",
+            ]
+        )
+        for row, value in (
+            ("Library", "Household ebooks" * 4),
+            ("Format", "EPUB" * 4),
+            ("Size", "2.4 MB" * 4),
+        ):
+            expect(detail.get_by_role("row", name=row)).to_contain_text(value)
+        expect(
+            detail.get_by_role("button", name="Copy path Copy 4, a link")
+        ).to_be_visible()
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_works_of_other_titles_that_hold_one_file_show_how_they_differ(
+    browser: Browser, width: int
+) -> None:
+    """The Lamplighter is two works whose titles and authors differ and whose
+    files are one (#1344): the comparison shows both rows, marked."""
+    context = _context(browser, width)
+    try:
+        page = _open(context)
+        _row(page, "The Lamplighter").click()
+        expect(
+            _detail_heading(page, "The Lamplighter by Ruth Calloway")
+        ).to_be_focused()
+        detail = page.locator(".dup-detail")
+        expect(detail.locator("tbody th[scope=row]").first).to_have_text(
+            "Title differs"
+        )
+        expect(detail.get_by_role("row", name="Title differs")).to_contain_text(
+            "The LamplighterLamplighter: Stories"
+        )
+        expect(detail.get_by_role("row", name="Author differs")).to_contain_text(
+            "Ruth CallowayR. Calloway"
+        )
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
     finally:
         context.close()

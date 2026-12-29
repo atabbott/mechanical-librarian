@@ -24,6 +24,9 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_epub import (
 from mechanical_librarian.adapters.evidence_extractors.isolated_kindle import (
     IsolatedKindleInspector,
 )
+from mechanical_librarian.adapters.evidence_extractors.mount_hash import (
+    hash_census_file,
+)
 from mechanical_librarian.adapters.evidence_extractors.mount_walk import (
     still_there,
     walk_mount,
@@ -2680,6 +2683,7 @@ def _compose_review_generation(
                 walk=walk_mount,
                 still_there=still_there,
                 works=repository.read_work_counts,
+                hash_file=hash_census_file,
             ),
         )
         review_app = create_review_app(review_application, review)

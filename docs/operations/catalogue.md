@@ -168,6 +168,46 @@ shows the last finished one while a new walk runs.
   share that does not answer holds up no request or scan, and a stop by two
   seconds at most.
 
+### Files that hold the same bytes
+
+After each day's walks, the same thread reads the book files whose size
+another file on a mount shares, to prove which are copies of one another
+([Duplicates](../product/duplicates.md)). It opens no other file.
+
+- **What is read.** A file over 2 MiB is first sampled: its first and last MiB
+  are hashed together. It is read whole only while another file's samples still
+  match. A smaller file is read whole at once. Paths that are one stored file
+  (one device and inode) are links: one is read for all of them. Two files are
+  the same file only when the SHA-256 of their whole bytes is equal.
+- **How.** Each file is opened read-only below the mount without following a
+  link, as preparation opens media, and only while its device, inode, size and
+  modification time are what the walk saw. If any of them, or its change time,
+  differs when the read ends, the file is kept as changed and proves nothing.
+  A path that is not valid UTF-8, holds a backslash or is over 1,024 bytes is
+  not opened. The mount need not be read-only, so a read may change a file's
+  access time. Only mounts whose last walk finished and was compared with
+  Audiobookshelf are read; another waits until it is back.
+- **Budget.** A day's runs share 20 GiB and 30 minutes, read a MiB at a time.
+  Each run keeps its own bytes and seconds, those of a read that was ended
+  included. A read in progress counts them about once a minute, between two
+  MiB, without holding a transaction. A crash loses what was read since, and
+  more time when the disk had stopped answering. The day's runs are never pruned. A run interrupted by a restart, a
+  stop or a settings save goes on at the next check with what is left of that
+  day. A file larger than what is left waits for the next day while smaller
+  files are read. A file over 20 GiB has only its ends read, never the whole
+  file. The day's first read, when it runs out of the day's time, is not
+  tried again until the file changes; one that began after others and ran out is read
+  first on the next day. A file that could not be opened, or that changed while it was
+  read, is tried once on each later day; a failed open counts no bytes. A stop
+  ends a run within one MiB. What each read found is kept at once, so no
+  finished file is read again. No store is locked while a file is read.
+- **What is kept.** The digests, never the bytes, for each file as it was
+  read, against its device, inode, size and modification time. A file that
+  changes is read again at the next run after a walk sees it; an edit that
+  keeps the size and the modification time keeps the old digest. A digest
+  counts for a work's file only while the size Audiobookshelf states for it,
+  when it states one, is the size read. Digests are compared and never shown, logged or exported.
+
 Nothing is prepared, decided or written from this.
 
 ## Items that cannot be read

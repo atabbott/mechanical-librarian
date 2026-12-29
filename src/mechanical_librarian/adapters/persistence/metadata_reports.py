@@ -2125,9 +2125,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
 
-    def read_duplicate_candidates(self) -> DuplicateCandidates:
+    def read_duplicate_candidates(
+        self, also: frozenset[tuple[str, str, str]] = frozenset()
+    ) -> DuplicateCandidates:
         """The Duplicates view's copies, over the catalogue attached as
-        `read_review_library` attaches it; none while there is no catalogue."""
+        `read_review_library` attaches it; none while there is no catalogue.
+        `also` names copies compared whatever their title (#1344)."""
         try:
             with (
                 self.browse_observation(),
@@ -2143,7 +2146,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 ):
                     return DuplicateCandidates((), (), ())
                 return read_duplicate_candidates(
-                    self._connection, self._library_catalogue.fingerprint
+                    self._connection, self._library_catalogue.fingerprint, also
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
