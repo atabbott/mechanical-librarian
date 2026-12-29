@@ -255,7 +255,11 @@ def test_a_tidy_with_no_source_waits_while_a_lookup_failed(
 
 
 @pytest.mark.parametrize(
-    "status", sorted(FAILED_LOOKUP_STATUSES, key=lambda status: status.value)
+    "status",
+    sorted(
+        FAILED_LOOKUP_STATUSES - {ProviderStatus.CANDIDATE_LIMIT_EXCEEDED},
+        key=lambda status: status.value,
+    ),
 )
 def test_every_failed_lookup_holds_a_tidy_with_no_source(
     status: ProviderStatus,
@@ -264,6 +268,14 @@ def test_every_failed_lookup_holds_a_tidy_with_no_source(
     assert _written(report, "add") == "provider_failure_work"
     tidy = sourceless_genre_tidy(report, evaluate_report(report), "add", LIST)
     assert tidy is not None and tidy.waits_for is ProviderQueryKind.WORK
+
+
+def test_a_source_with_too_many_matches_has_answered() -> None:
+    """Every later search meets the same limit, so a wait would never end."""
+    limited = _with_lookup(
+        ProviderQueryKind.WORK, ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+    )
+    assert _written(limited, "add") == ("Fantasy",)
 
 
 def test_a_tidy_with_no_source_leaves_sources_that_disagree_to_the_owner() -> None:

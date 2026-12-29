@@ -46,7 +46,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v44"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v45"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -215,7 +215,7 @@ _RULE_TABLE = {
             "value": "tidy",
             "citations": "none",
             "candidate": "derived_from_the_set_the_held_and_the_written_names",
-            "waits_for": "every_failed_lookup_of_the_book",
+            "waits_for": "every_failed_lookup_of_the_book_but_a_candidate_limit",
             "failed_lookup_refusal": "provider_failure_by_kind",
             "outside": ["offered_genres", "unaccepted_recording", "kindle_formats"],
         },
