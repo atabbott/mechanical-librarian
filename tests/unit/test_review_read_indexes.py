@@ -1227,7 +1227,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
         assert file_settings is not None
         document = file_settings.read().document
         # The file's Settings view counts through the same method.
-        assert counted == ["identifier"]
+        assert counted == ["title_and_creator"]
         counted.clear()
         connection = fixture.repository._connection
         connection.execute(
@@ -1273,7 +1273,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
             }
             settings = client.get("/api/v1/settings")
             assert settings.status_code == 200
-            assert counted == ["identifier"]
+            assert counted == ["title_and_creator"]
             assert settings.json()["matching_check"] == {
                 "current_works": len(fixture.cases),
                 "checking": 0,
@@ -1296,7 +1296,7 @@ def test_document_reads_leave_the_book_matching_counts_to_settings(
             connection.commit()
             renamed = client.get(routes["detail"]).json()
             assert renamed["target"]["library_display_name"] == "Renamed room"
-            assert counted == ["identifier"]
+            assert counted == ["title_and_creator"]
     finally:
         fixture.close()
 

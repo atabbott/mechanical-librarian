@@ -1135,12 +1135,12 @@ def test_a_leftover_cover_reviewer_profile_file_loads_and_changes_nothing(
     assert not hasattr(leftover.review, "cover_reviewer_profile_file")
 
 
-def test_book_matching_defaults_to_confirmed_matches_only() -> None:
+def test_book_matching_defaults_to_title_and_any_author() -> None:
     loaded = load_configuration_document(
         json.dumps(_review_with_work_identity()).encode()
     )
     assert loaded.review is not None
-    assert loaded.review.work_identity is WorkIdentityLevel.IDENTIFIER
+    assert loaded.review.work_identity is WorkIdentityLevel.TITLE_AND_CREATOR
     schema = json.loads(configuration_schema_json())["$defs"]["ReviewInput"]
     assert schema["properties"]["work_identity"]["enum"] == [
         "identifier",

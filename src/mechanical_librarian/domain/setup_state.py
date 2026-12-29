@@ -199,6 +199,10 @@ class SetupStateDocument(_Closed):
                 "connections": [self.connection.model_dump()],
                 "providers": [item.model_dump() for item in self.providers],
                 "libraries": [item.model_dump() for item in self.libraries],
+                # A new install's Book matching level (ADR-0096, #1418). The
+                # stored document's own default is part of its ledger format,
+                # so a saved value never moves with this one.
+                "matching": {"work_identity": "title_and_creator"},
                 # Kept in the strict v1 document for exact compatibility, but
                 # live generations leave no restart debt behind.
                 "pending_restart": [],
