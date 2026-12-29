@@ -543,8 +543,10 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
         def __init__(self, name: str, ran: bool) -> None:
             self.name, self.ran = name, ran
 
-        def wake(self, _now: int, _changed: object = None) -> bool:
-            calls.append(self.name)
+        def wake(
+            self, _now: int, _changed: object = None, preparing: bool = False
+        ) -> bool:
+            calls.append(f"{self.name} preparing" if preparing else self.name)
             return self.ran
 
     class _Switching:
@@ -559,15 +561,17 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
             calls.append("admit")
             return self.admitted
 
-    def wake(retired: bool, build: bool, admitted: bool) -> list[str]:
+    def wake(
+        retired: bool, build: bool, admitted: bool, preparing: bool = False
+    ) -> list[str]:
         calls.clear()
         changed: list[str] = []
         ran = CoverTasteBackground(
             _Lane("build", build),  # type: ignore[arg-type]  # reason: wake-only lanes
             _Lane("judge", True),  # type: ignore[arg-type]  # reason: as above
             _Switching(retired, admitted),  # type: ignore[arg-type]  # reason: as above
-        ).wake(1, lambda: changed.append("changed"))
-        assert ran
+        ).wake(1, lambda: changed.append("changed"), preparing)
+        assert ran is (retired or build or admitted or not preparing)
         return [*calls, *changed]
 
     # A due build waits for the withdrawal, which tells the browser.
@@ -575,6 +579,16 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
     assert wake(False, True, True) == ["retire", "build"]
     assert wake(False, False, True) == ["retire", "build", "admit", "changed"]
     assert wake(False, False, False) == ["retire", "build", "admit", "judge"]
+    # While books are waiting, everything but a paid comparison runs (#2979).
+    assert wake(True, True, True, True) == ["retire", "changed"]
+    assert wake(False, True, True, True) == ["retire", "build preparing"]
+    assert wake(False, False, True, True) == [
+        "retire",
+        "build preparing",
+        "admit",
+        "changed",
+    ]
+    assert wake(False, False, False, True) == ["retire", "build preparing", "admit"]
 
 
 def test_switching_retires_and_admits_as_separate_steps(

@@ -30,7 +30,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
-from mechanical_librarian.adapters.persistence import cover_question_check
+from mechanical_librarian.adapters.persistence import cover_question_check, cover_taste
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
@@ -1872,6 +1872,40 @@ def test_a_carried_cover_choice_has_one_row(
         assert chosen == [
             (upgraded.root_selection["selection_id"], upgraded.root.occurred_at)
         ]
+
+
+def test_a_carried_cover_choice_is_not_a_new_choice_for_the_taste_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2979: the row a carry writes is newer than the last profile's build,
+    but the owner chose before it: reading works again never pays for another
+    profile. A choice made after that build still counts once carried."""
+    monkeypatch.setattr(cover_taste, "TASTE_FIRST_BUILD_DECISIONS", 1)
+    monkeypatch.setattr(cover_taste, "TASTE_REBUILD_DECISIONS", 1)
+    with _upgraded(tmp_path, monkeypatch, retire_pending=True) as upgraded:
+        repository = upgraded.later.repository
+        store = repository.cover_taste_store()
+        (chosen,), (carried,) = repository._connection.execute(
+            "SELECT rowid FROM owner_cover_selections ORDER BY rowid"
+        ).fetchall()
+        assert chosen < carried
+        assert store.eligible_count() == 1
+
+        def due_after(watermark: int) -> bool:
+            """Whether a build is due when the last one read `watermark`."""
+            assert store.schedule(20, True, 8) is True
+            build_id = store.pending()
+            assert build_id is not None
+            store.fail(build_id, 20, "unavailable")
+            repository._connection.execute(
+                "UPDATE cover_taste_builds SET selection_watermark=?", (watermark,)
+            )
+            due = store.schedule(20, True, 8)
+            repository._connection.execute("DELETE FROM cover_taste_builds")
+            return due
+
+        assert due_after(chosen) is False
+        assert due_after(chosen - 1) is True
 
 
 def test_a_closed_cover_choice_shows_the_choice_and_its_closing(
