@@ -30,6 +30,10 @@ from mechanical_librarian.application.cover_taste_contract import (
     TasteBuildReply,
 )
 from mechanical_librarian.application.cover_taste_inputs import assemble_taste_inputs
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
+)
 from mechanical_librarian.application.operations import support_preparation_incidents
 from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
@@ -78,16 +82,16 @@ def _built(
     decisions: int = 25,
     *,
     daily_limit: int = 8,
+    check: Callable[[AdmittedTasteJudgeRequest], TasteJudgeReply] | None = None,
 ) -> Iterator[_Built]:
     """Select OpenRouter for the taste build."""
     repository = open_repository(root / "reports.sqlite", cross_thread=True)
     clients: list[_TasteOpenRouter] = []
 
     def factory(key: str, model: str) -> _TasteOpenRouter:
-        client = _TasteOpenRouter(key, model)
+        client = _TasteOpenRouter(key, model, opened=clients, verdict=check)
         if clients and clients[0].answer is not None:
             client.answer = clients[0].answer
-        clients.append(client)
         return client
 
     access = _reviewer_access(repository, factory)
@@ -715,6 +719,68 @@ class _TasteLab(_TasteOpenRouter):
         return super().run_taste_build(profile, request, charge=charge)
 
 
+def _ends_on(wanted: str) -> Callable[[AdmittedTasteJudgeRequest], TasteJudgeReply]:
+    """A judge that ends each pick on the owner's cover, the only wide one, or
+    on the one they passed over."""
+
+    def answer(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+        covers = json.loads(request.packet_document)["candidates"]
+        assert {cover["width"] for cover in covers} == {301, 1200}
+        [cover] = [c for c in covers if (c["width"] == 1200) == (wanted == "chosen")]
+        verdict = (
+            {"decision": "keep_current", "candidate": None}
+            if cover["current"]
+            else {"decision": "choose", "candidate": cover["reference"]}
+        )
+        return TasteJudgeReply(
+            json.dumps({**verdict, "confidence": 90, "rules": [1]}), True
+        )
+
+    return answer
+
+
+def _judge_questions(built: _Built) -> int:
+    row = built.repository._connection.execute(
+        "SELECT requests FROM reviewer_task_requests WHERE task='cover_taste_judge'"
+    ).fetchone()
+    return 0 if row is None else row[0]
+
+
+def test_a_profile_that_goes_against_the_owners_picks_is_not_kept(tmp_path) -> None:
+    """The judge reads the new rules on 12 of the picks before they are kept,
+    on the profile's own model while no suggestion model is chosen (#1418)."""
+    with _built(tmp_path, check=_ends_on("passed over")) as built:
+        built.service.wake(NOW)
+        state = built.service.read()
+        assert cast("dict[str, Any]", state["build"])["failure"] == "unavailable"
+        assert state["versions"] == []
+        assert _judge_questions(built) == 12
+    (tmp_path / "kept").mkdir(mode=0o700)
+    with _built(tmp_path / "kept", check=_ends_on("chosen")) as built:
+        built.service.wake(NOW)
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert _judge_questions(built) == 12
+
+
+@pytest.mark.parametrize(
+    ("reply", "failure", "asked"),
+    (
+        # Eight answers are needed, so the fifth silence settles it.
+        (TasteJudgeReply("not a verdict", True), "unavailable", 5),
+        (TasteJudgeReply(None, False), "unknown_charge", 1),
+    ),
+)
+def test_a_profile_nobody_could_check_is_not_kept(
+    tmp_path, reply: TasteJudgeReply, failure: str, asked: int
+) -> None:
+    with _built(tmp_path, check=lambda _request: reply) as built:
+        built.service.wake(NOW)
+        state = built.service.read()
+        assert cast("dict[str, Any]", state["build"])["failure"] == failure
+        assert state["versions"] == []
+        assert _judge_questions(built) == asked
+
+
 def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
     tmp_path,
 ) -> None:
@@ -726,8 +792,7 @@ def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
     labs: list[_TasteLab] = []
 
     def lab_factory(engine: str, key: str, model: str) -> _TasteLab:
-        labs.append(_TasteLab(key, model, engine=engine))
-        return labs[-1]
+        return _TasteLab(key, model, opened=cast("Any", labs), engine=engine)
 
     def no_openrouter(*_args: object) -> object:
         raise AssertionError("a lab build opens no OpenRouter client")

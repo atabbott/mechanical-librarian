@@ -1578,11 +1578,13 @@ class ReviewerAccessOperations:
         return model, profile, question
 
     def open_taste_judge(
-        self, *, cleared: bool = False
+        self, *, cleared: bool = False, check: bool = False
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         """One question for one taste judgement, with the engine it runs on;
-        not held when the application ``cleared`` it (ADR-0120 S11)."""
-        return self._open_taste("cover_taste_judge", exempt=cleared)
+        not held when the application ``cleared`` it (ADR-0120 S11). A
+        ``check`` of a new profile runs on the profile's own model while no
+        suggestion model is chosen, so no profile goes unchecked."""
+        return self._open_taste("cover_taste_judge", exempt=cleared, check=check)
 
     def _open_taste(
         self,
@@ -1590,15 +1592,19 @@ class ReviewerAccessOperations:
         early: bool = False,
         *,
         exempt: bool,
+        check: bool = False,
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         document, keys = self._keys()
-        lab = _lab(getattr(document, task))
+        chosen = getattr(document, task)
+        if chosen is None and check:
+            chosen = document.cover_taste_build
+        lab = _lab(chosen)
         if lab is not None:
             engine: ReviewerEngine = lab.engine
             model = family_entry(lab.family).model
             profile = lab_profile(lab.engine, model, task)
         else:
-            selection = _openrouter(getattr(document, task))
+            selection = _openrouter(chosen)
             if selection is None:
                 raise ReviewerAccessApplicationError("not_configured")
             engine, model = "openrouter", selection.model

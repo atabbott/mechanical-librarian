@@ -38,7 +38,7 @@ from tests.support.cover_taste import canonical, noise_preview, stored_preview
 
 # Pinned: a changed instruction is a reviewed contract change.
 PINNED_INSTRUCTION_SHA256 = (
-    "22a8b0893fa8d1ad1655a6a0c12ef8b107d0467578d51636ea150c7165e3c713"
+    "f9c81a2eefc543340c2ba2aecaef760b15c8157cb66f39b099de073854fdebf8"
 )
 
 
