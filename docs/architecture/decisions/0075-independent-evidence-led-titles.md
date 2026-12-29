@@ -8,7 +8,7 @@
 - Amended by: ADR-0067's #2250 section. A title this election leaves as
   `isbn_title_material_conflict` only because sources write it differently,
   or whose current form at least two sources state and outnumber every other,
-  is decided by those rules. Its #2999 section (proposed) keeps a title that
+  is decided by those rules. Its #2999 section keeps a title that
   only one source disagrees with, or that has no other to choose.
 
 ## Context
