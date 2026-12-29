@@ -1042,6 +1042,8 @@ class ReviewPreparationPipeline:
         self._observation_repository: ReviewPipelineRepository | None = None
         self._owners_lock = threading.Lock()
         self._owners: dict[int, PipelineAction] = {}
+        # When the batch this thread runs claims no further stage (`run_next`).
+        self._batch = threading.local()
         self._recovery_incidents: dict[int, Incident] = {}
         self._recovery_stop = threading.Event()
 
@@ -1554,10 +1556,17 @@ class ReviewPreparationPipeline:
         # hold that writer, so both gate acquisitions must be nonblocking.
         acquired = self._claim_lock.acquire(blocking=False)
         try:
-            yield acquired and not self._draining.is_set()
+            yield acquired and self._may_claim_next()
         finally:
             if acquired:
                 self._claim_lock.release()
+
+    def _may_claim_next(self) -> bool:
+        """Whether a finished stage's thread may claim the stage after it."""
+        until: float | None = getattr(self._batch, "until", None)
+        return not self._draining.is_set() and (
+            until is None or time.monotonic() < until
+        )
 
     def run_next(
         self, maximum_actions: int = 64, *, until: float | None = None
@@ -1599,14 +1608,13 @@ class ReviewPreparationPipeline:
                 if action is None:
                     return False
                 self._own(action)
+                self._batch.until = until
                 for index in range(maximum_actions):
                     next_action = self._run_claimed_action(
                         repository,
                         action,
                         claim_next=(
-                            index + 1 < maximum_actions
-                            and not self._draining.is_set()
-                            and (until is None or time.monotonic() < until)
+                            index + 1 < maximum_actions and not self._draining.is_set()
                         ),
                     )
                     if next_action is None:
@@ -1618,6 +1626,7 @@ class ReviewPreparationPipeline:
                     self.stop_for_recovery("persistence")
                 raise
             finally:
+                self._batch.until = None
                 repository.bind_review_pipeline_owner(None)
                 repository.close()
 
@@ -1970,7 +1979,7 @@ class ReviewPreparationPipeline:
                         action,
                         output_id,
                         self._clock(),
-                        acquired and not self._draining.is_set(),
+                        acquired and self._may_claim_next(),
                     )
                 finally:
                     if acquired:
@@ -2747,6 +2756,8 @@ class ReviewPreparationSupervisor:
     def _work(self, lane: int) -> None:
         # When lane 1's background work is due again; lane 0 carries none.
         until: float | None = None
+        # Books may be waiting until a pass claims nothing at all.
+        preparing = True
         with (
             nullcontext()
             if self._pipeline._operation_admission is None
@@ -2805,7 +2816,8 @@ class ReviewPreparationSupervisor:
                                 pass
                         self._schedule_due()
                     elif self._background_wake is not None:
-                        until = self._run_background(self._background_wake, False)
+                        until = self._run_background(self._background_wake, preparing)
+                        preparing = False
                     while (
                         not self._stop.is_set() and not self._pipeline.recovery_required
                     ):
@@ -2815,6 +2827,7 @@ class ReviewPreparationSupervisor:
                             self._check_connection_due()
                         if not advanced:
                             break
+                        preparing = True
                         if (
                             until is not None
                             and self._background_wake is not None

@@ -9644,10 +9644,13 @@ def test_manual_return_successor_discards_only_stale_scan_absence_candidates(
         pytest.param(True, {"maximum_actions": 1}, id="one-stage-visible-run"),
         # A batch whose time is up ends as one of a single stage does (#2979).
         pytest.param(False, {"until": 0.0}, id="time-is-up"),
+        # So does one whose time runs out during the stage it runs.
+        pytest.param(False, {"until": 10.0}, id="time-runs-out"),
     ],
 )
 def test_one_work_progresses_through_every_persisted_stage(
     application_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     visible_run: bool,
     batch: dict[str, Any],
 ) -> None:
@@ -9672,12 +9675,29 @@ def test_one_work_progresses_through_every_persisted_stage(
             "books",
         )
     ]
+    now = [0.0]
+    monkeypatch.setattr(review_pipeline.time, "monotonic", lambda: now[0])
+
+    def slow[**P, T](stage: Callable[P, T]) -> Callable[P, T]:
+        def run(*values: P.args, **keywords: P.kwargs) -> T:
+            now[0] = 11.0
+            return stage(*values, **keywords)
+
+        return run
+
+    def run_batch() -> bool:
+        now[0] = 0.0
+        return pipeline.run_next(**batch)
+
     extracted: list[str] = []
     prepared: list[str] = []
 
     def publish_report(repository, __: PipelineAction, ___: bool):
         extracted.append(report.report_id)
         repository.publish(report, lambda: True)
+        # A report that commits its own checkpoint asks here for its successor.
+        with pipeline._publication_claim_guard() as admitted:
+            assert admitted is ("until" not in batch)
         return report.report_id, False
 
     def publish_proposal(repository, __: str) -> str:
@@ -9691,11 +9711,11 @@ def test_one_work_progresses_through_every_persisted_stage(
     pipeline = ReviewPreparationPipeline(
         repository_factory=lambda: open_repository(application_path),
         libraries=(("primary", "ebooks", "lib-1", _PRODUCER),),
-        discover=lambda *_: (1, "d" * 64, tuple(entries)),
-        extract=publish_report,
-        providers=lambda *_: (ProviderStatus.DISABLED,),
-        propose=publish_proposal,
-        admit=admit,
+        discover=slow(lambda *_: (1, "d" * 64, tuple(entries))),
+        extract=slow(publish_report),
+        providers=slow(lambda *_: (ProviderStatus.DISABLED,)),
+        propose=slow(publish_proposal),
+        admit=slow(admit),
         project=lambda _, action: (action.review_case_id or "").startswith(
             "review_case_"
         ),
@@ -9705,8 +9725,8 @@ def test_one_work_progresses_through_every_persisted_stage(
         clock=lambda: 20,
     )
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert sum(pipeline.run_next(**batch) for _ in range(6)) == 6
-    assert not pipeline.run_next(**batch)
+    assert sum(run_batch() for _ in range(6)) == 6
+    assert not run_batch()
     progress = pipeline.progress("primary", "ebooks")
     assert progress is not None
     assert (progress.state, progress.checked, progress.total, progress.ready) == (
@@ -9720,14 +9740,14 @@ def test_one_work_progresses_through_every_persisted_stage(
     assert prepared[0].startswith("review_case_")
 
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(**batch)
-    assert not pipeline.run_next(**batch)
+    assert run_batch()
+    assert not run_batch()
     assert len(extracted) == 1
 
     entries[0] = replace(entries[0], updated_at=2, source_fingerprint="9" * 64)
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(**batch)
-    assert pipeline.run_next(**batch)
+    assert run_batch()
+    assert run_batch()
     assert len(extracted) == 2
 
     changed_producer = "e" * 64
@@ -14784,7 +14804,8 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
 def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
     """#1372 PR 4 (J6): each lane 1 wake withdraws stale switches, runs the
     taste build's wake, admits switches, then at most one judgement when no
-    earlier step ran, and preparation still advances (#2382)."""
+    earlier step ran, and preparation still advances (#2382). The first wake
+    judges nothing: a start's books may be waiting (#2979)."""
     from mechanical_librarian.application.cover_taste_judge import (
         CoverTasteBackground,
     )
@@ -14818,16 +14839,8 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
     )
     assert _lane_run(supervisor, 1, 3) == 3
-    assert (
-        calls
-        == [
-            "switch.retire@41",
-            "build@41",
-            "switch.admit@41",
-            "judge@41",
-        ]
-        * 3
-    )
+    steps = ["switch.retire@41", "build@41", "switch.admit@41"]
+    assert calls == [*steps, *steps, "judge@41", *steps, "judge@41"]
 
 
 def test_lane_one_contains_a_background_failure_and_continues() -> None:
@@ -14863,7 +14876,8 @@ def test_background_work_goes_on_while_books_are_waiting(
     """#2979: a library read in full keeps lane 1's queue from emptying for
     hours. Its background work, such as a due taste profile build, still runs
     every 10 seconds, is told that books are waiting, may fail, and the batch
-    before it ends in time for it."""
+    before it ends in time for it. It hears that none are once a pass claims
+    nothing at all: a start, or one empty claim after others, is not that."""
     now = [100.0]
     monkeypatch.setattr(review_pipeline.time, "monotonic", lambda: now[0])
     order: list[object] = []
@@ -14872,9 +14886,10 @@ def test_background_work_goes_on_while_books_are_waiting(
     def run_next(maximum_actions: int = 64, *, until: float | None = None) -> bool:
         order.append(until)
         now[0] += 4
-        if len(order) == 12:
+        if len(order) == 14:
             supervisor._stop.set()
-        return True
+        supervisor._wake.set()
+        return len(order) < 10
 
     def background(_now: int, _changed: Callable[[], object], preparing: bool) -> None:
         order.append("preparing" if preparing else "idle")
@@ -14889,9 +14904,11 @@ def test_background_work_goes_on_while_books_are_waiting(
     supervisor._wake.set()
     supervisor._run(1)
     assert order == [
-        *("idle", 160.0, 160.0, 160.0),
+        *("preparing", 160.0, 160.0, 160.0),
         *("preparing", 222.0, 222.0, 222.0),
-        *("preparing", 284.0, 284.0, 284.0),
+        *("preparing", 284.0),
+        *("preparing", 338.0),
+        *("idle", 392.0),
     ]
 
 
