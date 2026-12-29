@@ -611,7 +611,8 @@ Automatic reads the same list. Fill only fills empty genres, and an
 audiobook's genres of only format words. Tidy and add renames genres through
 the list, removes names it leaves out, keeps unknown names and adds the
 sources' genres when a source gives any. With none, it waits while a lookup of
-the book failed, and reaches only books that have a review. Replace puts the
+the book failed, until a later search answers, and reaches only books that have
+a review. A source that returned too many matches has answered. Replace puts the
 sources' genres in place. A field is never emptied, and when two sources share
 no genre Automatic leaves them to you. Tags copy one complete, ordered list
 from a source tied to this work, with nothing added or renamed. Filling empty

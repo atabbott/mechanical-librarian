@@ -355,7 +355,9 @@ def any_failed_lookup_kind(report: MetadataReport) -> ProviderQueryKind | None:
 
     A provider with no lanes counts by its own status, as in
     `failed_lookup_kind`; otherwise each of its lanes does. A value no source
-    stands behind waits while one did not answer (#1347).
+    stands behind waits while one did not answer (#1347). A candidate limit is
+    an answer (ADR-0102 decision 5): every later search meets it again, so a
+    value that waited for it would wait for good (#2983).
     """
     kinds = sorted(
         {
@@ -366,6 +368,7 @@ def any_failed_lookup_kind(report: MetadataReport) -> ProviderQueryKind | None:
                 or [(provider.query_kind, provider.status)]
             )
             if status in FAILED_LOOKUP_STATUSES
+            and status is not ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
         },
         key=lambda kind: (kind not in _PROVIDER_FAILURE_KINDS, kind.value),
     )

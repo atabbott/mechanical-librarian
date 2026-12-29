@@ -62,6 +62,7 @@ from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING, cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.genre_answers import genre_hold
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
     genre_list_current,
@@ -138,6 +139,7 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
     proposal_set_content_address,
 )
+from mechanical_librarian.domain.proven_record import any_failed_lookup_kind
 from mechanical_librarian.domain.review_case import (
     KEPT_CASE_SECONDS,
     ReviewAdmissionStaleError,
@@ -146,6 +148,7 @@ from mechanical_librarian.domain.review_case import (
     ReviewTransition,
     is_actionable,
 )
+from mechanical_librarian.domain.rich_metadata_preview import sourceless_genre_tidy
 
 if TYPE_CHECKING:
     from mechanical_librarian.adapters.persistence.activity_documents import (
@@ -3596,6 +3599,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 and not evidence_only
                 and proposal_set_id is not None
                 and self._proposes_the_same(new_report, kept_report_id, proposal_set_id)
+                # Only a book with a review has genres that wait.
+                and not (
+                    review_case_id is not None
+                    and self._ends_a_genres_wait(
+                        new_report, kept_report, proposal_set_id
+                    )
+                )
             )
         ):
             return None
@@ -3726,6 +3736,48 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             "target_fingerprint": evaluated.target_fingerprint,
         }
         return proposal_set_content_address(data) == proposal_set_id
+
+    def _ends_a_genres_wait(
+        self, report: MetadataReport, prior: MetadataReport, proposal_set_id: str
+    ) -> bool:
+        """Whether the work's genres wait only for a lookup that failed in
+        `prior`, and no lookup failed in `report`.
+
+        Under Tidy and add, a book no source gives a genre waits for every
+        failed lookup of the report it is decided from, and `proposal_set_id`,
+        which both reports propose, says nothing of them. Kept, `prior` would
+        hold the genres back for good (#2983, ADR-0102 amendment). Genres the
+        owner pinned, answered or edited do not wait for a lookup.
+        """
+        if (
+            any_failed_lookup_kind(prior) is None
+            or any_failed_lookup_kind(report) is not None
+        ):
+            return False
+        target = report.target
+        policy = self._current_resolved_metadata_policy(target.library)
+        if policy is None or dict(policy.destinations)["genres"] != "automatic":
+            return False
+        (document,) = self._connection.execute(
+            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+            (proposal_set_id,),
+        ).fetchone()
+        _, genre_list = current_genre_list(
+            self._connection, target.library, self._documents
+        )
+        tidy = sourceless_genre_tidy(
+            prior,
+            ProposalSet.from_json(document),
+            dict(policy.options)["genres"],
+            genre_list.reader,
+        )
+        return (
+            tidy is not None
+            and genre_hold(
+                self._connection, target.connection, target.library, target.item
+            )
+            is None
+        )
 
     def _changed_reading_report(self, action: PipelineAction) -> str | None:
         """The report to propose from again, when what read its set changed.
