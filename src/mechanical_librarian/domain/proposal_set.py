@@ -3468,6 +3468,23 @@ def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
     )
 
 
+def _only_the_current_title(result: ProposalResult, isbn_titles: set[str]) -> bool:
+    """Whether a kept title has no other to choose, and every record the book's
+    own ISBN found states it (#2999).
+
+    Records of other books disagree with the book, but none of their titles is
+    offered, so a question would hold the current title alone. Another title
+    from the book's own ISBN still asks: the file may be that other book.
+    """
+    return (
+        result.outcome is ProposalOutcome.KEEP
+        and len(result.alternatives) == 1
+        and result.alternatives[0].assessment is ProposalAssessment.PRESERVES_TARGET
+        and type(result.alternatives[0].value.value) is str
+        and isbn_titles <= {written_title_key(result.alternatives[0].value.value)}
+    )
+
+
 def _evidence_led_title_election(
     report: MetadataReport, result: ProposalResult
 ) -> ProposalResult:
@@ -3511,6 +3528,8 @@ def _evidence_led_title_election(
     supported: set[str] = set()
     isbn_bound = False
     conflict = False
+    # The titles of the records the book's own ISBN found.
+    isbn_titles: set[str] = set()
     titles: set[str] = set()
     # Only a dropped article is the same title; two articles disagree (#1496).
     articles: set[str] = set()
@@ -3603,6 +3622,11 @@ def _evidence_led_title_election(
                 ):
                     continue
                 isbn_bound = True
+                isbn_titles.update(
+                    written_title_key(c.value)
+                    for c in claims
+                    if c.kind is ClaimKind.TITLE and type(c.value) is str
+                )
                 if (
                     provider.authority is None
                     or not creator_sequence_methods(authors, local_authors)
@@ -3649,6 +3673,8 @@ def _evidence_led_title_election(
         and title_article_key(c.canonical) != title
         for c in report.local_claims
     )
+    if conflict and _only_the_current_title(result, isbn_titles):
+        return result
     if conflict:
         return ProposalResult(
             result.destination,
@@ -4008,9 +4034,10 @@ def _record_carries_book_authors(
     return bool(book_authors) and all(same_people(values) for values in book_authors)
 
 
-def _written_titles(
+def _book_author_lists(
     report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
-) -> _WrittenTitles:
+) -> tuple[tuple[str, ...], ...]:
+    """The author lists the file and the library give this book."""
     local_authors = tuple(
         claim.observed
         for claim in report.local_claims
@@ -4022,7 +4049,7 @@ def _written_titles(
         and claim.canonical
     )
     target = targets[TargetDestination.AUTHORS]
-    book_authors = tuple(
+    return tuple(
         values
         for values in (
             local_authors,
@@ -4034,6 +4061,12 @@ def _written_titles(
         )
         if values
     )
+
+
+def _written_titles(
+    report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
+) -> _WrittenTitles:
+    book_authors = _book_author_lists(report, targets)
     stated: dict[str, set[str]] = {}
     supported: dict[str, set[str]] = {}
     isbn_backed: dict[str, set[str]] = {}
@@ -4106,6 +4139,73 @@ def _book_series_names(
     return names_series
 
 
+def _opening_authors(report: MetadataReport) -> tuple[str, ...]:
+    """The authors the book's own opening pages name."""
+    return tuple(
+        claim.observed
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.role == "author"
+        and claim.scope is ClaimScope.WORK
+        and claim.basis == "opening_matter"
+        and claim.state is FieldState.VALID
+        and claim.canonical
+    )
+
+
+def _lacks_opening_author(
+    candidate: ProviderCandidate, opening_authors: tuple[str, ...]
+) -> bool:
+    """Whether a record that names authors leaves out one the book's own pages
+    name, which is material as ADR-0075's election holds."""
+    authors = tuple(
+        claim.value
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.role == "author"
+        and claim.scope is ClaimScope.WORK
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
+    return bool(authors) and any(
+        not any(creator_sequence_methods((author,), (observed,)) for author in authors)
+        for observed in opening_authors
+    )
+
+
+def _variant_identities_disagree(
+    report: MetadataReport, candidates: Iterable[ProviderCandidate]
+) -> bool:
+    """Whether the book and these records name languages, translators, adapters
+    or abridgers with none in common."""
+    identities: dict[str, list[frozenset[str]]] = {}
+    for group in (
+        tuple(
+            (claim.kind, claim.role, claim.canonical)
+            for claim in report.local_claims
+            if claim.state is FieldState.VALID
+            and type(claim.canonical) is str
+            and claim.basis in {"package_metadata", "opening_matter"}
+        ),
+        *(
+            tuple(
+                (claim.kind, claim.role, claim.value)
+                for claim in candidate.claims
+                if claim.state is FieldState.VALID and type(claim.value) is str
+            )
+            for candidate in candidates
+        ),
+    ):
+        for role, values in _title_variant_identities(group).items():
+            identities.setdefault(role, []).append(values)
+    return any(
+        first.isdisjoint(second)
+        for values in identities.values()
+        for first in values
+        for second in values
+    )
+
+
 def _written_form_material_variance(
     report: MetadataReport, names_series: Callable[[str], bool]
 ) -> bool:
@@ -4118,26 +4218,7 @@ def _written_form_material_variance(
     records from one provider count as two works unless they are one book
     entered twice (#2901, `_one_work_entered_twice`).
     """
-    opening_authors = tuple(
-        claim.observed
-        for claim in report.local_claims
-        if claim.kind is ClaimKind.CREATOR
-        and claim.role == "author"
-        and claim.scope is ClaimScope.WORK
-        and claim.basis == "opening_matter"
-        and claim.state is FieldState.VALID
-        and claim.canonical
-    )
-    identities: dict[str, list[frozenset[str]]] = {}
-    groups = [
-        tuple(
-            (claim.kind, claim.role, claim.canonical)
-            for claim in report.local_claims
-            if claim.state is FieldState.VALID
-            and type(claim.canonical) is str
-            and claim.basis in {"package_metadata", "opening_matter"}
-        )
-    ]
+    opening_authors = _opening_authors(report)
     for provider in field_evidence_providers(report):
         works = {
             candidate.work_identity
@@ -4146,42 +4227,18 @@ def _written_form_material_variance(
         }
         if len(works) > 1 and not _one_work_entered_twice(provider, names_series):
             return True
-        for candidate in provider.candidates:
-            authors = tuple(
-                claim.value
-                for claim in candidate.claims
-                if claim.kind is ClaimKind.CREATOR
-                and claim.role == "author"
-                and claim.scope is ClaimScope.WORK
-                and claim.state is FieldState.VALID
-                and type(claim.value) is str
-            )
-            # An author the book's own pages name that a record does not is
-            # material, as ADR-0075's election holds.
-            if authors and any(
-                not any(
-                    creator_sequence_methods((author,), (observed,))
-                    for author in authors
-                )
-                for observed in opening_authors
-            ):
-                return True
-        groups.extend(
-            tuple(
-                (claim.kind, claim.role, claim.value)
-                for claim in candidate.claims
-                if claim.state is FieldState.VALID and type(claim.value) is str
-            )
+        if any(
+            _lacks_opening_author(candidate, opening_authors)
             for candidate in provider.candidates
-        )
-    for group in groups:
-        for role, values in _title_variant_identities(group).items():
-            identities.setdefault(role, []).append(values)
-    return any(
-        first.isdisjoint(second)
-        for values in identities.values()
-        for first in values
-        for second in values
+        ):
+            return True
+    return _variant_identities_disagree(
+        report,
+        (
+            candidate
+            for provider in field_evidence_providers(report)
+            for candidate in provider.candidates
+        ),
     )
 
 
@@ -4318,6 +4375,65 @@ def _current_title_kept(
             )
             for key in others
         )
+    )
+
+
+def _one_source_disagrees(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    current: str,
+    titles: _WrittenTitles,
+) -> bool:
+    """Whether no more than one source states another title than the current
+    one, while the file and at least two others agree on it (#2999).
+
+    The file's own metadata states the current title and nothing in the file
+    states another. Two independent sources state it on records that carry the
+    book's authors, one of them found by the book's own ISBN. The records of
+    the source that disagrees set nothing apart; those that agree still must
+    not differ from the book in language, translator, adapter or abridger, or
+    leave out an author its opening pages name.
+    """
+    key = written_title_key(current)
+    support = titles.supported.get(key, frozenset())
+    file_titles = {
+        (claim.basis, written_title_key(claim.canonical))
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.state is FieldState.VALID
+        and claim.canonical
+        and claim.basis != "target_metadata"
+    }
+    if (
+        len(support) < 2
+        or not titles.isbn_backed.get(key)
+        or ("package_metadata", key) not in file_titles
+        or any(stated != key for _, stated in file_titles)
+    ):
+        return False
+    book_authors = _book_author_lists(report, targets)
+    disagreeing: set[str] = set()
+    agreeing: list[ProviderCandidate] = []
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            stated = {
+                written_title_key(claim.value)
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.TITLE
+                and claim.state is FieldState.VALID
+                and type(claim.value) is str
+            }
+            if stated - {key}:
+                disagreeing.add(_provider_correlation(provider))
+            elif stated and _record_carries_book_authors(candidate, book_authors):
+                agreeing.append(candidate)
+    opening_authors = _opening_authors(report)
+    return (
+        len(disagreeing) <= 1
+        and not any(
+            _lacks_opening_author(candidate, opening_authors) for candidate in agreeing
+        )
+        and not _variant_identities_disagree(report, agreeing)
     )
 
 
@@ -4612,11 +4728,12 @@ def _written_form_title_election(
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return result, {}
     names_series = _book_series_names(report, targets)
-    if _written_form_material_variance(report, names_series):
-        return result, {}
     current = target.value
     titles = _written_titles(report, targets)
     current_key = written_title_key(current)
+    one_disagrees = _one_source_disagrees(report, targets, current, titles)
+    if not one_disagrees and _written_form_material_variance(report, names_series):
+        return result, {}
     # A title only the book itself states, such as one its contents name, is
     # never outvoted or dropped by how the sources write theirs; except that
     # the book's own longer form of a current title two sources state, with
@@ -4624,7 +4741,7 @@ def _written_form_title_election(
     agreed = len(titles.supported.get(current_key, ())) >= 2 and not (
         set(titles.stated) - {current_key}
     )
-    if any(
+    if not one_disagrees and any(
         type(alternative.value.value) is str
         and written_title_key(alternative.value.value)
         not in {current_key, *titles.stated}
@@ -4637,7 +4754,7 @@ def _written_form_title_election(
         for alternative in result.alternatives
     ):
         return result, {}
-    if _current_title_kept(current_key, titles, names_series):
+    if one_disagrees or _current_title_kept(current_key, titles, names_series):
         preserving = tuple(
             alternative
             for alternative in result.alternatives
