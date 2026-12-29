@@ -2250,8 +2250,10 @@ names the fields it covers, so both forms stay `decision-question-v1`.
 **Validation.** Within a release and across a regeneration, a series answer
 whose title choices change and a title answer whose series choices change are
 carried, and a field whose own choices change is asked again; the same for
-answers kept over all three fields, as decision 2 says; a later case at
-another level asks a title again when the level changed the series choices; a
+answers kept over all three fields, as decision 2 says; a series
+is asked again when Book matching changed the title choices since it was
+answered, on a later case, on the answered case when the book returns to it,
+and after a time on Ignore; a
 waiting title on Ignore is carried beside a series that is asked again.
 
 ## Amendment note: the ADR-0095 row edited in place (2026-11-26)

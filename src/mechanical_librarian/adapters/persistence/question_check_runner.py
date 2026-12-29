@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
     reconciled_level,
+    stored_level_offer_documents,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     ANSWER_OWNERS_SQL,
@@ -42,9 +43,11 @@ from mechanical_librarian.domain.field_effect import (
     project_decision_value,
 )
 from mechanical_librarian.domain.human_decision import (
+    HumanDecision,
     HumanDecisionError,
     case_question,
     case_target_part,
+    offer_digest,
     policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
@@ -60,6 +63,7 @@ from mechanical_librarian.domain.review_case import (
     ReviewCaseValueError,
     current_offer,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 # A carried row's recording, as `SQLiteDecisionRepository` forms it inside the
 # check's savepoint: the case, its current offer, the answer, the question it
@@ -123,8 +127,7 @@ _UNCHECKED_SQL = (
     "(SELECT outcome.outcome FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode),"
-    "record.review_case_id=:case AND record.episode=:episode,"
-    "record.review_case_id "
+    "record.review_case_id=:case AND record.episode=:episode "
     "FROM owner_field_answers record WHERE record.connection_name=:connection "
     "AND record.library_name=:library AND record.item_id=:item "
     "AND record.destination<>'cover' "
@@ -347,35 +350,67 @@ def _asked_offer_part(
     offer: tuple[dict[str, object], ...],
     destination: str,
     stored: str | None,
-    given_on: str,
+    answer_id: str,
     *,
     ignored: bool,
 ) -> str | None:
-    """The offer half of an answer given on the case ``given_on``, as
-    ``case``'s question for the field is compared with it (`asked_offer_part`).
-    Ignore offers nothing to compare, so Book matching asks nothing there."""
+    """The offer half the answer keeps, as ``case``'s question for the field is
+    compared with it (`asked_offer_part`). Ignore offers nothing to compare,
+    so Book matching asks nothing there."""
     if stored is None or destination not in LEVEL_COMBINATION_DESTINATIONS:
         return stored
-    row = connection.execute(
-        "SELECT document FROM review_cases WHERE review_case_id=?", (given_on,)
-    ).fetchone()
-    given = (
-        None
-        if row is None
-        else current_offer(
-            ReviewCase.from_json(row[0]), current_level_offer(connection, given_on)
-        )
-    )
+    given = None if ignored else _given_offer(connection, answer_id, destination)
+    if given is None:
+        return asked_offer_part(stored, offer, destination, None, level_changed=False)
+    asked, level = given
     return asked_offer_part(
         stored,
         offer,
         destination,
-        given,
-        level_changed=given is not None
-        and not ignored
-        and reconciled_level(connection, given_on)
-        is not reconciled_level(connection, case.review_case_id),
+        asked,
+        level_changed=level is not reconciled_level(connection, case.review_case_id),
     )
+
+
+def _given_offer(
+    connection: sqlite3.Connection, answer_id: str, destination: str
+) -> tuple[tuple[dict[str, object], ...], WorkIdentityLevel | None] | None:
+    """The offer an owner's answer was given in and its Book matching level,
+    None where Book matching has changed that offer on its own case since.
+    None as a whole where the case is no longer stored.
+
+    A case keeps the offer of every level it was read at, and the answer the
+    digest of the one it answered. An answer carried onto a field on Ignore
+    was offered nothing there, so its root's case is read instead."""
+    row = connection.execute(
+        "SELECT decision.document,answered.document FROM human_decisions decision "
+        "JOIN review_cases answered USING(review_case_id) "
+        "WHERE decision.decision_id=?",
+        (answer_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    decision = HumanDecision.from_json(row[0])
+    case = ReviewCase.from_json(row[1])
+    if decision.carried_from is not None and ignored_field(case.proposals, destination):
+        return _given_offer(connection, decision.carried_from, destination)
+    current = current_offer(case, current_level_offer(connection, case.review_case_id))
+    answered = decision.offered_alternatives_digest
+    if answered == offer_digest(current, destination):
+        return current, reconciled_level(connection, case.review_case_id)
+    earlier = (
+        case.proposals,
+        *(
+            current_offer(case, document)
+            for document in stored_level_offer_documents(
+                connection, case.review_case_id
+            )
+        ),
+    )
+    return next(
+        (value for value in earlier if answered == offer_digest(value, destination)),
+        current,
+    ), None
 
 
 def _check_answer(
@@ -414,7 +449,7 @@ def _check_answer(
                 offer,
                 destination,
                 cast("str | None", row[6]),
-                str(row[11]),
+                answer_id,
                 ignored=ignored,
             ),
             seen_target_digest=cast("str | None", row[7]),

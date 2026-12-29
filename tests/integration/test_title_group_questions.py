@@ -14,24 +14,37 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.application.metadata_report import (
+    ProviderLaneResult,
+    TargetSnapshot,
+    metadata_discovery_plan,
+    provider_observation,
+)
 from mechanical_librarian.domain import decision_question
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    LocalClaim,
     MetadataReport,
+    ProviderCandidate,
+    ProviderQueryKind,
+    ProviderStatus,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.automatic_title import activate_policy, title_profile
+from tests.support.book_matching_changes import _change
 from tests.support.owner_field_record import assert_record_recomputes
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.proposal_evidence import _claim
 from tests.support.provider_recovery_rail import (
+    _automatic_series_fields,
     _automatic_series_report,
     _series_provider,
 )
 from tests.support.question_outcomes import regenerate_store
+from tests.support.refused_identities import PROVIDER
 
 _ASKED = title_profile("Ask", "ask")
 
@@ -116,7 +129,7 @@ def _checked(store: OwnerStore) -> dict[str, str]:
         store.repository._connection.execute(
             "SELECT record.destination,outcome.outcome FROM carry_outcomes outcome "
             "JOIN human_decisions record ON record.decision_id=outcome.answer_id "
-            "WHERE outcome.review_case_id=?",
+            "WHERE outcome.review_case_id=? ORDER BY outcome.episode",
             (store.case.review_case_id,),
         ).fetchall()
     )
@@ -175,7 +188,7 @@ def test_a_waiting_title_on_ignore_does_not_wait_for_a_series_asked_again(
     store.publish(_book())
     for field in ("title", "series"):
         _choose(store, field)
-    activate_policy(store, title_profile("Ignore", "ignore"), _ASKED, "ebooks")
+    activate_policy(store, title_profile("Ignored", "ignore"), _ASKED, "ebooks")
     store.publish(_OTHER_CHOICES["series"])
 
     assert _checked(store) == {"title": "carried", "series": "question_changed"}
@@ -183,26 +196,111 @@ def test_a_waiting_title_on_ignore_does_not_wait_for_a_series_asked_again(
     store.close()
 
 
+def _level_book(
+    series: tuple[str, str] = ("Tawny Order", "Elder Realm"),
+) -> MetadataReport:
+    """`_book` with a third record, refused for its second author, that only
+    `title_and_creator` admits: it states the title the library holds and no
+    series, so that level changes what the title offers and not the series."""
+    title = "Current title"
+    base = _book(titles=("Plain Work", title), series=series)
+    claim = LocalClaim.create(
+        kind=ClaimKind.TITLE,
+        observed=title,
+        canonical=title,
+        excerpt=title,
+        applicability="not_applicable",
+        basis="target_metadata",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        scope=ClaimScope.WORK,
+    )
+    lanes = metadata_discovery_plan(
+        TargetSnapshot("ebook", title, (), fields=_automatic_series_fields(title)),
+        (claim,),
+    ).lanes
+    record = ProviderCandidate(
+        "refused-1",
+        "unresolved",
+        tuple(
+            _claim(
+                PROVIDER,
+                "refused-1",
+                kind,
+                value,
+                scope=ClaimScope.WORK,
+                role=role,
+                order=order,
+            )
+            for order, (kind, value, role) in enumerate(
+                (
+                    (ClaimKind.TITLE, title, None),
+                    (ClaimKind.CREATOR, "Ada Example", "author"),
+                    (ClaimKind.CREATOR, "Second Person", "author"),
+                )
+            )
+        ),
+    )
+    refused = provider_observation(
+        PROVIDER,
+        (
+            ProviderLaneResult(
+                next(lane for lane in lanes if lane.kind is ProviderQueryKind.WORK),
+                ProviderStatus.NO_MATCH,
+                identity_refused_candidates=(record,),
+            ),
+        ),
+        authority=PROVIDER,
+    )
+    return MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=(*base.local_claims, claim),
+        local_reasons=base.local_reasons,
+        providers=tuple(
+            sorted((*base.providers, refused), key=lambda value: value.provider)
+        ),
+    )
+
+
 @pytest.mark.parametrize("widened", (True, False), ids=("changed", "same"))
-def test_a_changed_book_matching_level_still_asks_the_title_with_its_series(
-    tmp_path: Path, widened: bool
+@pytest.mark.parametrize("path", ("later_case", "returned_case", "ignored_between"))
+def test_a_changed_book_matching_level_still_asks_again(
+    tmp_path: Path, path: str, widened: bool
 ) -> None:
-    """The later case is read at another Book matching level before the
-    answered one is checked at it: a title whose own choices stand is asked
-    again where the level changed what the series offers."""
-    from tests.support.book_matching_changes import _change, _check
-
+    """A series whose own choices stand is asked again where Book matching
+    changed what the title offers since it was answered: on a later case, on
+    the answered case when the book returns to it, and after a time on Ignore,
+    whose carried row names a case already at the new level. At the same level
+    it is carried on every path."""
     store = _store(tmp_path)
-    level = WorkIdentityLevel.TITLE_AND_CREATOR
-    _change(store, level, 2)
-    store.publish(_book())
-    assert _check(store, 3) in {"reconciled", "current"}
-    _choose(store, "title")
+    _change(store, WorkIdentityLevel.IDENTIFIER, 0)
+    store.publish(_level_book())
+    first = store.case.review_case_id
+    _choose(store, "series")
+    ignore = MetadataPolicyProfile.create(
+        "Series ignored",
+        dict(_ASKED.options),
+        dict(_ASKED.destinations) | {"series": "ignore"},
+    )
+    if path == "returned_case":
+        store.publish(_level_book(series=("Tawny Order", "Distant Shore")))
+        assert _checked(store) == {"series": "question_changed"}
+    elif path == "ignored_between":
+        activate_policy(store, ignore, _ASKED, "ebooks")
     if widened:
-        _change(store, WorkIdentityLevel.TITLE_AND_CREATOR_EXACT, 4)
-    store.publish(_OTHER_CHOICES["series"])
-    _check(store, 5)
+        _change(store, WorkIdentityLevel.TITLE_AND_CREATOR, 5)
+    if path == "ignored_between":
+        store.publish(rewritten(_level_book(), publisher="Elsewhere"))
+        assert _checked(store) == {"series": "carried"}
+        activate_policy(store, _ASKED, ignore, "ebooks")
+        store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
+    elif path == "returned_case":
+        store.publish(_level_book())
+    else:
+        store.publish(rewritten(_level_book(), publisher="Elsewhere"))
 
-    assert _checked(store) == {"title": "question_changed" if widened else "carried"}
+    assert (store.case.review_case_id == first) is (path == "returned_case")
+    assert _checked(store) == {"series": "question_changed" if widened else "carried"}
     assert_record_recomputes(store.repository._connection)
     store.close()
