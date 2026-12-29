@@ -401,9 +401,8 @@ own ISBN gives no other. Automatic records the conflict without suspending
 automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
-series beside a kept title. So may one inside the book's own title ("Tide Cycle
-and the Glass Harbour"), but not a label ("Tide Cycle 2"). That grants no title
-change, sequence exemption or series merge.
+series beside a kept title. So may one inside the book's own title, but not a
+label. That grants no title change, sequence exemption or series merge.
 
 ## Authors and narrators
 
