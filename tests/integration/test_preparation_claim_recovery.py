@@ -81,7 +81,8 @@ def _pipeline(
     root: SQLiteMetadataReportRepository,
     path: Path,
     *,
-    blocked_settlement: bool = False,
+    busy_milliseconds: int | None = None,
+    opened: list[SQLiteMetadataReportRepository] | None = None,
     admission: OperationAdmission | None = None,
 ) -> ReviewPreparationPipeline:
     def extract(repository: ReviewPipelineRepository, _: PipelineAction, __: bool):
@@ -94,8 +95,10 @@ def _pipeline(
         repository = open_repository(
             path, authority=root.authority, admission=admission
         )
-        if blocked_settlement:
-            repository._connection.execute("PRAGMA busy_timeout=1")
+        if busy_milliseconds is not None:
+            repository._connection.execute(f"PRAGMA busy_timeout={busy_milliseconds}")
+        if opened is not None:
+            opened.append(repository)
         return repository
 
     return ReviewPreparationPipeline(
@@ -110,6 +113,15 @@ def _pipeline(
         clock=lambda: 10,
         admission=admission,
     )
+
+
+def _refuse_writes(repository: ReviewPipelineRepository) -> None:
+    """Make each later write of this connection fail for good (`SQLITE_READONLY`).
+
+    A database another connection holds is waited out instead (#2963).
+    """
+    concrete = cast("SQLiteMetadataReportRepository", repository)
+    concrete._connection.execute("PRAGMA query_only=ON")
 
 
 @pytest.mark.parametrize("boundary", ("notification", "dwell", "outbox"))
@@ -142,43 +154,47 @@ def test_committed_successor_is_settled_instead_of_completed_predecessor(
     assert not pipeline.recovery_required
 
 
-def test_reader_blocked_parser_settlement_retains_claim_and_stops_admission(
+def test_refused_parser_settlement_retains_claim_and_stops_admission(
     root: SQLiteMetadataReportRepository,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "application.sqlite3"
-    pipeline = _pipeline(root, path, blocked_settlement=True)
-    reader = sqlite3.connect(path)
+    pipeline = _pipeline(root, path)
 
-    def refuse(*_: object):
-        reader.execute("BEGIN")
-        reader.execute("SELECT * FROM review_preparation_work").fetchall()
+    def refuse(repository: ReviewPipelineRepository, *_: object):
+        _refuse_writes(repository)
         raise ReviewPipelineError("parser_refused", root="private input path")
 
     pipeline._extract = refuse
-    try:
-        with pytest.raises(ReviewPipelineError, match="persistence"):
-            pipeline.run_next()
-        assert pipeline.recovery_required
-        assert len(pipeline.owned_claims) == 1
-        owned = pipeline.owned_claims[0]
-        assert owned.stage == "extraction" and owned.attempt == 1
-        (incident,) = pipeline.recovery_incidents
-        assert incident.code == "parser_refused"
-        assert incident.settlement_code == "persistence"
-        assert incident.scope == "runtime"
-        assert "private" not in str(incident.to_data())
-        assert root._connection.execute(
-            "SELECT stage,state,attempt FROM review_preparation_work"
-        ).fetchone() == ("extraction", "running", 1)
-        pipeline.resume_claiming()
-        assert not pipeline.run_next()
-        assert pipeline.owned_claims == (owned,)
-        assert capsys.readouterr().err == ""
-    finally:
-        reader.rollback()
-        reader.close()
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.run_next()
+    assert pipeline.recovery_required
+    assert len(pipeline.owned_claims) == 1
+    owned = pipeline.owned_claims[0]
+    assert owned.stage == "extraction" and owned.attempt == 1
+    (incident,) = pipeline.recovery_incidents
+    assert incident.code == "parser_refused"
+    assert incident.settlement_code == "persistence"
+    assert incident.scope == "runtime"
+    assert "private" not in str(incident.to_data())
+    assert root._connection.execute(
+        "SELECT stage,state,attempt FROM review_preparation_work"
+    ).fetchone() == ("extraction", "running", 1)
+    pipeline.resume_claiming()
+    assert not pipeline.run_next()
+    assert pipeline.owned_claims == (owned,)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "attempt": 1,
+        "code": "parser_refused",
+        "event": "preparation_stopped",
+        "level": "warning",
+        "reference": incident.diagnostic_reference,
+        "settlement_code": "persistence",
+        "sqlite_error_code": sqlite3.SQLITE_READONLY,
+        "stage": "extraction",
+    }
 
 
 def test_unsettled_committed_successor_restarts_without_repeating_extraction(
@@ -186,8 +202,8 @@ def test_unsettled_committed_successor_restarts_without_repeating_extraction(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "application.sqlite3"
-    pipeline = _pipeline(root, path, blocked_settlement=True)
-    reader = sqlite3.connect(path)
+    opened: list[SQLiteMetadataReportRepository] = []
+    pipeline = _pipeline(root, path, opened=opened)
     extracted: list[bool] = []
     original = pipeline._extract
 
@@ -196,25 +212,20 @@ def test_unsettled_committed_successor_restarts_without_repeating_extraction(
         return original(*args)
 
     def interrupted_dwell() -> None:
-        reader.execute("BEGIN")
-        reader.execute("SELECT * FROM review_preparation_work").fetchall()
+        _refuse_writes(opened[-1])
         raise RuntimeError("private notification payload")
 
     pipeline._extract = extract
     pipeline._cooperative_wait = interrupted_dwell
-    try:
-        with pytest.raises(ReviewPipelineError, match="persistence"):
-            pipeline.run_next()
-        (owned,) = pipeline.owned_claims
-        assert owned.stage == "provider" and owned.attempt == 1
-        assert root._connection.execute(
-            "SELECT stage,state,attempt,report_id FROM review_preparation_work"
-        ).fetchone() == ("provider", "running", 1, _report().report_id)
-        assert extracted == [True]
-        assert pipeline.recovery_required
-    finally:
-        reader.rollback()
-        reader.close()
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.run_next()
+    (owned,) = pipeline.owned_claims
+    assert owned.stage == "provider" and owned.attempt == 1
+    assert root._connection.execute(
+        "SELECT stage,state,attempt,report_id FROM review_preparation_work"
+    ).fetchone() == ("provider", "running", 1, _report().report_id)
+    assert extracted == [True]
+    assert pipeline.recovery_required
     restarted = _pipeline(root, path)
     restarted._extract = lambda *_: (_ for _ in ()).throw(
         AssertionError("committed extraction must not repeat")
@@ -396,7 +407,7 @@ def test_two_real_lanes_stop_with_exact_failed_owner_and_drain_other_checkpoint(
     initial_failed_wakes = len(failed_wakes)
     both = threading.Barrier(2)
     stopped = threading.Event()
-    readers: dict[int, sqlite3.Connection] = {}
+    refused: list[int] = []
     executions: list[str] = []
     failures: list[BaseException] = []
 
@@ -404,11 +415,8 @@ def test_two_real_lanes_stop_with_exact_failed_owner_and_drain_other_checkpoint(
         executions.append(action.item_id)
         both.wait(timeout=5)
         if blocked_settlement and action.item_id == "item-1":
-            repository._connection.execute("PRAGMA busy_timeout=1")
-            reader = sqlite3.connect(path)
-            readers[threading.get_ident()] = reader
-            reader.execute("BEGIN")
-            reader.execute("SELECT * FROM review_preparation_work").fetchall()
+            _refuse_writes(repository)
+            refused.append(threading.get_ident())
             raise ReviewPipelineError("parser_refused")
         assert action.item_id in {"item-1", "item-2"}
         if blocked_settlement:
@@ -442,10 +450,7 @@ def test_two_real_lanes_stop_with_exact_failed_owner_and_drain_other_checkpoint(
         except BaseException as error:
             failures.append(error)
         finally:
-            reader = readers.pop(threading.get_ident(), None)
-            if reader is not None:
-                reader.rollback()
-                reader.close()
+            if threading.get_ident() in refused:
                 stopped.set()
 
     workers = [threading.Thread(target=run) for _ in range(2)]
@@ -1071,7 +1076,7 @@ def test_other_owned_lane_settles_after_recovery_stop(
     both_claimed = threading.Barrier(2)
     successor_owned = threading.Event()
     stopped = threading.Event()
-    readers: dict[int, sqlite3.Connection] = {}
+    refused: list[int] = []
     extractions: list[str] = []
     failures: list[BaseException] = []
     settlements: list[str | None] = []
@@ -1098,11 +1103,8 @@ def test_other_owned_lane_settles_after_recovery_stop(
         both_claimed.wait(timeout=5)
         if action.item_id == "item-1":
             assert successor_owned.wait(5)
-            repository._connection.execute("PRAGMA busy_timeout=1")
-            reader = sqlite3.connect(path)
-            readers[threading.get_ident()] = reader
-            reader.execute("BEGIN")
-            reader.execute("SELECT * FROM review_preparation_work").fetchall()
+            _refuse_writes(repository)
+            refused.append(threading.get_ident())
             raise ReviewPipelineError("parser_refused")
         assert action.item_id == "item-2"
         repository.publish(report, lambda: True)
@@ -1130,10 +1132,7 @@ def test_other_owned_lane_settles_after_recovery_stop(
         except BaseException as error:
             failures.append(error)
         finally:
-            reader = readers.pop(threading.get_ident(), None)
-            if reader is not None:
-                reader.rollback()
-                reader.close()
+            if threading.get_ident() in refused:
                 stopped.set()
 
     workers = [threading.Thread(target=run) for _ in range(2)]
@@ -1211,72 +1210,68 @@ def test_unknown_failure_correlates_owned_recovery_claim(
     first = root.claim_review_pipeline_action(4)
     assert first is not None and first.recovery_attempt == 0
     root.fail_review_pipeline_action(first, "transient", True, 5)
-    pipeline = _pipeline(
-        root, tmp_path / "application.sqlite3", blocked_settlement=claim == "blocked"
-    )
+    opened: list[SQLiteMetadataReportRepository] = []
+    pipeline = _pipeline(root, tmp_path / "application.sqlite3", opened=opened)
     pipeline._clock = lambda: 20
-    reader = sqlite3.connect(tmp_path / "application.sqlite3")
 
     def fail(*_: object):
         if claim == "blocked":
-            reader.execute("BEGIN")
-            reader.execute("SELECT * FROM review_preparation_work").fetchall()
+            _refuse_writes(opened[-1])
         raise ValueError("PRIVATE credential /media/file metadata")
 
     if claim == "successor":
         pipeline._cooperative_wait = fail
     else:
         pipeline._extract = fail
-    try:
-        if claim == "exact":
-            action = root.claim_review_pipeline_work(first.action_id, 20)
-            assert action is not None and action.recovery_attempt == 1
-            pipeline._execute_claimed_action(root, action, claim_next=False)
-        elif claim == "blocked":
-            with pytest.raises(ReviewPipelineError, match="persistence"):
-                pipeline.run_next()
-        else:
-            assert pipeline.run_next()
-        row = root._connection.execute(
-            "SELECT work_id,stage,attempt,recovery_attempt,failure_code,state FROM review_preparation_work"
-        ).fetchone()
-        output = capsys.readouterr()
-        assert output.out == "" and len(output.err.splitlines()) == 1
-        assert len(output.err.encode()) <= 4096
-        payload = json.loads(output.err)
-        assert payload["level"] == "warning"
-        assert payload["observation"] == "before_fail"
-        assert payload["execution_stage"] == "extraction"
-        assert payload["owned_stage"] == (
-            "provider" if claim == "successor" else "extraction"
-        )
-        assert payload["recovery_attempt"] == row[3] == 1
-        assert payload["reference"] == preparation_failure_reference(
-            row[0], row[1], row[2], row[3], "unknown"
-        )
-        assert payload["reference"] != preparation_failure_reference(
-            row[0], row[1], row[2], 0, "unknown"
-        )
-        assert payload["exceptions"] == [{"module": "builtins", "type": "ValueError"}]
-        assert any(
-            frame["function"] == "_execute_claimed_action"
-            for frame in payload["frames"]
-        )
-        assert "PRIVATE" not in output.err and "Traceback" not in output.err
-        if claim == "blocked":
-            (incident,) = pipeline.recovery_incidents
-            assert incident.diagnostic_reference == payload["restart_reference"]
-            assert row[-1] == "running"
-            assert pipeline.owned_claims[0].recovery_attempt == 1
-            assert not pipeline.run_next()
-        else:
-            assert row[-2:] == ("unknown", "failed")
-            assert payload["reference"] in json.dumps(root.operational_snapshot())
-            assert not pipeline.owned_claims and not pipeline.recovery_required
-            assert not pipeline.run_next()
-    finally:
-        reader.rollback()
-        reader.close()
+    if claim == "exact":
+        action = root.claim_review_pipeline_work(first.action_id, 20)
+        assert action is not None and action.recovery_attempt == 1
+        pipeline._execute_claimed_action(root, action, claim_next=False)
+    elif claim == "blocked":
+        with pytest.raises(ReviewPipelineError, match="persistence"):
+            pipeline.run_next()
+    else:
+        assert pipeline.run_next()
+    row = root._connection.execute(
+        "SELECT work_id,stage,attempt,recovery_attempt,failure_code,state FROM review_preparation_work"
+    ).fetchone()
+    output = capsys.readouterr()
+    lines = output.err.splitlines()
+    assert output.out == "" and len(lines) == (2 if claim == "blocked" else 1)
+    assert len(output.err.encode()) <= 4096
+    payload = json.loads(lines[0])
+    assert payload["level"] == "warning"
+    assert payload["observation"] == "before_fail"
+    assert payload["execution_stage"] == "extraction"
+    assert payload["owned_stage"] == (
+        "provider" if claim == "successor" else "extraction"
+    )
+    assert payload["recovery_attempt"] == row[3] == 1
+    assert payload["reference"] == preparation_failure_reference(
+        row[0], row[1], row[2], row[3], "unknown"
+    )
+    assert payload["reference"] != preparation_failure_reference(
+        row[0], row[1], row[2], 0, "unknown"
+    )
+    assert payload["exceptions"] == [{"module": "builtins", "type": "ValueError"}]
+    assert any(
+        frame["function"] == "_execute_claimed_action" for frame in payload["frames"]
+    )
+    assert "PRIVATE" not in output.err and "Traceback" not in output.err
+    if claim == "blocked":
+        (incident,) = pipeline.recovery_incidents
+        assert incident.diagnostic_reference == payload["restart_reference"]
+        stop = json.loads(lines[1])
+        assert stop["event"] == "preparation_stopped"
+        assert stop["reference"] == payload["restart_reference"]
+        assert row[-1] == "running"
+        assert pipeline.owned_claims[0].recovery_attempt == 1
+        assert not pipeline.run_next()
+    else:
+        assert row[-2:] == ("unknown", "failed")
+        assert payload["reference"] in json.dumps(root.operational_snapshot())
+        assert not pipeline.owned_claims and not pipeline.recovery_required
+        assert not pipeline.run_next()
     root.close()
     reopened = open_repository(tmp_path / "application.sqlite3", create=False)
     try:
@@ -1645,7 +1640,10 @@ def test_only_released_plain_busy_claim_retries_and_every_other_failure_latches(
     path = tmp_path / "application.sqlite3"
     admission = OperationAdmission()
     pipeline = _pipeline(
-        root, path, blocked_settlement=fault == "busy_at_begin", admission=admission
+        root,
+        path,
+        busy_milliseconds=1 if fault == "busy_at_begin" else None,
+        admission=admission,
     )
     # A real writer holding RESERVED makes the claim's BEGIN IMMEDIATE itself busy.
     blocker = sqlite3.connect(
@@ -1756,8 +1754,17 @@ def test_only_released_plain_busy_claim_retries_and_every_other_failure_latches(
         blocker.close()
     assert _preparation_rows(root) == before
     lines = capsys.readouterr().err.splitlines()
-    assert lines == [_CONTENTION_LOG] * len(lines)
-    assert bool(lines) is contended
+    if contended:
+        assert lines and lines == [_CONTENTION_LOG] * len(lines)
+    else:
+        # Each stopped lane says once why, value-free (#2963).
+        stops = [json.loads(line) for line in lines]
+        assert len(stops) == len(supervisor.recovery_incidents)
+        assert all(
+            (stop["event"], stop["code"], stop["stage"])
+            == ("preparation_stopped", "persistence", "discovery")
+            for stop in stops
+        )
 
 
 def test_claim_blocked_by_a_long_reader_resumes_once_the_read_ends(
@@ -2129,6 +2136,7 @@ def test_guard_busy_retries_without_unknown_and_every_other_failure_settles_unkn
                     "code": "unknown",
                     "event": "preparation_discovery_failed",
                     "level": "warning",
+                    "sqlite_error_code": codes.get(fault, sqlite3.SQLITE_BUSY),
                 }
             ]
             if stage == "discovery"

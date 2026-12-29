@@ -149,6 +149,7 @@ def test_worker_outlives_a_locked_database_and_then_sends_the_write_once(
             "error": "OperationalError",
             "event": "field_application_pass_failed",
             "level": "warning",
+            "sqlite_error_code": sqlite3.SQLITE_BUSY,
         }
     ]
 

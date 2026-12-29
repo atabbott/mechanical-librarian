@@ -37,6 +37,9 @@ brackets are GitHub issues.
   too. Collections, numbers that are not whole and conflicting numbers still
   ask you. With Book matching set wider than "Confirmed matches only", records
   with the book's title and author count too (#1746, #1748).
+- A database held by another connection for more than five seconds no longer
+  stops preparation until a restart: the step waits and is tried again. When
+  preparation does stop, the log now says why and at which stage (#2963).
 - **Derived regeneration required.** With Book matching set wider than
   "Confirmed matches only", Automatic fills an empty description or empty
   genres from a record with the book's title and author. A short note such as

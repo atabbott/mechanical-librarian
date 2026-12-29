@@ -101,6 +101,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     _revoke_connection,
     _unwind_outer,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_report import (
@@ -112,6 +113,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineClaimContention,
     ReviewPipelineError,
+    ReviewPipelineSettlementContention,
 )
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.audiobook_corroboration import recording_unmatched
@@ -2220,6 +2222,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             elif isinstance(
                 error, (sqlite3.Error, ReviewCaseValueError, ProposalValueError)
             ):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "review preparation discovery failed"
                 ) from error
@@ -3711,6 +3715,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 elif isinstance(error, MetadataReportError):
                     raise
                 elif isinstance(error, sqlite3.Error):
+                    if released_plain_busy(error, transaction):
+                        raise ReviewPipelineSettlementContention() from error
                     raise MetadataReportError(
                         "review preparation persistence failed"
                     ) from error
@@ -3840,6 +3846,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "review preparation persistence failed"
                 ) from error
