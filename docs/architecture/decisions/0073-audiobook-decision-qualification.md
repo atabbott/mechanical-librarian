@@ -249,6 +249,6 @@ proves an ISBN, cover shape and the accepted recording that recording facts
 need stay different, because the media differ there.
 
 The owner decided this on 2026-12-29. A replay over a full library copy, with
-every changed value checked against public sources, stands in place of the
-fresh measurement
+every changed value checked by AI against the source records the copy holds,
+stands in place of the fresh measurement
 [ADR-0087](0087-operation-bound-qualification-authority.md) asks for.

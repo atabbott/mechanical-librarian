@@ -216,7 +216,7 @@ reach the records in two ways:
   `DERIVED_VERSION` replaces every automatic decision at the first start.
 
 **Evidence.** The owner chose on 2026-12-29 that a replay over a full library
-copy, with every changed value checked against public sources, stands as the
-measurement. Its totals only go in `qualification-provenance-current.json`
+copy, with every changed value checked by AI against the source records the
+copy holds, stands as the measurement. Its totals only go in `qualification-provenance-current.json`
 under `current_shared_rules_check`, and this amendment takes effect with
 them.
