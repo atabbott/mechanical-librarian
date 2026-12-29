@@ -62,7 +62,7 @@
   (#2175, accepted 2026-12-16 and 2026-12-24); [title, subtitle and series are
   asked one by
   one](#amendment-title-subtitle-and-series-are-asked-one-by-one-2986) (#2986,
-  decision 1 accepted 2026-12-29, decisions 2 to 4 proposed)
+  accepted 2026-12-29)
 
 ## Owner answers this record rests on
 
@@ -2220,8 +2220,8 @@ as this record says.
 
 ## Amendment: title, subtitle and series are asked one by one (#2986)
 
-- Status: decision 1 accepted (2026-12-29, the owner's own answer), as
-  drafted; decisions 2 to 4 proposed.
+- Status: accepted (2026-12-29, the owner's own answers), as drafted. The
+  owner accepted decision 4 for 1.0; #2989 is to close that gap later.
 
 This amends "The question" under "The question check". The three fields shared
 one question, so a settled series was asked again whenever a source offered
