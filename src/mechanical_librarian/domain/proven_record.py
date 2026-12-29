@@ -17,9 +17,9 @@ part, and for a series a stated language outranks the record's store.
 
 The proof is `record_proves_book`. The title and creator comparison it rests
 on is the one place a later comparison rule (#2250) changes. It also accepts
-an ebook record the book's own ISBN lookup returned whose title the book's
-title adds one ADR-0067 decoration to, by the same authors
-(`decorated_isbn_proof`, #2900); a list of several series keeps
+an ebook record the book's own ISBN lookup returned when only labels on the
+book's title or the writing of an author's name part them
+(`decorated_isbn_proof`, #2900, #2998); a list of several series keeps
 the strict proof. A record kept through the owner's link proves the book as
 any other does (ADR-0104, #2893). While that link stands the book is the one
 it names: titles are compared with the linked work's, and the file's own title,
@@ -31,12 +31,14 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from decimal import Decimal
 from typing import Final, Literal
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     provider_claim_edition_asins,
 )
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
 from mechanical_librarian.domain.field_outcomes import language_equivalence_class
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
@@ -70,18 +72,32 @@ from mechanical_librarian.domain.proposal_set import (
     LevelEvidence,
     owner_link_holds,
     provider_candidate_represents_target_series_work,
+    series_name_equivalence_key,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationFamily,
+    band_stripped_series,
     comparison_author,
     decoration_names_volume,
+    direct_work_title_election_matches,
     ebook_series_decoration,
     series_position_title_agrees,
+    work_title_has_variant_marker,
+)
+from mechanical_librarian.domain.work_identity import (
+    _closed_equal as _closed_title_equal,
 )
 from mechanical_librarian.domain.work_identity_levels import (
     creators_agree,
     omnibus_against_volume,
-    one_step_decoration,
+)
+from mechanical_librarian.domain.written_form import (
+    GENERIC_SUBTITLES,
+    DecorationFamily,
+    names_one_person,
+    people_written_alike,
+    title_decorations,
+    title_key,
 )
 
 ProvenRecordField = Literal["series", "description", "genres"]
@@ -145,14 +161,16 @@ _NUMBER_WORDS: Final = {
 }
 _ROMAN: Final = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 # The closed words a removed decoration names something other than the one
-# book by, read only by the decorated-title proof (#2900): a preview, or a
-# count of novels, novellas or stories ("Two Novels"), which `_COLLECTION`
-# does not list.
+# book by, read only by the decorated-title proof (#2900): a preview, a
+# bundle, or a count of novels, novellas or stories ("Two Novels", "Three Tide
+# Cycle Novellas"), which `_COLLECTION` does not list.
 _NOT_ONE_BOOK: Final = re.compile(
-    r"\b(?:previews?|(?:two|three|four|five|six|seven|eight|nine|ten|eleven"
+    r"\b(?:previews?|sneak[\t\n\r\f\v ]+peeks?|free[\t\n\r\f\v ]+chapters?|leseprobe"
+    r"|boxsets?|bundles?|(?:two|three|four|five|six|seven|eight|nine|ten|eleven"
     r"|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
     r"|twenty|[0-9]{1,3})"
-    r"[\t\n\r\f\v ]+(?:novels|novellas|stories)|(?:and|&)[\t\n\r\f\v ]+other"
+    r"[\t\n\r\f\v ]+(?:[^\W\d_](?:[^\W\d_]|['\u2019\-\u2010\u2011])*[\t\n\r\f\v ]+){0,3}"
+    r"(?:novels|novellas|stories)|(?:and|&)[\t\n\r\f\v ]+other"
     r"[\t\n\r\f\v ]+(?:stories|novellas))\b",
     re.IGNORECASE,
 )
@@ -174,6 +192,23 @@ _COLLECTION: Final = re.compile(
 )
 # One book's position: one unsigned number, never a range or a list.
 _ONE_POSITION: Final = re.compile(r"^[0-9]{1,4}(?:\.[0-9]{1,2})?$")
+
+# The most labels a book's title may carry around the record's title (#2998).
+_MAX_TITLE_LABELS: Final = 4
+_COMES_OFF_FIRST: Final = frozenset(
+    {
+        WorkTitleTransformationFamily.BRACKET_SOURCE_TAG,
+        WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+    }
+)
+# The first number a label gives in digits ("2nd" and "Vol.2" too, never a
+# year), and a second one listed beside it ("1 & 2").
+_LABEL_NUMBER: Final = re.compile(
+    r"(?<!\d)(?<!\d\.)([0-9]{1,3}(?:\.[0-9]{1,2})?)(?:st|nd|rd|th)?(?!\w)"
+    r"(?:\s*(?:[&+,;]|(?:and|to)\b)\s*#?\s*([0-9]{1,3})(?:st|nd|rd|th)?(?!\w)"
+    r"(?!\s+ed))?",
+    re.IGNORECASE,
+)
 
 # The reasons this check records, in the order a field reports the first that
 # applies to any of its alternatives (`first_refusal`).
@@ -208,8 +243,8 @@ def record_proves_book(
     (`provider_candidate_represents_target_series_work` runs both), or, on a
     wider Book matching level's projection, that level's admission. Unless
     ``strict``, an ebook record the book's own ISBN lookup returned also
-    proves it when only one ADR-0067 decoration parts the titles
-    (`decorated_isbn_proof`, #2900). While an owner's link stands that gave no
+    proves it when only labels part the titles and only their writing parts
+    the authors' names (`decorated_isbn_proof`, #2900, #2998). While an owner's link stands that gave no
     work to compare with, only the linked record itself is known to be the
     book, whatever the file's own identifiers name (#2893).
     """
@@ -230,17 +265,20 @@ def record_proves_book(
 def decorated_isbn_proof(
     report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
 ) -> bool:
-    """Whether a decorated title still names the book its own ISBN found (#2900).
+    """Whether a title or author written another way still names the book its
+    own ISBN found (#2900, #2998).
 
-    An ebook record the book's own ISBN lookup returned (`own_identifier_lookup`,
-    ISBN lanes only) proves the book when the book's title equals the
-    record's once one decoration of ADR-0067's closed grammar is removed from
-    the book's title (`one_step_decoration`), and the authors are the same people: ADR-0070's
-    ordered creator comparison, or equal creator sets with dotted initials
-    folded. None of these proves it: an omnibus or box set against one
-    volume; a decoration naming a part, excerpt, sample, preview, volume,
-    collection or a count of novels or stories; a bracketed series name the record's own series does not
-    state; a record any other lookup found.
+    An ebook record the book's own ISBN lookup returned
+    (`own_identifier_lookup`, ISBN lanes only) proves the book when the
+    record's title is left once up to four labels are removed from the book's
+    title (`_labels_leave_title`), and the authors are the same people:
+    ADR-0070's ordered creator comparison, equal creator sets with dotted
+    initials folded, or the same names one to one with only initials, accents,
+    word order or a middle name written differently (`names_one_person`). None
+    of these proves it: an omnibus or box set against one volume; a label
+    naming a part, excerpt, sample, preview, volume, collection or a count of
+    novels or stories; a series label that is not one the record states, where
+    it states any, or gives another position; a record any other lookup found.
     """
     context = report_work_identity_context(report)
     claims = provider_candidate_identity_title_claims(candidate)
@@ -265,35 +303,168 @@ def decorated_isbn_proof(
         return False
     title, authors = context
     record_title, _, record_authors = claims
-    if omnibus_against_volume(title, record_title) or omnibus_against_volume(
-        record_title, title
-    ):
-        return False
-    if not (
-        creator_sequence_methods(record_authors, authors)
-        or creators_agree(authors, record_authors)
-    ):
-        return False
-    # Only the book's own title carries the decoration (#2900): a record
-    # whose title is the decorated one keeps main's proof.
-    match = one_step_decoration(title, record_title)
-    if match is None:
-        return False
-    component = match.preserved_component or ""
-    if (
-        _PART_OF_BOOK.search(component) is not None
-        or _NOT_ONE_BOOK.search(component) is not None
-    ):
-        return False
-    if match.family in _BRACKETED_SERIES_FAMILIES:
-        # The record's own series must state a bracketed series name, and
-        # one naming a volume, part or collection never proves (#1499).
-        return ebook_series_decoration(
-            title, _series_memberships(candidate), _series_names(candidate)
+    return (
+        not omnibus_against_volume(title, record_title)
+        and not omnibus_against_volume(record_title, title)
+        and (
+            bool(creator_sequence_methods(record_authors, authors))
+            or creators_agree(authors, record_authors)
+            or people_written_alike(authors, record_authors, names_one_person)
         )
-    if match.family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT:
-        return not decoration_names_volume(component)
-    return True
+        and _labels_leave_title(title, record_title, candidate)
+    )
+
+
+def _labels_leave_title(
+    title: str, record_title: str, candidate: ProviderCandidate
+) -> bool:
+    """Whether the book's title is the record's title and labels around it.
+
+    Up to `_MAX_TITLE_LABELS` labels come off, one at a time, each allowed by
+    `_without_one_label`. Only the book's own title loses labels: a record
+    whose title carries them keeps main's proof (#2900). A title with a
+    variant, translation, adaptation or abridgement marker never agrees here
+    (ADR-0018).
+    """
+    if work_title_has_variant_marker(title) or work_title_has_variant_marker(
+        record_title
+    ):
+        return False
+    title = without_spelling_marks(title)
+    key = title_key(record_title)
+
+    def found(values: Iterable[str]) -> bool:
+        return any(
+            title_key(value) == key or _closed_title_equal(value, record_title)
+            for value in values
+        )
+
+    if found((title, *_without_one_label(title, candidate))):
+        return True
+    # Beside a record titled as a series, a title with more than one label
+    # keeps its colon text, which is the book's own title: "Tide Cycle: The
+    # Salt Road (Tide Cycle Book 2)".
+    series = _series_key(record_title)
+    words = f" {' '.join(_words(title_key(title)))} "
+    keep_text = (
+        series in _record_series_keys(candidate)
+        or len(re.findall(rf"(?= {re.escape(series)} )", words)) > 1
+    )
+    left = {title}
+    for _ in range(_MAX_TITLE_LABELS):
+        left = {
+            clean
+            for value in left
+            for clean in _without_one_label(value, candidate, keep_text=keep_text)
+        }
+        if found(left):
+            return True
+    return False
+
+
+def _record_series_keys(candidate: ProviderCandidate) -> frozenset[str]:
+    names = (name for name, _ in _series_memberships(candidate))
+    return frozenset(map(_series_key, (*names, *_series_names(candidate))))
+
+
+def _series_key(name: str) -> str:
+    """A series name's words, without a leading "The" or a closing "Series" or
+    "Trilogy", as series values are compared."""
+    return " ".join(_words(title_key(series_name_equivalence_key(name))))
+
+
+def _without_one_label(
+    title: str, candidate: ProviderCandidate, *, keep_text: bool = False
+) -> Iterable[str]:
+    """The title less each one label it may lose and still name the book.
+
+    The labels are ADR-0067's: a bracket, the text after the last colon, an
+    ISBN, a source tag, a year, or a series and number in front. With
+    `keep_text`, colon text comes off only when it says no more than "A Novel".
+    """
+    matches = direct_work_title_election_matches(title, ())
+    for decoration in title_decorations(title, lambda _: False):
+        if (
+            decoration.family is DecorationFamily.ORDER_INVERTED_SERIES_PREFIX
+            and not _names_no_one_book(decoration.removed)
+            and _names_records_series(decoration.removed, candidate)
+        ):
+            yield decoration.clean_title
+    head, colon, tail = (part.strip() for part in title.rpartition(":"))
+    if (
+        colon
+        and head
+        and tail
+        # A bracket, source tag or ISBN after the text comes off first.
+        and not tail.endswith(")")
+        and not any(match.family in _COMES_OFF_FIRST for match in matches)
+        and not _names_no_one_book(tail)
+        and not decoration_names_volume(tail)
+        and not _states_another_position(tail, candidate)
+        and (not keep_text or title_key(tail) in GENERIC_SUBTITLES)
+    ):
+        yield head
+    for match in matches:
+        label = match.preserved_component or ""
+        if match.family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT or (
+            _names_no_one_book(label)
+        ):
+            continue
+        if match.family not in _BRACKETED_SERIES_FAMILIES or _names_records_series(
+            label, candidate
+        ):
+            yield match.clean_title
+
+
+def _names_no_one_book(label: str) -> bool:
+    return (
+        _PART_OF_BOOK.search(label) is not None
+        or _NOT_ONE_BOOK.search(label) is not None
+    )
+
+
+def _names_records_series(label: str, candidate: ProviderCandidate) -> bool:
+    """Whether a series label is the record's own series, or names no volume
+    where the record states none (#1499).
+
+    A series name is compared without a leading "The" or a closing "Series"
+    or "Trilogy", as series values are; a position both state must be equal.
+    """
+    if ebook_series_decoration(
+        f"Title ({label})", _series_memberships(candidate), _series_names(candidate)
+    ):
+        return True
+    stripped = band_stripped_series(
+        WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME, f"Title ({label})"
+    )
+    return (
+        stripped is not None
+        and _series_key(stripped[0]) in _record_series_keys(candidate)
+        and not _states_another_position(label, candidate)
+    )
+
+
+def _states_another_position(label: str, candidate: ProviderCandidate) -> bool:
+    """Whether a label holds the name of a series the record numbers and,
+    outside that name, gives another number in digits or a list of them: "Tide
+    Cycle No. 3" or "Tide Cycle 2 & 3" beside position 2."""
+    text, agrees = title_key(label), []
+    for name, sequence in _series_memberships(candidate):
+        words = _series_key(name).split()
+        if (
+            sequence is None
+            or not words
+            or not _ONE_POSITION.fullmatch(sequence.strip())
+        ):
+            continue
+        named = r"(?<!\w)" + r"\W+".join(map(re.escape, words)) + r"(?!\w)"
+        rest, found = re.subn(named, " ", text, count=1)
+        number = _LABEL_NUMBER.search(rest) if found else None
+        if number is not None:
+            agrees.append(
+                number[2] is None and Decimal(number[1]) == Decimal(sequence.strip())
+            )
+    return bool(agrees) and not any(agrees)
 
 
 def names_collection(text: str) -> bool:

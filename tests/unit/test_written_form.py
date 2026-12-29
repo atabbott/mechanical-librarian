@@ -8,6 +8,7 @@ from mechanical_librarian.domain.written_form import (
     DecorationFamily,
     edition_named,
     lists_written_alike,
+    names_one_person,
     names_written_alike,
     reads_as_series,
     title_decorations,
@@ -103,6 +104,82 @@ def test_names_written_alike(left, right) -> None:
 )
 def test_names_written_differently_are_different_people(left, right) -> None:
     assert not names_written_alike(left, right)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    (
+        ("Anna Reed", "Anna May Reed"),
+        ("Anna Reed", "Anna May Lou Reed"),
+        ("Reed, Anna", "Anna May Reed"),
+        ("AB Reed", "A. B. Reed"),
+        ("ABC Reed", "A.B.C. Reed"),
+        ("Anna O'Neill-Reed", "Anna Zo\u00eb O\u2019Neill-Reed"),
+        ("Anna Reed", "Anna Reed"),
+    ),
+    ids=(
+        "middle_name",
+        "two_middle_names",
+        "surname_first",
+        "joined_initials",
+        "three_initials",
+        "hyphen_and_apostrophe",
+        "equal",
+    ),
+)
+def test_names_one_person_reads_middle_names_and_joined_initials(left, right) -> None:
+    assert names_one_person(left, right)
+    assert names_one_person(right, left)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    (
+        ("Anna Reed", "Anna and Reed"),
+        ("Anna Reed", "Anna May Lou Beth Reed"),
+        ("A Reed", "Anna May Reed"),
+        ("A Reed", "A May Reed"),
+        ("Reed", "Anna Reed"),
+        ("Anna Reed", "Anna May Read"),
+        ("AL REED", "A L Reed"),
+        ("Anna Reed; Tom Reed", "Anna Reed"),
+        ("Anna y Tomas Reed", "Anna Reed"),
+        ("Anna Reed/Tom Reed", "Anna Reed"),
+        ("Tom Reed, Anna Reed", "Anna Reed"),
+        ("Anna Black, Tom Reed", "Tom Black"),
+        ("Anna + Tom Reed", "Anna Reed"),
+        ("Anna Reed (Editor) Reed", "Anna Reed"),
+        ("Anna con Tomas Reed", "Anna Reed"),
+        ("Anna - Tom Reed", "Anna Reed"),
+        ("Анна и Том Рид", "Анна Рид"),
+        ("Anna Reed Tom Reed", "Anna Reed"),
+        ("Anna Reed-Tom Reed", "Anna Reed"),
+    ),
+    ids=(
+        "two_people",
+        "three_middle_names",
+        "initial_for_a_name",
+        "initial_only",
+        "surname_only",
+        "another_surname",
+        "all_capitals",
+        "semicolon",
+        "spanish_and",
+        "slash",
+        "comma_list",
+        "comma_list_of_others",
+        "plus",
+        "role",
+        "italian_with",
+        "dash",
+        "cyrillic_and",
+        "two_names",
+        "two_names_hyphen",
+    ),
+)
+def test_names_one_person_keeps_other_people_apart(left, right) -> None:
+    assert not names_one_person(left, right)
+    assert not names_one_person(right, left)
 
 
 def test_lists_compare_in_order_and_length() -> None:

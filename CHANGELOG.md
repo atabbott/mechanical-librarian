@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A record found by an ebook's own ISBN now
+  fills its empty series, description or genres when only the writing differs:
+  several labels on the title, such as "The Glass Harbour: A Novel (Tide Cycle
+  Book 2)", a series and number in front of it, or an author's initials, accents
+  or middle name. A series label that names another position than the record
+  still asks (#2998).
 - **Derived regeneration required.** With Cover on Automatic, a cover with a
   fault is now replaced, and with "When another is preferred" and "Prefer the
   edition's cover" so is a cover the book's own edition has a better match

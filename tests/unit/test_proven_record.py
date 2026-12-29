@@ -1170,6 +1170,322 @@ def test_several_series_keep_the_strict_proof_beside_a_decorated_title() -> None
     assert fields["description_fill"][0] == "projected"
 
 
+# ---------------------------- several labels, or a name written another way (#2998)
+
+
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers: Slough House Book 3 (Slough House)",
+        "Real Tigers: A Novel (Slough House Book 3)",
+        "Real Tigers: The Prize-Winning Thriller: A Novel (Slough House, #3) [retail]",
+        "Slough House 03 - Real Tigers",
+        "Real Tigers (The Slough House)",
+        "Real Tigers (Slough House Series Book 3)",
+        "R\u00e9al Tigers",
+        "Real Tigers: A (Mostly) True Story",
+        "Real Tigers: Slough House No. 3 (Slough House)",
+        "Real Tigers: A Slough House Novel of 1916",
+        "Real Tigers: A Novel [Slough House]",
+    ),
+    ids=(
+        "colon_series_and_bracket",
+        "a_novel_and_bracket",
+        "four_labels",
+        "series_in_front",
+        "leading_the",
+        "closing_series",
+        "accent",
+        "bracket_inside_the_colon_text",
+        "colon_numbered_another_way",
+        "colon_year",
+        "square_bracket_in_the_colon_text",
+    ),
+)
+def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
+    title: str,
+) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert _decorated_proof(report)
+    fields = _preview(report)
+    assert _filled(fields) == _ALL_FILLED
+    assert fields["series"][2] == ({"name": _SERIES[0], "sequence": _SERIES[1]},)
+
+
+@pytest.mark.parametrize(
+    "title",
+    (
+        "Real Tigers: A: B: C: D: E",
+        "Real Tigers: Slough House Book 4",
+        "Real Tigers: Slough House Book 4 (Slough House)",
+        "Real Tigers: A Novel (Slough House Book 4)",
+        "Slough House 04 - Real Tigers",
+        "Other Series 03 - Real Tigers",
+        "Real Tigers: A Novel (Other Series)",
+        "Real Tigers: The Bestseller (Other Series)",
+        "Real Tigers: 3 (Slough House)",
+        "Real Tigers: 4 (Slough House)",
+        "Real Tigers: Part One (Slough House)",
+        "Real Tigers: Free Preview (Slough House)",
+        "Real Tigers: Two Novels (Slough House)",
+        "Real Tigers: A Novel (Slough House Box Set)",
+        "Real Tigers: The Omnibus (Slough House)",
+        "Slough House Collection 03 - Real Tigers",
+        "Dead Lions: A Novel (Slough House Book 3)",
+        "Real Tigers: A Translation (Slough House)",
+        "Real Tigers: Slough House No. 4 (Slough House)",
+        "Real Tigers: Slough House Band 4 (Slough House)",
+        "Real Tigers: The Slough House, Bk 4 (Slough House)",
+        "Real Tigers: A Slough House Novel #4",
+        "Real Tigers: Slough House Boxset (Slough House)",
+        "Real Tigers: Slough House Bundle (Slough House)",
+        "Real Tigers: 3 Short Stories (Slough House)",
+        "Real Tigers: Two Slough House Novels (Slough House)",
+        "Real Tigers: Sneak Peek (Slough House)",
+        "Real Tigers: Three Full-Length Novels (Slough House)",
+        "Real Tigers: Two O'Neill Novels (Slough House)",
+        "Real Tigers: Slough House #4, A Novel",
+        "Real Tigers: Slough House #4 - A Novel (Slough House)",
+        "Real Tigers: Slough House 4th (Slough House)",
+        "Real Tigers: Slough House 4 & 3",
+        "Real Tigers: A Novel (Other Series)\u200e",
+        "Real Tigers: A Novel (Other Series) ISBN 080442957X",
+        "Real Tigers: Slough House Vol.4",
+        "Real Tigers: Slough House Bk4 (Slough House)",
+        "Real Tigers: Slough House 3 & 4 (Slough House)",
+        "Real Tigers: Slough House 3, 4",
+        "Real Tigers: Slough House 3 and 4",
+        "Real Tigers: Slough House #3 & #4 (Slough House)",
+        "Real Tigers: Slough House 3rd & 4th",
+        "Real Tigers: Slough House 3 to 4",
+        "Real Tigers: Slough House 3; 4",
+    ),
+    ids=(
+        "more_labels_than_four",
+        "colon_at_another_position",
+        "colon_and_bracket_at_another_position",
+        "bracket_at_another_position",
+        "prefix_at_another_position",
+        "prefix_of_another_series",
+        "bracket_of_another_series",
+        "blurb_and_another_series",
+        "bare_number",
+        "bare_other_number",
+        "part",
+        "preview",
+        "two_novels",
+        "box_set",
+        "omnibus",
+        "collection_in_front",
+        "another_title",
+        "translation",
+        "colon_no",
+        "colon_band",
+        "colon_bk",
+        "colon_novel_number",
+        "boxset",
+        "bundle",
+        "short_stories",
+        "two_series_novels",
+        "sneak_peek",
+        "hyphenated_novels",
+        "apostrophe_novels",
+        "colon_number_then_text",
+        "colon_number_then_dash",
+        "colon_ordinal",
+        "colon_two_numbers",
+        "mark_after_another_series",
+        "isbn_after_another_series",
+        "joined_volume_number",
+        "joined_book_number",
+        "list_ampersand",
+        "list_comma",
+        "list_and",
+        "list_hash",
+        "list_ordinals",
+        "list_to",
+        "list_semicolon",
+    ),
+)
+def test_a_label_that_names_another_book_never_proves(title: str) -> None:
+    report = _ebook(_candidate("catalogue"), title=title)
+
+    assert not _decorated_proof(report)
+    fields = _preview(report)
+    assert all(value[0] == "abstain" for value in fields.values())
+
+
+@pytest.mark.parametrize(
+    ("author", "authors"),
+    (
+        ("Mick James Herron", ("Mick Herron",)),
+        ("Mick Herron", ("Mick James Herron",)),
+        ("M. J. Herron", ("MJ Herron",)),
+        ("M.J. Herron", ("M. J. Herron",)),
+        ("Mick Herr\u00f3n", ("Mick Herron",)),
+        ("Herron, Mick James", ("Mick Herron",)),
+    ),
+    ids=(
+        "record_gives_a_middle_name",
+        "book_gives_a_middle_name",
+        "joined_initials",
+        "spaced_initials",
+        "accent",
+        "surname_first_and_middle_name",
+    ),
+)
+@pytest.mark.parametrize(
+    "title", ("Real Tigers", "Real Tigers: A Novel"), ids=("equal_title", "labelled")
+)
+def test_an_author_written_another_way_is_the_same_person(
+    title: str, author: str, authors: tuple[str, ...]
+) -> None:
+    report = _ebook(
+        _candidate("catalogue", author=author), title=title, authors=authors
+    )
+
+    assert _decorated_proof(report)
+    assert _filled(_preview(report)) == _ALL_FILLED
+
+
+@pytest.mark.parametrize(
+    "authors",
+    (
+        ("Mick Heron",),
+        ("Mike Herron",),
+        ("Herron",),
+        ("Mick Herron", "Second Author"),
+        ("Mick Herron and James Herron",),
+    ),
+    ids=(
+        "another_surname",
+        "another_given_name",
+        "surname_only",
+        "added_author",
+        "two_people_in_one_name",
+    ),
+)
+def test_an_author_only_one_side_names_never_proves(authors: tuple[str, ...]) -> None:
+    report = _ebook(_candidate("catalogue"), authors=authors)
+
+    assert not _decorated_proof(report)
+
+
+@pytest.mark.parametrize(
+    ("series", "title"),
+    (
+        (None, "Slough House: Real Tigers (Slough House Book 3)"),
+        ((_SERIES[0], None), "Slough House: Real Tigers (Slough House Book 3)"),
+        (_SERIES, "Slough House: Real Tigers (Slough House)"),
+        (_SERIES, "Slough House: Real Tigers: A Novel"),
+        (None, "Slough House: Real Tigers (Slough House Book 3) [retail]"),
+        (None, "Slough House: Real Tigers (Slough House Book 3) (2016)"),
+        (None, "Slough House: Real Tigers: Slough House #3"),
+        (None, "Slough House 03 - Slough House: Real Tigers"),
+        ((_SERIES[0], None), "Slough House 03 - Slough House: Real Tigers"),
+        (_SERIES, "Slough House 03 - Slough House: Real Tigers"),
+    ),
+    ids=(
+        "no_series",
+        "unnumbered_series",
+        "numbered_series",
+        "a_novel",
+        "source_tag_last",
+        "year_last",
+        "colon_series",
+        "in_front",
+        "in_front_unnumbered",
+        "in_front_numbered",
+    ),
+)
+def test_a_record_named_for_the_series_never_proves_a_labelled_volume(
+    series: tuple[str, str | None] | None, title: str
+) -> None:
+    """The text after the colon is the book's own title, not a label."""
+    report = _ebook(
+        _candidate("catalogue", title="Slough House", series=series), title=title
+    )
+
+    assert not _decorated_proof(report)
+    first = _ebook(
+        _candidate("catalogue", title="Slough House", series=("Slough House", "1")),
+        title="Slough House: A Novel (Slough House Book 1)",
+    )
+    assert _decorated_proof(first)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ("Slough House Book 3", "The Slough House Book 3", "Slough House Series Book 3"),
+    ids=("same", "leading_the", "closing_series"),
+)
+def test_a_numbered_label_proves_beside_a_record_that_gives_no_number(
+    label: str,
+) -> None:
+    report = _ebook(
+        _candidate("catalogue", series=(_SERIES[0], None)),
+        title=f"Real Tigers ({label})",
+    )
+
+    assert _decorated_proof(report)
+
+
+@pytest.mark.parametrize(
+    ("series", "label"),
+    (
+        (("87th Precinct", "4"), ": 87th Precinct Book 4"),
+        (("87th Precinct", "4"), ": An 87th Precinct Novel"),
+        (("87th Precinct", "4"), " (87th Precinct Series Book 4)"),
+        (("Area 51", "2"), ": Area 51 #2"),
+        (_SERIES, ": Slough House 3, 2nd Edition"),
+        (("The 100 Kingdoms", "3"), ": The 100 Kingdoms Book 3 (100 Kingdoms)"),
+    ),
+    ids=(
+        "ordinal_name",
+        "ordinal_name_alone",
+        "ordinal_name_in_brackets",
+        "name_ends_in_a_number",
+        "second_edition",
+        "name_with_the",
+    ),
+)
+def test_a_number_that_is_not_the_position_never_refuses_a_label(
+    series: tuple[str, str], label: str
+) -> None:
+    report = _ebook(_candidate("catalogue", series=series), title=f"Real Tigers{label}")
+
+    assert _decorated_proof(report)
+
+
+def test_a_label_in_a_numbered_named_series_at_another_position_refuses() -> None:
+    report = _ebook(
+        _candidate("catalogue", series=("87th Precinct", "4")),
+        title="Real Tigers: 87th Precinct Book 5",
+    )
+
+    assert not _decorated_proof(report)
+
+
+def test_a_series_label_proves_beside_a_record_that_states_none() -> None:
+    report = _ebook(
+        _candidate("catalogue", series=None),
+        title="Real Tigers: A Novel (Slough House)",
+    )
+
+    assert _decorated_proof(report)
+
+
+def test_a_record_no_isbn_lookup_returned_never_proves_a_name_written_another_way() -> (
+    None
+):
+    report = _ebook(
+        None, _candidate("other-0", author="Mick James Herron"), title="Real Tigers"
+    )
+
+    assert not _decorated_proof(report, "other-0")
+
+
 @pytest.mark.parametrize(
     "series",
     ("Mick Herron Collection", "The Herron, Mick Books", "Mick Herron"),

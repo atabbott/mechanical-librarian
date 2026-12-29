@@ -160,6 +160,26 @@ stories (": Two Novels"); a bracketed series the record's own series does not
 state; or a record any other lookup found. It applies only to empty fields,
 and item 5's list of several series keeps the strict proof.
 
+Amended 2026-12-29 (#2998), for the same own-ISBN ebook record. The book's
+title may carry up to four labels around the record's title, not one. Each is
+a label the paragraph above allows, or a series and number in front ("Tide
+Cycle 02 - "). A series label names a series the record states, compared
+without a leading "The" or a closing "Series" or "Trilogy"; beside a record
+that states no series, any series label is allowed unless it names a volume,
+part or collection. The authors are the same people when each name on one side
+matches one on the other and only capitals, accents, "Surname, Forename", the
+spacing or full stops of initials, or one or two middle names differ. Every
+label is read for what the paragraph above refuses, and these refuse too:
+
+- a label naming a series the record numbers, whose first number in digits
+  outside that name (years aside) differs from it or starts a list ("2 & 3");
+- a boxset, bundle, sneak peek or free chapter;
+- an author only one side names, or two people written as one name;
+- on a title with more than one label, any text after a colon but "A Novel" or
+  "Stories" when the record's title is also the series, or stands in the
+  book's title twice ("Tide Cycle: The Salt Road (Tide Cycle Book 2)" beside a
+  record titled "Tide Cycle").
+
 This is not a would-admit relaxation of the scalar engine's abstention gate
 (ADR-0092). ADR-0092's closed relaxations lower one support threshold of a
 scalar field and are recorded beside an unchanged decision, and the would-admit
