@@ -60,8 +60,8 @@ Automatic's decision, and every disagreement. Keep that file private: the
 owner reads it before #2250 merges.
 
 The store must carry this checkout's report schema
-(``REPORT_SCHEMA`` in ``domain/metadata_report.py``, ``metadata-report-v95``
-since #2400): a build at or after that change wrote it. Reports of an older
+(``REPORT_SCHEMA`` in ``domain/metadata_report.py``, ``metadata-report-v96``
+since #1347): a build at or after that change wrote it. Reports of an older
 schema are not replayed. ``regenerate-derived`` does not rebuild them: it
 drops every derived table, ``metadata_reports``, ``review_cases``,
 ``cover_considerations`` and ``automatic_decisions`` among them, and leaves

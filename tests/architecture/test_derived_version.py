@@ -277,6 +277,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # Automatic reads genres through the genre list, and the F46 record names
     # Tidy and add's audiobook renames (#1347).
     79: ("08db7d14ff32d42624ddd00fc3a8138eebf9ae79f04285cbdba0f8264f5e6821", 1347),
+    # A Hardcover genre is read from its readers' votes, which the report keeps
+    # (#1347; metadata-report-v96, fixed-conservative-v70).
+    80: ("4c4ffbef313dd20fe98a8594691a8ca6848c9035895e12c74cea18e45e9bc56a", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

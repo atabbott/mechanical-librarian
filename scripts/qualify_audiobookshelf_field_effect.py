@@ -1755,6 +1755,8 @@ def _qualification_hardcover_client(
                 }
             ],
             "taggings": [{"id": 1, "tag_id": 1}, {"id": 2, "tag_id": 2}],
+            "users_count": 100,
+            "genre_votes": [{"tag": "Fantasy", "category": "Genre", "count": 5}],
         }
         if body.get("operationName") == "BooksByTitleAuthor":
             # The books-first WORK search answers books and tags alone.

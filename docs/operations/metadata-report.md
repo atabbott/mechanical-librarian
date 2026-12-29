@@ -459,24 +459,25 @@ and rate-limit holds are in
 | iTunes Search | requests 6 rows, keeps 5; more is `candidate_limit_exceeded`; audiobooks keep 5 matches |
 
 - **Hardcover.** An HTTP 200 with a GraphQL `errors` envelope is `unavailable`
-  (`provider_declared_error`). `Genre` maps to genre; `Mood` and
-  `ContentWarning` to tag. An unlabelled creator is never author evidence
+  (`provider_declared_error`). `Genre` names are genres with readers' `votes`,
+  malformed when votes exceed readers; `Mood` and `ContentWarning`, from the
+  first 32 taggings, are tags. An unlabelled creator is never author evidence
   alone.
 - **Hardcover work lanes.** On both media a work lane asks for books, not
-  editions, by exact title and author, so a widely published book is not
-  over the limit for its editions. Each rung sends the title, its capitalised,
-  title-case and lower-case forms, and the stored authors followed by up to two
-  inverted or initials forms of each. These spellings are query-only and never
-  admit a book. A book whose `canonical_id` names another admitted book in the
-  same answer is folded into it, one hop only. An ebook with no target author
-  asks with one to four distinct EPUB package creators that have no role or an
-  author role, and the lane records that basis. A WORK lane keeps no overflow
-  witness ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
+  editions, by exact title and author, so many editions do not overrun its
+  limit. Each rung sends the title, its capitalised, title-case and lower-case
+  forms, and the stored authors, then up to two inverted or initials forms of
+  each. These never admit a book. A book whose `canonical_id` names another
+  admitted book in the same answer is folded into it, one hop. An ebook with
+  no target author asks with one to four distinct EPUB package creators with
+  no role or an author role, and the lane records it. A WORK lane keeps no
+  overflow witness
+  ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
 - **Google Books.** The work relation is `unresolved`.
   Descriptions use the inert Google Books visible-text projection. The
   optional API key appears in no report, log or artifact.
-- **Open Library.** A closed allowlist of rich evidence is kept; subjects stay
-  neutral, not genres.
+- **Open Library.** A closed allowlist of rich evidence is kept; subjects are
+  not genres.
 - **AudioSilo.** A 404 is `empty_no_match`.
 - **Audnexus.** A product missing from one region is diagnosed
   `region_unavailable`, not `unknown`, while the walk tries the next region.

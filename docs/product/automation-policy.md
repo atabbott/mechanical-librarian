@@ -602,8 +602,9 @@ list Mechanical Librarian ships, with your changes in [Genres](genres.md) on
 top. Each name a source sends means one genre on the list, two
 when the name states both, such as "Romantasy" for Romance and Fantasy, or
 none. A name the list leaves out or does not know is never offered. Audnexus
-is read for its top shelf and the shelves under it, and Hardcover for its
-Genre names. Two sources that share a genre are offered as one list in the
+is read for its top shelf and the shelves under it. Hardcover's genres are its
+readers' votes: a genre is read when it has at least three, and more than half
+those of the book's most voted genre. Two sources that share a genre are offered as one list in the
 list's order. Two that share none are offered side by side.
 
 Automatic reads the same list. Fill only fills empty genres, and an

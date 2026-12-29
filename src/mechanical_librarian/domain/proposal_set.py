@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import InitVar, dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
@@ -194,7 +195,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v69"
+POLICY_VERSION = "fixed-conservative-v70"
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
 # either case.
 _STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
@@ -223,6 +224,8 @@ HARDCOVER_AUTHORITY = "hardcover"
 _AUDNEXUS_AUTHORITY: Final = "audnexus"
 # A list proposal holds at most this many members, a genre list's reading too.
 _MOST_GENRES: Final = 32
+# The votes a genre needs where its source counts its readers' (ADR-0118).
+FEWEST_GENRE_VOTES: Final = 3
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _REPORT_ID = re.compile(r"^report_[0-9a-f]{64}$")
 _PROPOSAL_SET_ID = re.compile(r"^proposal_set_[0-9a-f]{64}$")
@@ -5602,7 +5605,8 @@ def _local_list_observations(
         if genre_list is not None:
             listed = _listed_genres(
                 tuple(
-                    (cast("str", claim.canonical), claim.reference) for claim in claims
+                    (cast("str", claim.canonical), claim.reference, None)
+                    for claim in claims
                 ),
                 genre_list,
             )
@@ -5738,7 +5742,8 @@ def _provider_list_observations(
             if genre_list is not None:
                 listed = _listed_genres(
                     tuple(
-                        (cast("str", claim.value), claim.reference) for claim in claims
+                        (cast("str", claim.value), claim.reference, claim.votes)
+                        for claim in claims
                     ),
                     genre_list,
                 )
@@ -5770,20 +5775,40 @@ def _provider_list_observations(
 
 
 def _listed_genres(
-    named: tuple[tuple[str, str], ...], genre_list: GenreList
+    named: tuple[tuple[str, str, int | None], ...], genre_list: GenreList
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """One source's genres in list order and the claims that gave them.
 
-    A source whose names give no genre, or more than a list holds, offers
-    nothing (ADR-0118, decisions 5 and 12).
+    Each claim is its name, its reference and its votes, None where the source
+    counts none.
+
+    Where the source counts its readers' votes, a genre has those of every
+    name that means it, and is read with at least three and more than half
+    those of the most voted genre: one or two readers name a genre by mistake
+    too often to act on. A source whose names give no genre, or more than a
+    list holds, offers nothing (ADR-0118, decisions 5 and 12).
     """
     readings = tuple(
-        (genre_list.read(value) or (), reference) for value, reference in named
+        (genre_list.read(name) or (), reference, count)
+        for name, reference, count in named
     )
-    genres = genre_list.genres_of(genre for read, _ in readings for genre in read)
+    votes: Counter[str] = Counter()
+    for read, _, count in readings:
+        votes.update(dict.fromkeys(read, count or 0))
+    most = max(votes.values(), default=0)
+    agreed = {
+        genre
+        for read, _, count in readings
+        for genre in read
+        if count is None
+        or (votes[genre] >= FEWEST_GENRE_VOTES and 2 * votes[genre] > most)
+    }
+    genres = genre_list.genres_of(agreed)
     if not genres or len(genres) > _MOST_GENRES:
         return None
-    return genres, tuple(reference for read, reference in readings if read)
+    return genres, tuple(
+        reference for read, reference, _ in readings if agreed.intersection(read)
+    )
 
 
 def _combined_genres(

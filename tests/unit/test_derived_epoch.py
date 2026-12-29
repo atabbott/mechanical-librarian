@@ -45,15 +45,15 @@ _REPORT = genre_report(current=("Drama",), genres=("Fantasy",))
 # What 881a92c's evaluator, before the epoch existed, made of `_REPORT`,
 # restated under metadata-report-v94 (#2819), metadata-report-v95 (#1343),
 # fixed-conservative-v64 (#2250), v65 (#2901), v66 (#2256), v67 (#2880),
-# v68 (#1347) and v69 (#2893).
+# v68 (#1347), v69 (#2893), and v96 and v70 (#1347).
 _PROPOSAL_SET_ID = (
-    "proposal_set_9d88fbe8ab4b3e1db73a6b529d1793c41f2b640adde83dfba7bc05e75939cd44"
+    "proposal_set_756d5d80ef90f26cda03bae6ff10f194ddac6403d9fddfbb368f795fb72f98dd"
 )
 _REVIEW_CASE_ID = (
-    "review_case_108826b1e8289379daf1eb25d6c916cf5567cb2507bbdec9705fce58da47fbfa"
+    "review_case_ad61acbe2fc370cefd5343d1d02bb07856a2bfd82c5b8084ea9bda7effffbde4"
 )
 _FIRST_REVIEW_PROPOSAL_ID = (
-    "review_proposal_c32838d2bb11dac981218989d13b97b48cc16ec3db8019b106db64e022e0970b"
+    "review_proposal_e6258bab1f67476631d726c9fad4e8afa0bdbce2b9cfb20d1a9eccfb52200b87"
 )
 _SRC = Path(__file__).parents[2] / "src" / "mechanical_librarian"
 # The calls that need no epoch: a title conflict reads only the results, which

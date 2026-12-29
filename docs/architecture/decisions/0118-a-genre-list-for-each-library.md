@@ -2,7 +2,7 @@
 
 - Status: accepted (2026-12-27, the owner's own answer; decision 8's
   exception for Replace and decision 10's AI judge accepted by the owner on
-  2026-12-28)
+  2026-12-28; Amendment 1 on 2026-12-29)
 - Date: 2026-12-27
 - Owners: project maintainers
 - Issues: #1347
@@ -82,9 +82,9 @@ names the sources send.
      known name. With the names that state two genres, this reverses #1347's
      "nothing is split" (owner request, 27 December 2026).
 5. **What is read.** For genres, Audnexus's `genre` and `tag` names are read
-   together, and Hardcover's names of category Genre as today. The tags field
-   and its rules do not change. Open Library subjects, Google Books categories
-   and EPUB subjects stay evidence and propose no genres.
+   together, and Hardcover's names of category Genre as Amendment 1 says. The
+   tags field and its rules do not change. Open Library subjects, Google Books
+   categories and EPUB subjects stay evidence and propose no genres.
 6. **What is proposed.** A source's genres are the genres its names mean, in
    the list's order. When two admitted sources share at least one genre, their
    genres are combined; when they share none, both are offered and Automatic
@@ -220,3 +220,23 @@ genres are flat.
   reproduces the counts in this record.
 - The same counts on the owner's present library before this ships, and the
   owner-run check in decision 10.
+
+## Amendment 1: a Hardcover genre is its readers' votes (2026-12-29, #1347)
+
+- Status: accepted (accepted by the owner on 2026-12-29)
+
+Decision 5 read Hardcover's genre names without their votes, from the first
+32 of a book's rows, one row for each reader and name. One reader's vote
+counted as much as a hundred, and a book with more rows gave no genre. The
+first check of decision 10 did not pass, mostly for that reason. Decision 5
+now reads:
+
+> Hardcover's genres are its readers' votes. A genre's votes are those of
+> every name that means it. A Hardcover genre is read when it has at least
+> three votes and more than half the votes of that book's most voted genre. A
+> book with more votes for one name than readers is not read. This holds for
+> genres offered to the owner and for Automatic.
+
+A little-read book can lose the genre it had from Hardcover, and gets one
+again when three readers have voted. The check runs again, on a new sample,
+before Automatic uses the list.
