@@ -690,9 +690,10 @@ offers one.
 For both keeps, no record that states the current title alone may differ from
 the book in language, translator, adapter or abridger, or leave out an author
 the opening pages name. The book the owner linked still decides against both,
-and a title that no safe bibliographic combination carries still asks. A cover
-is held as before when most covers belong to the other work
-([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
+and a title that no safe bibliographic combination carries still asks. The
+authors keep their own rules, so a record with other authors makes them ask,
+not the title. A cover is held as before when most covers belong to the other
+work ([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
 
 **Evidence.** A replay of the builds before and after over a full library
 copy, with every title it keeps read against the sources.

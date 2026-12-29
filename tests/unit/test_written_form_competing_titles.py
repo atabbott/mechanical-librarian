@@ -239,7 +239,7 @@ def test_an_audiobook_title_is_returned_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(proposal_set, "_written_form_title_election", recorded)
     evaluate_report(_report(current, titles))
     (arguments,) = calls
-    _, targets, before, observations = arguments
+    _, targets, before, observations, _ = arguments
     decided, _ = election(*arguments)
     recording = _report(current, titles, file_format="m4b")
 
