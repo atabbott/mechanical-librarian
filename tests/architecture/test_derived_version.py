@@ -286,6 +286,9 @@ PINNED: dict[int, tuple[str, int]] = {
     82: ("2f2c8eed9e73af1c31a9c2d335a19724887b92cb4b163ee82dc8e634dc8a8530", 2983),
     # Automatic makes the cover replacements the replay checked (#1418).
     83: ("15f4fcba4e77ec1b81a9b8d78c86078032bae789e2daf4262b5debfc07513ad9", 1418),
+    # An ebook title is kept when one source disagrees or nothing else is
+    # offered (#2999; fixed-conservative-v71).
+    84: ("0f10a0114427a23769cea0e37041847986d6af091f06fdc315e7c965fa2fec78", 2999),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
