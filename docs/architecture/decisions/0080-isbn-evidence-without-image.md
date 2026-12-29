@@ -94,7 +94,7 @@ Status: accepted (accepted by the owner on 2026-12-25, #2429)
 
 ## Amendment: an ISBN-10 written as its ISBN-13 (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 Under "Prefer ISBN-13", a valid ebook ISBN-10 is replaced by the ISBN-13 of
 the same ISBN when a source accepted for this edition states that form. The

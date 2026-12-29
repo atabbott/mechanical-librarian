@@ -280,7 +280,7 @@ still abstains. The decision policy moves to
 
 ## Amendment: two rules shared by both media (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 An audiobook's language is now replaced as an ebook's is under the #2256
 amendment, on sources confirmed for its recording. An ebook's title

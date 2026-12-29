@@ -782,7 +782,7 @@ was found on record before 2026-12-24.
 
 ## Amendment: written-form title rules on audiobooks (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 The "Media" paragraph of the #2250 amendment changes:
 

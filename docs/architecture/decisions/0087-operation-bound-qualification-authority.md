@@ -10,7 +10,8 @@
 - Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
   2026-11-26: automatic decisions are derived state); Amendment 1 below
   (#1261, accepted by the owner on 2026-12-27); Amendment 2 below (#1347,
-  accepted by the owner on 2026-12-28)
+  accepted by the owner on 2026-12-28); Amendment 3 below (#2992, accepted by
+  the owner on 2026-12-29)
 
 ## Context
 
@@ -199,7 +200,7 @@ widening.
 
 ## Amendment 3: rules shared by both media (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 [ADR-0073](0073-audiobook-decision-qualification.md) lists the rules. They
 reach the records in two ways:

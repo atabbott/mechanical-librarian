@@ -234,7 +234,7 @@ change.
 
 ## Amendment: the same language rules on audiobooks (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 Two sentences above change:
 

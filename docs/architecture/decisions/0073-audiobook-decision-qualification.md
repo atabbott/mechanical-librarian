@@ -216,7 +216,7 @@ whose genres would then be written.
 
 ## Amendment: rules shared with ebooks (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 The two media earned Automatic separately, so a rule added to one often never
 reached the other. Where the format gives no reason for a difference, the same

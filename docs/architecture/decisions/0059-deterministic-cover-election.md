@@ -136,7 +136,7 @@ they were.
 
 ## Amendment: an audiobook's empty cover is filled (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 The amendment "Cover starts as Automatic" changes:
 

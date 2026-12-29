@@ -579,7 +579,7 @@ fields. Everything else a wider level admits is still only offered until
 
 ## Amendment: a "Sequel to" line is a catalogue note (#2992)
 
-Status: proposed (waits for the owner's acceptance) (#2992)
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
 
 A description under 100 characters that opens with "Sequel to" or "The sequel
 to" joins the notes of the #2899 amendment. It is never chosen or recommended
