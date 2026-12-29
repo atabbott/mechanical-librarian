@@ -59,7 +59,10 @@
   volume](#amendment-restore-points-and-set-aside-folders-count-from-when-they-reached-the-volume-2769)
   (#2769, accepted 2026-12-25); [a chosen description is checked on its own
   case](#amendment-a-chosen-description-is-checked-on-its-own-case-2175)
-  (#2175, accepted 2026-12-16 and 2026-12-24)
+  (#2175, accepted 2026-12-16 and 2026-12-24); [title, subtitle and series are
+  asked one by
+  one](#amendment-title-subtitle-and-series-are-asked-one-by-one-2986) (#2986,
+  decision 1 accepted 2026-12-29, decisions 2 to 4 proposed)
 
 ## Owner answers this record rests on
 
@@ -418,14 +421,16 @@ replaced by the retry's outcome; every other outcome is final.
 
 **The question.** `decision_question` (`decision-question-v1`) is the offer
 digest's document without proposal ids, split in two halves: the **offer
-part**, every offered alternative's value and lineage rule for the whole
-title, subtitle and series group; and the **target part**, the
+part**, every alternative the field itself offers, by value and lineage rule
+(until #2986, those of the whole title, subtitle and series group); and the
+**target part**, the
 Audiobookshelf state and value of the answered destination only (with the
 subtitle where the answer's plan writes it as a companion, or, for an answer
 not yet planned, where the planner's bundle rule would write it at the
-check). Because the title,
-subtitle and series group is one question, a title answer is asked again when
-only the series offer changed. A provider-consensus title election that runs
+check). A title, subtitle or series answer is asked again only when that
+field's own choices, or its own value in Audiobookshelf, changed. A changed
+Book matching level still asks again, as before (the #2986 amendment). A
+provider-consensus title election that runs
 only while the target holds the book's own EPUB title is an expected non-carry
 too: after the owner's own write the offer gains the EPUB's decorated title,
 so that answer is asked again once, and the answer given then carries.
@@ -2212,6 +2217,42 @@ one processor. The three health paths answer `503 checking`, and every API
 request answers 503 with the code `checking`. When the open passes, the server
 takes over the listener. When it refuses, the page stops and the start goes on
 as this record says.
+
+## Amendment: title, subtitle and series are asked one by one (#2986)
+
+- Status: decision 1 accepted (2026-12-29, the owner's own answer), as
+  drafted; decisions 2 to 4 proposed.
+
+This amends "The question" under "The question check". The three fields shared
+one question, so a settled series was asked again whenever a source offered
+another title. The group still shares one offer digest on a decision, and a
+Book matching change on the case an answer was given on still asks by it.
+
+1. **Own choices.** A title, subtitle or series answer is asked again only
+   when that field's own choices, or its own value in Audiobookshelf, changed.
+   A changed Book matching level still asks again, as before.
+2. **Earlier answers.** An answer given before this change was kept with the
+   choices of all three fields. It stays settled where none of the three
+   changed, or where its own field's choices did not and the reading it was
+   given on is still stored. An upgrade that rebuilds derived state removes
+   that reading, so there an earlier answer is asked once more when any of the
+   three changed.
+3. **Ignore.** A title, subtitle or series choice not yet written, on a field
+   since set to Ignore, is written without waiting for the other two.
+4. **Book matching changed around an upgrade.** An upgrade that rebuilds
+   derived state also removes the level an answer was given at. If the level
+   changes before the book is next read, only the field's own choices are
+   compared.
+
+**Effect on stored state.** No ledger or derived version moves. A kept half
+names the fields it covers, so both forms stay `decision-question-v1`.
+
+**Validation.** Within a release and across a regeneration, a series answer
+whose title choices change and a title answer whose series choices change are
+carried, and a field whose own choices change is asked again; the same for
+answers kept over all three fields, as decision 2 says; a later case at
+another level asks a title again when the level changed the series choices; a
+waiting title on Ignore is carried beside a series that is asked again.
 
 ## Amendment note: the ADR-0095 row edited in place (2026-11-26)
 

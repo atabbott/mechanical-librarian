@@ -43,9 +43,8 @@ chosen, and one of these settings:
   `policy_ignored`, with no Attention row and no automatic decision. Your
   accepted or typed choice there, not yet written, is still written while
   Audiobookshelf holds the value you saw, except a chosen cover or a
-  description you wrote yourself. A title, subtitle or series choice waits
-  while another of the three, still offered, has an unwritten choice. The
-  title is decided as if Subtitle or Series were on Ask me.
+  description you wrote yourself. The title is decided as if Subtitle or
+  Series were on Ask me.
   When you set the field to Ask me or Automatic and activate the policy, a
   finished work is prepared again from the evidence already kept, so the
   field is then asked or decided.
@@ -72,7 +71,9 @@ the #2354 amendment). A later read that gives the work a new case keeps your
 answer on a field when that case asks the same question, and writes a choice
 not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
-choice to make, the field reads as decided. For a description you chose from
+choice to make, the field reads as decided. Title, subtitle and series are
+each asked again for their own choices and value only, unless Book matching
+changed. For a description you chose from
 the adviser, the choices are its sources' descriptions and your cleanup
 choices. A change of reviewer model alone does not ask it again, and the
 work's page shows the kept description as your choice even with no

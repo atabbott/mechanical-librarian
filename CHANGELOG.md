@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A title, subtitle or series you answered is asked again only when its own
+  choices or its own value in Audiobookshelf changed, no longer when another of
+  the three was offered something new. A changed Book matching setting still
+  asks again. An answer given before this version may be asked once more after
+  the upgrade (#2986).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your

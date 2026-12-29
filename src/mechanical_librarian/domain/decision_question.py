@@ -1,10 +1,12 @@
 """The question an owner answer was given against (ADR-0108, "The question check").
 
 `decision_question` splits one field's question in two halves. The **offer
-part** is every offered alternative's value and lineage rule for the field, or
-for the whole title, subtitle and series group: the offer digest's member
-documents without proposal ids, so a new case, episode or derived epoch that
-offers the same values for the same reasons asks the same question. The
+part** is every alternative the field itself offers, by value and lineage
+rule: the offer digest's member document without its proposal id, so a new
+case, episode or derived epoch that offers the same values for the same
+reasons asks the same question. Title, subtitle and series each ask their own
+question; a half stored before #2986 covers all three, which
+`asked_offer_part` reads. The
 **target part** is the Audiobookshelf state and value of the answered
 destination only. Missing, null and empty fold into one empty state, as a
 pin's fingerprint folds them; an unloaded, malformed or oversized value, and a
@@ -135,21 +137,66 @@ def decision_question(
     if members is None:
         return None
     return DecisionQuestion(
-        _digest(
-            {
-                "members": [
-                    {
-                        key: value
-                        for key, value in member.items()
-                        if key != "proposal_id"
-                    }
-                    for member in members
-                ],
-                "part": "offer",
-                "schema": DECISION_QUESTION_SCHEMA,
-            }
-        ),
+        _offer_part(_own(members, destination)),
         target_part(destination, target_field),
+    )
+
+
+def asked_offer_part(
+    stored: str,
+    offer: Sequence[Mapping[str, object]],
+    destination: str,
+    given: Sequence[Mapping[str, object]] | None,
+    *,
+    level_changed: bool,
+) -> str | None:
+    """The offer half an answer was given against, as `decision_question`
+    states it for ``offer``, the new case's (#2986).
+
+    ``stored`` is the half the answer keeps, and ``given`` the current offer
+    of the case it was given on, None where that case is no longer stored. A
+    half stored before #2986 covers title, subtitle and series together: it
+    stands where the three offer what they did, and becomes the field's own
+    where ``given`` still shows which choices it covered. Otherwise it stays
+    as it is and equals no field's own. None, which matches no question,
+    where Book matching changed between the two cases and another of the
+    three offers something else now: such a change asks all three again.
+    """
+    members = offer_members(offer, destination)
+    if members is None:
+        return stored
+    if stored == _offer_part(members):
+        return _offer_part(_own(members, destination))
+    asked = None if given is None else offer_members(given, destination)
+    if asked is None:
+        return stored
+    if level_changed and _offer_part(
+        [member for member in asked if member["destination"] != destination]
+    ) != _offer_part(
+        [member for member in members if member["destination"] != destination]
+    ):
+        return None
+    if stored == _offer_part(asked):
+        return _offer_part(_own(asked, destination))
+    return stored
+
+
+def _own(
+    members: Sequence[dict[str, object]], destination: str
+) -> list[dict[str, object]]:
+    return [member for member in members if member["destination"] == destination]
+
+
+def _offer_part(members: Sequence[Mapping[str, object]]) -> str:
+    return _digest(
+        {
+            "members": [
+                {key: value for key, value in member.items() if key != "proposal_id"}
+                for member in members
+            ],
+            "part": "offer",
+            "schema": DECISION_QUESTION_SCHEMA,
+        }
     )
 
 
