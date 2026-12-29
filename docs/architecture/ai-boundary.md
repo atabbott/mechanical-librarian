@@ -105,10 +105,12 @@ Before a new profile is kept, the taste judge reads its new rules alone on up
 to 12 of the owner's picks: the chosen cover beside one of another art they
 passed over. The profile need not agree with every pick. It is refused, and
 the build ends `unavailable`, when at least 6 picks are decided and two thirds
-of those go against the owner, or when fewer than 8 answers can be read. The
-version in use stays. These questions count against the judge's daily limit,
-are not held for a monthly limit, and run on the builder's model while no
-suggestion model is chosen.
+of those go against the owner, or when fewer than 8 answers (or all, of fewer
+picks) can be read. The version in use stays. These questions count against
+the judge's daily limit, are not held for a monthly limit, and run on the
+builder's model while no suggestion model is chosen. While that limit has no
+room for them, or their service is paused, no profile is asked for; the
+owner's Try again goes through a pause.
 
 - **Inputs.** Up to 50 recorded choices, each with up to 4 previews and at
   most 100 images per request. A choice whose preview bytes are missing is

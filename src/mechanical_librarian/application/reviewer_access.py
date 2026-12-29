@@ -1600,13 +1600,14 @@ class ReviewerAccessOperations:
         return model, profile, question
 
     def open_taste_judge(
-        self, *, cleared: bool = False, check: bool = False
+        self, *, cleared: bool = False, check: bool = False, owner: bool = False
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         """One question for one taste judgement, with the engine it runs on;
         not held when the application ``cleared`` it (ADR-0120 S11). A
         ``check`` of a new profile runs on the profile's own model while no
-        suggestion model is chosen, so no profile goes unchecked."""
-        return self._open_taste("cover_taste_judge", exempt=cleared, check=check)
+        suggestion model is chosen, so no profile goes unchecked, and is let
+        through a pause for the ``owner``'s Try again as its build is."""
+        return self._open_taste("cover_taste_judge", owner, exempt=cleared, check=check)
 
     def _open_taste(
         self,

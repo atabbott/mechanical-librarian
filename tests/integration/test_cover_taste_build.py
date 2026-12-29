@@ -781,6 +781,114 @@ def test_a_profile_nobody_could_check_is_not_kept(
         assert _judge_questions(built) == asked
 
 
+def _build_failure(built: _Built) -> str | None:
+    build = cast("dict[str, Any] | None", built.service.read()["build"])
+    return None if build is None else build["failure"]
+
+
+@pytest.mark.parametrize(
+    ("requests", "stopped", "failure"),
+    ((0, "unknown_charge", "unknown_charge"), (4_989, None, "ceiling")),
+)
+def test_a_profile_is_not_paid_for_on_a_day_it_cannot_be_checked(
+    tmp_path, requests: int, stopped: str | None, failure: str
+) -> None:
+    """The judge's day is stopped, or has room for 11 of the 12 questions."""
+    with _built(tmp_path, check=_ends_on("chosen")) as built:
+        built.repository._connection.execute(
+            "INSERT INTO reviewer_task_requests(task,day,requests,stopped) "
+            "VALUES('cover_taste_judge',?,?,?)",
+            (NOW // 86_400, requests, stopped),
+        )
+        built.repository._connection.commit()
+        built.service.wake(NOW)
+        assert _build_failure(built) == failure
+        assert built.openrouter == []
+        assert _judge_questions(built) == requests
+
+
+def test_a_check_refused_at_the_daily_limit_names_the_limit(tmp_path) -> None:
+    """The day filled up after the profile was asked for: the first refused
+    question ends the build as the limit, not as an unreadable answer."""
+    with _built(tmp_path) as built:
+
+        def last(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+            built.repository._connection.execute(
+                "UPDATE reviewer_task_requests SET requests=5000 "
+                "WHERE task='cover_taste_judge'"
+            )
+            built.repository._connection.commit()
+            return _ends_on("chosen")(request)
+
+        built.openrouter.append(_TasteOpenRouter("k", MODEL))
+        checks: list[object] = []
+        judge = built.access.open_taste_judge
+
+        def opened(**options: bool):
+            question = judge(**options)
+            cast("Any", question[3])._client.verdict = last
+            checks.append(options)
+            return question
+
+        built.access.open_taste_judge = opened  # type: ignore[method-assign]
+        built.service.wake(NOW)
+        assert _build_failure(built) == "ceiling"
+        assert built.service.read()["versions"] == []
+        # The opening before the build, the last question and the refused one.
+        assert len(checks) == 3
+
+
+def test_a_paused_check_service_costs_no_profile_and_try_again_goes_through(
+    tmp_path,
+) -> None:
+    """The suggestion model runs on a service of its own that is out of
+    credit: a scheduled build is not paid for, and the owner's Try again does
+    not wait for the pause (#2817)."""
+    with _built(tmp_path) as built:
+        now = [NOW]
+        built.access._clock = built.service._clock = lambda: now[0]
+        out_of_credit = [True]
+
+        def answer(request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+            if out_of_credit[0]:
+                raise OpenRouterReviewerError("quota_exhausted")
+            return _ends_on("chosen")(request)
+
+        built.access._lab_factory = cast(
+            "Any",
+            lambda engine, key, model: _TasteLab(
+                key, model, engine=engine, verdict=answer
+            ),
+        )
+        built.access.configure_lab(
+            "anthropic",
+            built.access.read().revision,
+            "synthetic-lab-key",
+            "claude_sonnet",
+            "cover_taste_judge",
+        )
+
+        def sent() -> int:
+            return sum(len(client.requests) for client in built.openrouter)
+
+        built.service.wake(NOW)
+        assert (_build_failure(built), sent()) == ("unavailable", 1)
+        assert len(built.access.paused_services()) == 1
+
+        now[0] = NOW + 60
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        built.service.wake(now[0])
+        assert (_build_failure(built), sent()) == ("unavailable", 1)
+
+        out_of_credit[0] = False
+        now[0] = NOW + 120
+        build = cast("dict[str, Any]", built.service.read()["build"])
+        built.service.retry(build["build_id"])
+        built.service.wake(now[0])
+        assert [row[0] for row in built.service.read()["versions"]] == [1]
+        assert (sent(), built.access.paused_services()) == (2, ())
+
+
 def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
     tmp_path,
 ) -> None:

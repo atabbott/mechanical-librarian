@@ -62,8 +62,8 @@ class TasteCheckPick:
 def taste_check_picks(
     decisions: Sequence[TasteDecisionSource], read_preview: Callable[[str], bytes]
 ) -> tuple[TasteCheckPick, ...]:
-    """Up to `TASTE_CHECK_PICKS` picks in the build's stable sample order, each
-    the chosen cover and the first other art the build would send."""
+    """Up to `TASTE_CHECK_PICKS` picks in a stable order that favours none,
+    each the chosen cover and the first other art the build would send."""
     picks: list[TasteCheckPick] = []
     for decision in sorted(
         decisions,
