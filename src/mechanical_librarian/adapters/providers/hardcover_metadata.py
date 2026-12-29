@@ -107,6 +107,7 @@ from mechanical_librarian.domain.metadata_report import (
     MAX_CANDIDATES,
     MAX_CONTRIBUTIONS,
     MAX_DESCRIPTION_CHARACTERS,
+    MAX_GENRE_VOTES,
     MAX_SCALAR_CHARACTERS,
     MAX_SERIES,
     MAX_TAGS,
@@ -168,7 +169,7 @@ _ISBN_QUERY = (
     f"{{isbn_13:{{_in:$isbns}}}},{{isbn_10:{{_in:$isbns}}}}]}},order_by:{{id:asc}},limit:{MAX_CANDIDATES + 1})"
     "{id book_id isbn_10 isbn_13 asin title subtitle release_date image{url} publisher{id name parent_id} language{id code2 code3 language} contributions(order_by:{id:asc},limit:17){id contribution author{id name}}} "
     "books:books(where:{editions:{_or:[{isbn_13:{_in:$isbns}},{isbn_10:{_in:$isbns}}]}},order_by:{id:asc},limit:6)"
-    "{id title description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id}} "
+    '{id title description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id} users_count genre_votes:cached_tags(path:"$.Genre")} '
     f"tags:tags(where:{{taggings:{{book:{{editions:{{_or:[{{isbn_13:{{_in:$isbns}}}},{{isbn_10:{{_in:$isbns}}}}]}}}}}}}},order_by:{{id:asc}},limit:{_MAX_TAG_ROWS + 1})"
     "{id tag tag_category{id category}}}"
 )
@@ -194,7 +195,7 @@ _EDITION_ROW_KEYS = (
 _BOOKS_LIMIT = 11
 _MAX_BOOK_TAG_ROWS = _BOOKS_LIMIT * (MAX_TAGS + 1)
 _MAX_REQUEST_BODY_BYTES = 16_384
-_BOOK_FIELDS = "{id title canonical_id compilation description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id}} "
+_BOOK_FIELDS = '{id title canonical_id compilation description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id} users_count genre_votes:cached_tags(path:"$.Genre")} '
 _BOOKS_QUERY = (
     "query BooksByTitleAuthor($titles:[String!]!,$authors:[String!]!){"
     f"books(where:{{title:{{_in:$titles}},contributions:{{author:{{name:{{_in:$authors}}}}}}}},order_by:{{id:asc}},limit:{_BOOKS_LIMIT})"
@@ -2348,6 +2349,8 @@ def _book_keys(books_query: bool) -> set[str]:
         "contributions",
         "book_series",
         "taggings",
+        "users_count",
+        "genre_votes",
     }
     return keys | {"canonical_id", "compilation"} if books_query else keys
 
@@ -3004,39 +3007,42 @@ def _work_claims(
             )
             for index, kind in enumerate((ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE))
         )
+    claims.extend(
+        _genre_vote_claims(
+            provider, identity, book, local, len(claims) + offset, rejected
+        )
+    )
     if book.get("_taxonomy_oversized"):
-        claims.extend(
+        claims.append(
             _state_claim(
                 provider,
                 identity,
-                kind,
+                ClaimKind.TAG,
                 FieldState.OVERSIZED,
                 ClaimScope.WORK,
                 local,
-                len(claims) + offset + index,
+                len(claims) + offset,
             )
-            for index, kind in enumerate((ClaimKind.GENRE, ClaimKind.TAG))
         )
         return claims
     if book.get("_taxonomy_issue"):
-        claims.extend(
+        claims.append(
             _state_claim(
                 provider,
                 identity,
-                kind,
+                ClaimKind.TAG,
                 FieldState.MALFORMED,
                 ClaimScope.WORK,
                 local,
-                len(claims) + offset + index,
+                len(claims) + offset,
             )
-            for index, kind in enumerate((ClaimKind.GENRE, ClaimKind.TAG))
         )
     taggings, taggings_overflow, taggings_invalid = _optional_bounded_list(
         book["taggings"], MAX_TAGS, {"id", "tag"}, rejected
     )
     taxonomy: list[tuple[str, str]] = []
-    categorized: list[tuple[ClaimKind, str]] = []
-    seen: dict[str, ClaimKind] = {}
+    moods: list[str] = []
+    seen: set[str] = set()
     malformed_taxonomy = False
     for item in taggings:
         tag = _optional_closed(item["tag"], {"id", "tag", "tag_category"}, rejected)
@@ -3068,31 +3074,28 @@ def _work_claims(
         ).casefold()
         taxonomy.append((category_name, name))
         if taxonomy_identity not in seen:
-            seen[taxonomy_identity] = ClaimKind.TAG
-            if category_name == "Genre":
-                categorized.append((ClaimKind.GENRE, name))
-            elif category_name in {"Mood", "ContentWarning"}:
-                categorized.append((ClaimKind.TAG, name))
+            seen.add(taxonomy_identity)
+            if category_name in {"Mood", "ContentWarning"}:
+                moods.append(name)
     if taggings_overflow:
-        claims.extend(
+        claims.append(
             _state_claim(
                 provider,
                 identity,
-                kind,
+                ClaimKind.TAG,
                 FieldState.OVERSIZED,
                 ClaimScope.WORK,
                 local,
-                len(claims) + offset + index,
+                len(claims) + offset,
             )
-            for index, kind in enumerate((ClaimKind.GENRE, ClaimKind.TAG))
         )
         return claims
-    for kind, name in categorized:
+    for name in moods:
         claims.append(
             _claim(
                 provider,
                 identity,
-                kind,
+                ClaimKind.TAG,
                 name,
                 ClaimScope.WORK,
                 "not_applicable",
@@ -3102,40 +3105,111 @@ def _work_claims(
             )
         )
     if malformed_taxonomy or taggings_invalid:
-        claims.extend(
+        claims.append(
             _state_claim(
                 provider,
                 identity,
-                kind,
+                ClaimKind.TAG,
                 FieldState.MALFORMED,
                 ClaimScope.WORK,
                 local,
-                len(claims) + offset + index,
+                len(claims) + offset,
             )
-            for index, kind in enumerate((ClaimKind.GENRE, ClaimKind.TAG))
         )
-    terminal = {
-        claim.kind
-        for claim in claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
-        and claim.state
-        in {FieldState.VALID, FieldState.MALFORMED, FieldState.OVERSIZED}
-    }
-    for kind in (ClaimKind.GENRE, ClaimKind.TAG):
-        if kind not in terminal:
-            claims.append(
-                _state_claim(
-                    provider,
-                    identity,
-                    kind,
-                    FieldState.ABSENT,
-                    ClaimScope.WORK,
-                    local,
-                    len(claims) + offset,
-                )
+    if not any(claim.kind is ClaimKind.TAG for claim in claims):
+        claims.append(
+            _state_claim(
+                provider,
+                identity,
+                ClaimKind.TAG,
+                FieldState.ABSENT,
+                ClaimScope.WORK,
+                local,
+                len(claims) + offset,
             )
+        )
     book["_taxonomy"] = tuple(taxonomy)
     return claims
+
+
+def _genre_vote_claims(
+    provider: str,
+    identity: str,
+    book: dict[str, Any],
+    local: tuple[LocalClaim, ...],
+    offset: int,
+    rejected: _OptionalRejections | None,
+) -> list[ProviderClaim]:
+    """A book's genres, each with how many readers voted for it (#1347).
+
+    Hardcover keeps a book's most voted genre names with their counts, so a
+    much tagged book is read as fully as any other. One reader votes once for
+    a name: a name with more votes than the book has readers is not a count of
+    readers, and none of the book's genres is read. Names that differ only in
+    how they are written are one name with the votes of both. A name whose
+    votes were all taken back is left out.
+    """
+
+    def state(value: FieldState) -> list[ProviderClaim]:
+        return [
+            _state_claim(
+                provider,
+                identity,
+                ClaimKind.GENRE,
+                value,
+                ClaimScope.WORK,
+                local,
+                offset,
+            )
+        ]
+
+    rows, readers = book["genre_votes"], book["users_count"]
+    if rows is None:
+        return state(FieldState.ABSENT)
+    if type(rows) is list and len(rows) > MAX_TAGS:
+        if rejected:
+            rejected.reject()
+        return state(FieldState.OVERSIZED)
+    votes: dict[str, tuple[str, int]] = {}
+    try:
+        if type(rows) is not list or type(readers) is not int:
+            raise ValueError("provider genre votes invalid")
+        for row in rows:
+            if type(row) is not dict or row.get("category") != "Genre":
+                raise ValueError("provider genre votes invalid")
+            name, count = _text(row.get("tag"), MAX_SCALAR_CHARACTERS), row.get("count")
+            if type(count) is not int or not 0 <= count <= readers:
+                raise ValueError("provider genre votes invalid")
+            key = " ".join(unicodedata.normalize("NFC", name).split()).casefold()
+            stated, counted = votes.get(key, (name, 0))
+            if count:
+                votes[key] = (stated, counted + count)
+        if any(count > MAX_GENRE_VOTES for _, count in votes.values()):
+            raise ValueError("provider genre votes invalid")
+    except ValueError:
+        if rejected:
+            rejected.reject()
+        return state(FieldState.MALFORMED)
+    if not votes:
+        return state(FieldState.ABSENT)
+    claims = [
+        _claim(
+            provider,
+            identity,
+            ClaimKind.GENRE,
+            name,
+            ClaimScope.WORK,
+            "not_applicable",
+            None,
+            local,
+            offset + index,
+        )
+        for index, (name, _) in enumerate(votes.values())
+    ]
+    return [
+        replace(claim, votes=count) if claim.state is FieldState.VALID else claim
+        for claim, (_, count) in zip(claims, votes.values(), strict=True)
+    ]
 
 
 def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:

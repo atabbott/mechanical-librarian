@@ -31,10 +31,12 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    ReportValueError,
     TargetDestination,
     TargetFacts,
     TargetField,
     TargetFieldState,
+    _provider_claim_from_data,
     default_target_fields,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -43,6 +45,7 @@ from mechanical_librarian.domain.work_identity import (
 )
 from tests.support.hardcover_evidence import (
     books_envelope,
+    genre_vote,
     hardcover_answer,
     hardcover_envelope,
     isbn_claim,
@@ -665,9 +668,132 @@ def test_hardcover_taxonomy_and_work_publication_fail_closed() -> None:
         if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
     }
     assert {
-        ClaimKind.GENRE: FieldState.OVERSIZED,
+        ClaimKind.GENRE: FieldState.ABSENT,
         ClaimKind.TAG: FieldState.OVERSIZED,
     } == states
+
+
+@pytest.mark.parametrize(
+    ("genre_votes", "expected"),
+    [
+        pytest.param(
+            [genre_vote("Fantasy", 41), genre_vote("Curses", 1)],
+            [("Fantasy", 41, "valid"), ("Curses", 1, "valid")],
+            id="counted",
+        ),
+        pytest.param(
+            [genre_vote("Fantasy", 4), genre_vote("Drama", 0)],
+            [("Fantasy", 4, "valid")],
+            id="votes-taken-back",
+        ),
+        pytest.param(
+            [genre_vote("Fantasy", 4), genre_vote("fantasy", 9)],
+            [("Fantasy", 13, "valid")],
+            id="one-name-twice",
+        ),
+        pytest.param(None, [(None, None, "absent")], id="none-kept"),
+        pytest.param([], [(None, None, "absent")], id="none"),
+        pytest.param([genre_vote("Drama", 0)], [(None, None, "absent")], id="all-back"),
+        # More votes for a name than the book has readers is no count of readers.
+        pytest.param(
+            [genre_vote("Fantasy", 101), genre_vote("Drama", 5)],
+            [(None, None, "malformed")],
+            id="more-votes-than-readers",
+        ),
+        pytest.param(
+            [genre_vote("Fantasy", True)], [(None, None, "malformed")], id="bool"
+        ),
+        pytest.param(
+            [genre_vote("Fantasy", -1)], [(None, None, "malformed")], id="negative"
+        ),
+        pytest.param([genre_vote(7)], [(None, None, "malformed")], id="name"),
+        pytest.param(
+            [{**genre_vote("Hopeful"), "category": "Mood"}],
+            [(None, None, "malformed")],
+            id="another-category",
+        ),
+        pytest.param(["Fantasy"], [(None, None, "malformed")], id="row"),
+        pytest.param({"Genre": []}, [(None, None, "malformed")], id="not-a-list"),
+        pytest.param(
+            [genre_vote(f"Genre {index}") for index in range(33)],
+            [(None, None, "oversized")],
+            id="too-many-names",
+        ),
+    ],
+)
+def test_a_book_s_genres_are_read_with_their_votes(
+    genre_votes: object, expected: list[tuple[str | None, int | None, str]]
+) -> None:
+    """Beside more taggings than are read, which leave the moods unread."""
+    observation = _observe_book(
+        {
+            **_TITLED_WORK,
+            "users_count": 100,
+            "genre_votes": genre_votes,
+            "taggings": [
+                {
+                    "id": index,
+                    "tag": {
+                        "id": index,
+                        "tag": f"Tag {index}",
+                        "tag_category": {"id": 1, "category": "Mood"},
+                    },
+                }
+                for index in range(1, 34)
+            ],
+        }
+    )
+    claims = observation.candidates[0].claims
+    assert expected == [
+        (claim.value, claim.votes, claim.state.value)
+        for claim in claims
+        if claim.kind is ClaimKind.GENRE
+    ]
+    assert [FieldState.OVERSIZED] == [
+        claim.state for claim in claims if claim.kind is ClaimKind.TAG
+    ]
+
+
+def test_a_count_past_the_bound_costs_only_the_genres() -> None:
+    """The book's other fields stay; the claim itself refuses such a count."""
+    observation = _observe_book(
+        {
+            **_TITLED_WORK,
+            "users_count": 2**40,
+            "genre_votes": [genre_vote("Fantasy", 2**35)],
+        }
+    )
+    assert ProviderStatus.CANDIDATES == observation.status
+    claims = observation.candidates[0].claims
+    assert [FieldState.MALFORMED] == [
+        claim.state for claim in claims if claim.kind is ClaimKind.GENRE
+    ]
+    assert any(
+        claim.kind is ClaimKind.TITLE and claim.state is FieldState.VALID
+        for claim in claims
+    )
+
+
+def test_a_claim_states_votes_only_on_a_valid_genre() -> None:
+    observation = _observe_book(
+        {**_TITLED_WORK, "genre_votes": [genre_vote("Fantasy", 4)]}
+    )
+    claims = observation.candidates[0].claims
+    genre = next(claim for claim in claims if claim.kind is ClaimKind.GENRE)
+    title = next(claim for claim in claims if claim.kind is ClaimKind.TITLE)
+
+    assert genre.to_data()["votes"] == 4
+    assert "votes" not in title.to_data()
+    assert genre == _provider_claim_from_data(genre.to_data())
+    for data in (
+        {**genre.to_data(), "votes": None},
+        {**genre.to_data(), "votes": True},
+        {**genre.to_data(), "votes": 0},
+        {**genre.to_data(), "votes": 2**31},
+        {**title.to_data(), "votes": 4},
+    ):
+        with pytest.raises(ReportValueError):
+            _provider_claim_from_data(data)
 
 
 def test_no_usable_input_has_no_egress_and_malformed_is_all_or_nothing() -> None:
@@ -881,7 +1007,7 @@ def test_duplicate_taxonomy_ids_are_permanently_poisoned(
                             "tag": "Ambiguous",
                             "tag_category": {
                                 "id": 3,
-                                "category": "Genre",
+                                "category": "ContentWarning",
                             },
                         },
                     },
@@ -927,15 +1053,14 @@ def test_duplicate_taxonomy_ids_are_permanently_poisoned(
     taxonomy = tuple(
         claim
         for claim in observation.candidates[0].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
-        and claim.state is FieldState.VALID
+        if claim.kind is ClaimKind.TAG and claim.state is FieldState.VALID
     )
     assert {"Hopeful"} == {claim.value for claim in taxonomy}
     assert len(rows) == observation.diagnostics[0].count
     assert FieldState.ABSENT not in {
         claim.state
         for claim in observation.candidates[0].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
+        if claim.kind is ClaimKind.TAG
     }
 
 
@@ -974,7 +1099,7 @@ def test_taxonomy_absence_is_synthesized_only_without_terminal_claims(
     states = {
         claim.state
         for claim in observation.candidates[0].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
+        if claim.kind is ClaimKind.TAG
     }
     assert expected == states
 
@@ -1043,7 +1168,7 @@ def test_series_and_taxonomy_terminal_states_are_independent() -> None:
     assert {
         ClaimKind.SERIES: FieldState.MALFORMED,
         ClaimKind.SERIES_SEQUENCE: FieldState.MALFORMED,
-        ClaimKind.GENRE: FieldState.OVERSIZED,
+        ClaimKind.GENRE: FieldState.ABSENT,
         ClaimKind.TAG: FieldState.OVERSIZED,
     } == states
     assert 2 == observation.diagnostics[0].count
@@ -1133,12 +1258,12 @@ def test_malformed_taxonomy_rows_are_local_to_referencing_works() -> None:
     first_states = {
         claim.state
         for claim in candidates["hardcover-work-0000000001"].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
+        if claim.kind is ClaimKind.TAG
     }
     second_claims = tuple(
         claim
         for claim in candidates["hardcover-work-0000000002"].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
+        if claim.kind is ClaimKind.TAG
     )
     assert {FieldState.MALFORMED} == first_states
     assert FieldState.MALFORMED not in {claim.state for claim in second_claims}
@@ -1248,6 +1373,6 @@ def test_unavailable_or_oversized_taxonomy_root_is_global(
     assert {expected} == {
         claim.state
         for claim in observation.candidates[0].claims
-        if claim.kind in {ClaimKind.GENRE, ClaimKind.TAG}
+        if claim.kind is ClaimKind.TAG
     }
     assert 1 == observation.diagnostics[0].count

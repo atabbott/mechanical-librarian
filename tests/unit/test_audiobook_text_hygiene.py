@@ -21,6 +21,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     synopsis_missing,
     values_match,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -78,7 +79,9 @@ def _preview(
     )
     preview = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == field
     )
     return preview, proposal

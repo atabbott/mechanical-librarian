@@ -61,6 +61,7 @@ from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
     normalize_date_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
@@ -84,7 +85,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalSet,
     evaluate_report,
-    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -695,12 +695,18 @@ def decide(book: Book) -> Decided:
         ShadowReviewPacket.create(case, proposal, report, include_policy_ignored=True)
     )
     outcome = ShadowOutcomeSet.create(
-        case, decisions, policy, 1, report, proposal, media_kind=case.media_kind
+        case,
+        decisions,
+        policy,
+        1,
+        report,
+        proposal,
+        media_kind=case.media_kind,
+        genre_list=starter_genre_list(),
     )
-    # Automatic decides genres from the sources' own names (#1347).
     alternatives = {
         alternative.alternative_id: alternative
-        for result in (*proposal.results, source_named_genre_result(report))
+        for result in proposal.results
         for alternative in result.alternatives
     }
     fields = {}

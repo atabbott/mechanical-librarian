@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.upgrade_notice import ChangedOption
 
 
 class RegenerationNoticeDismissalInvalid(MetadataReportError):
@@ -91,6 +92,10 @@ class RegenerationNotice:
     # dismissed one reset, each step's words in run order, a word two runs
     # name listed once (#2156).
     reset: tuple[str, ...] = ()
+    # The options whose meaning a regeneration since the last dismissed one
+    # changed, for a configured library whose current resolution sends them
+    # to Automatic (#1347).
+    changed_options: tuple[ChangedOption, ...] = ()
 
 
 class RegenerationNoticeStore(Protocol):

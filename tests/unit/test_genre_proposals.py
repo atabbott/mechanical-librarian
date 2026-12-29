@@ -10,6 +10,8 @@ import hashlib
 import json
 from dataclasses import replace
 
+import pytest
+
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -23,7 +25,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
     evaluate_report,
-    source_named_genre_result,
 )
 from tests.support.genre_reports import (
     audiobook_genre_report,
@@ -90,17 +91,6 @@ def test_the_shipped_audnexus_book_offers_only_listed_genres() -> None:
             "Thriller",
         )
     ] == _offered(report)
-    # Automatic's reading is unchanged: the top shelf as Audible names it.
-    assert [
-        alternative.value.value
-        for alternative in source_named_genre_result(report).alternatives
-    ] == [
-        (
-            "Literature & Fiction",
-            "Mystery, Thriller & Suspense",
-            "Science Fiction & Fantasy",
-        )
-    ]
 
 
 def test_hardcover_genre_names_are_read_and_its_moods_are_not() -> None:
@@ -111,6 +101,69 @@ def test_hardcover_genre_names_are_read_and_its_moods_are_not() -> None:
     assert [("Fantasy",)] == _offered(report)
 
 
+def _voted(votes: dict[str, int]) -> MetadataReport:
+    """An ebook whose Hardcover record has these votes for each genre name."""
+    report = sourced_genre_report(("catalogue", "hardcover", tuple(votes), ()))
+    (provider,) = report.providers
+    (candidate,) = provider.candidates
+    claims = tuple(
+        replace(claim, votes=votes[str(claim.value)])
+        if claim.kind is ClaimKind.GENRE and claim.state is FieldState.VALID
+        else claim
+        for claim in candidate.claims
+    )
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=(replace(provider, candidates=(replace(candidate, claims=claims),)),),
+    )
+
+
+@pytest.mark.parametrize(
+    ("votes", "offered"),
+    [
+        pytest.param({"Fantasy": 3}, [("Fantasy",)], id="three-votes"),
+        pytest.param({"Fantasy": 2}, [], id="two-votes"),
+        pytest.param({"Fantasy": 10, "Romance": 5}, [("Fantasy",)], id="half"),
+        pytest.param(
+            {"Fantasy": 10, "Romance": 6}, [("Fantasy", "Romance")], id="over-half"
+        ),
+        # "Sci-fi" and "Science Fiction" are one genre, so their votes add up.
+        pytest.param(
+            {"Sci-fi": 2, "Science Fiction": 1}, [("Science Fiction",)], id="two-names"
+        ),
+        # A name of two genres votes for both.
+        pytest.param(
+            {"Romantasy": 3, "Fantasy": 2},
+            [("Fantasy", "Romance")],
+            id="one-name-of-two-genres",
+        ),
+        # Names that mean no genre set no bar for those that do.
+        pytest.param(
+            {"Fiction": 40, "Unheard Of": 30, "Fantasy": 4},
+            [("Fantasy",)],
+            id="left-out-and-unknown",
+        ),
+    ],
+)
+def test_a_voted_genre_needs_three_votes_and_over_half_the_most(
+    votes: dict[str, int], offered: list[tuple[str, ...]]
+) -> None:
+    """ADR-0118, Amendment 1: one or two readers do not name a genre."""
+    report = _voted(votes)
+
+    assert offered == _offered(report)
+    if offered:
+        named = _claims(report, ClaimKind.GENRE)
+        (alternative,) = _result(report).alternatives
+        read = {named[reference] for reference in alternative.evidence_references}
+        assert read == {
+            name for name in votes if name not in {"Fiction", "Unheard Of"}
+        } - ({"Romance"} if offered == [("Fantasy",)] else set())
+
+
 def test_a_source_whose_names_give_no_genre_offers_nothing() -> None:
     report = sourced_genre_report(
         ("catalogue", "hardcover", ("Fiction", "Unheard Of"), ())
@@ -118,7 +171,6 @@ def test_a_source_whose_names_give_no_genre_offers_nothing() -> None:
     result = _result(report)
 
     assert (ProposalOutcome.INELIGIBLE, ()) == (result.outcome, result.alternatives)
-    assert source_named_genre_result(report).alternatives
 
 
 def test_unsupported_genres_and_epub_subjects_propose_nothing() -> None:

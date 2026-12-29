@@ -540,6 +540,7 @@ def test_review_documents_keep_their_own_bound_and_never_evict_reports(
             derived_epoch=0,
             genre_list_revision=0,
             genre_list=_STARTER,
+            reads_held_genres=False,
         )
         == evaluate_report(report, policy, None, derived_epoch=0).to_json()
     )
@@ -600,6 +601,7 @@ def test_the_shared_store_answers_threads_as_fresh_parses_within_its_bounds(
                         derived_epoch=epoch,
                         genre_list_revision=0,
                         genre_list=_STARTER,
+                        reads_held_genres=False,
                     )
                     == evaluations[(text, epoch)]
                 )
@@ -663,6 +665,7 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
                     derived_epoch=0,
                     genre_list_revision=0,
                     genre_list=_STARTER,
+                    reads_held_genres=False,
                 )
                 == expected
             )
@@ -687,6 +690,7 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
             derived_epoch=epoch,
             genre_list_revision=revision,
             genre_list=_STARTER,
+            reads_held_genres=False,
         ) == direct(value, policy_id, policy_destinations, epoch)
         assert len(calls) == before + 1
     # A non-dict mapping or bad values refuse as the direct call does, every
@@ -708,6 +712,7 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
                     derived_epoch=0,
                     genre_list_revision=0,
                     genre_list=_STARTER,
+                    reads_held_genres=False,
                 )
             with pytest.raises(ProposalValueError) as canonical:
                 direct(report, policy, refused, 0)
@@ -725,6 +730,7 @@ def test_an_evaluation_is_held_by_every_input_it_depends_on(
                 derived_epoch=True,
                 genre_list_revision=0,
                 genre_list=_STARTER,
+                reads_held_genres=False,
             )
         assert len(calls) == before + 1
     assert len(documents._reviewed.entries) == held

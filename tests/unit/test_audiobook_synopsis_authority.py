@@ -19,6 +19,7 @@ from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_value_comparison import (
     recognized_synopsis_placeholder,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     project_audiobook_automatic_decision_value,
@@ -589,7 +590,9 @@ def test_actual_predecessor_artifacts_and_ebook_comparison():
     assert (
         json.loads(
             json.dumps(
-                compile_rich_metadata_preview(policy, report, proposal).to_data()
+                compile_rich_metadata_preview(
+                    policy, report, proposal, starter_genre_list()
+                ).to_data()
             )
         )
         == expected
@@ -991,9 +994,9 @@ def test_resealed_incumbent_and_option_refuse_persisted_authority(
                 (case_id,),
             ).fetchone()[0]
         )
-        assert _automatic_decision_value(decision, case, report, proposal, outcome)[
-            "value"
-        ]
+        assert _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )["value"]
         if substitution == "incumbent":
             report = synopsis_report("Useful existing synopsis.")
         else:
@@ -1010,7 +1013,9 @@ def test_resealed_incumbent_and_option_refuse_persisted_authority(
                 AutomaticDecision.create(**arguments).to_json()
             )
         with pytest.raises(FieldEffectError, match="authority_binding"):
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
 
 
 @pytest.mark.parametrize("summary", [{}, "<script>bad()</script>"])
@@ -1435,7 +1440,10 @@ def test_work_series_and_title_have_no_automatic_decisions_or_effects(
             next(
                 value
                 for value in compile_rich_metadata_preview(
-                    resolved, report, evaluate_report(report, resolved.resolved_id)
+                    resolved,
+                    report,
+                    evaluate_report(report, resolved.resolved_id),
+                    starter_genre_list(),
                 ).fields
                 if value.field == "series"
             )
@@ -1549,12 +1557,12 @@ def test_work_scope_wire_contract_and_direct_retry_refusal(effects, monkeypatch)
     # refusing the report's work-only scope.
     forged = Mock()
     type(forged).target = property(lambda _: pytest.fail("forged authority read"))
-    for reconstruct in (
-        _automatic_decision_value,
-        _validate_automatic_decision_authority,
-    ):
-        with pytest.raises(FieldEffectError, match="authority_binding"):
-            reconstruct(forged, forged, report, proposal, forged)
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        _automatic_decision_value(
+            forged, forged, report, proposal, forged, starter_genre_list()
+        )
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        _validate_automatic_decision_authority(forged, forged, report, proposal, forged)
     store = repository.description_advice_store()
     monkeypatch.setattr(store, "_task_configured", lambda: True)
     with pytest.raises(ValueError, match="description retry unavailable"):

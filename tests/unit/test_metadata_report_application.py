@@ -126,6 +126,7 @@ from mechanical_librarian.domain.failure_diagnostics import (
     FailureDiagnostic,
     FailureStage,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -229,7 +230,8 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
                         "id": 1,
                         "tag": {
                             "id": 11,
-                            "tag": "Wrong Work Genre",
+                            # A genre the shipped list knows (#1347).
+                            "tag": "Fantasy",
                             "tag_category": {"id": 2, "category": "Genre"},
                         },
                     }
@@ -379,7 +381,9 @@ def test_wrong_work_adapter_evidence_stays_inspectable_but_cannot_reopen_authori
             resolved.resolved_id,
             human_review_destinations(resolved),
         )
-        preview = compile_rich_metadata_preview(resolved, report, proposal)
+        preview = compile_rich_metadata_preview(
+            resolved, report, proposal, starter_genre_list()
+        )
 
         repository = open_repository(database)
         repository.enter_shadow_preview(1, ())

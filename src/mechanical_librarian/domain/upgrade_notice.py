@@ -4,8 +4,8 @@ ADR-0108: Activity and Attention show the latest regeneration's notice,
 counting the owner's answers that were kept and those asked again, listing
 what every regeneration since the last dismissed notice set aside (#2155,
 #2195), and naming the fields the new build writes
-for the first time (#2184) and what its ledger migrations reset (#2156),
-until the owner dismisses it. The
+for the first time (#2184), what its ledger migrations reset (#2156) and the
+options whose meaning it changed (#1347), until the owner dismisses it. The
 regeneration, what it set aside and its dismissal are recorded in the ledger
 (#2040, `RegenerationNoticeStore`); this module holds only the notice the
 browser is shown from that read.
@@ -16,9 +16,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Literal
 
-# v5: what the upgrades' ledger migrations reset (#2156).
-UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v5"]
-UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v5"
+# v5: what the upgrades' ledger migrations reset (#2156). v6: the options
+# whose meaning an upgrade changed (#1347).
+UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v6"]
+UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v6"
+# The closed names of an option whose meaning an upgrade changed:
+# `genres_add_tidies` is Add missing values for genres, now Tidy and add,
+# which also renames and removes genres through the genre list (#1347).
+ChangedOption = Literal["genres_add_tidies"]
 # What the owner reads for a reset (#2156): a ledger migration chain names at
 # most 16 words in all, each a line of at most 200 characters, never blank.
 RESET_WORDS_MAX: Final = 16
@@ -74,6 +79,8 @@ class UpgradeNotice:
     upgrade took before it changed the database (#2195).
     `reset` lists, in the build's own words, what the ledger migrations of
     the upgrades since the last dismissed notice reset (#2156).
+    `changed_options` names the options whose meaning an upgrade since the
+    last dismissed notice changed, for a library that uses them (#1347).
     """
 
     regeneration_id: str
@@ -89,6 +96,7 @@ class UpgradeNotice:
     added_destinations: tuple[str, ...] = ()
     restore_point_kept: bool = False
     reset: tuple[str, ...] = ()
+    changed_options: tuple[ChangedOption, ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -105,4 +113,5 @@ class UpgradeNotice:
             "added_destinations": list(self.added_destinations),
             "restore_point_kept": self.restore_point_kept,
             "reset": list(self.reset),
+            "changed_options": list(self.changed_options),
         }

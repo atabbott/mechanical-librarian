@@ -62,7 +62,8 @@ _DOCUMENT = (
     "{id title canonical_id compilation description release_date image{url} "
     "contributions(order_by:{id:asc},limit:17){id contribution author{id name}} "
     "book_series(order_by:{id:asc},limit:17){id position series{id name}} "
-    "taggings(order_by:{id:asc},limit:33){id tag_id}} "
+    "taggings(order_by:{id:asc},limit:33){id tag_id} "
+    'users_count genre_votes:cached_tags(path:"$.Genre")} '
     "tags:tags(where:{taggings:{book:{title:{_in:$titles},"
     "contributions:{author:{name:{_in:$authors}}}}}},order_by:{id:asc},limit:364)"
     "{id tag tag_category{id category}}}"

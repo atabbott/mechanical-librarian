@@ -18,6 +18,7 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
 )
 from mechanical_librarian.domain.agreed_series import agreed_series
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
@@ -101,7 +102,9 @@ def _series(report: MetadataReport, option: str = "source_order") -> RichFieldPr
     proposal = evaluate_report(report, policy.resolved_id, destinations)
     return next(
         field
-        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if field.field == "series"
     )
 
@@ -569,6 +572,7 @@ def _live_outcome(
             report,
             live,
             media_kind=live.media_kind,
+            genre_list=starter_genre_list(),
         ).outcomes
         if value.destination == "series"
     )

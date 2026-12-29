@@ -13,6 +13,7 @@ from mechanical_librarian.domain import proposal_set, rich_metadata_preview
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -439,7 +440,9 @@ def test_a_kept_series_left_unresolved_reads_as_disagreement(
     def series_preview() -> tuple[str, str | None]:
         preview = next(
             value
-            for value in compile_rich_metadata_preview(policy, report, proposal).fields
+            for value in compile_rich_metadata_preview(
+                policy, report, proposal, starter_genre_list()
+            ).fields
             if value.field == "series"
         )
         return preview.outcome, preview.reason

@@ -16,6 +16,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionPreferences,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -99,7 +100,9 @@ def _preview(report: MetadataReport) -> dict[str, tuple[object, ...]]:
     proposal = evaluate_report(report, policy.resolved_id, destinations)
     return {
         field.field: (field.outcome, field.reason, field.desired_value)
-        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if field.field in _FIELDS
     }
 
@@ -1673,7 +1676,9 @@ def test_a_populated_field_keeps_mains_rule(
     proposal = evaluate_report(report, policy.resolved_id, destinations)
     fields = {
         field.field: (field.outcome, field.reason, field.desired_value)
-        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if field.field in _FIELDS
     }
 
@@ -1707,7 +1712,9 @@ def _rich_fields(report: MetadataReport) -> dict[str, RichFieldPreview]:
     proposal = evaluate_report(report, policy.resolved_id, destinations)
     return {
         field.field: field
-        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if field.field in _FIELDS
     }
 

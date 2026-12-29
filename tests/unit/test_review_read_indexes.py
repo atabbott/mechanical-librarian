@@ -17,7 +17,7 @@ from mechanical_librarian.adapters.persistence.cover_question_check import (
     cover_answer_owed,
 )
 from mechanical_librarian.adapters.persistence.genre_lists import (
-    GENRE_OFFERED_VALUES_SQL,
+    GENRE_NAMED_VALUES_SQL,
     GENRE_TOKEN_FORMS_SQL,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
@@ -1628,8 +1628,8 @@ def test_genre_reads_join_the_facts_by_key_and_find_a_name_by_its_token(
                 assert "SEARCH gn USING PRIMARY KEY (report_id=?)" in plan, plan
                 read = statement.replace(kept_plan, "").replace("json_each((", "((")
                 assert "document" not in read and "json_" not in read
-        offered = _plan(connection, GENRE_OFFERED_VALUES_SQL, ("books",))
-        assert "SEARCH gn USING PRIMARY KEY (report_id=? AND origin=?)" in offered
+        offered = _plan(connection, GENRE_NAMED_VALUES_SQL, ("books",))
+        assert "SEARCH gn USING PRIMARY KEY (report_id=?)" in offered
         forms = _plan(connection, GENRE_TOKEN_FORMS_SQL, ("books", token))
         assert (
             "SEARCH gn USING INDEX metadata_report_genre_names_digest (name_digest=?)"

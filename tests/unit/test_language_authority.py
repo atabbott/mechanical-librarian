@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -126,7 +127,9 @@ def test_display_name_survives_restart(tmp_path, audio, values, current):
         proposal = evaluate_report(
             report, resolved.resolved_id, human_review_destinations(resolved)
         )
-        value = _automatic_decision_value(decision, case, report, proposal, outcome)
+        value = _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )
         expected = (
             None if current == "English" else {"kind": "text", "value": "English"}
         )

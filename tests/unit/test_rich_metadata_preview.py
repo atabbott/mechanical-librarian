@@ -5,15 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
 
 import pytest
 
 from mechanical_librarian.domain import (
     audiobook_decision_qualification,
-    rich_metadata_preview,
 )
 from mechanical_librarian.domain.cover_evidence import CoverSourceState
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -273,7 +272,9 @@ def _preview_field(report, field, option):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     return next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == field
     )
 
@@ -290,7 +291,9 @@ def _automatic_series_preview(report, option="source_order"):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     return next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
 
@@ -685,7 +688,9 @@ def _target_work_preview(report: MetadataReport):
         report.target.library,
     )
     proposal = evaluate_report(report, policy.resolved_id, destinations)
-    preview = compile_rich_metadata_preview(policy, report, proposal)
+    preview = compile_rich_metadata_preview(
+        policy, report, proposal, starter_genre_list()
+    )
     return proposal, {
         field: next(value for value in preview.fields if value.field == field)
         for field in ("description_fill", "series", "genres", "tags")
@@ -1648,25 +1653,22 @@ def _list_preview(field, option, current, alternatives=1, state=None):
         resolved_policy_id=policy.resolved_id,
         bibliographic_combinations=base.bibliographic_combinations,
     )
-    # Automatic projects genres from the sources' own names (#1347), so the
-    # result made up here stands for that reading too.
-    with patch.object(
-        rich_metadata_preview,
-        "source_named_genre_result",
-        lambda _report, _level=None: result,
-    ):
-        return next(
-            value
-            for value in compile_rich_metadata_preview(policy, report, proposal).fields
-            if value.field == field
-        )
+    return next(
+        value
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
+        if value.field == field
+    )
 
 
 def test_exact_pair_compiles_all_eight_fields_in_closed_order() -> None:
     report = _report()
     proposal = evaluate_report(report)
     policy = resolve_policy(MetadataPolicyProfile.builtin(), report.target.library)
-    preview = compile_rich_metadata_preview(policy, report, proposal)
+    preview = compile_rich_metadata_preview(
+        policy, report, proposal, starter_genre_list()
+    )
     assert (
         "subtitle",
         "series",
@@ -1686,7 +1688,10 @@ def test_binding_mismatch_fails_closed() -> None:
     proposal = evaluate_report(report)
     with pytest.raises(RichMetadataPreviewError):
         compile_rich_metadata_preview(
-            resolve_policy(MetadataPolicyProfile.builtin(), "other"), report, proposal
+            resolve_policy(MetadataPolicyProfile.builtin(), "other"),
+            report,
+            proposal,
+            starter_genre_list(),
         )
 
 
@@ -1709,7 +1714,9 @@ def test_rich_automatic_and_ignore_are_typed_abstentions() -> None:
     )
     fields = {
         field.field: field
-        for field in compile_rich_metadata_preview(policy, report, rebound).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, rebound, starter_genre_list()
+        ).fields
     }
     assert "no_candidate" == fields["genres"].reason
     assert "policy_ignored" == fields["tags"].reason
@@ -1743,7 +1750,9 @@ def test_every_closed_rich_option_is_stably_exposed() -> None:
                 resolved_policy_id=policy.resolved_id,
                 bibliographic_combinations=proposal.bibliographic_combinations,
             )
-            preview = compile_rich_metadata_preview(policy, report, rebound)
+            preview = compile_rich_metadata_preview(
+                policy, report, rebound, starter_genre_list()
+            )
             rendered = preview.to_data()
             assert rendered == preview.to_data()
             assert option == next(
@@ -1782,7 +1791,9 @@ def test_unusable_target_states_abstain_before_candidate_interpretation() -> Non
                 resolved_policy_id=policy.resolved_id,
                 bibliographic_combinations=proposal.bibliographic_combinations,
             )
-            preview = compile_rich_metadata_preview(policy, report, rebound)
+            preview = compile_rich_metadata_preview(
+                policy, report, rebound, starter_genre_list()
+            )
             selected = next(value for value in preview.fields if value.field == field)
             assert "target_state_unusable" == selected.reason
             assert "abstain" == selected.outcome
@@ -1816,7 +1827,9 @@ def test_destination_precedence_is_typed_and_never_projects(
     )
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, rebound).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, rebound, starter_genre_list()
+        ).fields
         if value.field == field
     )
     assert reason == selected.reason
@@ -1836,7 +1849,9 @@ def test_tags_off_precedes_absent_or_ambiguous_candidates() -> None:
     )
     tag = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, rebound).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, rebound, starter_genre_list()
+        ).fields
         if value.field == "tags"
     )
     assert ("policy_off", "abstain", None) == (
@@ -1859,8 +1874,9 @@ def test_list_fill_add_replace_and_no_ops_preserve_exact_order() -> None:
         filled.desired_value,
         filled.reason,
     )
+    # Tidy and add renames a present name through the list in its place.
     added = _list_preview("genres", "add", ("Epic", "Existing"))
-    assert ("Epic", "Existing", "Fantasy") == added.desired_value
+    assert ("Epic Fantasy", "Existing", "Fantasy", "Epic") == added.desired_value
     replaced = _list_preview("tags", "replace", ("Existing",))
     assert ("Fantasy", "Epic") == replaced.desired_value
     unchanged = _list_preview("tags", "add", ("Fantasy", "Epic"))
@@ -1923,6 +1939,7 @@ def test_automatic_list_projection_rejects_an_oversized_union() -> None:
             "add",
             candidate,
             tuple(f"Existing {index}" for index in range(32)),
+            genre_list=starter_genre_list(),
         )
 
 
@@ -1968,7 +1985,9 @@ def test_populated_list_modes_use_real_unresolved_evaluator_candidate() -> None:
         assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
         field = next(
             value
-            for value in compile_rich_metadata_preview(policy, report, proposal).fields
+            for value in compile_rich_metadata_preview(
+                policy, report, proposal, starter_genre_list()
+            ).fields
             if value.field == "genres"
         )
         assert ("projected", expected) == (field.outcome, field.desired_value)
@@ -2025,7 +2044,9 @@ def test_corroborated_split_uses_real_admitted_candidate_members(
     )
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     assert {
@@ -2057,7 +2078,9 @@ def test_corroborated_split_rejects_unbounded_or_absent_separator() -> None:
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     assert ("abstain", "corroborated_split_unavailable", None) == (
@@ -2084,7 +2107,9 @@ def _automatic_subtitle_fill_preview(local_claims: tuple):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     return next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
 
@@ -2114,7 +2139,9 @@ def test_automatic_subtitle_fill_requires_a_provider_backed_candidate() -> None:
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     assert ("abstain", "subtitle_local_corroboration_required", None) == (
@@ -2166,7 +2193,9 @@ def _segment_subtitle_preview(providers: tuple, local_claims: tuple = ()):
     )
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     return subtitle, selected
@@ -2305,7 +2334,9 @@ def test_own_source_title_segment_never_corroborates_its_own_subtitle() -> None:
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
 
@@ -2361,7 +2392,9 @@ def test_explicit_subtitle_attestation_preserves_f20_authority_over_colon_signal
     )
     selected = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
 
@@ -2408,7 +2441,9 @@ def test_series_options_are_closed_and_primary_without_combination_abstains(
     )
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
     if option == "primary_narrative" and not base.bibliographic_combinations:
@@ -2482,7 +2517,9 @@ def test_series_modes_use_one_admitted_tuple_and_never_synthesize(option: str) -
     )
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
     assert ({"name": "Reading Order", "sequence": "2"},) == field.desired_value
@@ -2582,7 +2619,9 @@ def test_preserving_single_series_is_a_no_op_for_source_order_and_all_qualified(
     )
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
     assert ("no_op", "unchanged", False) == (
@@ -3695,7 +3734,9 @@ def test_automatic_isbn_abstains_for_an_unresolved_provider_work_identity() -> N
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "isbn_form"
     )
 
@@ -3973,7 +4014,7 @@ def test_asin_options_preserve_exact_text_and_require_ebook_manifestation() -> N
     rejected = next(
         value
         for value in compile_rich_metadata_preview(
-            policy, hostile_report, proposal
+            policy, hostile_report, proposal, starter_genre_list()
         ).fields
         if value.field == "asin"
     )
@@ -3999,7 +4040,9 @@ def test_retained_decoration_subtitle_requires_independent_support(state, suppor
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     if supported:
@@ -4027,7 +4070,8 @@ def test_retained_decoration_series_preserves_qualified_projection(option):
     assert field.desired_value == ({"name": "The Sequence", "sequence": None},)
 
 
-@pytest.mark.parametrize("field", ("genres", "tags"))
+# Genres under add are tidied through the list instead (test_genre_tidy).
+@pytest.mark.parametrize("field", ("tags",))
 def test_ebook_add_keeps_its_existing_exact_membership_comparison(field):
     preview = _list_preview(field, "add", ("FANTASY", "EPIC"))
     assert preview.outcome == "projected"
@@ -4195,10 +4239,12 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
         (("Audiobook",), ("Fantasy",), None, {}, None),
         (
             ("Audiobook",),
-            ("Krimis",),
+            # A German source's genres, read through the list, which knows
+            # no German names.
+            ("Mystery",),
             None,
             {"source_language": "german", "library_languages": ("de", "en")},
-            "Krimis",
+            "Mystery",
         ),
         # A current language nobody can read, and a list in another language
         # than the item's or any its library declares.
@@ -4287,14 +4333,18 @@ _IN_ENGLISH = {"language": "English", "source_language": "english"}
         ),
         (
             ("Audiobook",),
-            ("Krimis",),
+            # A German source's genres, read through the list, which knows
+            # no German names.
+            ("Mystery",),
             None,
             {"language": "English", "source_language": "german"},
             None,
         ),
         (
             ("Audiobook",),
-            ("Krimis",),
+            # A German source's genres, read through the list, which knows
+            # no German names.
+            ("Mystery",),
             None,
             {"source_language": "german", "library_languages": ("fr", "en")},
             None,
@@ -4334,6 +4384,7 @@ def test_an_unaccepted_recording_fills_only_format_only_genres(
             report,
             proposal,
             media_kind="audiobook",
+            genre_list=starter_genre_list(),
         ).outcomes
     }
 
@@ -4364,7 +4415,9 @@ def test_two_real_audiobook_genre_lists_are_still_ambiguous() -> None:
     )
 
 
-def test_an_ebook_format_only_genre_alternative_still_competes() -> None:
+def test_an_ebook_source_of_only_a_format_word_offers_no_genres() -> None:
+    """The list leaves "Audiobook" out, so the source offers nothing to
+    compete with (#1347)."""
     from mechanical_librarian.domain.metadata_report import ClaimKind, ClaimScope
     from tests.support.genre_reports import genre_report
     from tests.support.proposal_evidence import _claim, _provider
@@ -4386,9 +4439,9 @@ def test_an_ebook_format_only_genre_alternative_still_competes() -> None:
 
     genres = fields["genres"]
     assert (genres.outcome, genres.reason, genres.desired_value) == (
-        "abstain",
-        "ambiguous_evidence",
+        "projected",
         None,
+        ("Fantasy",),
     )
 
 
@@ -4457,59 +4510,73 @@ def test_an_ebook_credit_line_candidate_is_not_held_to_the_audiobook_floor() -> 
     )
 
 
-@pytest.mark.parametrize("option", ("fill_empty", "add", "replace"))
-def test_automatic_genres_copy_the_source_while_the_owner_is_offered_the_list(
-    option: str,
+_OFFERED_BOOK_GENRES = (
+    "Adventure",
+    "Hard Science Fiction",
+    "Science Fiction",
+    "Space Opera",
+    "Thriller",
+)
+
+
+@pytest.mark.parametrize(
+    ("option", "present", "desired"),
+    (
+        ("fill_empty", None, _OFFERED_BOOK_GENRES),
+        ("add", None, _OFFERED_BOOK_GENRES),
+        ("replace", None, _OFFERED_BOOK_GENRES),
+        ("fill_empty", ("Zorblax", "Thrillers"), None),
+        (
+            "add",
+            ("Zorblax", "Thrillers"),
+            (
+                "Zorblax",
+                "Thriller",
+                "Adventure",
+                "Hard Science Fiction",
+                "Science Fiction",
+                "Space Opera",
+            ),
+        ),
+        ("replace", ("Zorblax", "Thrillers"), _OFFERED_BOOK_GENRES),
+    ),
+)
+def test_automatic_genres_read_the_list(
+    option: str, present: tuple[str, ...] | None, desired: tuple[str, ...] | None
 ) -> None:
-    """Until the owner checks the list, Automatic writes genres as the source
-    names them, and only the owner is offered the list's reading (#1347)."""
+    """Automatic projects the genres the owner is offered, read through the
+    list: Fill only keeps a present value, Tidy and add renames it in place
+    and adds, and Replace puts the offered genres in its place (#1347)."""
     from mechanical_librarian.domain.metadata_policy import human_review_destinations
-    from mechanical_librarian.domain.proposal_set import source_named_genre_result
 
-    report = audnexus_book_report()
+    report = audnexus_book_report(present)
     builtin = MetadataPolicyProfile.builtin()
-
-    def genres(destination: str):
-        profile = MetadataPolicyProfile.create(
-            "Genres",
-            {**dict(builtin.options), "genres": option},
-            {**dict(builtin.destinations), "genres": destination},
-        )
-        policy = resolve_policy(profile, report.target.library)
-        proposal = evaluate_report(
-            report, policy.resolved_id, human_review_destinations(policy)
-        )
-        preview = compile_rich_metadata_preview(policy, report, proposal)
-        return proposal, next(
-            value for value in preview.fields if value.field == "genres"
-        )
-
-    proposal, automatic = genres("automatic")
+    profile = MetadataPolicyProfile.create(
+        "Genres",
+        {**dict(builtin.options), "genres": option},
+        {**dict(builtin.destinations), "genres": "automatic"},
+    )
+    policy = resolve_policy(profile, report.target.library)
+    proposal = evaluate_report(
+        report, policy.resolved_id, human_review_destinations(policy)
+    )
+    automatic = next(
+        value
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
+        if value.field == "genres"
+    )
     (offered,) = next(
         result.alternatives
         for result in proposal.results
         if result.destination is TargetDestination.GENRES
     )
-    (source_named,) = source_named_genre_result(report).alternatives
-    assert (automatic.outcome, automatic.desired_value) == (
-        "projected",
-        (
-            "Literature & Fiction",
-            "Mystery, Thriller & Suspense",
-            "Science Fiction & Fantasy",
-        ),
-    )
-    assert automatic.source_candidate_id == source_named.alternative_id
-    assert automatic.source_candidate_id != offered.alternative_id
-    _, asked = genres("ask")
-    assert (asked.outcome, asked.desired_value, asked.source_candidate_id) == (
-        "projected",
-        (
-            "Adventure",
-            "Hard Science Fiction",
-            "Science Fiction",
-            "Space Opera",
-            "Thriller",
-        ),
-        offered.alternative_id,
-    )
+    assert offered.value.value == _OFFERED_BOOK_GENRES
+    if desired is None:
+        assert (automatic.outcome, automatic.desired_value) == ("no_op", present)
+        return
+    assert (automatic.outcome, automatic.desired_value) == ("projected", desired)
+    assert automatic.source_candidate_id == offered.alternative_id
+    # The top shelf as Audible names it is left out of the list.
+    assert "Literature & Fiction" not in desired

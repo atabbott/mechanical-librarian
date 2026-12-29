@@ -202,34 +202,35 @@ def test_a_tag_the_link_supports_joins_the_list(
 
 
 @pytest.mark.parametrize(
-    ("option", "current", "routed"),
+    ("option", "current", "written"),
     [
-        ("fill_empty", None, ("automatic", "abstention")),
-        # With no one list chosen there is no effect for a recording's
-        # qualification to name, so Automatic routes it to the owner.
-        ("add", ("Owner Genre",), ("ask", "manual")),
+        ("fill_empty", None, ["Fantasy", "Horror"]),
+        # Tidy and add keeps a name the list does not know.
+        ("add", ("Owner Genre",), ["Owner Genre", "Fantasy", "Horror"]),
     ],
     ids=["fill_empty", "add_beside_a_current_genre"],
 )
-def test_genre_lists_that_disagree_stay_the_owners(
+def test_genre_lists_that_share_a_genre_are_combined(
     tmp_path: Path,
     option: str,
     current: tuple[str, ...] | None,
-    routed: tuple[str, str],
+    written: list[str],
 ) -> None:
-    """Genres choose one source's list, and the link's longer list disagrees
-    with the item's own, so a link settles nothing here."""
+    """The item's own list and the link's longer one share Fantasy, so they
+    are one list read through the genre list, and Automatic decides it
+    (ADR-0118, decision 6)."""
     terms = ((_FANTASY, ()), ((*_FANTASY, "Horror"), ()))
     outcome, decided, field = _automatic(
         tmp_path / "report", terms, "genres", option, current
     )
-    assert (outcome["policy_destination"], outcome["disposition"]) == routed
-    assert outcome["candidate_id"] is None
-    assert outcome["reason_code"] == "ambiguous_evidence"
-    assert "genres" not in decided
-    assert _written(field) is None
-    assert ["Fantasy", "Horror"] in [
-        value["value"] for value in field["proposed_values"]
+    assert (outcome["policy_destination"], outcome["disposition"]) == (
+        "automatic",
+        "candidate",
+    )
+    assert "genres" in decided
+    assert _written(field) == written
+    assert [value["value"] for value in field["proposed_values"]] == [
+        ["Fantasy", "Horror"]
     ]
 
 

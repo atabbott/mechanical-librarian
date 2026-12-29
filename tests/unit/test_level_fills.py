@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.application.metadata_report import provider_observation
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.level_proposal_set import (
     derive_level,
     live_proposal_set,
@@ -35,8 +36,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueError,
     evaluate_report,
-    level_fill_evidence,
-    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
@@ -107,6 +106,7 @@ def _outcomes(
             report,
             live,
             media_kind=live.media_kind,
+            genre_list=starter_genre_list(),
         ).outcomes
     }
 
@@ -260,23 +260,19 @@ def test_a_genre_list_holding_a_format_word_still_asks() -> None:
     assert live_proposal_set(report, _policy(report), _WIDE, 0).level_fills is None
 
 
-def test_the_level_fills_genres_as_the_source_names_them() -> None:
-    """The genre list only changes what the owner is offered (#1347)."""
+def test_the_level_fills_genres_through_the_genre_list() -> None:
+    """Automatic fills the genres the owner is offered (#1347)."""
     report = _report(_refused(*_genres("Hard Sci-Fi", "Fantasy & Magic")))
     policy = _policy(report)
     live = live_proposal_set(report, policy, _WIDE, 0)
 
     assert live.level_fills is not None
-    evidence = level_fill_evidence(report, live, TargetDestination.GENRES)
-    (named,) = source_named_genre_result(report, evidence).alternatives
-    assert named.value.value == ("Hard Sci-Fi", "Fantasy & Magic")
-    assert _values(live, TargetDestination.GENRES) == [
-        ("Fantasy", "Hard Science Fiction")
-    ]
+    (offered,) = _result(live, TargetDestination.GENRES).alternatives
+    assert offered.value.value == ("Fantasy", "Hard Science Fiction")
     outcome = _outcomes(report, live, policy)["genres"]
     assert (outcome.disposition, outcome.candidate_id) == (
         "candidate",
-        named.alternative_id,
+        offered.alternative_id,
     )
 
 

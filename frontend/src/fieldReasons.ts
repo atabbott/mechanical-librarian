@@ -297,9 +297,9 @@ export const selectedAutomaticLanguageForm = (field: ReviewField) =>
   !field.proposedValues.some((value) =>
     sameSelectedValue(value, field.automaticDecision?.selected_value),
   )
-// Automatic writes genres as their source names them, while the cards offer
-// them read through the genre list, so its value may be on no card (#1347).
-export const sourceNamedAutomaticGenres = (field: ReviewField) =>
+// Tidy and add writes the book's own genres, renamed, beside what the sources
+// give, and the cards offer only the sources' (#1347).
+export const automaticGenresOnNoCard = (field: ReviewField) =>
   field.destination === 'genres' &&
   field.humanDecision === null &&
   field.automaticDecision?.outcome === 'candidate' &&

@@ -28,7 +28,7 @@ import { Button } from './Button'
  * whether a policy check was stopped, how many questions the reviewer was
  * asked, which fields the new version writes for the first time and that a
  * restore point is kept, while it still holds the copy this upgrade took
- * (#2195). When an upgrade's ledger migrations reset anything, Activity lists
+ * (#2195), and what a policy option the owner uses now also does (#1347). When an upgrade's ledger migrations reset anything, Activity lists
  * what, first, in the server's own words (#2156). The lists cover every
  * upgrade since the last dismissed notice.
  * The Attention rail says one sentence only, never the
@@ -116,6 +116,14 @@ const upgradeNoticeCopy = {
   // Fields an upgrade allowed where the owner had given write permission (#2184).
   alsoWrites: (fields: string) =>
     `Mechanical Librarian now also writes the ${fields} in each library with write permission.`,
+  // A policy option whose meaning the upgrade changed, for a library that
+  // sends its field to Automatic (#1347).
+  // The rail keeps to one sentence.
+  genresAddTidiesBrief:
+    'Add missing values for genres is now Tidy and add, which also renames and removes genres.',
+  genresAddTidies:
+    'Add missing values for genres is now Tidy and add. It now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in ',
+  genresAddTidiesPolicy: 'Policy',
   restorePointDelete: 'Delete it in Settings',
   restorePointWhen: ' once you are satisfied.',
   dismiss: 'Dismiss',
@@ -333,7 +341,9 @@ export const UpgradeNotice = ({
     ...(notice.reviewer_requests >= 1 ? [copy.reviewerRequests(notice.reviewer_requests)] : []),
     ...(added ? [added] : []),
   ]
-  if (reset.length === 0 && lead.length === 0 && tail.length === 0 && !kept) return null
+  // What Tidy and add now also does, in its own paragraph with a way to Policy (#1347).
+  const tidies = notice.changed_options.includes('genres_add_tidies')
+  if (reset.length === 0 && lead.length === 0 && tail.length === 0 && !kept && !tidies) return null
   const groups = setAsideGroups
     .map(([kind, sentence]) => ({
       kind,
@@ -363,7 +373,12 @@ export const UpgradeNotice = ({
           // One sentence only, so the rail keeps its height: the fields the
           // new version also writes when there are any, so a field newly
           // written in the owner's libraries is never left unsaid there.
-          <p>{added ?? lead[0] ?? tail[0] ?? copy.restorePointKept(keptDay)}</p>
+          <p>
+            {added ??
+              lead[0] ??
+              tail[0] ??
+              (tidies ? copy.genresAddTidiesBrief : copy.restorePointKept(keptDay))}
+          </p>
         ) : (
           <>
             {reset.length ? (
@@ -385,6 +400,15 @@ export const UpgradeNotice = ({
                 libraryName={names.name}
               />
             ))}
+            {tidies ? (
+              <p>
+                {copy.genresAddTidies}
+                <Link to="/policy" search={{ section: 'curation' }}>
+                  {copy.genresAddTidiesPolicy}
+                </Link>
+                .
+              </p>
+            ) : null}
             {tail.length || restoreLine ? (
               <p>
                 {tail.join(' ')}

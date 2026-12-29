@@ -16,15 +16,16 @@ that meant only it unknown. Undo returns a name or genre to the shipped list,
 and a name the shipped list does not hold to unknown.
 
 A change to the list writes nothing to any work. The works whose sources send a
-name it makes read otherwise are prepared again, so their genres are offered
-through the changed list; until then an answer to such a work's genres is
-refused, and Automatic writes none for it. Leaving out a name the list did not
-know changes no work's reading, so nothing is prepared again. When the change
-alters the genres a work is offered, a genre choice you already made for it is
-asked again, and one still waiting to be written is not written. Genres you
-typed yourself stay. Automatic still writes genres as the source named them. A
-name is at most 512 characters, with no web address, file path or hidden
-characters, and a library holds at most 2,000 names and genres of your own.
+name it makes read otherwise are prepared again, and so are the works that hold
+one where Automatic tidies genres, so their genres are read through the changed
+list. Until then an answer to such a work's genres is refused, and Automatic
+writes none for it. Leaving out a name the list did not know changes only the
+works that hold it where Automatic tidies genres. When the change alters the
+genres a work is offered, a genre choice you already made for it is asked
+again, and one still waiting to be written is not written. Genres you typed
+yourself stay. A name is at most 512 characters, with no web address, file path
+or hidden characters, and a library holds at most 2,000 names and genres of
+your own.
 
 Once you have answered for a name, Apply writes that answer to the works that
 hold it, up to 200 at a time, first by title. Each work's genres keep every

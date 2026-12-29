@@ -24,6 +24,7 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain import proposal_set as p
 from mechanical_librarian.domain.failure_diagnostics import FailureCategory
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -1019,7 +1020,9 @@ def test_complete_asin_work_lookup_offers_series_only_from_a_witnessed_work(
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
     series = next(
@@ -1058,7 +1061,9 @@ def test_recording_admitted_series_retains_membership_and_provenance(sequence):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "series"
     )
     result = next(
@@ -1175,7 +1180,9 @@ def test_actual_isbn_source_reasons_preserve_earlier_policy_precedence(
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     field = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "isbn_form"
     )
     assert (field.outcome, field.reason, field.desired_value) == (

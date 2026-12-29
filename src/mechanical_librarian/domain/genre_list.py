@@ -606,6 +606,64 @@ def apply_genre_answer(current: object, answer: GenreAnswer) -> tuple[str, ...]:
     return tuple(result)
 
 
+def tidy_genres(
+    current: Iterable[str], offered: Iterable[str], genre_list: GenreList
+) -> tuple[str, ...]:
+    """A work's genres tidied through the list, with the offered genres added.
+
+    Each present name is read in its place: a name the list does not know
+    stays, one it leaves out is removed, and any other is replaced by its
+    genres. A name the list reads as one genre of the same key, such as
+    "fantasy" for Fantasy, keeps the spelling it is stored in, so nothing is
+    written only to respell it. The offered genres
+    the result does not hold follow, in their order. A genre whose key the
+    result already holds is not added again, and nothing is reordered. A result with no genre keeps the present names
+    (ADR-0118 decision 9).
+    """
+    present = tuple(current)
+    result: list[str] = []
+    held: set[str] = set()
+    for value in present:
+        read = genre_list.read(value)
+        if read is not None and [genre_name_key(value)] == list(
+            map(genre_name_key, read)
+        ):
+            read = (value,)
+        for genre in (value,) if read is None else read:
+            key = genre_name_key(genre)
+            if read is None or key not in held:
+                held.add(key)
+                result.append(genre)
+    for genre in offered:
+        key = genre_name_key(genre)
+        if key not in held:
+            held.add(key)
+            result.append(genre)
+    return tuple(result) if result else present
+
+
+def replace_genres(
+    current: Iterable[str], offered: Iterable[str], genre_list: GenreList
+) -> tuple[str, ...]:
+    """The genres Replace writes: the offered genres alone, so a present name
+    the list does not know is removed too (ADR-0118 decision 9)."""
+    return tuple(offered)
+
+
+def genres_option_reads_held_names(option: str) -> bool:
+    """Whether Automatic's genres value under ``option``, with or without an
+    audiobook reason such as ``add:audiobook_genres_replace``, reads the names
+    the work holds through the list, so a change that reads one of them
+    otherwise moves it (#1347 S8).
+
+    Only Tidy and add does: it renames, drops and keeps them. Fill only writes
+    only to an empty field, and its audiobook format-word rule reads no list.
+    Replace writes the offered genres alone; were it to keep the unknown names
+    it now removes, it would read them too and belong here.
+    """
+    return option.split(":", 1)[0] == "add"
+
+
 def genre_name_digest(name_key: str) -> str:
     """The token a name travels as and is stored by: its key's digest."""
     return hashlib.sha256(name_key.encode("utf-8")).hexdigest()
@@ -726,9 +784,12 @@ __all__ = [
     "genre_id_for_starter",
     "genre_name_digest",
     "genre_name_key",
+    "genres_option_reads_held_names",
     "parse_genre_list",
     "refuse_genre_list_change",
+    "replace_genres",
     "report_genre_names",
     "starter_effective_list",
     "starter_genre_list",
+    "tidy_genres",
 ]

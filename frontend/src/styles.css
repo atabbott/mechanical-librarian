@@ -2079,6 +2079,8 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
 .cm-policy-mode-control .cm-segmented { grid-template-columns:repeat(auto-fit,minmax(min(100%,5.25rem),1fr)); }
 .cm-policy-disclosures { display:flex; flex-wrap:wrap; column-gap:1.1rem; min-width:0; }
 .cm-policy-disclosures > .cm-disclosure[open] { flex-basis:100%; }
+/* One width for a field's note and its choices, whatever their font size (#1347). */
+.cm-policy-field .cm-disclosure > :is(p, ul) { max-width:24rem; }
 .cm-policy-disclosures > .cm-disclosure > summary { padding:0; border:0; background:none; text-decoration:underline; text-underline-offset:3px; }
 @media (max-width:760px) {
   /* Phones: the workspace is the page, not a card inside it, and each ledger row's Details is one width.

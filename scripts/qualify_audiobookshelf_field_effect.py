@@ -1730,10 +1730,12 @@ def _qualification_hardcover_client(
         # Hardcover covers are admitted only from its asset host; the remote
         # read itself is patched, so no socket opens.
         cover = {"url": "https://assets.hardcover.app/qualification/cover.png"}
+        # A genre the shipped genre list holds, so Automatic reads it as one
+        # (#1347).
         tags = [
             {
                 "id": 1,
-                "tag": "Qualification Fiction",
+                "tag": "Fantasy",
                 "tag_category": {"id": 1, "category": "Genre"},
             },
             {"id": 2, "tag": "Guarded", "tag_category": {"id": 2, "category": "Mood"}},
@@ -1753,6 +1755,8 @@ def _qualification_hardcover_client(
                 }
             ],
             "taggings": [{"id": 1, "tag_id": 1}, {"id": 2, "tag_id": 2}],
+            "users_count": 100,
+            "genre_votes": [{"tag": "Fantasy", "category": "Genre", "count": 5}],
         }
         if body.get("operationName") == "BooksByTitleAuthor":
             # The books-first WORK search answers books and tags alone.

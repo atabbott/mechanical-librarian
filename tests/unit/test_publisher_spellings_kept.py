@@ -36,6 +36,7 @@ from mechanical_librarian.application.field_effects import (
 from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalAssessment, ProposalSet
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -180,7 +181,12 @@ def test_a_keep_must_cite_exactly_what_its_spellings_stand_on(
         tmp_path / "state.sqlite3", CURRENT.upper()
     )
     case = ReviewCase.create(proposal, report)
-    assert _automatic_decision_value(decision, case, report, proposal, outcome) is None
+    assert (
+        _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )
+        is None
+    )
 
     # The same outcome with other citations, each identity made to agree with it.
     index, source = next(
@@ -231,7 +237,9 @@ def test_a_keep_must_cite_exactly_what_its_spellings_stand_on(
         source_outcome_id=changed.outcome_id,
     )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
-        _automatic_decision_value(rebound, case, report, proposal, altered)
+        _automatic_decision_value(
+            rebound, case, report, proposal, altered, starter_genre_list()
+        )
 
 
 @pytest.mark.parametrize("which", (0, 1), ids=("first", "second"))
@@ -255,4 +263,6 @@ def test_every_kept_spelling_must_hold_the_current_value(
         lambda destination, current, value: value != kept[which],
     )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
-        _automatic_decision_value(decision, case, report, proposal, outcome)
+        _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )

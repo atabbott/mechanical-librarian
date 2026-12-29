@@ -16,6 +16,7 @@ from mechanical_librarian.application.metadata_policy import (
 from mechanical_librarian.domain.automatic_decision import (
     audiobook_title_subtitle_bundle,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
@@ -243,7 +244,14 @@ def test_the_preview_shows_a_title_and_subtitle_pair_that_no_longer_binds() -> N
             )
         )
         outcomes = ShadowOutcomeSet.create(
-            case, decisions, policy, 2, report, proposal, media_kind="audiobook"
+            case,
+            decisions,
+            policy,
+            2,
+            report,
+            proposal,
+            media_kind="audiobook",
+            genre_list=starter_genre_list(),
         ).outcomes
         return audiobook_title_subtitle_bundle(
             tuple(
@@ -703,6 +711,7 @@ def _preview_and_stored(
         report,
         proposal,
         media_kind=review.media_kind,
+        genre_list=starter_genre_list(),
     )
     return row.draft, next(
         outcome for outcome in stored.outcomes if outcome.destination == destination

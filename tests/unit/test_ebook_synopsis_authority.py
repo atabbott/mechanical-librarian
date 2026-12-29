@@ -8,6 +8,7 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from tests.support.ebook_synopsis import publish_synopsis_preview, synopsis_report
 
 
@@ -356,7 +357,9 @@ def test_persisted_authority_reconstructs_exact_winner(tmp_path, substitution):
                 "SELECT document FROM shadow_decision_outcomes"
             ).fetchone()[0]
         )
-        assert _automatic_decision_value(decision, case, report, proposal, outcome) == {
+        assert _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        ) == {
             "kind": "text",
             "value": "A voyage reveals a hidden city.",
         }
@@ -423,7 +426,9 @@ def test_persisted_authority_reconstructs_exact_winner(tmp_path, substitution):
         else:
             report = synopsis_report(current="Existing.\n\nParagraph.")
         with pytest.raises(FieldEffectError, match="authority_binding"):
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
 
 
 def test_actual_policy_preview_explains_retained_placeholder(tmp_path):

@@ -351,6 +351,13 @@ changes, each a map keyed by policy category.
 | `asin` | `preserve_exact`, `ebook_manifestation` |
 | `explicit` | `unsupported`, `adult_product` |
 
+All three `genres` options read genres through the library's
+[genre list](../product/genres.md). `fill_empty` (Fill only) fills empty
+genres. `add` (Tidy and add) renames genres through the list, removes the names
+it leaves out and adds the sources' genres when a source gives any. `replace`
+(Replace) puts the sources' genres in place
+([Genres and tags](../product/automation-policy.md#genres-and-tags)).
+
 A destination is one of `ask`, `ignore`, `automatic` or `unsupported`. The
 built-in destination of `explicit` is `unsupported`.
 

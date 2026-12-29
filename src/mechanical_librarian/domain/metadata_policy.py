@@ -15,6 +15,7 @@ from typing import Final, Literal, Mapping
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_PASSING_AUTOMATIC_OPTIONS,
 )
+from mechanical_librarian.domain.genre_list import genres_option_reads_held_names
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
     F20_RICH_FIELDS,
@@ -270,4 +271,15 @@ def resolve_policy(profile: MetadataPolicyProfile, library: object, override: ob
     return ResolvedMetadataPolicy(profile.policy_id, library, tuple(sorted(options.items())), tuple(sorted(destinations.items())))
 
 
-__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "resolve_policy"]
+
+def reads_held_genres(policy: ResolvedMetadataPolicy) -> bool:
+    """Whether Automatic decides this resolution's genres from the names a
+    work holds as well as the ones its sources send (#1347 S8): a set read
+    under it names how its list reads the held names too."""
+    return dict(policy.destinations).get(
+        "genres"
+    ) == "automatic" and genres_option_reads_held_names(
+        dict(policy.options).get("genres", "")
+    )
+
+__all__ = ["DEFAULT_OPTIONS", "DESTINATIONS", "MetadataPolicyError", "MetadataPolicyProfile", "OPTION_CATALOGUE", "POLICY_SCHEMA_VERSION", "ResolvedMetadataPolicy", "reads_held_genres", "resolve_policy"]

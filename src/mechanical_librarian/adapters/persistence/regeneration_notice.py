@@ -37,15 +37,23 @@ run's ledger formats before and after name the migration steps it ran, and
 those steps' words say what they reset (#2156). A step resets only once the
 owner confirmed it, so a run that crossed one reset it; nothing more is
 stored.
+
+What the notice names as a changed option is read from the same runs: a run
+that crossed the derived version from which an option means something new,
+while a configured library's current resolution sends that option to
+Automatic (#1347).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from typing import cast
+from typing import Final, cast
 
 from mechanical_librarian.adapters.persistence import ledger_migrations
+from mechanical_librarian.adapters.persistence.genre_lists import (
+    current_library_resolution,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
@@ -190,6 +198,19 @@ _FORMATS_SQL = (
     "AND regeneration_id<=:regeneration ORDER BY regeneration_id"
 )
 _REVIEWER_REQUESTS_SQL = "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests"
+# The derived version from which Add missing values for genres is Tidy and
+# add (#1347): a regeneration that crossed it changed what the option does.
+GENRES_ADD_TIDIES_FROM: Final = 79
+# Whether one of those regenerations crossed it; the notice then names it
+# for a configured library whose current resolution has genres on Tidy and
+# add with Automatic deciding them.
+_GENRES_ADD_TIDIES_SQL = (
+    "SELECT EXISTS(SELECT 1 FROM derived_regenerations "
+    f"WHERE regeneration_id>{_LAST_DISMISSED} "
+    "AND regeneration_id<=:regeneration "
+    f"AND derived_version_before<{GENRES_ADD_TIDIES_FROM} "
+    f"AND derived_version_after>={GENRES_ADD_TIDIES_FROM})"
+)
 
 
 class ReviewerRequestCounting(ConnectionScoped):
@@ -285,6 +306,18 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                         for word in step.reset_words
                     )
                 )
+                (crossed,) = self._connection.execute(
+                    _GENRES_ADD_TIDIES_SQL, listed
+                ).fetchone()
+                tidies = crossed and any(
+                    resolved is not None
+                    and dict(resolved.options).get("genres") == "add"
+                    and dict(resolved.destinations).get("genres") == "automatic"
+                    for resolved in (
+                        current_library_resolution(self._connection, library)
+                        for library in sorted({library for _, library in configured})
+                    )
+                )
                 notice = RegenerationNotice(
                     regeneration_id=regeneration_id,
                     derived_epoch=epoch,
@@ -300,6 +333,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     reviewer_requests=requests,
                     writes_kept_for_readback=readback,
                     reset=reset,
+                    changed_options=("genres_add_tidies",) if tidies else (),
                 )
             transaction.commit()
             return notice

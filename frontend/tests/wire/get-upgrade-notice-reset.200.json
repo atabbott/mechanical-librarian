@@ -3,6 +3,7 @@
     "notice": {
       "added_destinations": [],
       "asked_again": 0,
+      "changed_options": [],
       "kept": 0,
       "not_yet_checked": 0,
       "policy_check_settled": false,
@@ -15,7 +16,7 @@
       "set_aside_total": 0,
       "writes_kept_for_readback": 0
     },
-    "schema_version": "upgrade-notice-v5"
+    "schema_version": "upgrade-notice-v6"
   },
   "method": "GET",
   "path": "/api/v1/upgrade-notice",

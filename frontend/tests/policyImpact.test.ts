@@ -51,8 +51,21 @@ describe('policy impact projections', () => {
       }),
       'automatic',
     ).value
-    expect(genres).toBe('Fantasy, Adventure')
+    expect(genres).toBe('Fantasy · Adventure')
     expect(`${series} ${genres}`).not.toMatch(/[[\]{}"]/u)
+  })
+
+  it('joins every list of names with a middle dot, as the case page does (#1347)', () => {
+    // A name may hold a comma, so a comma join could not tell two names from one.
+    const tidy = field({
+      current_value: ['Zorblax', 'Fantasy Fiction'],
+      desired_value: ['Zorblax', 'Fantasy', 'Horror, Gothic'],
+      field: 'genres',
+    })
+    expect(policyCell(tidy, 'automatic').value).toBe('Zorblax · Fantasy · Horror, Gothic')
+    expect(policyCell(tidy, 'ask').value).toBe('Zorblax · Fantasy · Horror, Gothic')
+    const tags = field({ desired_value: ['Book club', 'Signed'], field: 'tags' })
+    expect(policyCell(tags, 'automatic').value).toBe('Book club · Signed')
   })
 
   it('reads an Ask me change as a value left to the owner (#1286)', () => {

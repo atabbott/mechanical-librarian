@@ -844,6 +844,41 @@ describe('Library review ownership', () => {
     },
   )
 
+  it('says Automatic set the genres through the genre list, and shows the value it wrote (#1347)', async () => {
+    const getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+      items: [
+        {
+          category: 'automatic',
+          occurredAt: 1786000000,
+          destination: 'genres' as const,
+          outcome: 'candidate',
+          // Tidy and add keeps the unknown name, renames and adds.
+          previousValue: { kind: 'list', value: ['Zorblax', 'Fantasy Fiction'] },
+          selectedValue: { kind: 'list', value: ['Zorblax', 'Fantasy', 'Horror'] },
+        },
+        {
+          category: 'automatic',
+          occurredAt: 1786000000,
+          destination: 'authors' as const,
+          outcome: 'candidate',
+          previousValue: { kind: 'list', value: ['Old Author'] },
+          selectedValue: { kind: 'list', value: ['New Author'] },
+        },
+      ],
+    }))
+    renderRoute('/review/case-1?field=title&subview=history', { ...createHttp(), getHistory })
+    const genres = (await screen.findByRole('heading', { name: 'Genres' })).closest('article')
+    if (!genres) throw new Error('genres history article required')
+    expect(genres.querySelector('p')).toHaveTextContent(
+      'Automatic set the genres through your genre list.',
+    )
+    expect(genres).toHaveTextContent('Zorblax · Fantasy Fiction')
+    expect(genres).toHaveTextContent('Zorblax · Fantasy · Horror')
+    expect(genres).not.toHaveTextContent('proposed')
+    const authors = screen.getByRole('heading', { name: 'Authors' }).closest('article')
+    expect(authors).toHaveTextContent('Automatic chose a proposed value.')
+  })
+
   it('keeps Back first during diagnostic loading and typed read failure without retry', async () => {
     const pending = new Promise<CaseDetailView>(() => undefined)
     renderRoute('/review/case-1?lens=needs_attention&field=title&subview=evidence', {

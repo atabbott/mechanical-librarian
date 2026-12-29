@@ -13,6 +13,15 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.domain.genre_list import genre_name_digest, genre_name_key
+from mechanical_librarian.domain.metadata_policy import (
+    DEFAULT_OPTIONS,
+    OPTION_CATALOGUE,
+    MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
+    human_review_destinations,
+    reads_held_genres,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     FileFacts,
@@ -148,12 +157,14 @@ def genre_store(
 
 
 def prepare_again(
-    repository: SQLiteMetadataReportRepository, items: tuple[str, ...]
+    repository: SQLiteMetadataReportRepository,
+    items: tuple[str, ...],
+    resolved: ResolvedMetadataPolicy | None = None,
 ) -> list[str]:
     """Finish preparing each work's current report again under its library's
-    current genre list, as the preparation scan does after a change restarts
-    it: its new case is current and its work complete. Returns the new case
-    ids."""
+    current genre list, and the `resolved` policy when one was saved, as the
+    preparation scan does after a change restarts it: its new case is current
+    and its work complete. Returns the new case ids."""
     _, reader = repository.current_genre_list(LIBRARY)
     cases = []
     for item in items:
@@ -161,7 +172,17 @@ def prepare_again(
             "SELECT report_id FROM current_review_packages WHERE item_id=?", (item,)
         ).fetchone()
         report = MetadataReport.from_json(repository.get(report_id))
-        proposal = evaluate_report(report, genre_list=reader)
+        proposal = (
+            evaluate_report(report, genre_list=reader)
+            if resolved is None
+            else evaluate_report(
+                report,
+                resolved.resolved_id,
+                human_review_destinations(resolved),
+                genre_list=reader,
+                reads_held_genres=reads_held_genres(resolved),
+            )
+        )
         repository.publish_proposal(proposal)
         case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
         with repository._connection:
@@ -179,3 +200,36 @@ def prepare_again(
             )
         cases.append(case_id)
     return cases
+
+
+def save_genres_policy(
+    repository: SQLiteMetadataReportRepository,
+    option: str,
+    destination: str = "automatic",
+    library: str = LIBRARY,
+) -> ResolvedMetadataPolicy:
+    """Save a policy whose genres take `option` and go to `destination`, every
+    other field asking, as the owner's Policy save does, which prepares every
+    work again (#1347 S8). Returns the library's resolution."""
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    } | {"genres": destination}
+    profile = MetadataPolicyProfile.create(
+        f"Genres {option} {destination}",
+        dict(DEFAULT_OPTIONS) | {"genres": option},
+        destinations,
+    )
+    resolved = resolve_policy(profile, library)
+    active, generation = repository._connection.execute(
+        "SELECT active_policy_id,generation FROM metadata_policy_state"
+    ).fetchone()
+    repository.create_metadata_policy_draft(profile.canonical_json)
+    repository.activate_metadata_policy(
+        profile.policy_id,
+        active,
+        ((library, resolved.resolved_id, resolved.canonical_json),),
+        generation + 1,
+        expected_active_generation=generation,
+    )
+    return resolved

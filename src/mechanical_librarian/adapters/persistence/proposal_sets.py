@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
     record_proposal_genre_list,
+    resolution_reads_held_genres,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_live_set import (
@@ -162,6 +163,11 @@ class SQLiteProposalSetRepository(ConnectionScoped):
                         proposal_set.resolved_policy_id,
                         derived_epoch=epoch,
                         genre_list=genre_list.reader,
+                        reads_held_genres=resolution_reads_held_genres(
+                            self._connection,
+                            proposal_set.resolved_policy_id,
+                            report.target.library,
+                        ),
                     ).to_json()
                 )
             ):

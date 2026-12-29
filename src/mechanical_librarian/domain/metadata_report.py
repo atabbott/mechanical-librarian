@@ -157,7 +157,9 @@ if TYPE_CHECKING:
 # by ISBN to one that is not reads `not_an_isbn` (#2452).
 # v95: each manifest track states its declared disc, and sequence is the
 # declared track number, not the play position (#1343).
-REPORT_SCHEMA = "metadata-report-v95"
+# v96: a Hardcover genre is read from its readers' votes and states how many it
+# has (`votes`), where v95 read a book's first 32 taggings (#1347).
+REPORT_SCHEMA = "metadata-report-v96"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v8"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -249,6 +251,8 @@ COVER_ONLY_AUDIOBOOK_AUTHORITIES = frozenset({"itunes_search"})
 MAX_CONTRIBUTIONS = 16
 MAX_SERIES = 16
 MAX_TAGS = 32
+# The most votes a genre claim states; a source's count above it is not one.
+MAX_GENRE_VOTES = 2_147_483_647
 MAX_SCALAR_CHARACTERS = 512
 MAX_DESCRIPTION_CHARACTERS = 16_384
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -2165,6 +2169,9 @@ class ProviderClaim:
     # it: "Name - translator" (#1878). The claim's value is the name before
     # the suffix; like `formatted`, the claim's identity never reads it.
     listed_credit: str | None = None
+    # How many readers gave a genre its name, where the source counts them
+    # (#1347). Like `formatted`, the claim's identity never reads it.
+    votes: int | None = None
 
     def __post_init__(self) -> None:
         if _REFERENCE.fullmatch(
@@ -2180,6 +2187,13 @@ class ProviderClaim:
             or listed_translator_name(self.listed_credit) != self.value
         ):
             raise ReportValueError("provider claim listed credit is invalid")
+        if self.votes is not None and (
+            self.kind is not ClaimKind.GENRE
+            or self.state is not FieldState.VALID
+            or type(self.votes) is not int
+            or not 1 <= self.votes <= MAX_GENRE_VOTES
+        ):
+            raise ReportValueError("provider claim votes are invalid")
         if self.formatted is not None:
             if (
                 self.kind is not ClaimKind.DESCRIPTION
@@ -2390,6 +2404,7 @@ class ProviderClaim:
                 if self.listed_credit is not None
                 else {}
             ),
+            **({"votes": self.votes} if self.votes is not None else {}),
         }
 
 
@@ -10755,6 +10770,8 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
     described = type(value) is dict and value.get("kind") == ClaimKind.DESCRIPTION.value
     # Present only on a listed translator (#1878); an explicit null is refused.
     listed = type(value) is dict and "listed_credit" in value
+    # Present only on a genre whose source counts its votes (#1347).
+    voted = type(value) is dict and "votes" in value
     item = _object(
         value,
         {
@@ -10773,7 +10790,8 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
             "value",
         }
         | ({"formatted"} if described else set())
-        | ({"listed_credit"} if listed else set()),
+        | ({"listed_credit"} if listed else set())
+        | ({"votes"} if voted else set()),
     )
     formatted = item.get("formatted")
     if formatted is not None and type(formatted) is not str:
@@ -10781,6 +10799,9 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
     listed_credit = item.get("listed_credit")
     if listed and type(listed_credit) is not str:
         raise ReportValueError("provider claim listed credit is invalid")
+    votes = item.get("votes")
+    if voted and type(votes) is not int:
+        raise ReportValueError("provider claim votes are invalid")
     links = tuple(_comparison_link_from_data(link) for link in _list(item["links"]))
     return ProviderClaim(
         item["reference"],
@@ -10804,6 +10825,7 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
         ),
         formatted,
         listed_credit,
+        votes,
     )
 
 

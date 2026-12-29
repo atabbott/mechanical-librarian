@@ -19,6 +19,7 @@ from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.providers.visible_text import read_description
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
@@ -71,6 +72,7 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import (
@@ -90,7 +92,6 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_recording,
     provider_candidate_supports_complete_narrators,
     select_language_representation,
-    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.reviewer_decision_summary import creator_role_evidence
@@ -101,6 +102,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
+    sourceless_genre_tidy,
     unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
@@ -184,6 +186,11 @@ def _unaccepted_recording_genres(
     fill = unaccepted_recording_genre_fill(
         report,
         decision.policy_option.split(":", 1)[0],
+        next(
+            result
+            for result in proposal_set.results
+            if result.destination is TargetDestination.GENRES
+        ),
         level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
     )
     return fill is not None and fill.alternative_id == decision.candidate_id
@@ -320,8 +327,13 @@ def _automatic_decision_value(
     report: MetadataReport,
     proposal_set: ProposalSet,
     source_outcome: ShadowOutcomeSet,
+    genre_list: GenreList,
 ) -> object:
-    """Project one persisted automatic decision to its exact target envelope."""
+    """Project one persisted automatic decision to its exact target envelope.
+
+    ``genre_list`` is the list ``proposal_set`` was read with: genres are
+    tidied and replaced through it as the preview did (#1347).
+    """
     if (
         audiobook_identity(decision.policy_category, decision.policy_option) is not None
         and report.audio is None
@@ -570,20 +582,21 @@ def _automatic_decision_value(
             and not source.combination_ids
         ):
             selected = union.to_data()
-    if selected is None and decision.policy_category == "genres":
-        # Automatic decides genres as their sources name them, which the
-        # case's list-read alternatives need not hold (ADR-0118, decision 10).
-        selected = next(
-            (
-                item.to_data()
-                for item in source_named_genre_result(
-                    report,
-                    level_fill_evidence(report, proposal_set, TargetDestination.GENRES),
-                ).alternatives
-                if item.alternative_id == decision.candidate_id
-            ),
-            None,
+    if selected is None and decision.destination == "genres":
+        # Tidy and add with no source beside it cites nothing: it is derived
+        # again from this set, the names the book holds and the set's list.
+        tidy = sourceless_genre_tidy(
+            report, proposal_set, decision.policy_option.split(":", 1)[0], genre_list
         )
+        if (
+            decision.policy_category == "genres"
+            and tidy is not None
+            and tidy.waits_for is None
+            and tidy.candidate_id == decision.candidate_id
+            and not source.citation_ids
+            and not source.combination_ids
+        ):
+            selected = {"value": {"kind": "list", "value": list(tidy.genres)}}
     if selected is None:
         raise FieldEffectError("authority_binding")
     if audiobook_title_candidate_bundle(
@@ -723,6 +736,7 @@ def _automatic_decision_value(
                     decision.policy_option,
                     value,
                     pre_value,
+                    genre_list=genre_list,
                 )
             else:
                 value = project_f20_automatic_decision_value(
@@ -730,6 +744,7 @@ def _automatic_decision_value(
                     decision.policy_option,
                     value,
                     pre_value,
+                    genre_list=genre_list,
                 )
         except RichMetadataPreviewError as error:
             raise FieldEffectError("authority_binding") from error
@@ -1168,6 +1183,9 @@ def _validate_automatic_no_change(
             report,
             proposal_set,
             source_outcome,
+            proposal_genre_list(
+                connection, proposal_set.proposal_set_id, report.target.library
+            )[1],
         )
     if decision.outcome == "keep_current":
         if value is not None:
@@ -1175,8 +1193,7 @@ def _validate_automatic_no_change(
         desired = pre_value
     else:
         # `_automatic_decision_value` already bound any other candidate, which
-        # need not be one of the case's alternatives: a genre list as its
-        # source names it, or an audiobook's tag union.
+        # need not be one of the case's alternatives: an audiobook's tag union.
         if type(decision) is CoverAutomaticDecision and not any(
             type(item) is dict and item.get("alternative_id") == decision.candidate_id
             for item in alternatives or ()
@@ -1422,6 +1439,9 @@ def _validate_companion_decisions(
             report,
             documents.proposal_of(case, proposal_row[0]),
             documents.outcome(outcome_row[0]),
+            proposal_genre_list(
+                connection, decision.proposal_set_id, report.target.library
+            )[1],
         )
         target_field = canonical_target_fields(report.target.fields)[
             TargetDestination(member.destination)

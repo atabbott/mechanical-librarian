@@ -461,6 +461,15 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     // A current cover is replaced only as Current covers allows (#1363).
     if (field.key === 'cover_order') return 'Fills an empty cover.'
     if (field.key === 'language_rendering') return `${operationScopeLabels.fill_or_respell}.`
+    // Genres are read through the library's genre list (#1347).
+    if (field.key === 'genres')
+      return option === 'add'
+        ? 'Renames, removes and adds genres through your genre list.'
+        : option === 'replace'
+          ? "Replaces genres with the sources' genres."
+          : media === 'audiobook'
+            ? 'Fills empty genres, or genres that name only the format.'
+            : 'Fills empty genres.'
     const grouped = new Map<TargetDestination, string[]>()
     for (const entry of available) {
       if ('operation_scope' in entry)
@@ -739,15 +748,30 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                     automaticEffect(field, option, 'ebook') === 'Not offered.' &&
                     automaticEffect(field, option, 'audiobook') === 'Not offered.' ? null : (
                       <p className="cm-policy-media-scope">
-                        <strong>Automatic on ebooks:</strong>{' '}
-                        {automaticEffect(field, option, 'ebook')}
-                        <br />
-                        <strong>Automatic on audiobooks:</strong>{' '}
-                        {automaticEffect(field, option, 'audiobook')}
+                        {/* Genres says one line where both kinds of book read the same. */}
+                        {field.key === 'genres' &&
+                        automaticEffect(field, option, 'ebook') ===
+                          automaticEffect(field, option, 'audiobook') ? (
+                          <>
+                            <strong>Automatic on ebooks and audiobooks:</strong>{' '}
+                            {automaticEffect(field, option, 'ebook')}
+                          </>
+                        ) : (
+                          <>
+                            <strong>Automatic on ebooks:</strong>{' '}
+                            {automaticEffect(field, option, 'ebook')}
+                            <br />
+                            <strong>Automatic on audiobooks:</strong>{' '}
+                            {automaticEffect(field, option, 'audiobook')}
+                          </>
+                        )}
                       </p>
                     )}
                     <div className="cm-policy-disclosures">
-                      {data.state.audiobook_qualification.some(
+                      {/* Genres' audiobook operations are the qualification's
+                          words; the audiobooks line above says what happens. */}
+                      {field.key !== 'genres' &&
+                      data.state.audiobook_qualification.some(
                         (entry) => entry.field === field.key && entry.option === option,
                       ) ? (
                         <Disclosure summary="Audiobook operations">
@@ -776,6 +800,11 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                           <p>
                             One source can be enough for a series. Its number comes from that source
                             and is not checked for each work.
+                          </p>
+                        ) : null}
+                        {field.key === 'genres' ? (
+                          <p>
+                            When two sources share no genre, Automatic leaves the genres to you.
                           </p>
                         ) : null}
                         <ul>

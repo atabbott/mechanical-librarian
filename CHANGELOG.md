@@ -987,16 +987,21 @@ brackets are GitHub issues.
   through a shipped list of 62 genres. Each source name becomes the genre it
   means, or two where it states both ("Romantasy" is Romance and Fantasy). A
   name the list leaves out or does not know is not offered, Audible's shelves
-  under the top one now count, and two sources that share a genre are offered
-  as one list. Automatic still writes genres as the source named them. After
+  under the top one now count, and two sources that share a genre are offered as
+  one list. A Hardcover genre needs at least three votes from readers, and more
+  than half those of the book's most voted genre; Hardcover is asked about each
+  book again, and books with many tags now get genres. Automatic now reads
+  genres through your genre list under Fill only, Tidy and add (formerly Add
+  missing values) and Replace. Tidy and add tidies a reviewed book's genres even
+  when no source gives it one, once every lookup of the book has answered. After
   the upgrade, a genres answer is asked again where the list reads that book's
   genres differently from its sources' names (#1347).
 - **Ledger migration.** Library has a Genres view for each library's genre
   list. It lists first the names your works hold or your sources send that the
   list does not know, with how many works use each. Map a name to one or two
   genres, leave it out or add it as a genre, and rename, add or remove genres.
-  The genres offered for your choice follow your list. No work's genres change,
-  and Automatic still writes them as the source named them (#1347).
+  The genres offered for your choice follow your list. A change to the list
+  changes no work's genres by itself (#1347).
 - **Ledger migration.** In Library → Genres, Apply writes your answer for a
   name to up to 200 works that hold it at a time, in place of the name. Each
   work gets your own choice for its genres, written and checked like any other.

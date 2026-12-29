@@ -18,6 +18,7 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
 )
 from mechanical_librarian.domain.field_value_comparison import title_identity_key
+from mechanical_librarian.domain.genre_list import GenreList
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -775,10 +776,16 @@ def _unaccepted_recording_genres(
     report: MetadataReport,
     option: str,
     preview: RichFieldPreview,
+    proposal: ProposalSet,
     level: LevelEvidence | None,
 ) -> bool:
     """Whether the genre fill beside an unaccepted recording is this value's."""
-    fill = unaccepted_recording_genre_fill(report, option, level)
+    result = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.GENRES
+    )
+    fill = unaccepted_recording_genre_fill(report, option, result, level)
     return fill is not None and fill.alternative_id == preview.source_candidate_id
 
 
@@ -839,6 +846,7 @@ def _rich_routing(
                         report,
                         options["genres"],
                         rich["genres"],
+                        proposal,
                         level
                         or level_fill_evidence(
                             report, proposal, TargetDestination.GENRES
@@ -1300,9 +1308,12 @@ class ShadowOutcomeSet:
         proposal: ProposalSet,
         *,
         media_kind: str,
+        genre_list: GenreList,
         work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
     ) -> "ShadowOutcomeSet":
         """Project one case's decisions under the policy that governs it.
+
+        `genre_list` is the list `proposal` was read with (#1347).
 
         `media_kind` is stated by the caller rather than inferred here: what a
         projection may do to a recording is the whole subject of F46, so the
@@ -1340,10 +1351,14 @@ class ShadowOutcomeSet:
         routed = _reason_routed_proposals(case)
         routing = _rich_routing(
             # The live projection's call is exactly as it was.
-            compile_rich_metadata_preview(policy, report, proposal)
+            compile_rich_metadata_preview(policy, report, proposal, genre_list)
             if work_identity_level is WorkIdentityLevel.IDENTIFIER
             else compile_rich_metadata_preview(
-                policy, report, proposal, work_identity_level=work_identity_level
+                policy,
+                report,
+                proposal,
+                genre_list,
+                work_identity_level=work_identity_level,
             ),
             report,
             proposal,

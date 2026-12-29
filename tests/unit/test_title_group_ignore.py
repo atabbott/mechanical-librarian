@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -211,4 +212,6 @@ def test_an_automatic_title_beside_an_ignored_series_projects(
     assert titles
     assert outcome is not None
     for decision in titles:
-        _automatic_decision_value(decision, case, stored, proposal, outcome)
+        _automatic_decision_value(
+            decision, case, stored, proposal, outcome, starter_genre_list()
+        )

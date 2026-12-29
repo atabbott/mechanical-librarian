@@ -641,8 +641,9 @@ genre name makes one ordinary `owner_entered` genres decision for each work
 that holds the name, at most 200 works a request. Its value is the work's own
 genres with every spelling of the name replaced, where the first stood, by the
 one or two genres the name means, or removed when the name is left out; no
-other genre moves or is repeated. A work whose only genre is the name, or that
-would hold more than 32 genres, is skipped.
+other genre moves or is repeated. A work that would hold more than 32 genres
+is skipped, and so is one whose only genre is the name when the name is left
+out.
 
 That value may lie outside the subset union of the work's offer. It is
 admitted only beside the append-only `genre_answer_application_works` row
