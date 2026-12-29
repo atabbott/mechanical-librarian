@@ -1059,6 +1059,8 @@ def test_promotion_replaces_incomplete_state_with_normal_owner_authority() -> No
 
     encoded = connection.execute("SELECT document FROM owner_settings").fetchone()[0]
     assert f'"schema_version":"{OWNER_SETTINGS_SCHEMA}"' in encoded
+    # A new install starts at the shipped Book matching level (ADR-0096, #1418).
+    assert '"matching":{"work_identity":"title_and_creator"}' in encoded
     assert connection.execute(
         "SELECT field_id,value FROM owner_setting_secrets ORDER BY field_id"
     ).fetchall() == [

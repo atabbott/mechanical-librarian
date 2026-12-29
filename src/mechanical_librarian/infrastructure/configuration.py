@@ -399,7 +399,7 @@ class ReviewInput(_Closed):
     description_automatic_application: StrictBool = False
     # Book matching (#1355, ADR-0096): the closed `review.work_identity`
     # levels. No other source sets it.
-    work_identity: WorkIdentityLevelValue = "identifier"
+    work_identity: WorkIdentityLevelValue = "title_and_creator"
     cover_taste_build_daily_requests: Annotated[StrictInt, Field(ge=1, le=100)] = 8
     cover_taste_judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
         5_000
