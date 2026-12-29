@@ -667,34 +667,25 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 
 - Status: proposed (2026-12-29)
 
-The first two rules only keep an ebook's current title. Neither writes or
-offers one. They cover ebooks alone because both answer the ISBN-led election
-of ADR-0075, which a recording's title never goes through.
+The first two rules keep an ebook's current title and never write or offer
+one. They leave out audiobooks, whose titles never go through ADR-0075's
+election.
 
-1. *One source that disagrees.* The current title is kept
-   (`current_title_most_stated`) when all of these hold:
-   - the file's own metadata states it, and nothing else in the file states
-     another title;
-   - at least two independent sources state it on records that carry the
-     book's authors, and the book's own ISBN found one of those records;
-   - no more than one source states any other title, on however many records.
+1. *One source that disagrees.* The current title is kept when the file states
+   it and no other, at least two independent sources state it with the book's
+   authors, one of them found by the book's own ISBN, and no more than one
+   source states any other title.
+2. *A title with no rival.* The current title is kept when it is the only one
+   offered and every record from the book's own ISBN states it.
+3. *Back pages.* A front-matter heading, such as "Copyright", is not read as a
+   title at the back of the file either (#2250, rule 1).
 
-   The records that state another title, and the works they name, then set
-   nothing apart, even one the book's own ISBN found.
-2. *A title with no rival.* ADR-0075's election no longer turns a kept title
-   into a question when the current title is the only one offered and every
-   record the book's own ISBN found states it. Another title on such a record
-   still asks, because nothing then outnumbers it.
-3. *Back pages.* Rule 1 of #2250 also covers a heading at the back of the
-   file, where many files keep their copyright page.
-
-For both keeps, no record that states the current title alone may differ from
-the book in language, translator, adapter or abridger, or leave out an author
-the opening pages name. The book the owner linked still decides against both,
-and a title that no safe bibliographic combination carries still asks. The
-authors keep their own rules, so a record with other authors makes them ask,
-not the title. A cover is held as before when most covers belong to the other
-work ([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
+Both keeps still ask when the book the owner linked has another title, when a
+record that agrees differs from the book in language, translator, adapter or
+abridger or leaves out an author the opening pages name, and when no safe
+bibliographic combination carries the title. The authors keep their own rules.
+A cover of the other work is held as before
+([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).
 
 **Evidence.** A replay of the builds before and after over a full library
 copy, with every title it keeps read against the sources.
