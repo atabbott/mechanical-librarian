@@ -96,8 +96,10 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalResult,
     ProposalSet,
     ProposalValueKind,
-    case_series_names,
+    bibliographic_tokens,
     canonical_target_fields,
+    case_series_names,
+    contains_exact_component,
     level_evidence,
     level_fill_evidence,
     malformed_identifier,
@@ -1806,6 +1808,25 @@ def _corroborating_subtitle_references(
     return _subtitle_corroboration(report, candidate)[0]
 
 
+def _title_holds_the_one_series(
+    report: MetadataReport, result: ProposalResult
+) -> bool:
+    """Whether one series is offered, no source disagrees with it, and the
+    current title states its name (#3000)."""
+    title = canonical_target_fields(report.target.fields)[TargetDestination.TITLE].value
+    if (
+        result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        or result.reasons != ("no_safe_bibliographic_combination",)
+        or len(result.alternatives) != 1
+        or type(title) is not str
+    ):
+        return False
+    offered = cast("tuple[TargetSeries, ...]", result.alternatives[0].value.value)
+    return len(offered) == 1 and contains_exact_component(
+        bibliographic_tokens(title), bibliographic_tokens(offered[0].name)
+    )
+
+
 def _automatic_series_abstention(
     report: MetadataReport,
     result: ProposalResult,
@@ -1829,6 +1850,8 @@ def _automatic_series_abstention(
             for claim in source.claims
         ):
             return "series_membership_incomplete"
+        if _title_holds_the_one_series(report, result):
+            return "series_repeats_title"
         return (
             "series_conflicting_membership"
             if result.outcome is ProposalOutcome.UNRESOLVED_CHOICE

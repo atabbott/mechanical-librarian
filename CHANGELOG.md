@@ -36,6 +36,17 @@ brackets are GitHub issues.
     now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
     source states it.
   - A one-line "Sequel to…" note is never the description Automatic chooses.
+- **Derived regeneration required.** A series whose name is part of the book's
+  own title, such as "Tide Cycle" for "Tide Cycle and the Glass Harbour", can
+  now fill an empty series field. It used to be held back as a repeat of the
+  title. A series still held for that reason now says so, and no longer that
+  the sources disagree (#3000).
+- **Derived regeneration required.** An ebook's title is kept without asking
+  when your file and two sources agree on it, one of them found by the book's
+  own ISBN, and only one source gives another title. A title is also no longer
+  asked when the current one is the only choice and the book's own ISBN gives
+  no other. A heading such as "Copyright" at the back of a file no longer
+  counts as a title (#2999).
 - **Derived regeneration required.** With Cover on Automatic, a cover with a
   fault is now replaced, and with "When another is preferred" and "Prefer the
   edition's cover" so is a cover the book's own edition has a better match

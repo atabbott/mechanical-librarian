@@ -338,6 +338,7 @@ def _unchanged_title(
     targets: object,
     result: ProposalResult,
     observations: object,
+    keeps_disputed: bool = True,
 ) -> tuple[ProposalResult, dict[str, str]]:
     return result, {}
 
@@ -349,6 +350,12 @@ def _unchanged_authors(
     result: ProposalResult,
 ) -> ProposalResult:
     return result
+
+
+def _still_asks(
+    report: MetadataReport, result: ProposalResult, isbn_titles: set[str]
+) -> bool:
+    return False
 
 
 def _values_match_title(left: str, right: str) -> bool:
@@ -364,10 +371,16 @@ def before_2250(*, titles: bool = True, cover: bool = True) -> Iterator[None]:
     without a product option no product code would use. ``titles`` turns off
     the written-form title and author elections, which return what they
     were given; ``cover`` makes the cover title check compare as before
-    #2250, with ``values_match``. Everything is restored before the pass
+    #2250, with ``values_match``. A title with nothing else to choose, which
+    #2999 keeps, asks again too. Everything is restored before the pass
     returns, even on failure.
     """
     with (
+        _patched(
+            proposal_set,
+            "_only_the_current_title",
+            _still_asks if titles else proposal_set._only_the_current_title,
+        ),
         _patched(
             proposal_set,
             "_written_form_title_election",
@@ -742,10 +755,12 @@ def direct_title_verdict(
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return "no_current_title", None
     names_series = proposal_set._book_series_names(report, targets)
-    if proposal_set._written_form_material_variance(report, names_series):
-        return "material_variance", None
     titles = proposal_set._written_titles(report, targets)
     current_key = title_key(target.value)
+    if proposal_set._one_source_disagrees(report, targets, target.value, titles):
+        return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
+    if proposal_set._written_form_material_variance(report, names_series):
+        return "material_variance", None
     if proposal_set._current_title_kept(current_key, titles, names_series):
         return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
     series_kept = proposal_set._written_series_kept(report, targets, names_series)

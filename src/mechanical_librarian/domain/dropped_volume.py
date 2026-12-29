@@ -67,6 +67,34 @@ _SERIES_WORDS: Final = frozenset(
     "трилогия τριλογια".split()
 )
 _SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
+# What parts a title's own name from a label, a subtitle or a series beside it.
+# A full stop does so before a space, but not after an initial, "Dr" or "Mrs".
+_TITLE_PARTS: Final = re.compile(
+    r"[:;,()\[\]{}<>|/~\"\u2013\u2014\u2015\u2018\u201c\u201d\u201e\u2022\u2039\u203a]"
+    r"|[\u00ab\u00b7\u00bb\u27e8\u27e9\u3008-\u3011\u3014-\u301c]|\s-|-\s"
+    r"|(?<!\b\w)(?<!\b\w\w)(?<!\bmrs)[.!?]\s"
+)
+# "Harbour's End" holds "Harbour", and "L'int\u00e9grale" opens with an article.
+_POSSESSIVE: Final = re.compile(r"['\u2019]s\b|\b[ld]['\u2019](?=\w)", re.IGNORECASE)
+# Words that only say what a book is beside a series name: "The Glass Harbour a
+# Tide Cycle Novel", "A Tale of the Tide Cycle".
+_BOOK_WORDS: Final = frozenset(
+    "adventure book books krimi mystery novel novela novella novelle novels roman "
+    "romance saga short stories story tale tales thriller".split()
+)
+# Words that with a series name only name the whole of it, a set of its books or
+# any one of them: "The Complete Tide Cycle", "Die Tide Cycle Gesamtausgabe", "A
+# Tide Cycle Novel".
+_SET_WORDS: Final = frozenset(
+    "a an and of the all book books box boxed boxset bundle chronicles collected "
+    "collection compendium complete edition entire full novel novella novellas "
+    "novels omnibus romance saga set sets short stories story tale tales volumes "
+    "whole das de del della den der des die du e el et gli i il l la las le les "
+    "lo los und y completa completo coffret gesamtausgabe integral integrale "
+    "integrales komplett komplette krimi novela novelle roman sammelband".split()
+)
+_ARTICLES: Final = frozenset({"a", "an", "the"})
+_SEASON_WORDS: Final = frozenset({"episode", "saison", "season", "staffel"})
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -161,6 +189,50 @@ def tail_numbers_a_volume(tail: str) -> bool:
         return False
     volume, rest = found
     return re.fullmatch(r"\w+", volume) is None or re.match(r" \w", rest) is None
+
+
+def _article_apart(title: str, name: str) -> bool:
+    """Whether only "the", "a" or "an" before one of them sets a title and a
+    series name apart: a series named after its first book, "The Tidewalker"."""
+    shorter, longer = sorted(
+        (_comparable(text).split() for text in (title, name)), key=len
+    )
+    return bool(shorter) and longer[1:] == shorter and longer[0] in _ARTICLES
+
+
+def series_name_in_own_title(title: str, name: str) -> bool:
+    """Whether a title's own name holds a series name as part of it (#3000).
+
+    "Tide Cycle and the Glass Harbour" does. A label does not: the name in
+    brackets or after a colon, comma, dash or full stop, the name alone, the
+    name with a volume number, or the name beside a word such as "Novel". Nor
+    does a set, such as "The Complete Tide Cycle". A name cut short ("The Tide
+    That ...") is no name at all.
+    """
+    if name.rstrip().endswith(("...", "\u2026")):
+        return False
+    if _article_apart(title, name):
+        return True
+    title, name = (_POSSESSIVE.sub("", text) for text in (title, name))
+    own = next(
+        (part for part in _TITLE_PARTS.split(_comparable(title)) if _loose(part)), ""
+    )
+    words, inner = _loose(own).split(), _loose(name).split()
+    if not inner or leaves_only_the_series(title, name, (name,)):
+        return False
+    for index in range(len(words) - len(inner) + 1):
+        if words[index : index + len(inner)] != inner:
+            continue
+        before, after = words[:index], words[index + len(inner) :]
+        lead = [word for word in before if word not in {"a", "an", "the"}]
+        return (
+            not set(before + after) <= _SERIES_WORDS | _SET_WORDS
+            and _volume_first(" ".join(after)) is None
+            and not (after and after[0] in _SEASON_WORDS)
+            and not (before and after and set(after) <= _BOOK_WORDS | _SERIES_WORDS)
+            and not (lead[-1:] == ["of"] and set(lead[-2:-1]) & _BOOK_WORDS)
+        )
+    return False
 
 
 def _is_first(volume: str) -> bool:
@@ -271,4 +343,8 @@ def named_within(name: str, text: str) -> bool:
     return re.search(start + re.escape(inner) + end, _loose(text)) is not None
 
 
-__all__ = ["leaves_only_the_series", "tail_numbers_a_volume"]
+__all__ = [
+    "leaves_only_the_series",
+    "series_name_in_own_title",
+    "tail_numbers_a_volume",
+]

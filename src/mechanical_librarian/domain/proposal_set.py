@@ -43,6 +43,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.dropped_volume import (
     leaves_only_the_series,
+    series_name_in_own_title,
     tail_numbers_a_volume,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
@@ -2155,6 +2156,7 @@ def evaluate_report(
     genre_list: GenreList | None = None,
     level_fills: LevelFills | None = None,
     reads_held_genres: bool | None = None,
+    keeps_disputed_titles: bool = True,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
@@ -2172,6 +2174,9 @@ def evaluate_report(
     S10): the level's admissions count as representing the work for S7's
     destinations only, and nothing else differs. ``level_fills`` replays a live
     set that takes empty fields from that level (#2899).
+
+    ``keeps_disputed_titles`` off leaves out the two rules of #2999, for the
+    cover check: they settle the title, not whose covers the sources hold.
     """
     if level_fills is not None:
         if work_identity_level is not WorkIdentityLevel.IDENTIFIER:
@@ -2185,6 +2190,7 @@ def evaluate_report(
                 derived_epoch=derived_epoch,
                 genre_list=genre_list,
                 reads_held_genres=reads_held_genres,
+                keeps_disputed_titles=keeps_disputed_titles,
             )
             for value in (work_identity_level, level_fills.level)
         )
@@ -2253,7 +2259,7 @@ def evaluate_report(
             )
         if destination is TargetDestination.TITLE:
             result, title_associations, title_before = _title_result(
-                report, targets, result, observations
+                report, targets, result, observations, keeps_disputed_titles
             )
         if destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS} and (
             (
@@ -2433,6 +2439,7 @@ def _title_result(
     targets: Mapping[TargetDestination, TargetField],
     result: ProposalResult,
     observations: tuple[_Observed, ...],
+    keeps_disputed: bool,
 ) -> tuple[ProposalResult, dict[str, str], ProposalResult | None]:
     """The title elections in order, each only on what the last left open.
 
@@ -2441,7 +2448,7 @@ def _title_result(
     unresolved. Returns the result, its title associations, and the result
     before the written-form rules when they changed it.
     """
-    result = _evidence_led_title_election(report, result)
+    result = _evidence_led_title_election(report, result, keeps_disputed=keeps_disputed)
     if result.outcome is ProposalOutcome.UNRESOLVED_CHOICE and result.reasons == (
         "competing_evidence",
     ):
@@ -2455,7 +2462,7 @@ def _title_result(
         if associations:
             return result, associations, None
     elected, associations = _written_form_title_election(
-        report, targets, result, observations
+        report, targets, result, observations, keeps_disputed
     )
     if _written_form_drops_volume(report, targets, elected):
         elected, associations = result, {}
@@ -3468,8 +3475,35 @@ def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
     )
 
 
+def _only_the_current_title(
+    report: MetadataReport, result: ProposalResult, isbn_titles: set[str]
+) -> bool:
+    """Whether a kept title has no other to choose, and every record the book's
+    own ISBN found states it (#2999).
+
+    Records of other books disagree with the book, but none of their titles is
+    offered, so a question would hold the current title alone. It still asks
+    when a record of the book's own ISBN states another title, when a record
+    that agrees is of another edition or leaves out an author, and when the
+    book the owner linked goes by another title.
+    """
+    if (
+        result.outcome is not ProposalOutcome.KEEP
+        or len(result.alternatives) != 1
+        or result.alternatives[0].assessment is not ProposalAssessment.PRESERVES_TARGET
+        or type(current := result.alternatives[0].value.value) is not str
+        or not isbn_titles <= {written_title_key(current)}
+    ):
+        return False
+    targets = canonical_target_fields(report.target.fields)
+    return not (
+        _agreeing_records_differ(report, _title_witnesses(report, current)[1])
+        or _linked_title_dissents(report, current, _book_series_names(report, targets))
+    )
+
+
 def _evidence_led_title_election(
-    report: MetadataReport, result: ProposalResult
+    report: MetadataReport, result: ProposalResult, *, keeps_disputed: bool = True
 ) -> ProposalResult:
     """Test the ISBN-linked title boundary independently of companion elections."""
     if report.file.format in AUDIO_FILE_FORMATS or not result.alternatives:
@@ -3511,6 +3545,8 @@ def _evidence_led_title_election(
     supported: set[str] = set()
     isbn_bound = False
     conflict = False
+    # The titles of the records the book's own ISBN found.
+    isbn_titles: set[str] = set()
     titles: set[str] = set()
     # Only a dropped article is the same title; two articles disagree (#1496).
     articles: set[str] = set()
@@ -3603,6 +3639,11 @@ def _evidence_led_title_election(
                 ):
                     continue
                 isbn_bound = True
+                isbn_titles.update(
+                    written_title_key(c.value)
+                    for c in claims
+                    if c.kind is ClaimKind.TITLE and type(c.value) is str
+                )
                 if (
                     provider.authority is None
                     or not creator_sequence_methods(authors, local_authors)
@@ -3649,6 +3690,12 @@ def _evidence_led_title_election(
         and title_article_key(c.canonical) != title
         for c in report.local_claims
     )
+    if (
+        conflict
+        and keeps_disputed
+        and _only_the_current_title(report, result, isbn_titles)
+    ):
+        return result
     if conflict:
         return ProposalResult(
             result.destination,
@@ -4008,9 +4055,10 @@ def _record_carries_book_authors(
     return bool(book_authors) and all(same_people(values) for values in book_authors)
 
 
-def _written_titles(
+def _book_author_lists(
     report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
-) -> _WrittenTitles:
+) -> tuple[tuple[str, ...], ...]:
+    """The author lists the file and the library give this book."""
     local_authors = tuple(
         claim.observed
         for claim in report.local_claims
@@ -4022,7 +4070,7 @@ def _written_titles(
         and claim.canonical
     )
     target = targets[TargetDestination.AUTHORS]
-    book_authors = tuple(
+    return tuple(
         values
         for values in (
             local_authors,
@@ -4034,6 +4082,12 @@ def _written_titles(
         )
         if values
     )
+
+
+def _written_titles(
+    report: MetadataReport, targets: Mapping[TargetDestination, TargetField]
+) -> _WrittenTitles:
+    book_authors = _book_author_lists(report, targets)
     stated: dict[str, set[str]] = {}
     supported: dict[str, set[str]] = {}
     isbn_backed: dict[str, set[str]] = {}
@@ -4110,6 +4164,109 @@ def _book_series_names(
     return names_series
 
 
+def _opening_authors(report: MetadataReport) -> tuple[str, ...]:
+    """The authors the book's own opening pages name."""
+    return tuple(
+        claim.observed
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.role == "author"
+        and claim.scope is ClaimScope.WORK
+        and claim.basis == "opening_matter"
+        and claim.state is FieldState.VALID
+        and claim.canonical
+    )
+
+
+def _lacks_opening_author(
+    candidate: ProviderCandidate, opening_authors: tuple[str, ...]
+) -> bool:
+    """Whether a record that names authors leaves out one the book's own pages
+    name, which is material as ADR-0075's election holds."""
+    authors = tuple(
+        claim.value
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.role == "author"
+        and claim.scope is ClaimScope.WORK
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+    )
+    return bool(authors) and any(
+        not any(creator_sequence_methods((author,), (observed,)) for author in authors)
+        for observed in opening_authors
+    )
+
+
+def _variant_identities_disagree(
+    report: MetadataReport, candidates: Iterable[ProviderCandidate]
+) -> bool:
+    """Whether the book and these records name languages, translators, adapters
+    or abridgers with none in common."""
+    identities: dict[str, list[frozenset[str]]] = {}
+    for group in (
+        tuple(
+            (claim.kind, claim.role, claim.canonical)
+            for claim in report.local_claims
+            if claim.state is FieldState.VALID
+            and type(claim.canonical) is str
+            and claim.basis in {"package_metadata", "opening_matter"}
+        ),
+        *(
+            tuple(
+                (claim.kind, claim.role, claim.value)
+                for claim in candidate.claims
+                if claim.state is FieldState.VALID and type(claim.value) is str
+            )
+            for candidate in candidates
+        ),
+    ):
+        for role, values in _title_variant_identities(group).items():
+            identities.setdefault(role, []).append(values)
+    return any(
+        first.isdisjoint(second)
+        for values in identities.values()
+        for first in values
+        for second in values
+    )
+
+
+def _title_witnesses(
+    report: MetadataReport, current: str
+) -> tuple[frozenset[str], tuple[ProviderCandidate, ...]]:
+    """The sources with a record that states another title than the current
+    one, and every record that states the current one alone (#2999)."""
+    key = written_title_key(current)
+    disagreeing: set[str] = set()
+    agreeing: list[ProviderCandidate] = []
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            stated = {
+                written_title_key(claim.value)
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.TITLE
+                and claim.state is FieldState.VALID
+                and type(claim.value) is str
+            }
+            if stated - {key}:
+                disagreeing.add(_provider_correlation(provider))
+            elif stated:
+                agreeing.append(candidate)
+    return frozenset(disagreeing), tuple(agreeing)
+
+
+def _agreeing_records_differ(
+    report: MetadataReport, agreeing: tuple[ProviderCandidate, ...]
+) -> bool:
+    """Whether a record that states the book's title is still of another
+    edition: it leaves out an author the opening pages name, or differs from
+    the book in language, translator, adapter or abridger."""
+    opening_authors = _opening_authors(report)
+    return any(
+        _lacks_opening_author(candidate, opening_authors) for candidate in agreeing
+    ) or _variant_identities_disagree(report, agreeing)
+
+
 def _written_form_material_variance(
     report: MetadataReport, names_series: Callable[[str], bool]
 ) -> bool:
@@ -4122,26 +4279,7 @@ def _written_form_material_variance(
     records from one provider count as two works unless they are one book
     entered twice (#2901, `_one_work_entered_twice`).
     """
-    opening_authors = tuple(
-        claim.observed
-        for claim in report.local_claims
-        if claim.kind is ClaimKind.CREATOR
-        and claim.role == "author"
-        and claim.scope is ClaimScope.WORK
-        and claim.basis == "opening_matter"
-        and claim.state is FieldState.VALID
-        and claim.canonical
-    )
-    identities: dict[str, list[frozenset[str]]] = {}
-    groups = [
-        tuple(
-            (claim.kind, claim.role, claim.canonical)
-            for claim in report.local_claims
-            if claim.state is FieldState.VALID
-            and type(claim.canonical) is str
-            and claim.basis in {"package_metadata", "opening_matter"}
-        )
-    ]
+    opening_authors = _opening_authors(report)
     for provider in field_evidence_providers(report):
         works = {
             candidate.work_identity
@@ -4150,42 +4288,18 @@ def _written_form_material_variance(
         }
         if len(works) > 1 and not _one_work_entered_twice(provider, names_series):
             return True
-        for candidate in provider.candidates:
-            authors = tuple(
-                claim.value
-                for claim in candidate.claims
-                if claim.kind is ClaimKind.CREATOR
-                and claim.role == "author"
-                and claim.scope is ClaimScope.WORK
-                and claim.state is FieldState.VALID
-                and type(claim.value) is str
-            )
-            # An author the book's own pages name that a record does not is
-            # material, as ADR-0075's election holds.
-            if authors and any(
-                not any(
-                    creator_sequence_methods((author,), (observed,))
-                    for author in authors
-                )
-                for observed in opening_authors
-            ):
-                return True
-        groups.extend(
-            tuple(
-                (claim.kind, claim.role, claim.value)
-                for claim in candidate.claims
-                if claim.state is FieldState.VALID and type(claim.value) is str
-            )
+        if any(
+            _lacks_opening_author(candidate, opening_authors)
             for candidate in provider.candidates
-        )
-    for group in groups:
-        for role, values in _title_variant_identities(group).items():
-            identities.setdefault(role, []).append(values)
-    return any(
-        first.isdisjoint(second)
-        for values in identities.values()
-        for first in values
-        for second in values
+        ):
+            return True
+    return _variant_identities_disagree(
+        report,
+        (
+            candidate
+            for provider in field_evidence_providers(report)
+            for candidate in provider.candidates
+        ),
     )
 
 
@@ -4323,6 +4437,43 @@ def _current_title_kept(
             for key in others
         )
     )
+
+
+def _one_source_disagrees(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    current: str,
+    titles: _WrittenTitles,
+) -> bool:
+    """Whether no more than one source states another title than the current
+    one, while the file and at least two sources state it (#2999).
+
+    The file's own metadata states the current title and nothing in the file
+    states another. Two independent sources state it on records that carry the
+    book's authors, one of them found by the book's own ISBN. The records of
+    the source that disagrees set nothing apart; those that agree still must
+    not differ from the book in language, translator, adapter or abridger, or
+    leave out an author its opening pages name, whatever authors they credit.
+    """
+    key = written_title_key(current)
+    support = titles.supported.get(key, frozenset())
+    file_titles = {
+        (claim.basis, written_title_key(claim.canonical))
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.TITLE
+        and claim.state is FieldState.VALID
+        and claim.canonical
+        and claim.basis != "target_metadata"
+    }
+    if (
+        len(support) < 2
+        or not titles.isbn_backed.get(key)
+        or ("package_metadata", key) not in file_titles
+        or any(stated != key for _, stated in file_titles)
+    ):
+        return False
+    disagreeing, agreeing = _title_witnesses(report, current)
+    return len(disagreeing) <= 1 and not _agreeing_records_differ(report, agreeing)
 
 
 def _closed_decorations(
@@ -4596,6 +4747,7 @@ def _written_form_title_election(
     targets: Mapping[TargetDestination, TargetField],
     result: ProposalResult,
     observations: tuple[_Observed, ...],
+    keeps_disputed: bool = True,
 ) -> tuple[ProposalResult, dict[str, str]]:
     """Decide a title that asks only because of how it is written.
 
@@ -4616,11 +4768,14 @@ def _written_form_title_election(
     if target.state is not TargetFieldState.VALUE or type(target.value) is not str:
         return result, {}
     names_series = _book_series_names(report, targets)
-    if _written_form_material_variance(report, names_series):
-        return result, {}
     current = target.value
     titles = _written_titles(report, targets)
     current_key = written_title_key(current)
+    one_disagrees = keeps_disputed and _one_source_disagrees(
+        report, targets, current, titles
+    )
+    if not one_disagrees and _written_form_material_variance(report, names_series):
+        return result, {}
     # A title only the book itself states, such as one its contents name, is
     # never outvoted or dropped by how the sources write theirs; except that
     # the book's own longer form of a current title two sources state, with
@@ -4628,7 +4783,7 @@ def _written_form_title_election(
     agreed = len(titles.supported.get(current_key, ())) >= 2 and not (
         set(titles.stated) - {current_key}
     )
-    if any(
+    if not one_disagrees and any(
         type(alternative.value.value) is str
         and written_title_key(alternative.value.value)
         not in {current_key, *titles.stated}
@@ -4641,7 +4796,7 @@ def _written_form_title_election(
         for alternative in result.alternatives
     ):
         return result, {}
-    if _current_title_kept(current_key, titles, names_series):
+    if one_disagrees or _current_title_kept(current_key, titles, names_series):
         preserving = tuple(
             alternative
             for alternative in result.alternatives
@@ -10082,6 +10237,45 @@ def _bibliographic_combinations(
     tuple[BibliographicCombination, ...],
     tuple[TargetDestination, ...],
 ]:
+    """Every safe combination of title, subtitle and series, and the fields no
+    safe one carries.
+
+    A series the book's own title names counts only when no other series can be
+    taken (#3000): it never competes with one the title does not repeat.
+    """
+    values, unresolved = _safe_combinations(
+        targets, results, observations, title_associations, title_kept, {}
+    )
+    if not title_kept or any(
+        selection.destination is TargetDestination.SERIES
+        and selection.kind is BibliographicSelectionKind.CANDIDATE
+        for value in values
+        for selection in value.selections
+    ):
+        return values, unresolved
+    record_titles: dict[str, set[str]] = {}
+    for observation in observations.get(TargetDestination.TITLE, ()):
+        if type(observation.value.value) is str:
+            record_titles.setdefault(observation.representation, set()).add(
+                observation.value.value
+            )
+    named, still_unresolved = _safe_combinations(
+        targets, results, observations, title_associations, title_kept, record_titles
+    )
+    return (named, still_unresolved) if named else (values, unresolved)
+
+
+def _safe_combinations(
+    targets: dict[TargetDestination, TargetField],
+    results: dict[TargetDestination, ProposalResult],
+    observations: dict[TargetDestination, tuple[_Observed, ...]],
+    title_associations: Mapping[str, str],
+    title_kept: bool,
+    record_titles: Mapping[str, set[str]],
+) -> tuple[
+    tuple[BibliographicCombination, ...],
+    tuple[TargetDestination, ...],
+]:
     alternative_index = {
         destination: {
             (
@@ -10150,6 +10344,7 @@ def _bibliographic_combinations(
         and results[TargetDestination.TITLE].outcome is ProposalOutcome.KEEP
     )
     for representation, represented in sorted(members.items()):
+        own_titles = frozenset(record_titles.get(representation, ()))
         component_destinations = represented.keys() & {
             TargetDestination.SUBTITLE,
             TargetDestination.SERIES,
@@ -10180,6 +10375,7 @@ def _bibliographic_combinations(
                 targets,
                 results,
                 title_kept,
+                own_titles,
             )
         elif generic_title_preservation:
             _retain_safe_combination(
@@ -10189,6 +10385,7 @@ def _bibliographic_combinations(
                 targets,
                 results,
                 title_kept,
+                own_titles,
             )
 
         component_members: dict[TargetDestination, set[str]] = {
@@ -10223,6 +10420,7 @@ def _bibliographic_combinations(
                     targets,
                     results,
                     title_kept,
+                    own_titles,
                 )
 
     if len(combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS:
@@ -10288,8 +10486,11 @@ def _retain_safe_combination(
     targets: dict[TargetDestination, TargetField],
     results: dict[TargetDestination, ProposalResult],
     title_kept: bool,
+    record_titles: frozenset[str],
 ) -> None:
-    if _duplicates_bibliographic_component(selections, targets, results, title_kept):
+    if _duplicates_bibliographic_component(
+        selections, targets, results, title_kept, record_titles
+    ):
         return
     key = tuple(
         (
@@ -10312,7 +10513,15 @@ def _duplicates_bibliographic_component(
     targets: dict[TargetDestination, TargetField],
     results: dict[TargetDestination, ProposalResult],
     title_kept: bool,
+    record_titles: frozenset[str] = frozenset(),
 ) -> bool:
+    """Whether the title already states the subtitle, series name or number
+    beside it.
+
+    A series that fills an empty field may stand beside a kept title that is
+    its name (#1099), or that holds the name as part of the book's own title,
+    as the record that gives the series writes it too (`record_titles`, #3000).
+    """
     alternatives = {
         result.destination: {
             alternative.alternative_id: alternative
@@ -10368,7 +10577,12 @@ def _duplicates_bibliographic_component(
                                 TargetFieldState.NULL,
                                 TargetFieldState.EMPTY,
                             }
-                            and bibliographic_tokens(value.name) == title_tokens
+                            and (
+                                bibliographic_tokens(value.name) == title_tokens
+                                or _series_named_in_title(
+                                    title_value, value.name, record_titles
+                                )
+                            )
                         )
                         else (value.name,)
                     ),
@@ -10386,7 +10600,7 @@ def _duplicates_bibliographic_component(
             else ()
         )
         if any(
-            _contains_exact_component(
+            contains_exact_component(
                 title_tokens,
                 bibliographic_tokens(value),
             )
@@ -10394,6 +10608,14 @@ def _duplicates_bibliographic_component(
         ):
             return True
     return False
+
+
+def _series_named_in_title(
+    title: str, name: str, record_titles: frozenset[str]
+) -> bool:
+    return series_name_in_own_title(title, name) and any(
+        series_name_in_own_title(stated, name) for stated in record_titles
+    )
 
 
 def _selected_bibliographic_value(
@@ -10421,7 +10643,7 @@ def bibliographic_tokens(value: str) -> tuple[str, ...]:
     )
 
 
-def _contains_exact_component(
+def contains_exact_component(
     title: tuple[str, ...],
     component: tuple[str, ...],
 ) -> bool:
