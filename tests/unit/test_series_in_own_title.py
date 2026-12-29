@@ -17,9 +17,11 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 )
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.audiobook_reports import publish_audiobook_preview
+from tests.support.proposal_evidence import (
+    bibliographic_report,
+    bibliographic_source,
+)
 from tests.support.same_name_series import same_name_series_report
-from tests.unit.test_bibliographic_bundles import _bibliographic_report
-from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
 
 _TITLE = "Tide Cycle and the Glass Harbour"
 
@@ -120,10 +122,10 @@ def test_a_label_or_another_word_is_not(title, name) -> None:
 
 def _series(title: str, record_title: str, name: str, sequence: str | None = "1"):
     proposal = evaluate_report(
-        _bibliographic_report(
+        bibliographic_report(
             current_title=title,
             providers=(
-                _bibliographic_source(
+                bibliographic_source(
                     "catalogue",
                     "edition-1",
                     titles=(record_title,),
@@ -150,10 +152,10 @@ def test_a_series_the_title_does_not_repeat_is_still_taken_alone() -> None:
     """The name inside the title never competes with it: that would ask about
     a series that was filled before."""
     proposal = evaluate_report(
-        _bibliographic_report(
+        bibliographic_report(
             current_title=_TITLE,
             providers=tuple(
-                _bibliographic_source(
+                bibliographic_source(
                     source,
                     f"edition-{source}",
                     titles=(_TITLE,),
