@@ -1,158 +1,44 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react'
+import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 
 import { ApiError } from '../api/http'
-import type {
-  GenreChange,
-  GenreListView,
-  GenreMeaning,
-  GenreName,
-  GenreReason,
-  GenreRow,
-  GenreUnknownName,
-  GenreWork,
-  LibrarySearch,
-} from '../api/http'
+import type { GenreListView, GenreName, GenreReason, GenreRow, GenreUnknownName } from '../api/http'
 import { Button } from '../components/Button'
 import { Dropdown } from '../components/Dropdown'
 import { Isolates } from '../components/Isolates'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
 import { StatusPill } from '../components/StatusPill'
-import { bookSearch } from '../coverDecision'
-import { isolated } from '../labels'
-import { boundedSearchName } from '../libraryWork'
 import {
-  invalidateForegroundQueries,
-  queryWorkClass,
-  useRequiredQuery as useQuery,
-  useRetainedQuery,
-} from '../queryWork'
-import { requestKey } from '../reviewDecisionController'
+  ChangeOwner,
+  copy,
+  focusSoon,
+  fold,
+  genreNames,
+  isGenreName,
+  liveGenres,
+  names,
+  number,
+  reasonNames,
+  reasonOrder,
+  stateOf,
+  useGenreChange,
+  works,
+} from '../genreList'
+import type { OpenName } from '../genreList'
+import { isolated } from '../labels'
+import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { libraryRoute, usePreparation, useReviewContext } from '../router'
+import { ChangeFailure } from './GenresChangeFailure'
+import { NameDetail } from './GenresNameDetail'
 
 // Library's Genres view (#1347, ADR-0118): one library's genre list, with the
 // names its works hold or its sources send that the list does not know first,
 // and the open row beside the list. A change is a row in the list's ledger and
 // writes nothing to any work. A listed name travels in the address and in
 // requests only as the token the server issued for it, never as text.
-
-const number = (n: number) => n.toLocaleString('en-US')
-const works = (n: number) => (n === 0 ? 'No works' : `${number(n)} ${n === 1 ? 'work' : 'works'}`)
-const names = (n: number) => `${number(n)} ${n === 1 ? 'name' : 'names'}`
-const both = (parts: readonly string[]) => parts.join(' and ')
-// A name's key as near as the browser can read it; the server decides.
-const fold = (text: string) => text.trim().normalize('NFC').toLowerCase()
-
-const reasonOrder: readonly GenreReason[] = [
-  'yours',
-  'format',
-  'too_broad',
-  'says_nothing',
-  'different_things',
-  'subject',
-  'place_language',
-]
-const reasonNames: Record<GenreReason, string> = {
-  yours: 'Left out by you',
-  format: 'Format',
-  too_broad: 'Too broad',
-  says_nothing: 'Says nothing about the book',
-  different_things: 'Means different things',
-  subject: 'Subject',
-  place_language: 'Place or language',
-}
-const lowerReason = (reason: GenreReason) =>
-  reasonNames[reason].charAt(0).toLowerCase() + reasonNames[reason].slice(1)
-
-const copy = {
-  heading: 'Genres',
-  library: 'Library',
-  search: 'Search genres and names',
-  unknown: 'Unknown names',
-  genres: 'Genres',
-  names: 'Names',
-  leftOut: 'Left out',
-  unknownCount: (n: number) =>
-    n === 0 ? 'No unknown names.' : `${number(n)} unknown ${n === 1 ? 'name' : 'names'}`,
-  more: (n: number) => `Show ${number(n)} more`,
-  addGenre: 'Add a genre',
-  genre: 'Genre',
-  second: 'Second genre',
-  chooseGenre: 'Choose a genre',
-  none: 'None',
-  map: (to: readonly string[]) => (to.length ? `Map to ${both(to)}` : 'Map to a genre'),
-  leave: 'Leave out',
-  addAs: 'Add as a genre',
-  alsoMeans: (to: readonly string[]) => `Also means ${both(to)}`,
-  reasonHeading: (reason: GenreReason) =>
-    reason === 'yours' ? reasonNames.yours : `Left out: ${lowerReason(reason)}`,
-  isUnknown: 'Unknown',
-  yours: 'Your change',
-  added: 'Added by you',
-  removed: 'Removed by you',
-  starter: (state: string) => `Starter list: ${state.charAt(0).toLowerCase()}${state.slice(1)}`,
-  starterGenre: (was: string) => `Starter list: ${isolated(was)}`,
-  undo: 'Undo',
-  change: 'Change',
-  usesUnknown: (held: number, offered: number) =>
-    held && offered
-      ? `On ${works(held).toLowerCase()}. Sources offer it for ${number(offered)} more.`
-      : held
-        ? `On ${works(held).toLowerCase()}.`
-        : `On no work. Sources offer it for ${works(offered).toLowerCase()}.`,
-  stillHeld: (held: number, name: string) =>
-    `No work has changed. ${number(held)} still ${held === 1 ? 'holds' : 'hold'} ${isolated(name)}.`,
-  heldBy: (name: string) => `Works that hold ${isolated(name)}`,
-  moreWorks: (n: number) => `${number(n)} more ${n === 1 ? 'work' : 'works'}`,
-  cancel: 'Cancel',
-  next: 'Next unknown name',
-  rename: 'Rename',
-  remove: 'Remove',
-  save: 'Save',
-  genreName: 'Genre name',
-  removeAsk: (genre: string, only: number) =>
-    only === 0
-      ? `Remove ${isolated(genre)}? Works keep the genres they hold.`
-      : only === 1
-        ? `Remove ${isolated(genre)}? Its 1 name becomes unknown. Works keep the genres they hold.`
-        : `Remove ${isolated(genre)}? Its ${number(only)} names become unknown. Works keep the genres they hold.`,
-  removeGenre: 'Remove genre',
-  namesOf: (genre: string) => `Names that mean ${genre}`,
-  noNames: (genre: string) => `No other name means ${isolated(genre)}.`,
-  addName: 'Add a name',
-  add: 'Add',
-  taken: (name: string, state: string) =>
-    `${isolated(name)}: ${state.charAt(0).toLowerCase()}${state.slice(1)} now.`,
-  move: (genre: string) => `Move it to ${isolated(genre)}`,
-  isGenre: (name: string) => `${isolated(name)} is already a genre.`,
-  choose: 'Choose a name or a genre.',
-  back: 'All genres',
-  noMatch: (q: string) => `No genre or name matches “${isolated(q)}”.`,
-  clear: 'Clear search',
-  loading: 'Loading genres…',
-  failed: 'Genres could not be loaded.',
-  retry: 'Try again',
-  notSaved: (name: string) => `The answer for ${isolated(name)} was not saved.`,
-  notChanged: (genre: string) => `${isolated(genre)} was not changed.`,
-  conflict: 'The genre list changed in another window. Nothing was saved.',
-  reload: 'Reload genres',
-  tooLong: 'Use a name of 512 characters or fewer.',
-  unsafe: 'Use a name without a web address, a file path or hidden characters.',
-  ownerRowsFull:
-    'This library holds 2,000 names and genres of your own, the most it can. Remove one to add another.',
-  changesFull: "This library's genre list has had 20,000 changes, the most it can keep.",
-}
 
 const phoneQuery = '(max-width: 760px)'
 const subscribePhone = (change: () => void) => {
@@ -164,16 +50,6 @@ const subscribePhone = (change: () => void) => {
 const isPhone = () =>
   typeof window.matchMedia === 'function' && window.matchMedia(phoneQuery).matches
 
-/** One name as the detail shows it, from the list, an unknown page or a search. */
-interface OpenName {
-  token: string
-  name: string
-  meaning: GenreMeaning
-  starter: GenreMeaning | null
-  mine: boolean
-  held?: number
-  offered?: number
-}
 type Open =
   | { kind: 'name'; token: string }
   | { kind: 'genre'; id: string }
@@ -198,19 +74,6 @@ const openValue = (open: Open) =>
         ? `genre:${open.id}`
         : `left:${open.reason}`
 
-const liveGenres = (list: GenreListView) => list.genres.filter((genre) => genre.state !== 'removed')
-const genreNames = (list: GenreListView, ids: readonly string[]) =>
-  ids.map((id) => list.genres.find((genre) => genre.id === id)?.name ?? '')
-const stateOf = (list: GenreListView, meaning: GenreMeaning) =>
-  meaning.kind === 'genres'
-    ? `Means ${both(genreNames(list, meaning.genres))}`
-    : meaning.kind === 'left_out'
-      ? meaning.reason === 'yours'
-        ? 'Left out'
-        : `Left out: ${lowerReason(meaning.reason)}`
-      : copy.isUnknown
-const isGenreName = (list: GenreListView, name: string) =>
-  liveGenres(list).some((genre) => fold(genre.name) === fold(name))
 const genrePill = (genre: GenreRow) =>
   genre.state === 'removed' ? (
     <StatusPill tone="danger">{copy.removed}</StatusPill>
@@ -219,163 +82,6 @@ const genrePill = (genre: GenreRow) =>
   ) : genre.state === 'renamed' ? (
     <StatusPill tone="accent">{copy.yours}</StatusPill>
   ) : null
-
-/**
- * Focus moves once React has rendered what replaced the control that was
- * used: two timer turns, as `focusAfterRetry` waits.
- */
-const focusSoon = (target: () => HTMLElement | null | undefined) =>
-  window.setTimeout(() => window.setTimeout(() => target()?.focus({ preventScroll: true })))
-
-/** A work opens its review case when it has one, else its own Library row, as Names does. */
-const workSearch = (work: GenreWork): LibrarySearch =>
-  work.review_case_id
-    ? bookSearch(work.review_case_id)
-    : { lens: 'all', q: boundedSearchName(work.title), work: work.work_id }
-
-// ---------------------------------------------------------------- changes
-
-type Failure =
-  { kind: 'conflict' } | { kind: 'field'; text: string; taken?: string } | { kind: 'retry' }
-const failureOf = (error: unknown): Failure => {
-  if (!(error instanceof ApiError)) return { kind: 'retry' }
-  switch (error.code) {
-    case 'genre_list_changed':
-      return { kind: 'conflict' }
-    case 'name_too_long':
-      return { kind: 'field', text: copy.tooLong }
-    case 'name_unsafe':
-      return { kind: 'field', text: copy.unsafe }
-    case 'owner_rows_full':
-      return { kind: 'field', text: copy.ownerRowsFull }
-    case 'changes_full':
-      return { kind: 'field', text: copy.changesFull }
-    case 'genre_exists':
-      return { kind: 'field', text: '', taken: 'genre' }
-    case 'invalid':
-      // Refused for good, so no Try again: the change's own sentence alone.
-      return { kind: 'field', text: '' }
-    default:
-      return { kind: 'retry' }
-  }
-}
-
-/**
- * The view's one change in progress, by the id of the control set that started
- * it: only that set shows a failure, so a refusal left from an earlier change
- * goes once another starts.
- */
-const ChangeOwner = createContext<{
-  active: string
-  claim: (id: string) => void
-  // Where Reload genres puts focus when the refused control is gone after
-  // the list is read again: the detail's heading, or the list's.
-  home: { current: () => HTMLElement | null }
-}>({
-  active: '',
-  claim: () => undefined,
-  home: { current: () => null },
-})
-
-/**
- * One change at a time to the list at the revision on screen. A retry sends
- * the same change under the same key, so a change that landed is replayed,
- * never made twice. Success waits for the list to be read again.
- */
-function useGenreChange(list: GenreListView) {
-  const { http } = useReviewContext()
-  const client = useQueryClient()
-  const id = useId()
-  const owner = useContext(ChangeOwner)
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<Failure>()
-  const last = useRef<{ change: GenreChange; key: string } | null>(null)
-  // The control a change was sent from, where Reload genres returns focus.
-  const sentFrom = useRef<HTMLElement | null>(null)
-  const run = async (attempt: { change: GenreChange; key: string }) => {
-    owner.claim(id)
-    last.current = attempt
-    setBusy(true)
-    setFailure(undefined)
-    try {
-      await http.changeGenreList(attempt.change, attempt.key)
-      last.current = null
-      await invalidateForegroundQueries(client, { queryKey: ['genres'] })
-      return true
-    } catch (error) {
-      setFailure(failureOf(error))
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
-  return {
-    busy,
-    failure: owner.active === id ? failure : undefined,
-    send: (
-      change: Omit<GenreChange, 'library' | 'revision' | 'replace'> & { replace?: boolean },
-    ) => {
-      if (busy) return Promise.resolve(false)
-      sentFrom.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-      return run({
-        change: {
-          library: list.library ?? '',
-          revision: list.revision,
-          replace: false,
-          ...change,
-        },
-        key: requestKey(),
-      })
-    },
-    /** The change Try again would send. */
-    failed: () => last.current?.change.change,
-    retry: () => (last.current && !busy ? run(last.current) : Promise.resolve(false)),
-    reload: () => {
-      setFailure(undefined)
-      last.current = null
-      const back = sentFrom.current
-      void invalidateForegroundQueries(client, { queryKey: ['genres'] }).then(() =>
-        focusSoon(() => (back?.isConnected ? back : owner.home.current())),
-      )
-    },
-    clear: () => setFailure(undefined),
-  }
-}
-
-/** What a failed change says beside its control; focus stays where it was. */
-function ChangeFailure(props: {
-  change: ReturnType<typeof useGenreChange>
-  /** The sentence for a change that was not saved, with Try again. */
-  notSaved: string
-  /** The name a `genre_exists` refusal names. */
-  typed?: string
-  onRetry: () => void
-}) {
-  const failure = props.change.failure
-  if (!failure) return null
-  if (failure.kind === 'field')
-    return (
-      <p className="genres-field-note" role="alert">
-        <Isolates
-          text={failure.taken ? copy.isGenre(props.typed ?? '') : failure.text || props.notSaved}
-        />
-      </p>
-    )
-  return (
-    <div className="covers-failure" role="alert">
-      <p>
-        <Isolates text={failure.kind === 'conflict' ? copy.conflict : props.notSaved} />
-      </p>
-      <button
-        type="button"
-        onClick={failure.kind === 'conflict' ? props.change.reload : props.onRetry}
-      >
-        {failure.kind === 'conflict' ? copy.reload : copy.retry}
-      </button>
-    </div>
-  )
-}
 
 /**
  * What the server knows of a typed name, 200 ms after the last key, each
@@ -411,284 +117,6 @@ function useTypedName(list: GenreListView, typed: string) {
     genre: answer?.exact_genre_id ?? null,
     known: exact && exact.meaning.kind !== 'unknown' ? exact : undefined,
   }
-}
-
-// ---------------------------------------------------------------- a name
-
-function NameState({
-  name,
-  list,
-  stateRef,
-}: {
-  name: OpenName
-  list: GenreListView
-  stateRef: RefObject<HTMLParagraphElement | null>
-}) {
-  return (
-    <div className="genres-state">
-      <p ref={stateRef} tabIndex={-1}>
-        <strong>
-          <Isolates text={stateOf(list, name.meaning)} />
-        </strong>{' '}
-        {name.mine ? <StatusPill tone="accent">{copy.yours}</StatusPill> : null}
-      </p>
-      {name.mine && name.starter && name.starter.kind !== 'unknown' ? (
-        <p className="genres-note">
-          <Isolates text={copy.starter(stateOf(list, name.starter))} />
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-/** One name's answer: one genre or two, left out, or a genre of its own. */
-function NameAnswer({
-  name,
-  list,
-  change,
-  pickRef,
-  onAnswered,
-  onAdded,
-}: {
-  name: OpenName
-  list: GenreListView
-  change: ReturnType<typeof useGenreChange>
-  pickRef: RefObject<HTMLDivElement | null>
-  onAnswered: () => void
-  /** The name is a genre of its own now, with no name row: open the genre. */
-  onAdded: (name: string) => void
-}) {
-  const [first, setFirst] = useState('')
-  const [second, setSecond] = useState('')
-  const open = liveGenres(list)
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name, 'en'))
-    .map((genre) => ({ value: genre.id, label: genre.name }))
-  const chosen = [first, second].filter(Boolean)
-  const replace = name.meaning.kind !== 'unknown'
-  const give = async (to: Parameters<typeof change.send>[0]) => {
-    if (await change.send(to)) onAnswered()
-  }
-  return (
-    <div className="genres-answer">
-      <div className="genres-answer-pick" ref={pickRef}>
-        <div>
-          <span aria-hidden="true">{copy.genre}</span>
-          <Dropdown
-            ariaLabel={copy.genre}
-            compact
-            value={first}
-            options={[{ value: '', label: copy.chooseGenre }, ...open]}
-            onChange={(next) => {
-              setFirst(next)
-              if (next === second || !next) setSecond('')
-            }}
-          />
-        </div>
-        <div>
-          <span aria-hidden="true">{copy.second}</span>
-          <Dropdown
-            ariaLabel={copy.second}
-            compact
-            value={second}
-            options={[
-              { value: '', label: copy.none },
-              ...open.filter((genre) => genre.value !== first),
-            ]}
-            onChange={setSecond}
-            disabled={!first}
-          />
-        </div>
-      </div>
-      <div className="genres-answer-actions">
-        <Button
-          type="button"
-          variant={first ? 'primary' : 'secondary'}
-          aria-disabled={!first || change.busy || undefined}
-          onClick={
-            first
-              ? () =>
-                  void give({ change: 'map_name', name_token: name.token, genres: chosen, replace })
-              : undefined
-          }
-        >
-          {copy.map(genreNames(list, chosen))}
-        </Button>
-        {name.meaning.kind === 'left_out' ? null : (
-          <Button
-            type="button"
-            aria-disabled={change.busy || undefined}
-            onClick={() => void give({ change: 'leave_out', name_token: name.token })}
-          >
-            {copy.leave}
-          </Button>
-        )}
-        {isGenreName(list, name.name) ? null : (
-          <Button
-            type="button"
-            aria-disabled={change.busy || undefined}
-            onClick={() =>
-              void change
-                .send({ change: 'add_genre', name_token: name.token })
-                .then((done) => done && onAdded(name.name))
-            }
-          >
-            {copy.addAs}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function NameWorks({ name, total, list }: { name: OpenName; total: number; list: GenreWork[] }) {
-  if (!total) return null
-  return (
-    <div className="genres-works">
-      <p className="genres-note">
-        <Isolates text={copy.heldBy(name.name)} />
-      </p>
-      <ol className="names-work-list">
-        {list.slice(0, 4).map((work) => (
-          <li key={work.work_id}>
-            <Link to="/library" search={workSearch(work)}>
-              <bdi>{work.title}</bdi>
-            </Link>
-            {work.authors.length ? (
-              <ul className="names-work-authors">
-                {work.authors.map((author, i) => (
-                  <li key={`${author}-${String(i)}`}>
-                    <bdi>{author}</bdi>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </li>
-        ))}
-      </ol>
-      {total > 4 ? <p className="genres-note">{copy.moreWorks(total - 4)}</p> : null}
-    </div>
-  )
-}
-
-function NameDetail({
-  name,
-  list,
-  titleRef,
-  titleId,
-  next,
-  onAdded,
-}: {
-  name: OpenName
-  list: GenreListView
-  titleRef: RefObject<HTMLHeadingElement | null>
-  titleId: string
-  next: (() => void) | undefined
-  onAdded: (name: string) => void
-}) {
-  const { http } = useReviewContext()
-  const change = useGenreChange(list)
-  const [changing, setChanging] = useState(false)
-  const stateRef = useRef<HTMLParagraphElement>(null)
-  const pickRef = useRef<HTMLDivElement>(null)
-  const held = useQuery({
-    queryKey: ['genres', 'works', list.library ?? '', name.token] as const,
-    queryFn: (context) =>
-      http.getGenreWorks(
-        { library: list.library ?? '', name: name.token },
-        context.signal,
-        queryWorkClass(context),
-      ),
-    enabled: name.held !== 0,
-    retry: false,
-  })
-  const holding = held.data?.total ?? 0
-  const focusState = () => focusSoon(() => stateRef.current)
-  const focusPicker = () =>
-    focusSoon(() => pickRef.current?.querySelector<HTMLButtonElement>('button'))
-  const answering = !name.mine || changing
-  const selfGenre =
-    name.meaning.kind === 'genres' &&
-    genreNames(list, name.meaning.genres).some((genre) => fold(genre) === fold(name.name))
-  return (
-    <>
-      <h2 className="genres-title" id={titleId} ref={titleRef} tabIndex={-1}>
-        <bdi>{name.name}</bdi>
-      </h2>
-      {name.meaning.kind === 'unknown' && !name.mine ? (
-        name.held !== undefined && name.offered !== undefined ? (
-          <p className="genres-note">{copy.usesUnknown(name.held, name.offered)}</p>
-        ) : (
-          <NameState name={name} list={list} stateRef={stateRef} />
-        )
-      ) : (
-        <NameState name={name} list={list} stateRef={stateRef} />
-      )}
-      {name.mine && !changing && holding > 0 && name.meaning.kind !== 'unknown' && !selfGenre ? (
-        <p className="genres-note genres-held-note">
-          <Isolates text={copy.stillHeld(holding, name.name)} />
-        </p>
-      ) : null}
-      {answering ? (
-        <NameAnswer
-          name={name}
-          list={list}
-          change={change}
-          pickRef={pickRef}
-          onAnswered={() => {
-            setChanging(false)
-            focusState()
-          }}
-          onAdded={onAdded}
-        />
-      ) : (
-        <div className="genres-answer-actions">
-          {next ? (
-            <Button type="button" variant="primary" onClick={next}>
-              {copy.next}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            aria-disabled={change.busy || undefined}
-            onClick={() =>
-              void change
-                .send({ change: 'undo_name', name_token: name.token })
-                .then((done) => done && focusPicker())
-            }
-          >
-            {copy.undo}
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              change.clear()
-              setChanging(true)
-              focusPicker()
-            }}
-          >
-            {copy.change}
-          </Button>
-        </div>
-      )}
-      <ChangeFailure
-        change={change}
-        notSaved={copy.notSaved(name.name)}
-        typed={name.name}
-        onRetry={() => {
-          const adding = change.failed() === 'add_genre'
-          void change.retry().then((done) => {
-            if (!done) return
-            if (adding) return onAdded(name.name)
-            setChanging(false)
-            if (name.mine) focusPicker()
-            else focusState()
-          })
-        }}
-      />
-      <NameWorks name={name} total={holding} list={held.data ? [...held.data.works] : []} />
-    </>
-  )
 }
 
 // ---------------------------------------------------------------- a genre

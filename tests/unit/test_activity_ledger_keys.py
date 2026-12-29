@@ -48,6 +48,7 @@ KINDS = {
     "policy_transition",
     "owner_link",
     "identifier_import",
+    "genre_answer_application",
     "isbn_refusal",
 }
 
@@ -348,6 +349,32 @@ def _plant(raw: sqlite3.Connection) -> None:
         affected=1,
         request_id="planted-import-event-request",
     )
+    applied = "3" * 64
+    _insert(
+        raw,
+        "genre_answer_applications",
+        application_id=applied,
+        library_name="books",
+        revision=1,
+        name="Planted",
+        name_key="planted",
+        genres=json.dumps(["Fantasy"]),
+        listed=2,
+        created_at=at + 96,
+    )
+    for number, outcome in enumerate(("chosen", "pinned")):
+        _insert(
+            raw,
+            "genre_answer_application_works",
+            application_id=applied,
+            connection_name="primary",
+            item_id=f"planted-genre-{number}",
+            position=number,
+            review_case_id=case,
+            outcome=outcome,
+            decision_id=_id("human_decision_", 79, 90) if outcome == "chosen" else None,
+            recorded_at=at + 97,
+        )
     _insert(
         raw,
         "field_effect_no_changes",

@@ -4566,6 +4566,8 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/library/genres/unknown"),
         ("get", "/api/v1/library/genres/works"),
         ("post", "/api/v1/library/genres/changes"),
+        ("post", "/api/v1/library/genres/apply"),
+        ("post", "/api/v1/library/genres/applications/{application_id}/retry"),
         ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
         ("post", "/api/v1/library/visit"),

@@ -106,7 +106,7 @@ from tests.support.file_health_library import (
     several_epubs,
 )
 from tests.support.genre_list_store import LIBRARY as GENRE_LIBRARY
-from tests.support.genre_list_store import genre_store, name_token
+from tests.support.genre_list_store import genre_store, name_token, prepare_again
 from tests.support.identifier_import_site import identifier_web
 from tests.support.kindle_fixtures import KindleBook, kindle_report
 from tests.support.ledger_chain import chain
@@ -1044,6 +1044,27 @@ def test_genre_list(tmp_path: Path) -> None:
                 },
                 **{"Idempotency-Key": "genre-wire-change-0001"},
             )
+            # The change restarts the works that hold the name; they are
+            # offered once prepared again (#1347 S-7).
+            prepare_again(repository, ("item-0", "item-1"))
+            offered = live.call(
+                "GET",
+                f"/api/v1/library/genres/works?library={GENRE_LIBRARY}"
+                f"&name={name_token(unknown)}",
+            )
+            offer = cast("dict[str, Any]", offered[3])["apply"]
+            applied = live.call(
+                "POST",
+                "/api/v1/library/genres/apply",
+                {
+                    "library": GENRE_LIBRARY,
+                    "revision": offer["revision"],
+                    "name_token": name_token(unknown),
+                    "group_digest": offer["group_digest"],
+                    "works": offer["works"],
+                },
+                **{"Idempotency-Key": "genre-wire-apply-0001"},
+            )
     finally:
         repository.close()
     _expect_wire("get-library-genres", summary, {})
@@ -1051,6 +1072,8 @@ def test_genre_list(tmp_path: Path) -> None:
     _expect_wire("get-library-genres-search", search, {})
     _expect_wire("get-library-genres-works", works, {})
     _expect_wire("post-library-genres-changes", change, {})
+    _expect_wire("get-library-genres-works-apply", offered, {})
+    _expect_wire("post-library-genres-apply", applied, {})
 
 
 def test_identifier_import(tmp_path: Path) -> None:

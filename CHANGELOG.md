@@ -437,6 +437,10 @@ brackets are GitHub issues.
   you raise the limit. Questions a scan finds wait for its end and go out if
   they fit, or Activity offers Ask until the limit. A service that does not
   confirm what 3 questions in a row cost is paused (#2278).
+- A database held by another connection just as a reviewer question ends no
+  longer leaves its description unfinished, or the month counting the most the
+  question could cost, until a restart. Questions waiting for a scan's end are
+  still weighed as that scan's when the hold falls there (#2968).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up
@@ -983,6 +987,18 @@ brackets are GitHub issues.
   genres, leave it out or add it as a genre, and rename, add or remove genres.
   The genres offered for your choice follow your list. No work's genres change,
   and Automatic still writes them as the source named them (#1347).
+- **Ledger migration.** In Library → Genres, Apply writes your answer for a
+  name to up to 200 works that hold it at a time, in place of the name. Each
+  work gets your own choice for its genres, written and checked like any other.
+  Pinned works, works you changed, works without write permission and works
+  that would hold more than 32 genres are skipped and counted, and Activity
+  shows each apply (#1347).
+- Tooling: two workbench scripts check the genres one library's genre list
+  would write on a random sample of its works. One writes a private sheet,
+  with a new seed each time, where you say Right, Wrong or Not sure for each
+  work. An AI can judge first and leave you the works it cannot settle. The
+  other scores only the works that sheet asked about and says whether the
+  check passes (#1347).
 
 ## 0.35.0 — Library health findings (in progress)
 

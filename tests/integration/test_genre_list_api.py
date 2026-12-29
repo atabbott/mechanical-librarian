@@ -10,8 +10,6 @@ writes names no name, genre or library.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -21,68 +19,16 @@ from mechanical_librarian.application.genre_lists import (
     REVIEW_GENRE_LIST_SCHEMA,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.application.owner_settings import (
-    FileOwnerSettingsRepository,
-    OwnerSettingsOperations,
-)
 from mechanical_librarian.domain.genre_list import (
     genre_id_for_owner,
     genre_id_for_starter,
 )
-from mechanical_librarian.domain.owner_settings import (
-    OWNER_SETTINGS_SCHEMA,
-    OwnerSettingsDocument,
-)
 from tests.support.genre_list_store import LIBRARY, genre_store, name_token
+from tests.support.genre_list_web import SENTINEL, _live, _settings
 from tests.support.signed_in_app import ORIGIN, _Live, _signed_in
 
 HORROR = genre_id_for_starter("Horror")
-SENTINEL = "Sentinelshelf Quillwood"
 CHANGES = "/api/v1/library/genres/changes"
-
-
-def _settings() -> OwnerSettingsOperations:
-    return OwnerSettingsOperations(
-        FileOwnerSettingsRepository(
-            OwnerSettingsDocument.model_validate(
-                {
-                    "schema_version": OWNER_SETTINGS_SCHEMA,
-                    "revision": 1,
-                    "connections": [
-                        {
-                            "name": "primary",
-                            "endpoint": "https://library.example.invalid",
-                        }
-                    ],
-                    "libraries": [
-                        {
-                            "name": LIBRARY,
-                            "connection": "primary",
-                            "library_id": "lib-1",
-                            "media_kind": "ebook",
-                        }
-                    ],
-                }
-            )
-        )
-    )
-
-
-@contextmanager
-def _live(tmp_path: Path) -> Iterator[_Live]:
-    repository, _ = genre_store(
-        tmp_path / "store",
-        (
-            ((SENTINEL, "Fantasy"), (SENTINEL,)),
-            ((SENTINEL,), None),
-        ),
-        cross_thread=True,
-    )
-    try:
-        with _signed_in(tmp_path, repository, settings=_settings()) as live:
-            yield live
-    finally:
-        repository.close()
 
 
 def _post(live: _Live, body: object, key: str, **headers: str):

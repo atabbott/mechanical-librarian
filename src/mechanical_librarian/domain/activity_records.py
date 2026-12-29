@@ -18,6 +18,7 @@ because it was that state.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
@@ -59,6 +60,8 @@ __all__ = [
     "ActivityResult",
     "activity_result_label",
     "activity_search_text",
+    "genre_answer_change",
+    "genre_answer_words",
     "readable_activity_event",
     "project_readable_activity_event",
     "say_last_try",
@@ -761,6 +764,93 @@ def _identifier_import_facts(
     ]
 
 
+# Each reason a press left a work as it was, in the words its Activity row
+# states it (#1347, R-3): only the reasons with a count are stated.
+_GENRE_ANSWER_SKIPS = (
+    ("pinned", "pinned"),
+    ("owner_answer", "you changed"),
+    ("library_edit", "changed in Audiobookshelf"),
+    ("no_permission", "without write permission"),
+    ("full", "would hold more than 32 genres"),
+    ("no_other_genre", "with no other genre"),
+    ("preparing", "being prepared again"),
+    ("no_case", "with no review"),
+    ("changed", "changed since shown"),
+)
+
+
+# A name or genre may be 512 characters long and an Activity change holds 512
+# in all, so each of the three it can name is cut to leave room for its words.
+_GENRE_WORDS_LENGTH = 150
+
+
+def _genre_word(value: str) -> str:
+    text = plain_text(value) or ABSENT
+    if len(text) <= _GENRE_WORDS_LENGTH:
+        return text
+    return text[: _GENRE_WORDS_LENGTH - 1].rstrip() + "…"
+
+
+def genre_answer_words(name: str, genres: Sequence[str] | None) -> str:
+    """How the row of a press that applied a genre name's answer starts, up to
+    its count of works: Activity's search finds the row by it, however many
+    works the press has reached (#1347, N16)."""
+    named = _genre_word(name)
+    if genres:
+        return f"Chose {' and '.join(map(_genre_word, genres))} for {named} on"
+    return f"Chose to remove {named} from"
+
+
+def genre_answer_change(
+    name: str, genres: Sequence[str] | None, chosen: int
+) -> ReadableChange:
+    """What a press that applied a genre name's answer changed, as its
+    Activity row reads (#1347, N16)."""
+    works = _counted(chosen, "work", "works")
+    compact = f"{genre_answer_words(name, genres)} {works}"
+    if genres:
+        chose = " and ".join(map(_genre_word, genres))
+        return ReadableChange(
+            compact, f"Chose {chose} in place of {_genre_word(name)} on {works}."
+        )
+    return ReadableChange(compact, f"{compact}.")
+
+
+def _genre_answer_facts(
+    record: dict[str, object],
+) -> tuple[ReadableChange, list[dict[str, str]]]:
+    """A press that applied a genre name's answer, by its counts (#1347, N16)."""
+    listed = cast(int, record.get("listed", 0))
+    chosen = cast(int, record.get("chosen", 0))
+    skipped = cast("dict[str, int]", record.get("skipped") or {})
+    change = genre_answer_change(
+        str(record.get("name", "")),
+        [str(genre) for genre in cast("list[object]", record.get("genres") or [])],
+        chosen,
+    )
+    facts = [
+        {"label": "Works", "value": str(listed)},
+        {"label": "Chosen", "value": str(chosen)},
+    ]
+    parts = [
+        f"{skipped[outcome]} {words}"
+        for outcome, words in _GENRE_ANSWER_SKIPS
+        if skipped.get(outcome)
+    ]
+    if parts:
+        facts.append({"label": "Skipped", "value": ", ".join(parts)})
+    facts.extend(
+        [
+            {"label": "Chosen by", "value": "You"},
+            {
+                "label": "What happens next",
+                "value": "Each work's genres are written as its own change.",
+            },
+        ]
+    )
+    return change, facts
+
+
 def readable_activity_event(
     event: dict[str, object], report: MetadataReport | None
 ) -> None:
@@ -904,6 +994,8 @@ def readable_activity_event(
         if record.get("kind") == "imported":
             # Its Details read the import live and offer Withdraw this import.
             event["identifier_import_id"] = record.get("import_id")
+    elif source_kind == "genre_answer_application":
+        change, facts = _genre_answer_facts(record)
     elif source_kind == "degraded":
         degraded_reason = cast(str, record.get("degraded_reason", ""))
         unavailable = {

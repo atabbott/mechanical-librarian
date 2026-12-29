@@ -71,6 +71,8 @@ _TABLES = (
     "owner_links",
     "identifier_imports",
     "identifier_import_events",
+    "genre_answer_applications",
+    "genre_answer_application_works",
 )
 Key = tuple[str, bytes]
 Candidate = tuple[str, str]
@@ -644,6 +646,13 @@ def _bindings(
     elif table == "identifier_import_events":
         dependency("identifier_imports", row["import_id"])
         candidate("identifier_import", row["event_id"])
+    elif table == "genre_answer_applications":
+        candidate("genre_answer_application", row["application_id"])
+    elif table == "genre_answer_application_works":
+        # A press counts the works it has reached so far, so each work row
+        # projects its press again (#1347).
+        dependency("genre_answer_applications", row["application_id"])
+        candidate("genre_answer_application", row["application_id"])
     elif table == "metadata_reports":
         aliases.add(
             _key(

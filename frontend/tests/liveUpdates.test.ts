@@ -1631,6 +1631,7 @@ describe('live invalidation', () => {
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
       ['activity'],
+      ['genres', 'works'],
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
@@ -1894,7 +1895,7 @@ describe('live invalidation', () => {
       topic: 'case' as const,
     },
     {
-      expected: [['activity']],
+      expected: [['activity'], ['genres', 'works']],
       topic: 'activity' as const,
     },
   ])('keeps idle-visible $topic invalidation immediate', ({ expected, topic }) => {

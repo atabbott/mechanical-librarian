@@ -237,27 +237,26 @@ rather than run mismatched authority.
 
 ### Find this book
 
-The [Find this book](../product/find-this-book.md) routes are addressed by connection,
-library and item. The link view, search and preview need the session; search, choose
-and withdraw are unsafe requests under every check above, with the CSRF token
-checked before the body is read. Bodies are bounded at 16 KiB for a search
-and 4 KiB for a withdrawal. A work that could not finish, or whose library
-has no searchable source, is refused before any request.
+The [Find this book](../product/find-this-book.md) routes are addressed by
+connection, library and item. The link view, search and preview need the
+session; search, choose and withdraw are unsafe requests under every check
+above, with the CSRF token checked before the body is read. Bodies are bounded
+at 16 KiB for a search and 4 KiB for a withdrawal. A work that could not
+finish, or whose library has no searchable source, is refused first.
 
-A search is refused, before any request, unless its title and authors pass
-the owner-entered text rule, its ISBN is an ISBN-10 with a valid checksum or
-an ISBN-13 with a valid checksum under the 978 or 979 prefix, and its ASIN
-matches the ASIN grammar. One runs at a time per session and 30 per source per
-sliding hour. The search sends one request in the source's existing shape,
-and is refused while the source defers or its pacer is busy
-([provider egress](provider-egress.md#owner-search)).
+A search is refused, before any request, unless its title and authors pass the
+owner-entered text rule, its ISBN is a checksum-valid ISBN-10 or ISBN-13, the
+latter under the 978 or 979 prefix, and its ASIN matches the ASIN grammar. One
+runs at a time per session and 30 per source per sliding hour. The search
+sends one request in the source's existing shape, and is refused while the
+source defers or its pacer is busy ([provider
+egress](provider-egress.md#owner-search)).
 
-Search state is held only in process memory, keyed by a digest of the session
-token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
-settings change or a restart discards it. Foreign and expired
-searches get the same `search_not_found`. Results are text only.
-The per-session and per-source limits survive a settings change, not a
-restart.
+Search state lives in process memory only, keyed by the session token's
+digest, under a 256-bit random search ID, for 15 minutes. A new search,
+logout, a settings change or a restart discards it. Foreign and expired
+searches get the same `search_not_found`. Results are text only. The
+per-session and per-source limits survive a settings change, not a restart.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused, as the write-plan export is,
@@ -335,21 +334,20 @@ and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
 refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
-**AZW3 and MOBI.** The same child, under the same limits and confinement,
-reads only the file's header through the passed descriptor
-([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It
-reads the 78-byte database header, the record table and record 0, never a
-text record, an image or the KF8 boundary record, and it decompresses and
-decrypts nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must
-match, and every offset and length is checked against the bytes read. The
-bounds are at most 65,535 records, a record 0 of at most 256 KiB, 512 EXTH
-records, 16,384 characters a value, 16 values a kind and 262,144 decoded
-characters a header. Text is decoded strictly, as code page 1252 or UTF-8
-only. A value that cannot be decoded, is over-long or holds a control
-character is dropped whole. Decoded text past the header's bound, or a report
-past the child's 1 MiB, is a resource limit. Any malformed file is one closed
-refusal carrying no value. The parent digests the file before and after the
-read, so a replaced file is refused.
+**AZW3 and MOBI.** The same child, limits and confinement read only the header
+through the passed descriptor
+([ADR-0011](decisions/0011-isolated-epub-inspector.md), Amendment 1). It reads
+the 78-byte database header, the record table and record 0, never a text
+record, an image or the KF8 boundary record, and it decompresses and decrypts
+nothing. The type must be `BOOKMOBI`, the MOBI and EXTH markers must match,
+and every offset and length is checked against the bytes read. At most: 65,535
+records, a 256 KiB record 0, 512 EXTH records, 16,384 characters a value, 16
+values a kind and 262,144 decoded characters a header. Text is decoded
+strictly, as code page 1252 or UTF-8. An undecodable or over-long value, or
+one holding a control character, is dropped whole. Decoded text past the
+header's bound, or a report past the child's 1 MiB, is a resource limit. Any
+malformed file is one closed refusal carrying no value. The parent digests the
+file before and after the read, so a replaced file is refused.
 
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
 valid, the child tries three cover fallbacks in a fixed order: a legacy meta
@@ -405,8 +403,8 @@ an XML or container parser.
   anchored and bounded, and the child's CPU and wall limits contain it.
 - A sidecar's title, creators and CUE `FILE` value are association text: each
   at most 255 characters and 16 creators, refused whole on a forbidden code
-  point, used only to decide whether the document belongs to the item, and
-  never a claim, persisted, logged or query text.
+  point, used only to match the document to the item, and never a claim,
+  persisted, logged or query text.
 - Refusals are closed codes in the report's sidecar manifest. Media health
   shows each file's reason. No sidecar name, path or text reaches an
   operational event, diagnostic, status or support bundle. A sidecar fault
@@ -579,6 +577,11 @@ subtitle, publisher, genres or narrators can be cleared
 [ADR-0105](decisions/0105-going-back-after-a-write.md)).
 An owner may choose a retained cover whose match is unconfirmed, but not
 one with a positive contradiction.
+
+A genre answer press decides each of at most 200 works in its own transaction,
+rereading holds; the value leaves the offered union only beside its binding
+row ([ADR-0085 Amendment
+10](decisions/0085-owner-entered-values-withdrawal-and-reselection.md#amendment-10-an-answer-for-a-genre-name-applied-to-the-works-that-hold-it-2026-12-28-1347)).
 
 Decisions bind their offer's digest. Until its case is checked at the saved
 Book matching level, owner effects and automatic description, genre and

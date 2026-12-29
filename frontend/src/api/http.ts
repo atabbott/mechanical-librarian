@@ -62,6 +62,12 @@ export type GenreUnknownView = ResponseSchema<'_GenreUnknownResponse'>
 export type GenreSearchView = ResponseSchema<'_GenreSearchResponse'>
 export type GenreWorksView = ResponseSchema<'_GenreWorksResponse'>
 export type GenreWork = GenreWorksView['works'][number]
+// What a press of Apply reaches, and the newest press of the same answer (#1347).
+export type GenreApplyOffer = ResponseSchema<'_GenreApplyOffer'>
+export type GenreApplyStatus = ResponseSchema<'_GenreApplyStatus'>
+export type GenreApplyWork = ResponseSchema<'_GenreApplyWork'>
+export type GenreApplyRequest = Schema<'_GenreApplyRequest'>
+export type GenreApplyResult = ResponseSchema<'_GenreApplyResponse'>
 export type GenreChange = Schema<'_GenreListChangeRequest'>
 export type GenreChangeResult = ResponseSchema<'_GenreListChangeResponse'>
 // File health (#1343): the works with a finding about their files.
@@ -1781,6 +1787,14 @@ export interface ReviewHttp {
     idempotencyKey: string,
     signal?: AbortSignal,
   ): Promise<GenreChangeResult>
+  /** Apply a name's answer to the works the works read listed, at most 200. */
+  applyGenreAnswer(
+    request: GenreApplyRequest,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<GenreApplyResult>
+  /** Try again the writes of one application that Audiobookshelf did not answer. */
+  retryGenreApplication(applicationId: string, signal?: AbortSignal): Promise<GenreApplyResult>
   /** Library → File health: a page of the works of one kind, or of every kind. */
   getFileHealth(
     kind: FileHealthKind | undefined,
@@ -2471,6 +2485,25 @@ export class ReviewApiClient implements ReviewHttp {
     return this.mutate('/api/v1/library/genres/changes', change, signal, {
       'idempotency-key': idempotencyKey,
     })
+  }
+  // One application under one idempotency key: a CSRF renewal sends it again,
+  // and a second send resumes the works the first did not reach.
+  async applyGenreAnswer(request: GenreApplyRequest, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate('/api/v1/library/genres/apply', request, signal, {
+      'idempotency-key': idempotencyKey,
+    })
+  }
+  // Retrying stopped writes twice retries nothing more, so a CSRF renewal
+  // sends it again.
+  async retryGenreApplication(applicationId: string, signal?: AbortSignal) {
+    return this.mutate(
+      `/api/v1/library/genres/applications/${encodeURIComponent(applicationId)}/retry`,
+      undefined,
+      signal,
+      undefined,
+      'POST',
+      true,
+    )
   }
   async getFileHealth(
     kind: FileHealthKind | undefined,

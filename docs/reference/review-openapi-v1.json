@@ -9371,6 +9371,406 @@
         "title": "_FileHealthWork",
         "type": "object"
       },
+      "_GenreApplyActivity": {
+        "additionalProperties": false,
+        "description": "Where Activity shows a press's own row: the Activity search and days\nthat find it (#1347).",
+        "properties": {
+          "q": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Q",
+            "type": "string"
+          },
+          "range_days": {
+            "enum": [
+              30,
+              90
+            ],
+            "title": "Range Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "q",
+          "range_days"
+        ],
+        "title": "_GenreApplyActivity",
+        "type": "object"
+      },
+      "_GenreApplyOffer": {
+        "additionalProperties": false,
+        "description": "What Apply offers for an answered name: the works the next press\nreaches, the list revision and covered spellings it binds, and the\nlatest press of the same answer.",
+        "properties": {
+          "group_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Digest",
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_GenreApplyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "listing_total": {
+            "minimum": 0.0,
+            "title": "Listing Total",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreApplyWork"
+            },
+            "maxItems": 200,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "group_digest",
+          "latest",
+          "listing_total",
+          "revision",
+          "works"
+        ],
+        "title": "_GenreApplyOffer",
+        "type": "object"
+      },
+      "_GenreApplyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "group_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Digest",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Library",
+            "type": "string"
+          },
+          "name_token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Name Token",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_GenreApplyWork"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "group_digest",
+          "library",
+          "name_token",
+          "revision",
+          "works"
+        ],
+        "title": "_GenreApplyRequest",
+        "type": "object"
+      },
+      "_GenreApplyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/_GenreApplyActivity"
+          },
+          "application_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Application Id",
+            "type": "string"
+          },
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "chosen": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Chosen",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "listed": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "not_changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Not Changed",
+            "type": "integer"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "genre-answer-application-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/_GenreApplySkipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "const": "genre_list_changed",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "stopped_connection": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Stopped Connection",
+            "type": "integer"
+          },
+          "writing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Writing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activity",
+          "application_id",
+          "changed",
+          "chosen",
+          "finished",
+          "listed",
+          "not_changed",
+          "skipped",
+          "stopped",
+          "stopped_connection",
+          "writing",
+          "replayed",
+          "schema_version"
+        ],
+        "title": "_GenreApplyResponse",
+        "type": "object"
+      },
+      "_GenreApplySkipped": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "full": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Full",
+            "type": "integer"
+          },
+          "no_case": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Case",
+            "type": "integer"
+          },
+          "no_other_genre": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Other Genre",
+            "type": "integer"
+          },
+          "no_permission": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "No Permission",
+            "type": "integer"
+          },
+          "pinned": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Pinned",
+            "type": "integer"
+          },
+          "preparing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Preparing",
+            "type": "integer"
+          },
+          "yours": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Yours",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changed",
+          "full",
+          "no_case",
+          "no_other_genre",
+          "no_permission",
+          "pinned",
+          "preparing",
+          "yours"
+        ],
+        "title": "_GenreApplySkipped",
+        "type": "object"
+      },
+      "_GenreApplyStatus": {
+        "additionalProperties": false,
+        "description": "One press's counts: decided and skipped works, where each chosen\nwork's write stands, and where Activity shows its row (#1347).",
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/_GenreApplyActivity"
+          },
+          "application_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Application Id",
+            "type": "string"
+          },
+          "changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Changed",
+            "type": "integer"
+          },
+          "chosen": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Chosen",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "listed": {
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Listed",
+            "type": "integer"
+          },
+          "not_changed": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Not Changed",
+            "type": "integer"
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/_GenreApplySkipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "const": "genre_list_changed",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "stopped_connection": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Stopped Connection",
+            "type": "integer"
+          },
+          "writing": {
+            "maximum": 200.0,
+            "minimum": 0.0,
+            "title": "Writing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activity",
+          "application_id",
+          "changed",
+          "chosen",
+          "finished",
+          "listed",
+          "not_changed",
+          "skipped",
+          "stopped",
+          "stopped_connection",
+          "writing"
+        ],
+        "title": "_GenreApplyStatus",
+        "type": "object"
+      },
+      "_GenreApplyWork": {
+        "additionalProperties": false,
+        "description": "One work a press of Apply reaches, by its address and listed case.",
+        "properties": {
+          "connection": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Connection",
+            "type": "string"
+          },
+          "item_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          }
+        },
+        "required": [
+          "connection",
+          "item_id",
+          "review_case_id"
+        ],
+        "title": "_GenreApplyWork",
+        "type": "object"
+      },
       "_GenreListChangeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10134,13 +10534,23 @@
       "_GenreWorksResponse": {
         "additionalProperties": false,
         "properties": {
+          "apply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_GenreApplyOffer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "library": {
             "maxLength": 512,
             "title": "Library",
             "type": "string"
           },
           "schema_version": {
-            "const": "review-genre-works-v1",
+            "const": "review-genre-works-v2",
             "title": "Schema Version",
             "type": "string"
           },
@@ -10159,6 +10569,7 @@
           }
         },
         "required": [
+          "apply",
           "library",
           "schema_version",
           "total",
@@ -24506,6 +24917,286 @@
           }
         ],
         "summary": "Library Genres"
+      }
+    },
+    "/api/v1/library/genres/applications/{application_id}/retry": {
+      "post": {
+        "description": "Try once more the writes of one press that stopped because\nAudiobookshelf did not answer.",
+        "operationId": "retry_genre_answer_api_v1_library_genres_applications__application_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "application_id",
+            "required": true,
+            "schema": {
+              "title": "Application Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreApplyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Retry Genre Answer"
+      }
+    },
+    "/api/v1/library/genres/apply": {
+      "post": {
+        "description": "Write the owner's answer for a name to the works one press listed,\nas one ordinary owner decision each; pinned works and works the owner\nchanged are skipped and counted (#1347).",
+        "operationId": "apply_genre_answer_api_v1_library_genres_apply_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_GenreApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_GenreApplyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Apply Genre Answer"
       }
     },
     "/api/v1/library/genres/changes": {

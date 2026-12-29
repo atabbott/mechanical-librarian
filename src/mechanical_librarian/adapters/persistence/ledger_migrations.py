@@ -92,6 +92,10 @@ _NEVER_RESET = frozenset(
         "field_effect_authorities",
         "field_effect_no_changes",
         "field_effects",
+        # The applied genre answers: an audit record, and what binds each
+        # unwritten applied decision's value when it is carried (#1347).
+        "genre_answer_applications",
+        "genre_answer_application_works",
     }
 )
 
@@ -433,6 +437,32 @@ def _create_reviewer_spending_limit(connection: sqlite3.Connection) -> None:
     connection.execute(V15_REVIEWER_SPENDING_LIMIT_SQL)
 
 
+# --- Format 15 -> 16: an answer for a genre name applied to its works (#1347) -
+# The tables, index and triggers, frozen as format 16 creates them. They start
+# empty: no answer has been applied before this format.
+V16_GENRE_ANSWER_APPLICATIONS_SQL = "CREATE TABLE genre_answer_applications (application_id TEXT PRIMARY KEY NOT NULL CHECK(length(application_id)=64 AND application_id NOT GLOB '*[^0-9a-f]*'), library_name TEXT NOT NULL CHECK(typeof(library_name)='text' AND length(library_name) BETWEEN 1 AND 128), revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 20000), name TEXT NOT NULL CHECK(typeof(name)='text' AND length(name) BETWEEN 1 AND 512), name_key TEXT NOT NULL CHECK(typeof(name_key)='text' AND length(name_key) BETWEEN 1 AND 2048), genres TEXT CHECK(genres IS NULL OR (json_valid(genres) AND json_array_length(genres) BETWEEN 1 AND 2)), group_digest TEXT NOT NULL CHECK(length(group_digest)=64 AND group_digest NOT GLOB '*[^0-9a-f]*'), listed INTEGER NOT NULL CHECK(typeof(listed)='integer' AND listed BETWEEN 1 AND 200), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64 AND idempotency_digest NOT GLOB '*[^0-9a-f]*'), request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'), created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0))"
+V16_GENRE_ANSWER_APPLICATION_WORKS_SQL = "CREATE TABLE genre_answer_application_works (application_id TEXT NOT NULL REFERENCES genre_answer_applications(application_id), connection_name TEXT NOT NULL CHECK(typeof(connection_name)='text' AND length(connection_name) BETWEEN 1 AND 128), item_id TEXT NOT NULL CHECK(typeof(item_id)='text' AND length(item_id) BETWEEN 1 AND 512), position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position BETWEEN 0 AND 199), review_case_id TEXT CHECK(review_case_id IS NULL OR (review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76)), outcome TEXT NOT NULL CHECK(outcome IN ('chosen','no_case','changed','no_permission','pinned','owner_answer','library_edit','preparing','no_other_genre','full')), decision_id TEXT UNIQUE CHECK(decision_id IS NULL OR (decision_id GLOB 'human_decision_[0-9a-f]*' AND length(decision_id)=79)), recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), CHECK((outcome='chosen')=(decision_id IS NOT NULL)), CHECK(outcome<>'chosen' OR review_case_id IS NOT NULL), PRIMARY KEY(application_id,connection_name,item_id))"
+V16_GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL = "CREATE INDEX genre_answer_application_works_item ON genre_answer_application_works(connection_name,item_id)"
+V16_GENRE_ANSWER_TRIGGERS = {
+    f"{table}_no_{operation}": (
+        f"CREATE TRIGGER {table}_no_{operation} BEFORE {operation.upper()} ON "
+        f"{table} BEGIN SELECT RAISE(ABORT, 'genre answer applications are "
+        "append-only'); END"
+    )
+    for table in ("genre_answer_applications", "genre_answer_application_works")
+    for operation in ("update", "delete")
+}
+
+
+def _create_genre_answer_applications(connection: sqlite3.Connection) -> None:
+    """Create the empty tables, their index and triggers; no row is written."""
+    connection.execute(V16_GENRE_ANSWER_APPLICATIONS_SQL)
+    connection.execute(V16_GENRE_ANSWER_APPLICATION_WORKS_SQL)
+    connection.execute(V16_GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL)
+    for statement in V16_GENRE_ANSWER_TRIGGERS.values():
+        connection.execute(statement)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -474,6 +504,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     13: _V1_CONSENT_ENVELOPE,
     14: _V1_CONSENT_ENVELOPE,
     15: _V1_CONSENT_ENVELOPE,
+    16: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -594,6 +625,18 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         14,
         _create_reviewer_spending_limit,
         created=frozenset({("table", "reviewer_spending_limit")}),
+    ),
+    LedgerMigration(
+        15,
+        _create_genre_answer_applications,
+        created=frozenset(
+            {
+                ("table", "genre_answer_applications"),
+                ("table", "genre_answer_application_works"),
+                ("index", "genre_answer_application_works_item"),
+                *(("trigger", name) for name in V16_GENRE_ANSWER_TRIGGERS),
+            }
+        ),
     ),
 )
 

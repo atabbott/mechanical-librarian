@@ -210,7 +210,12 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.genre_lists",
         "REVIEW_GENRE_WORKS_SCHEMA",
-        "review-genre-works-v1",
+        "review-genre-works-v2",
+    ),
+    (
+        "mechanical_librarian.application.genre_answers",
+        "GENRE_ANSWER_APPLICATION_SCHEMA",
+        "genre-answer-application-v1",
     ),
     (
         "mechanical_librarian.application.genre_lists",

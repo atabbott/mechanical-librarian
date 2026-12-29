@@ -543,10 +543,11 @@ export const createHttp = (): ReviewHttp => ({
     exact_token: null,
   })),
   getGenreWorks: vi.fn(async (at: { library: string }) => ({
-    schema_version: 'review-genre-works-v1' as const,
+    schema_version: 'review-genre-works-v2' as const,
     library: at.library,
     total: 0,
     works: [],
+    apply: null,
   })),
   changeGenreList: vi.fn(async (change: { library: string; revision: number }) => ({
     schema_version: 'genre-list-change-v1' as const,
@@ -555,6 +556,12 @@ export const createHttp = (): ReviewHttp => ({
     replayed: false,
     restarted: 0,
   })),
+  applyGenreAnswer: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  retryGenreApplication: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   getFileHealth: vi.fn(async () => ({ counts: [], works: 0, total: 0, page: 1, items: [] })),
   getFileCensus: vi.fn(async () => ({
     schema_version: 'review-file-census-v1' as const,

@@ -237,6 +237,20 @@ def _log_claim_contention() -> None:
         pass
 
 
+def wait_out_contention[T](
+    step: Callable[[], T],
+    wait: Callable[[], None] = lambda: time.sleep(_COOPERATIVE_ACTION_DWELL_SECONDS),
+) -> T:
+    """Run one step of a claimed action again after each ``wait``, until no
+    other connection holds the database (#2963)."""
+    while True:
+        try:
+            return step()
+        except ReviewPipelineContention:
+            _log_claim_contention()
+            wait()
+
+
 def _log_scan_request_contention() -> None:
     """Record one value-free scheduled scan request retry; a failing sink cannot stop the lane."""
     try:
@@ -1725,12 +1739,7 @@ class ReviewPreparationPipeline:
         finishes (#1547, #2963). A draining lane still finishes its current
         claim this way.
         """
-        while True:
-            try:
-                return step()
-            except ReviewPipelineContention:
-                _log_claim_contention()
-                self._cooperative_wait()
+        return wait_out_contention(step, self._cooperative_wait)
 
     def _execute_claimed_action(
         self,

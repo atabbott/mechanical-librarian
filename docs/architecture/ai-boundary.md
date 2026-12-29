@@ -215,7 +215,9 @@ cost that can be read, when a stop cut it off, or when the reported cost is
 more than ten times that most. No question is taken to cost more than
 $1,000: a larger most leaves it unpriced, with no price ceiling, and a larger
 reported cost is no report. A charge left open by a stop is settled that way
-when the server next starts. OpenAI requests name the standard service
+when the server next starts. One whose settlement met a database another
+connection held is settled as reported at the next question or background
+wake, or that way too if Settings was saved before either. OpenAI requests name the standard service
 tier. OpenRouter requests carry a price ceiling of twice the catalogue
 prices, with a monthly limit or without. No amount reaches logs, health
 answers or the support bundle. While the owner's monthly limit is set, that

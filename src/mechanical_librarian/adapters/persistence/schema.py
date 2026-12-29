@@ -53,6 +53,12 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_field_effect_state,
 )
+from mechanical_librarian.adapters.persistence.genre_answers import (
+    GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL,
+    GENRE_ANSWER_APPLICATION_WORKS_SQL,
+    GENRE_ANSWER_APPLICATIONS_SQL,
+    GENRE_ANSWER_TRIGGERS,
+)
 from mechanical_librarian.adapters.persistence.genre_lists import (
     GENRE_LIST_CHANGE_TRIGGERS,
     GENRE_LIST_CHANGES_SQL,
@@ -2868,7 +2874,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 15
+LEDGER_FORMAT_VERSION = 16
 DERIVED_VERSION = 78
 
 
@@ -3268,6 +3274,11 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(GENRE_LIST_CHANGES_SQL)
     for statement in GENRE_LIST_CHANGE_TRIGGERS.values():
         connection.execute(statement)
+    connection.execute(GENRE_ANSWER_APPLICATIONS_SQL)
+    connection.execute(GENRE_ANSWER_APPLICATION_WORKS_SQL)
+    connection.execute(GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL)
+    for statement in GENRE_ANSWER_TRIGGERS.values():
+        connection.execute(statement)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
     connection.execute(_AUTOMATIC_DECISIONS_SQL)
@@ -3644,6 +3655,22 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("table", "genre_list_changes", GENRE_LIST_CHANGES_SQL),
         ("index", "sqlite_autoindex_genre_list_changes_1", None),
         *_named_objects("trigger", GENRE_LIST_CHANGE_TRIGGERS),
+        ("table", "genre_answer_applications", GENRE_ANSWER_APPLICATIONS_SQL),
+        ("index", "sqlite_autoindex_genre_answer_applications_1", None),
+        ("index", "sqlite_autoindex_genre_answer_applications_2", None),
+        (
+            "table",
+            "genre_answer_application_works",
+            GENRE_ANSWER_APPLICATION_WORKS_SQL,
+        ),
+        ("index", "sqlite_autoindex_genre_answer_application_works_1", None),
+        ("index", "sqlite_autoindex_genre_answer_application_works_2", None),
+        (
+            "index",
+            "genre_answer_application_works_item",
+            GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL,
+        ),
+        *_named_objects("trigger", GENRE_ANSWER_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),
         ("table", "field_effect_control", _FIELD_EFFECT_CONTROL_SQL),
@@ -4048,6 +4075,8 @@ LEDGER_TABLES = frozenset(
         "field_effect_hold_steps",
         "field_effect_suspensions",
         "field_effects",
+        "genre_answer_application_works",
+        "genre_answer_applications",
         "genre_list_changes",
         "human_decision_events",
         "human_decisions",

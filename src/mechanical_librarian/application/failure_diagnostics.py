@@ -511,7 +511,11 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
 # text, a title, a record identity, an item id, a URL or a path.
 _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
     "event": one_of(
-        "owner_search", "owner_link", "identifier_import", "genre_list_change"
+        "owner_search",
+        "owner_link",
+        "identifier_import",
+        "genre_list_change",
+        "genre_answer_apply",
     ),
     "adapter": one_of(
         "hardcover", "open_library", "google_books", "inventaire", "audible_catalog"
@@ -567,6 +571,13 @@ _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "name_has_meaning",
         "owner_rows_full",
         "changes_full",
+        # An answer applied to the works that hold a name (#1347).
+        "stopped",
+        "not_applicable",
+        "genre_group_changed",
+        "genres_ignored",
+        "writes_paused",
+        "not_found",
     ),
     "cards": bounded_integer(0, 10),
     "dropped": bounded_integer(0, 11),
@@ -587,11 +598,18 @@ _OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "rename_genre",
         "remove_genre",
         "undo_genre",
+        # A press of Apply and its retry (#1347).
+        "apply",
+        "retry",
     ),
     "rows": bounded_integer(0, 5000),
     "linked": bounded_integer(0, 5000),
     # The works a genre list change prepared again.
     "restarted": bounded_integer(0, 1_000_000),
+    # The works one press listed, chose and skipped.
+    "listed": bounded_integer(0, 200),
+    "chosen": bounded_integer(0, 200),
+    "skipped": bounded_integer(0, 200),
 }
 
 

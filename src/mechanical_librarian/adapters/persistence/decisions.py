@@ -35,6 +35,8 @@ from mechanical_librarian.adapters.persistence.description_advice import (
     _advised_reading,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.genre_answers import genre_hold
+from mechanical_librarian.adapters.persistence.genre_lists import genre_list_revision
 from mechanical_librarian.adapters.persistence.level_live_set import (
     target_level,
 )
@@ -113,6 +115,7 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     project_decision_value,
 )
+from mechanical_librarian.domain.genre_list import AppliedGenreAnswer, GenreAnswer
 from mechanical_librarian.domain.human_decision import (
     CARRIED_OUTCOMES,
     HUMAN_DECISION_EVENT_SCHEMA,
@@ -885,7 +888,17 @@ class SQLiteDecisionRepository(ConnectionScoped):
         *,
         cover_consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        applied: AppliedGenreAnswer | None = None,
     ) -> str:
+        """Record one owner decision in its own write transaction.
+
+        ``applied`` names the answer for a genre name the decision applies
+        (#1347): the work is then refused inside this transaction when the
+        list moved since the request (`genre_answer_list_changed`), or when
+        its genres are pinned (`pinned`), held by the record's answer
+        (`owner_answer`) or by a change made in Audiobookshelf
+        (`library_edit`); otherwise its binding row is written with it.
+        """
         transaction = self._transaction("record_human_decision")
         try:
             transaction.begin()
@@ -924,6 +937,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 or not self._review_case_accepts_authority(decision.review_case_id)
             ):
                 raise HumanDecisionError("stale")
+            case = ReviewCase.create_from_data(case_envelope["case"])
+            if applied is not None:
+                self._require_answer_applies(decision, case, applied)
             # A genres question read under a list the owner has changed since
             # is not answered until it is prepared again (#1347, ADR-0118):
             # told apart from `stale`, since the case itself still stands.
@@ -932,7 +948,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 and not self._review_case_genre_list_current(decision.review_case_id)
             ):
                 raise HumanDecisionError("genre_list_changed")
-            case = ReviewCase.create_from_data(case_envelope["case"])
             # The book link changed since this case's report was prepared
             # (#1477 Q6, L9): every owner write binding the report waits for it.
             if not owner_link_bound(self._connection, case.review_case_id):
@@ -956,6 +971,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 (written[decision.destination],)
                 if decision.destination in written
                 else None,
+                None if applied is None else applied.answer,
             )
             # The write every decision follows is frozen with it, by the rule
             # planning reads now, so neither a later return nor a later write
@@ -1005,6 +1021,21 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 else self._replacement_authorities(decision, case)
             )
             self._insert_owner_decision(decision, case, offer)
+            if applied is not None:
+                self._connection.execute(
+                    "INSERT INTO genre_answer_application_works(application_id,"
+                    "connection_name,item_id,position,review_case_id,outcome,"
+                    "decision_id,recorded_at) VALUES(?,?,?,?,?,'chosen',?,?)",
+                    (
+                        applied.application_id,
+                        str(case.target["connection"]),
+                        str(case.target["item"]),
+                        applied.position,
+                        case.review_case_id,
+                        decision.decision_id,
+                        decision.occurred_at,
+                    ),
+                )
             self._record_cover_decision_outcome(
                 decision,
                 cover_consideration_id,
@@ -1052,6 +1083,29 @@ class SQLiteDecisionRepository(ConnectionScoped):
         except BaseException:
             transaction.rollback()
             raise
+
+    def _require_answer_applies(
+        self, decision: HumanDecision, case: ReviewCase, applied: AppliedGenreAnswer
+    ) -> None:
+        """Refuse an applied answer's work inside the write transaction, where
+        no pin, answer or library change can land after the check (#1347)."""
+        target = case.target
+        if (
+            decision.destination != "genres"
+            or decision.outcome != "owner_entered"
+            or target["library"] != applied.library
+        ):
+            raise HumanDecisionError("invalid")
+        if genre_list_revision(self._connection, applied.library) != applied.revision:
+            raise HumanDecisionError("genre_answer_list_changed")
+        held = genre_hold(
+            self._connection,
+            str(target["connection"]),
+            applied.library,
+            str(target["item"]),
+        )
+        if held is not None:
+            raise HumanDecisionError(held)
 
     def _insert_owner_decision(
         self,
@@ -1145,6 +1199,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             raise MetadataReportError("human decision persistence failed")
         original = HumanDecision.from_json(row[0])
         entered = original.outcome == "owner_entered"
+        answer = self._applied_answer(original) if entered else None
         written_values = (
             dict(self._written_field_values(case.review_case_id)) if entered else {}
         )
@@ -1162,6 +1217,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             case_written=(written_values[original.destination],)
             if original.destination in written_values
             else None,
+            answer=answer,
         )
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)
@@ -1184,6 +1240,21 @@ class SQLiteDecisionRepository(ConnectionScoped):
             decision, previous, authored, automatic, pin=None
         )
         return decision.decision_id
+
+    def _applied_answer(self, original: HumanDecision) -> GenreAnswer | None:
+        """The applied genre answer the root of ``original`` was recorded
+        beside, which admits its value outside the union (#1347)."""
+        row = self._connection.execute(
+            "SELECT application.name_key,application.genres "
+            "FROM genre_answer_application_works work "
+            "JOIN genre_answer_applications application "
+            "ON application.application_id=work.application_id "
+            "WHERE work.decision_id=?",
+            (original.carried_from or original.decision_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return GenreAnswer(row[0], () if row[1] is None else tuple(json.loads(row[1])))
 
     def record_carried_cover(
         self,

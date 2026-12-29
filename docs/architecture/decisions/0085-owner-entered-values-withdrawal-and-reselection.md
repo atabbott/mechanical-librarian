@@ -15,7 +15,9 @@
   case);
   [ADR-0118](0118-a-genre-list-for-each-library.md) (accepted 2026-12-27: the
   genres a source offers are read through the library's genre list, so the
-  subset editor offers listed genres only);
+  subset editor offers listed genres only, and an answer for a genre name
+  applied to the works that hold it is an owner value outside the subset
+  union, Amendment 10);
   [ADR-0119](0119-one-identity-for-each-series.md) (accepted 2026-12-27:
   a series Automatic wrote into an empty field may be emptied again)
 
@@ -627,3 +629,31 @@ trilogy beside the series around it. The write, its read-back and its audit are
 unchanged.
 
 Proof: `tests/unit/test_owner_series.py`.
+
+## Amendment 10: an answer for a genre name applied to the works that hold it (2026-12-28, #1347)
+
+- Status: accepted (accepted by the owner on 2026-12-28; records ADR-0118
+  decisions 7 and 8)
+
+ADR-0118 (accepted) amends this record for the choices in its decisions 7 and
+8 only; this amendment states them here. Applying the owner's answer for a
+genre name makes one ordinary `owner_entered` genres decision for each work
+that holds the name, at most 200 works a request. Its value is the work's own
+genres with every spelling of the name replaced, where the first stood, by the
+one or two genres the name means, or removed when the name is left out; no
+other genre moves or is repeated. A work whose only genre is the name, or that
+would hold more than 32 genres, is skipped.
+
+That value may lie outside the subset union of the work's offer. It is
+admitted only beside the append-only `genre_answer_application_works` row
+recorded in the same transaction, and the question check reads that row
+before carrying the decision to a later case; without it the same value is
+`owner_value_invalid`. A pinned work, a work whose genres hold an owner
+answer or an Audiobookshelf change, one without write permission, one whose
+case changed or is being prepared again, and one with no case are skipped and
+counted, the holds read again inside each work's transaction. There is no
+batch undo: each work goes back through its own Previous genres. Every other
+many-work edit stays excluded.
+
+Proof: `tests/unit/test_genre_answer.py`,
+`tests/integration/test_genre_answer_apply.py`.

@@ -1307,9 +1307,9 @@ def undo_2038_tables(
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
     request count (#2155), a field's hold steps (#2188), the changes
     noticed in Audiobookshelf (#2367), the library a write permission was
-    given for (#2418), each library's genre list changes (#1347) or
-    Activity's change numbers and the triggers that stamp them (#2108)
-    either."""
+    given for (#2418), each library's genre list changes and the answers
+    applied to its works (#1347) or Activity's change numbers and the
+    triggers that stamp them (#2108) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1325,6 +1325,8 @@ def undo_2038_tables(
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
         "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
         "DROP TABLE field_effect_consent_libraries;DROP TABLE genre_list_changes;"
+        "DROP TABLE genre_answer_application_works;"
+        "DROP TABLE genre_answer_applications;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(

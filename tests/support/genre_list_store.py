@@ -4,6 +4,7 @@ preparing with its current case, for the genre list tests (#1347)."""
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from mechanical_librarian.domain.metadata_report import (
     LocalClaim,
     MetadataReport,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from tests.support import genre_reports
 from tests.support.review_cases import _report
 
@@ -85,9 +86,12 @@ def genre_store(
     extra: tuple[MetadataReport, ...] = (),
     *,
     cross_thread: bool = False,
+    evaluate: Callable[[MetadataReport], ProposalSet] = evaluate_report,
 ) -> tuple[SQLiteMetadataReportRepository, list[tuple[MetadataReport, str | None]]]:
     """A store whose works each finished preparing: with their current case,
-    or, where nothing was worth asking, with none (its case id is None)."""
+    or, where nothing was worth asking, with none (its case id is None).
+    ``evaluate`` makes each work's set, the default one unless a test needs
+    another, such as one a Book matching level fills."""
     root.mkdir(mode=0o700)
     repository = open_repository(
         root / "application.sqlite3", cross_thread=cross_thread
@@ -102,7 +106,7 @@ def genre_store(
     )
     for report in reports:
         repository.publish(report, lambda: True)
-        proposal = evaluate_report(report)
+        proposal = evaluate(report)
         repository.publish_proposal(proposal)
         case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
         published.append((report, case_id, proposal.proposal_set_id))
@@ -141,3 +145,37 @@ def genre_store(
         )
     connection.commit()
     return repository, [(report, case_id) for report, case_id, _ in published]
+
+
+def prepare_again(
+    repository: SQLiteMetadataReportRepository, items: tuple[str, ...]
+) -> list[str]:
+    """Finish preparing each work's current report again under its library's
+    current genre list, as the preparation scan does after a change restarts
+    it: its new case is current and its work complete. Returns the new case
+    ids."""
+    _, reader = repository.current_genre_list(LIBRARY)
+    cases = []
+    for item in items:
+        (report_id,) = repository._connection.execute(
+            "SELECT report_id FROM current_review_packages WHERE item_id=?", (item,)
+        ).fetchone()
+        report = MetadataReport.from_json(repository.get(report_id))
+        proposal = evaluate_report(report, genre_list=reader)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        with repository._connection:
+            repository._connection.execute(
+                "UPDATE review_preparation_work SET stage='complete',"
+                "state='complete',outcome=?,review_case_id=?,proposal_set_id=? "
+                "WHERE connection_name='primary' AND library_name=? AND item_id=?",
+                (
+                    "no_case" if case_id is None else "case",
+                    case_id,
+                    proposal.proposal_set_id,
+                    LIBRARY,
+                    item,
+                ),
+            )
+        cases.append(case_id)
+    return cases

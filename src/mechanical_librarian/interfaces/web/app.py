@@ -92,6 +92,11 @@ from mechanical_librarian.application.file_health import (
     MAX_FILE_HEALTH_AUTHORS,
     ReviewFileHealthSchemaVersion,
 )
+from mechanical_librarian.application.genre_answers import (
+    GenreAnswerApplicationSchemaVersion,
+    GenreAnswerRefused,
+    GenreAnswerRequest,
+)
 from mechanical_librarian.application.genre_lists import (
     GenreListChangeRequest,
     GenreListChangeSchemaVersion,
@@ -2952,11 +2957,96 @@ class _GenreWork(_ClosedModel):
     work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
 
 
+_Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_AppliedCount = Annotated[int, Field(ge=0, le=200)]
+_GenreApplyConnection = Annotated[str, Field(min_length=1, max_length=128)]
+_GenreApplyItem = Annotated[str, Field(min_length=1, max_length=512)]
+_ReviewCaseId = Annotated[str, Field(pattern=r"^review_case_[0-9a-f]{64}$")]
+
+
+class _GenreApplyWork(_ClosedModel):
+    """One work a press of Apply reaches, by its address and listed case."""
+
+    connection: _GenreApplyConnection
+    item_id: _GenreApplyItem
+    review_case_id: _ReviewCaseId | None
+
+
+class _GenreApplySkipped(_ClosedModel):
+    changed: _AppliedCount
+    full: _AppliedCount
+    no_case: _AppliedCount
+    no_other_genre: _AppliedCount
+    no_permission: _AppliedCount
+    pinned: _AppliedCount
+    preparing: _AppliedCount
+    yours: _AppliedCount
+
+
+class _GenreApplyActivity(_ClosedModel):
+    """Where Activity shows a press's own row: the Activity search and days
+    that find it (#1347)."""
+
+    q: str = Field(min_length=1, max_length=128)
+    range_days: Literal[30, 90]
+
+
+class _GenreApplyStatus(_ClosedModel):
+    """One press's counts: decided and skipped works, where each chosen
+    work's write stands, and where Activity shows its row (#1347)."""
+
+    activity: _GenreApplyActivity
+    application_id: _Hex64
+    changed: _AppliedCount
+    chosen: _AppliedCount
+    finished: bool
+    listed: int = Field(ge=1, le=200)
+    not_changed: _AppliedCount
+    skipped: _GenreApplySkipped
+    stopped: Literal["genre_list_changed"] | None
+    stopped_connection: _AppliedCount
+    writing: _AppliedCount
+
+
+class _GenreApplyOffer(_ClosedModel):
+    """What Apply offers for an answered name: the works the next press
+    reaches, the list revision and covered spellings it binds, and the
+    latest press of the same answer."""
+
+    group_digest: _Hex64
+    latest: _GenreApplyStatus | None
+    listing_total: int = Field(ge=0)
+    revision: int = Field(ge=1, le=20000)
+    works: list[_GenreApplyWork] = Field(max_length=200)
+
+
 class _GenreWorksResponse(_ClosedModel):
+    apply: _GenreApplyOffer | None
     library: str = Field(max_length=512)
     schema_version: ReviewGenreWorksSchemaVersion
     total: int = Field(ge=0)
     works: list[_GenreWork] = Field(max_length=4)
+
+
+class _GenreApplyRequest(_ClosedModel):
+    group_digest: _Hex64
+    library: _GenreLibrary
+    name_token: _NameToken
+    revision: int = Field(ge=1, le=20000)
+    works: list[_GenreApplyWork] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if len({(work.connection, work.item_id) for work in self.works}) != len(
+            self.works
+        ):
+            raise ValueError("works repeat")
+        return self
+
+
+class _GenreApplyResponse(_GenreApplyStatus):
+    replayed: bool
+    schema_version: GenreAnswerApplicationSchemaVersion
 
 
 class _GenreListChangeRequest(_ClosedModel):
@@ -4697,6 +4787,10 @@ _BODY_PATH_LIMITS = {
     # One genre list change: a 512-code-point name, even with every code point
     # escaped as JSON surrogate pairs, and two genre ids (#1347).
     "/api/v1/library/genres/changes": 8_192,
+    # One press of Apply: 200 works, each a connection, a 512-code-point
+    # item id in UTF-8 and its case id, with the token, digest and framing
+    # (#1347).
+    "/api/v1/library/genres/apply": 524_288,
 }
 # A Find this book choice, a position and a scope, stays at the default.
 _BODY_PATTERN_LIMITS = (
@@ -7822,6 +7916,11 @@ _GENRE_STATUS: Final = {
     "name_has_meaning": 422,
     "owner_rows_full": 409,
     "changes_full": 409,
+    "not_applicable": 422,
+    "genre_group_changed": 409,
+    "genres_ignored": 409,
+    "writes_paused": 409,
+    "not_found": 404,
 }
 
 
@@ -7829,7 +7928,7 @@ def _genre_call(call: Callable[[], _Result]) -> _Result:
     """Answer a genre list refusal with its code alone, never a name."""
     try:
         return call()
-    except GenreListRefused as refused:
+    except (GenreListRefused, GenreAnswerRefused) as refused:
         raise HTTPException(
             _GENRE_STATUS.get(refused.code, 503),
             detail={
@@ -7985,6 +8084,64 @@ def _register_genre_routes(
                     idempotency_key,
                 )
             )
+        )
+
+    @app.post(
+        "/api/v1/library/genres/apply",
+        response_model=_GenreApplyResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 413, 422, 503)
+        },
+    )
+    def apply_genre_answer(
+        payload: _GenreApplyRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+        idempotency_key: str = Header(min_length=16, max_length=128),
+    ) -> _GenreApplyResponse:
+        """Write the owner's answer for a name to the works one press listed,
+        as one ordinary owner decision each; pinned works and works the owner
+        changed are skipped and counted (#1347)."""
+        _require_session(application, ml_session, x_csrf_token)
+        return _GenreApplyResponse.model_validate(
+            _genre_call(
+                lambda: application.apply_genre_answer(
+                    GenreAnswerRequest(
+                        library=payload.library,
+                        revision=payload.revision,
+                        name_token=payload.name_token,
+                        group_digest=payload.group_digest,
+                        works=tuple(
+                            (work.connection, work.item_id, work.review_case_id)
+                            for work in payload.works
+                        ),
+                    ),
+                    idempotency_key,
+                )
+            )
+        )
+
+    @app.post(
+        "/api/v1/library/genres/applications/{application_id}/retry",
+        response_model=_GenreApplyResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 422, 503)
+        },
+    )
+    def retry_genre_answer(
+        application_id: str,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> _GenreApplyResponse:
+        """Try once more the writes of one press that stopped because
+        Audiobookshelf did not answer."""
+        _require_session(application, ml_session, x_csrf_token)
+        if re.fullmatch(r"[0-9a-f]{64}", application_id) is None:
+            raise HTTPException(404, detail={"code": "not_found"})
+        return _GenreApplyResponse.model_validate(
+            _genre_call(lambda: application.retry_genre_answer(application_id))
         )
 
 

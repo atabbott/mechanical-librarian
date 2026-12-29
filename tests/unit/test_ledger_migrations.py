@@ -2543,10 +2543,9 @@ def test_the_frozen_v13_fixture_migrates_keeping_every_ledger_row(
     assert _audit(path)[-1] == (_GENRE_STEP, schema.LEDGER_FORMAT_VERSION)
     after = ledger_dump(path)
     assert after["genre_list_changes"] == []
+    created = {"genre_list_changes": [], **_GENRE_ANSWER_TABLES}
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
-        t: r
-        for t, r in {**before, "genre_list_changes": []}.items()
-        if t not in _WRITTEN_BY_A_RUN
+        t: r for t, r in {**before, **created}.items() if t not in _WRITTEN_BY_A_RUN
     }
     assert _not_byte_for_byte(path) == []
     assert opens(path)
@@ -2602,12 +2601,12 @@ def test_the_frozen_v14_fixture_migrates_to_format_15_with_no_limit(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 15
-    assert _audit(path)[-1] == (14, 15)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION
+    assert _audit(path)[-1] == (14, schema.LEDGER_FORMAT_VERSION)
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
         t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
-    } | {"reviewer_spending_limit": []}
+    } | {"reviewer_spending_limit": [], **_GENRE_ANSWER_TABLES}
     assert after["reviewer_spending"] and after["cover_taste_builds"]
     assert _not_byte_for_byte(path) == []
     assert opens(path)
@@ -2639,3 +2638,80 @@ def test_the_frozen_v14_fixture_migrates_to_format_15_with_no_limit(
     ):
         with pytest.raises(sqlite3.IntegrityError):
             rewrite(path, refused)
+
+
+# --- The real chain: format 15 to 16, an applied genre answer (#1347) ---------
+
+_V15 = _fixture(15)
+_GENRE_ANSWER_STEP = 15
+_GENRE_ANSWER_TABLES: dict[str, list[tuple[object, ...]]] = {
+    "genre_answer_applications": [],
+    "genre_answer_application_works": [],
+}
+
+
+def test_the_frozen_ddl_of_the_genre_answer_step_is_this_builds() -> None:
+    """The step's literals are this build's DDL, index and triggers."""
+    (step,) = (
+        value
+        for value in ledger_migrations.LEDGER_MIGRATIONS
+        if value.source == _GENRE_ANSWER_STEP
+    )
+    build = {name: sql for _, name, _, sql in schema.build_partition().ledger_objects}
+    assert (
+        ledger_migrations.V16_GENRE_ANSWER_APPLICATIONS_SQL
+        == build["genre_answer_applications"]
+    )
+    assert (
+        ledger_migrations.V16_GENRE_ANSWER_APPLICATION_WORKS_SQL
+        == build["genre_answer_application_works"]
+    )
+    assert (
+        ledger_migrations.V16_GENRE_ANSWER_APPLICATION_WORKS_ITEM_INDEX_SQL
+        == build["genre_answer_application_works_item"]
+    )
+    assert all(
+        build[name] == sql
+        for name, sql in ledger_migrations.V16_GENRE_ANSWER_TRIGGERS.items()
+    )
+    assert (step.replaced, step.resets) == ((), ())
+    assert step.created == frozenset(
+        {
+            ("table", "genre_answer_applications"),
+            ("table", "genre_answer_application_works"),
+            ("index", "genre_answer_application_works_item"),
+            *(
+                ("trigger", name)
+                for name in ledger_migrations.V16_GENRE_ANSWER_TRIGGERS
+            ),
+        }
+    )
+    # An audit record and the binding of unwritten applied decisions: no
+    # reset may empty them.
+    assert {
+        "genre_answer_applications",
+        "genre_answer_application_works",
+    } <= ledger_migrations._NEVER_RESET
+
+
+def test_the_frozen_v15_fixture_migrates_keeping_every_ledger_row(
+    tmp_path: Path,
+) -> None:
+    """The step adds the two empty, append-only tables and changes no other
+    ledger row: no answer was applied before format 16."""
+    path = _copy(tmp_path / "data", _V15)
+    before = ledger_dump(path)
+    assert not {"genre_answer_applications", "genre_answer_application_works"} & {
+        name for (name,) in _query(path, "SELECT name FROM sqlite_master")
+    }
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == _GENRE_ANSWER_STEP + 1
+    assert _audit(path)[-1] == (_GENRE_ANSWER_STEP, _GENRE_ANSWER_STEP + 1)
+    after = ledger_dump(path)
+    assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
+        t: r
+        for t, r in {**before, **_GENRE_ANSWER_TABLES}.items()
+        if t not in _WRITTEN_BY_A_RUN
+    }
+    assert _not_byte_for_byte(path) == []
