@@ -163,10 +163,12 @@ The taste judge (#1372) compares one work's covers with the active profile
 version on its own engine, chosen separately as the suggestion model. It
 writes only its own append-only verdicts. A `choose` verdict is shown to the
 owner as a suggestion with its rules' texts; choosing it is the owner's
-ordinary decision, and Attention never counts it. Once switching by taste is
-qualified and the owner sets Switching to Automatic, a verdict can also become
-an automatic decision, under its own qualification identity and the gates in
-[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5).
+ordinary decision, and Attention never counts it. Once the owner
+sets Switching to Automatic, a verdict can also become an automatic decision,
+under its own qualification identity, the gates in
+[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5)
+and the two exceptions of
+[ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418).
 The judge itself writes nothing more, and Activity names only the profile
 version behind a switch.
 

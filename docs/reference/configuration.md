@@ -682,13 +682,13 @@ confirmed cover is only suggested (#1418).
 
 `cover_taste_switching` says whether the taste profile may switch covers
 automatically: `suggest_only` keeps every switch it suggests a suggestion, and
-`automatic` lets it switch a cover once switching by taste is qualified. Under
-`automatic`, `protected` lets it cure only a fault the measured rules found,
-and `unprotected` also lets it switch a cover with no fault. In store mode it
+`automatic` lets it switch a cover, except the two kinds
+[Automatic switching](../product/cover-taste-profile.md#automatic-switching)
+names. Under `automatic`, `protected` lets it cure only a fault the measured
+rules found, and `unprotected` also lets it switch a cover with no fault. In store mode it
 is the owner settings' `cover_preferences.taste_switching`. It is not part of
 the cover policy, so changing it prepares nothing again; going back to
-`suggest_only` withdraws every taste switch not yet written. No release yet has
-that qualification, so today every taste switch is a suggestion (#1372).
+`suggest_only` withdraws every taste switch not yet written.
 
 An automatic replacement keeps the replaced original so it can be put back.
 A replacement needs room in the store: fewer than 2,000 originals and under

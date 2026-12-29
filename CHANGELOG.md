@@ -35,6 +35,11 @@ brackets are GitHub issues.
   the upgrade (#2986).
   confirmed cover is still only given a suggestion. To keep replacing covers
   yourself, set Current covers to Never before upgrading (#1418).
+- **Derived regeneration required.** Your taste profile can switch covers by
+  itself: set Switching to Automatic in Covers → Taste profile. An audiobook's
+  confirmed cover still only gets a suggestion. So does a film or TV cover
+  while the current cover and another choice are both good. The old cover is
+  kept to put back (#1418).
 - A new taste profile is tried on up to 12 of your picks before it is used. One
   that goes against most of them is not kept. This adds a few cents to each
   profile (#1418).
