@@ -20,7 +20,7 @@ import pytest
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence import cover_taste_judge, schema
 from mechanical_librarian.adapters.persistence.cover_taste_judge import (
     _DUE_ONE_SQL,
     _DUE_SQL,
@@ -611,6 +611,7 @@ def test_switching_retires_and_admits_as_separate_steps(
 
     store = _Store()
     switching = cover_taste_switching.CoverTasteSwitching(lambda: store)  # type: ignore[arg-type, return-value]  # reason: two-method store
+    monkeypatch.setattr(cover_taste_switching, "taste_replacement_record", lambda: None)
     assert not switching.retire(1)
     assert not switching.admit(1)
     assert calls == []
@@ -1156,6 +1157,31 @@ def test_the_preview_walk_stops_at_its_switch_and_checked_bounds(previewed) -> N
     assert 2 <= two.checked <= 3
     one = _walk(previewed, "unprotected", checked=1)
     assert one.checked == 1 and len(one.switches) <= 1
+
+
+@pytest.mark.parametrize(
+    ("check", "answer"), (("recording_decides", False), ("avoidable_tie_in", True))
+)
+def test_the_preview_leaves_out_what_automatic_would_only_suggest(
+    previewed, monkeypatch: pytest.MonkeyPatch, check: str, answer: bool
+) -> None:
+    """An audiobook's confirmed cover, and a film or TV cover that should wait
+    (#1418): the preview asks what admission asks."""
+    _judge(previewed, _PREVIEW_PLAN)
+    shown = {row.reference for row in _walk(previewed, "unprotected").switches}
+    asked = []
+
+    def shared(*arguments: object) -> bool:
+        asked.append(arguments)
+        return answer
+
+    monkeypatch.setattr(cover_taste_judge, check, shared)
+    assert _walk(previewed, "unprotected").switches == ()
+    assert len(asked) == len(_PREVIEW_PLAN)
+    if check == "recording_decides":
+        assert {state for _report, state in asked} <= {"confirmed", "unknown"}
+    else:
+        assert {chosen["reference"] for _covers, chosen, _sources in asked} == shown
 
 
 def test_protected_shows_only_switches_that_cure_a_fault(previewed) -> None:

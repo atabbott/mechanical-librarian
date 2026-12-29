@@ -30,7 +30,7 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue imp
 )
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_taste_judge import (
-    _recording_decides,
+    recording_decides,
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_automatic_decision_authority,
@@ -727,7 +727,7 @@ def test_no_automatic_authority_binds_to_a_kindle_work() -> None:
             cast("object", None),  # type: ignore[arg-type]
         )
     assert str(raised.value) == "authority_binding"
-    assert not _recording_decides(kindle.to_json())
+    assert not recording_decides(kindle, "unknown")
 
 
 def _as_kindle(report: MetadataReport) -> MetadataReport:

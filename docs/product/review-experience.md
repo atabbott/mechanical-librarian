@@ -482,7 +482,7 @@ offers covers checks it.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
-but Current covers or the missing qualification keeps from switching itself,
+but Automatic does not make, for example because Current covers is Never,
 or one your [taste profile](cover-taste-profile.md#suggestions) prefers.
 A rule's switch shows its fault in a pill; its work says why. To decide counts
 the works whose cover field is in Attention plus the suggested switches;

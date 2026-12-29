@@ -15,7 +15,8 @@ as any answer does; Resume over that answer hands the field back.
 
 A change is noticed once per value: a field already held, or whose latest
 row already names the same write or keep and the same library value, records
-nothing. Covers are left out: Automatic never replaces a populated cover.
+nothing. A cover's change is not recorded here: `cover_changed_in_library`
+reads it from the cover writes, and Automatic then only suggests.
 """
 
 from __future__ import annotations
@@ -355,6 +356,31 @@ def notice_library_edits(
     return tuple(recorded)
 
 
+def cover_changed_in_library(
+    connection: sqlite3.Connection,
+    key: tuple[str, str, str],
+    report_id: str,
+    current: str | None,
+) -> bool:
+    """Whether the book's cover, read as ``current`` by ``report_id``, is
+    another than the one the product last left there, by the rules above: an
+    earlier reading, a later Resume or an unconfirmed write of that same cover
+    is no sign of a hand. A missing cover is none either, and is filled."""
+    if current is None:
+        return False
+    field = (*key, "cover")
+    basis = _basis(connection, field)
+    observed = field_value_version("cover", current)
+    return (
+        basis is not None
+        and report_id != basis.report_id
+        and observed != basis.version
+        and connection.execute(RESUMED_SINCE_BASIS_SQL, (*field, basis.at)).fetchone()
+        is None
+        and not _unverified_write_sends(connection, field, basis, observed, current)
+    )
+
+
 def _description_landed(
     connection: sqlite3.Connection,
     destination: str,
@@ -393,6 +419,7 @@ __all__ = [
     "OWNER_LIBRARY_EDITS_KEY_INDEX_SQL",
     "OWNER_LIBRARY_EDITS_SQL",
     "OWNER_LIBRARY_EDIT_TRIGGERS",
+    "cover_changed_in_library",
     "library_edit_id",
     "notice_library_edits",
 ]

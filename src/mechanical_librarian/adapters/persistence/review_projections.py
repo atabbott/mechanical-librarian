@@ -93,6 +93,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     asked_again_document_sql,
     carry_deferred_sql,
     carry_waiting_sql,
+    cover_read_again_sql,
     library_edit_held_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -1327,9 +1328,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         """Each destination whose decision cannot be replaced now, with the
         decisions whose write is checked; none while one is in flight (#2611)."""
         # An owner's own recorded decision is superseded by the next one. Only
-        # an in-flight effect blocks scalar replacement; verified cover effects
-        # remain closed because their incumbent artifact is not a new selectable
-        # target. `record_human_decision` enforces this exact boundary on write.
+        # an in-flight effect blocks scalar replacement; a verified cover effect
+        # does too until the book is read again, because the comparison still
+        # shows the cover it replaced. `record_human_decision` enforces this
+        # exact boundary on write.
         rows = self._connection.execute(
             "SELECT DISTINCT recorded.destination,recorded.decision_id,"
             "effect.state<>'verified' FROM ("
@@ -1351,9 +1353,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + _FIELD_EFFECT_COMPANION_DECISION_SQL
             + "=recorded.decision_id) "
             "WHERE effect.state IN ('claimed','applying','reconciling') OR "
-            "(effect.state='verified' AND recorded.destination='cover') "
-            "ORDER BY recorded.destination,recorded.decision_id",
-            (review_case_id,) * 4,
+            "(effect.state='verified' AND recorded.destination='cover' AND NOT "
+            + cover_read_again_sql("?", "recorded.decision_id", "effect")
+            + ") ORDER BY recorded.destination,recorded.decision_id",
+            (review_case_id,) * 5,
         ).fetchall()
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")

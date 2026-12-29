@@ -193,6 +193,7 @@ def _service(
         review,
         _test_reviewer_access(prepared.repository),
         cast("Any", recovery),
+        retained_root=prepared.root / "retained-covers",
     )
 
 
@@ -249,11 +250,20 @@ def _attention(repository: SQLiteMetadataReportRepository) -> list[dict[str, Any
 
 
 def _planned(
-    prepared: _Prepared, reason: str | None = "below_floor"
+    prepared: _Prepared,
+    reason: str | None = "below_floor",
+    owner: HumanDecision | None = None,
 ) -> tuple[GuardedFieldApplication, FieldEffectOperation, FakeTargetService]:
-    (selection,) = _selections(prepared.repository)
-    automatic = CoverAutomaticDecision.from_json(selection["decision_document"])
-    assert automatic.reason == reason
+    """Plan the write of the work's automatic switch, or of the `owner`'s
+    decision, with the guarded writer."""
+    if owner is None:
+        (selection,) = _selections(prepared.repository)
+        automatic: CoverAutomaticDecision | HumanDecision = (
+            CoverAutomaticDecision.from_json(selection["decision_document"])
+        )
+        assert cast(CoverAutomaticDecision, automatic).reason == reason
+    else:
+        automatic = owner
     authority = PersistedFieldEffectAuthority(prepared.repository)
     snapshot = authority.resolve(automatic)
     prepared.repository.grant_field_effect_consents(
