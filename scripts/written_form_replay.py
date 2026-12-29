@@ -338,6 +338,7 @@ def _unchanged_title(
     targets: object,
     result: ProposalResult,
     observations: object,
+    keeps_disputed: bool = True,
 ) -> tuple[ProposalResult, dict[str, str]]:
     return result, {}
 

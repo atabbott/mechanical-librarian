@@ -2155,6 +2155,7 @@ def evaluate_report(
     genre_list: GenreList | None = None,
     level_fills: LevelFills | None = None,
     reads_held_genres: bool | None = None,
+    keeps_disputed_titles: bool = True,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
@@ -2172,6 +2173,9 @@ def evaluate_report(
     S10): the level's admissions count as representing the work for S7's
     destinations only, and nothing else differs. ``level_fills`` replays a live
     set that takes empty fields from that level (#2899).
+
+    ``keeps_disputed_titles`` off leaves out the two rules of #2999, for the
+    cover check: they settle the title, not whose covers the sources hold.
     """
     if level_fills is not None:
         if work_identity_level is not WorkIdentityLevel.IDENTIFIER:
@@ -2253,7 +2257,7 @@ def evaluate_report(
             )
         if destination is TargetDestination.TITLE:
             result, title_associations, title_before = _title_result(
-                report, targets, result, observations
+                report, targets, result, observations, keeps_disputed_titles
             )
         if destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS} and (
             (
@@ -2433,6 +2437,7 @@ def _title_result(
     targets: Mapping[TargetDestination, TargetField],
     result: ProposalResult,
     observations: tuple[_Observed, ...],
+    keeps_disputed: bool,
 ) -> tuple[ProposalResult, dict[str, str], ProposalResult | None]:
     """The title elections in order, each only on what the last left open.
 
@@ -2441,7 +2446,7 @@ def _title_result(
     unresolved. Returns the result, its title associations, and the result
     before the written-form rules when they changed it.
     """
-    result = _evidence_led_title_election(report, result)
+    result = _evidence_led_title_election(report, result, keeps_disputed=keeps_disputed)
     if result.outcome is ProposalOutcome.UNRESOLVED_CHOICE and result.reasons == (
         "competing_evidence",
     ):
@@ -2455,7 +2460,7 @@ def _title_result(
         if associations:
             return result, associations, None
     elected, associations = _written_form_title_election(
-        report, targets, result, observations
+        report, targets, result, observations, keeps_disputed
     )
     if _written_form_drops_volume(report, targets, elected):
         elected, associations = result, {}
@@ -3495,29 +3500,8 @@ def _only_the_current_title(
     )
 
 
-def title_kept_over_another_work(report: MetadataReport, title: ProposalResult) -> bool:
-    """Whether #2999 keeps this title although the sources name another work.
-
-    The title no longer asks, but what the records of that other work state
-    about the book, such as its cover, is no safer than before.
-    """
-    if title.outcome is not ProposalOutcome.KEEP:
-        return False
-    before = _evidence_led_title_election(report, title, keeps_only_title=False)
-    if before.outcome is not ProposalOutcome.UNRESOLVED_CHOICE:
-        return False
-    # The older written-form rule keeps a title only where nothing but how it
-    # is written sets the sources apart.
-    return title.reasons != (CURRENT_TITLE_MOST_STATED_REASON,) or (
-        _written_form_material_variance(
-            report,
-            _book_series_names(report, canonical_target_fields(report.target.fields)),
-        )
-    )
-
-
 def _evidence_led_title_election(
-    report: MetadataReport, result: ProposalResult, *, keeps_only_title: bool = True
+    report: MetadataReport, result: ProposalResult, *, keeps_disputed: bool = True
 ) -> ProposalResult:
     """Test the ISBN-linked title boundary independently of companion elections."""
     if report.file.format in AUDIO_FILE_FORMATS or not result.alternatives:
@@ -3706,7 +3690,7 @@ def _evidence_led_title_election(
     )
     if (
         conflict
-        and keeps_only_title
+        and keeps_disputed
         and _only_the_current_title(report, result, isbn_titles)
     ):
         return result
@@ -4757,6 +4741,7 @@ def _written_form_title_election(
     targets: Mapping[TargetDestination, TargetField],
     result: ProposalResult,
     observations: tuple[_Observed, ...],
+    keeps_disputed: bool = True,
 ) -> tuple[ProposalResult, dict[str, str]]:
     """Decide an ebook title that asks only because of how it is written.
 
@@ -4780,7 +4765,9 @@ def _written_form_title_election(
     current = target.value
     titles = _written_titles(report, targets)
     current_key = written_title_key(current)
-    one_disagrees = _one_source_disagrees(report, targets, current, titles)
+    one_disagrees = keeps_disputed and _one_source_disagrees(
+        report, targets, current, titles
+    )
     if not one_disagrees and _written_form_material_variance(report, names_series):
         return result, {}
     # A title only the book itself states, such as one its contents name, is
@@ -11020,7 +11007,6 @@ __all__ = [
     "strip_series_names",
     "subtitle_restates_series",
     "subtitle_segment_evidence",
-    "title_kept_over_another_work",
     "title_strip_series_label",
     "work_route_cover_offered",
     "work_route_cover_sources",

@@ -248,35 +248,81 @@ def test_a_title_with_no_rival_never_outvotes_the_linked_book() -> None:
     assert [value.value.value for value in result.alternatives] == [_TITLE]
 
 
+def _another_record(report: MetadataReport) -> MetadataReport:
+    """The report with a source whose record writes its work and its edition
+    title apart, so neither is offered."""
+    provider, edition = "inventaire", "stray-edition"
+    record = ProviderCandidate(
+        edition,
+        "stray-work",
+        tuple(
+            _claim(provider, edition, kind, value, scope=scope, role=role, order=order)
+            for order, (kind, value, scope, role) in enumerate(
+                (
+                    (ClaimKind.TITLE, "Another Work", ClaimScope.WORK, None),
+                    (ClaimKind.CREATOR, "Ada Author", ClaimScope.WORK, "author"),
+                    (
+                        ClaimKind.TITLE,
+                        "Another Work: A Novel",
+                        ClaimScope.EDITION,
+                        None,
+                    ),
+                )
+            )
+        ),
+    )
+    observation = ProviderObservation(
+        provider,
+        ProviderStatus.CANDIDATES,
+        candidates=(record,),
+        query_kind=ProviderQueryKind.DISCOVERY,
+        authority=provider,
+    )
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            sorted((*report.providers, observation), key=lambda value: value.provider)
+        ),
+    )
+
+
 @pytest.mark.parametrize(
-    ("options", "kept_over_another"),
+    ("options", "unoffered_record", "held"),
     (
-        ({}, True),
-        # One source names two works of one title.
+        ({}, False, True),
+        # The rules of #2250 and #1497 keep these titles, and never held a cover.
+        (
+            {"second_work": False, "titles": (_TITLE, _TITLE, "Another Work")},
+            False,
+            False,
+        ),
+        ({"second_work": False, "titles": (_TITLE, _TITLE)}, True, False),
         (
             {
-                "titles": (_TITLE,),
-                "second_work_source": 0,
-                "second_work_title": None,
-                "second_work_authors": ("Bo Other",),
+                "second_work": False,
+                "titles": (_TITLE, "Another Work"),
+                "local_language": "eng",
+                "provider_languages": ("eng", "fra"),
             },
-            True,
+            False,
+            False,
         ),
-        # #2250 already kept a title one source writes otherwise.
-        ({"second_work": False, "titles": (_TITLE, _TITLE, "Another Work")}, False),
-        ({"second_work": False}, False),
-        # It still asks, so it was not kept.
-        ({"content_title": "Quite Another Heading"}, False),
+        ({"second_work": False}, False, False),
     ),
-    ids=("stray_work", "two_works", "outnumbered", "all_agree", "asks"),
+    ids=("stray_work", "outnumbered", "never_offered", "other_language", "all_agree"),
 )
-def test_a_title_kept_over_another_work_is_known(options, kept_over_another) -> None:
-    """The cover rules hold a cover of that other work (ADR-0093)."""
+def test_a_title_kept_over_another_work_still_holds_that_works_cover(
+    options, unoffered_record, held
+) -> None:
+    """The cover is held exactly where it was before #2999 (ADR-0093)."""
     report = isbn_title_report(**{**_STRAY, **options})  # type: ignore[arg-type]  # reason: the builder's keywords are typed one by one.
-    kept = proposal_set.title_kept_over_another_work(report, _result(report))
-    assert kept is kept_over_another
-    asks = _result(report).outcome is ProposalOutcome.UNRESOLVED_CHOICE
-    assert _title_conflict(report) is (kept_over_another or asks)
+    if unoffered_record:
+        report = _another_record(report)
+    assert _result(report).outcome is ProposalOutcome.KEEP
+    assert _title_conflict(report) is held
 
 
 def test_the_authors_of_a_kept_title_still_ask() -> None:
