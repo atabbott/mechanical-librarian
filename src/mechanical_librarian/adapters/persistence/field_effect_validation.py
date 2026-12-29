@@ -49,8 +49,9 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    replacement_checked,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS, avoidable_tie_in
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceCandidate,
@@ -953,7 +954,16 @@ def _cover_automatic_decision_value(
         raise FieldEffectError("authority_binding") from error
     policy_report = json.loads(consideration["policy_report_document"])
     stage = policy_report.get("stage")
+    if (measured or taste) and not replacement_checked(
+        audiobook=report.audio is not None,
+        target_state=policy_report.get("actual_target_state"),
+    ):
+        raise FieldEffectError("authority_binding")
     if taste:
+        if avoidable_tie_in(
+            consideration["candidates"], candidate, report.cover_sources
+        ):
+            raise FieldEffectError("authority_binding")
         _taste_decision_binding(
             connection, decision, consideration, policy_report, stage
         )

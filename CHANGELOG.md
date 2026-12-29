@@ -37,6 +37,13 @@ brackets are GitHub issues.
     now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13 when a
     source states it.
   - A one-line "Sequel to…" note is never the description Automatic chooses.
+- **Derived regeneration required.** With Cover on Automatic, a cover with a
+  fault is now replaced, and with "When another is preferred" and "Prefer the
+  edition's cover" so is a cover the book's own edition has a better match
+  for. The old cover is kept to put back. An audiobook's
+  confirmed cover is still only given a suggestion, and so is a cover you set
+  in Audiobookshelf after one was written for that book. To keep replacing
+  covers yourself, set Current covers to Never before upgrading (#1418).
 - A title, subtitle or series you answered is asked again only when its own
   choices or its own value in Audiobookshelf changed, no longer when another of
   the three was offered something new. A changed Book matching setting still

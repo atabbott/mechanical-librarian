@@ -300,7 +300,10 @@ def _with_current_cover(
 
 @contextmanager
 def cover_library(
-    root: Path, report: MetadataReport, link: OwnerLinkTarget | None = LINK
+    root: Path,
+    report: MetadataReport,
+    link: OwnerLinkTarget | None = LINK,
+    protection: str = "unprotected",
 ) -> Iterator[Any]:
     """The work's real cover comparison, stored with cover order on Automatic."""
     root.mkdir(mode=0o700)
@@ -324,7 +327,7 @@ def cover_library(
             read_preview_digest=payloads.__getitem__,
             require_artifact=lambda *_: None,
             clock=lambda: 10,
-            policy=CoverPolicy(current_protection="unprotected"),
+            policy=CoverPolicy(current_protection=protection),
             bind_policy=store.bind_current_cover_authority,
             provider_fetching=lambda _report: False,
         )

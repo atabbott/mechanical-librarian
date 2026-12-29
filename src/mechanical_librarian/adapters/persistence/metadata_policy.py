@@ -50,6 +50,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.cover_taste_judge import (
+    recording_decides,
+)
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
     proposal_genre_list,
@@ -93,6 +96,7 @@ from mechanical_librarian.application.metadata_policy import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_qualification_policy import (
+    REPLACEMENT_TARGET_STATES,
     cover_aware_qualified_policy_options,
 )
 from mechanical_librarian.domain.cover_rules import CoverOutcome
@@ -664,14 +668,16 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             )
         except (KeyError, TypeError, ValueError):
             current = False
+        chosen = current and row[3] == 1 and policy.get("status") == "recommended"
         return PolicyPreviewCover(
             row[0] != 0,
             stage["outcome"] if current else None,
             stage["reason"] if current else None,
-            current
-            and row[3] == 1
-            and policy.get("status") == "recommended"
-            and policy.get("actual_target_state") == "known_empty",
+            chosen and policy.get("actual_target_state") == "known_empty",
+            chosen
+            and stage["outcome"] == "replace"
+            and policy.get("actual_target_state") in REPLACEMENT_TARGET_STATES.values()
+            and recording_decides(report, policy["actual_target_state"]),
         )
 
     @local_operation

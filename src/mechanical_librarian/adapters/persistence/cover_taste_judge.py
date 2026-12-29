@@ -43,6 +43,7 @@ from mechanical_librarian.application.cover_taste_switching import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
+from mechanical_librarian.domain.cover_qualification_policy import replacement_checked
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
     TASTE_JUDGE_FAULTS,
@@ -50,6 +51,7 @@ from mechanical_librarian.domain.cover_taste import (
     TASTE_MIN_ARTS,
     TasteJudgeFailure,
     TasteProfile,
+    avoidable_tie_in,
 )
 from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -453,12 +455,13 @@ def _preview_answer(
     return False, None
 
 
-def _recording_decides(report_document: str) -> bool:
+def recording_decides(report: MetadataReport, target_state: object) -> bool:
     """Whether a switch could be Automatic's: never without an admitted
     recording, nor on an AZW3 or MOBI work (#751), as `_cover_admission_basis`
-    refuses them."""
-    report = MetadataReport.from_json(report_document)
-    if automatic_excluded_format(report.file.format):
+    refuses them, nor over an audiobook's confirmed cover (#1418)."""
+    if automatic_excluded_format(report.file.format) or not replacement_checked(
+        audiobook=report.audio is not None, target_state=target_state
+    ):
         return False
     return report.audio is None or admitted_audiobook_identity(report)
 
@@ -503,7 +506,12 @@ def taste_preview_walk(
         candidate = taste_switch_candidate(
             value, policy_report, verdict_document, protection
         )
-        if candidate is None or not _recording_decides(value["report_document"]):
+        if candidate is None:
+            continue
+        report = MetadataReport.from_json(value["report_document"])
+        if not recording_decides(
+            report, policy_report.get("actual_target_state")
+        ) or avoidable_tie_in(value["candidates"], candidate, report.cover_sources):
             continue
         verdict = json.loads(verdict_document)
         if any(number not in rules for number in verdict["rules"]):

@@ -1218,10 +1218,12 @@ def test_covers_beside_a_close_link(
     tmp_path: Path, slug: str, size: tuple[int, int]
 ) -> None:
     """#2220: a recording only the owner's link keeps, beside one the files'
-    own ASIN names: a suggested switch, and a healthy cover kept."""
+    own ASIN names: a switch Current covers Never leaves as a suggestion, and
+    a healthy cover kept."""
     report = _own_cover_beside(tmp_path / "report", size)
+    protection = "proposals_only" if slug == "suggested-switch" else "unprotected"
     with (
-        cover_library(tmp_path / slug, report) as library,
+        cover_library(tmp_path / slug, report, protection=protection) as library,
         _signed_in(
             tmp_path / slug, library.repository, cover_considerations=library.service
         ) as live,

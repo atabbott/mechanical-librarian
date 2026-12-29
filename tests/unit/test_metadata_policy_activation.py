@@ -12,9 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-from mechanical_librarian.adapters.persistence.decisions import (
-    _REPLACEMENT_BLOCKING_EFFECT_SQL,
-)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     SQLiteMetadataReportRepository,
@@ -69,6 +66,7 @@ from tests.support.ledger_partition import (
     opens,
     regenerate,
 )
+from tests.support.pending_effect_store import _effect
 from tests.support.policy_activations import (
     _current_case_with_completed_work,
     _draft,
@@ -114,21 +112,22 @@ def _stored_counts_are_the_items(repository: Any) -> int:
     return len(rows)
 
 
-def test_unrelated_verified_cover_effect_does_not_block_another_decision() -> None:
-    """The replacement predicate binds every state branch to its decision."""
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE field_effects(decision_id TEXT,state TEXT)")
-    connection.execute(
-        "INSERT INTO field_effects VALUES('cover-decision-on-other-case','verified')"
+@pytest.mark.parametrize("state", ("applying", "verified"))
+def test_unrelated_verified_cover_effect_does_not_block_another_decision(
+    state_path: Path, state: str
+) -> None:
+    """The replacement check binds every state branch to its decision."""
+    repository = open_repository(state_path)
+    connection, decisions = repository._connection, repository._decisions
+    answer = cast(
+        HumanDecision, SimpleNamespace(review_case_id="case", destination="cover")
     )
-    query = (
-        "SELECT 1 FROM field_effects WHERE decision_id=? AND "
-        + _REPLACEMENT_BLOCKING_EFFECT_SQL
-        + " LIMIT 1"
-    )
-    assert connection.execute(query, ("scalar-decision", True)).fetchone() is None
-    connection.execute("INSERT INTO field_effects VALUES('cover-decision','verified')")
-    assert connection.execute(query, ("cover-decision", True)).fetchone() == (1,)
+    plan = json.dumps({"plan": {}})
+    _effect(connection, "other", "cover-decision-on-other-case", plan, state)
+    assert not decisions._write_blocks_replacement(answer, "cover-decision")
+    # No comparison was made since, so the book was not read again.
+    _effect(connection, "own", "cover-decision", plan, state)
+    assert decisions._write_blocks_replacement(answer, "cover-decision")
     connection.close()
 
 

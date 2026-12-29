@@ -631,8 +631,8 @@ draft, and old proposals then fail as stale.
 Automation replaces a populated cover only for a fault the measured cover
 rules record or on a [taste verdict](ai-boundary.md#taste-judge), under Current
 covers, whose settings change stales any switch planned before it, and a
-qualification no release ships yet, with separate ones for an unconfirmed
-current cover and for taste
+qualification. The measured rules have theirs, except over an audiobook's
+confirmed cover; taste has none yet
 ([ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md),
 [ADR-0094](decisions/0094-unconfirmed-current-covers-take-part.md)). Identity
 never replaces a cover, and one whose sources name another book is held.
@@ -649,7 +649,7 @@ an exact positive. A level admission under Book matching
 (`review.work_identity`) fills an empty description, genre list or agreed series. Otherwise
 it reaches owner review and the stored would-admit note only, and decides
 nothing automatically (no other qualified option, ADR-0093 switch or fill, or
-ADR-0095 automatic mode) until #1418. Evidence
+ADR-0095 automatic mode). Evidence
 an owner link or its anchor admitted supports a decision as an ordinary match
 does
 ([ADR-0104](decisions/0104-owner-identity-links.md#amendment-a-linked-record-counts-like-any-other-match-2893)):

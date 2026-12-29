@@ -355,7 +355,14 @@ _FILLABLE = PolicyPreviewCover(False, "fill", None, True)
             ("suggested", "Suggests a confirmed cover", None),
             False,
         ),
-        # No replacement is automatic in this release.
+        # Replaced: Automatic makes a checked replacement; Ask me suggests it.
+        (
+            PolicyPreviewCover(False, "replace", "below_floor", False, True),
+            ("suggested", "Suggests a replacement", "below_floor"),
+            ("projected", "Replaces the current cover", "below_floor"),
+            True,
+        ),
+        # An audiobook's confirmed cover is only ever given a suggestion.
         (
             PolicyPreviewCover(False, "replace", "below_floor", False),
             ("suggested", "Suggests a replacement", "below_floor"),

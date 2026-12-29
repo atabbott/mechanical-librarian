@@ -707,7 +707,7 @@ def test_an_echoed_opf_narrator_still_guards_a_disjoint_replacement(
             desired,
             report,
             None,  # type: ignore[arg-type]  # read only by the title guard
-            series_preserved=False,
+            None,  # type: ignore[arg-type]  # and so is the routing
         )
 
     echo = _narrated(tmp_path, "echo", _NARRATOR)
@@ -802,7 +802,7 @@ def test_only_the_echoed_narrator_guards_in_its_place(
             desired,
             report,
             None,  # type: ignore[arg-type]  # read only by the title guard
-            series_preserved=False,
+            None,  # type: ignore[arg-type]  # and so is the routing
         )
 
     assert _echoed(report) == [["contributor"]]

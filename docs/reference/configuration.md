@@ -677,8 +677,8 @@ the owner settings' `cover_preferences`, and Policy → Curation saves them with
 their own button; in file mode they are read-only there. Changing either stales
 any planned automatic cover change before it writes, and a store-mode save
 requests a scan that compares each prepared cover again under the new policy.
-No release yet has the qualification to replace a cover automatically, so
-today `protected` and `unprotected` suggest the replacements they would make.
+Under `protected` and `unprotected`, a replacement over an audiobook's
+confirmed cover is only suggested (#1418).
 
 `cover_taste_switching` says whether the taste profile may switch covers
 automatically: `suggest_only` keeps every switch it suggests a suggestion, and
@@ -780,7 +780,7 @@ and author search found but did not match, with the source line "same title
 and author". A field decided automatically keeps its live offer. The owner may
 choose in one tap. Automatic chooses from such records only to fill an empty
 description, genre list or [agreed series](../product/automation-policy.md#series),
-and nothing else until #1418's qualification passes. An author
+and nothing else, because the rest did not pass #1418's check. An author
 whose dotted initials are written differently ("R.F." for "R. F.") is not a
 contradiction at a wider value. The default is `title_and_creator`.
 

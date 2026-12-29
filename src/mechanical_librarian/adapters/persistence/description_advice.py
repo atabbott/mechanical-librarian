@@ -489,7 +489,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         "SELECT 1 FROM field_effects WHERE decision_id=? AND "
                         + _REPLACEMENT_BLOCKING_EFFECT_SQL
                         + " LIMIT 1",
-                        (decision_id, False),
+                        (decision_id,),
                     ).fetchone()
                     is not None
                 ):
@@ -840,7 +840,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 "SELECT 1 FROM field_effects WHERE decision_id=? AND "
                 + _REPLACEMENT_BLOCKING_EFFECT_SQL
                 + " LIMIT 1",
-                (decision_id, False),
+                (decision_id,),
             ).fetchone():
                 raise HumanDecisionError("stale")
         try:

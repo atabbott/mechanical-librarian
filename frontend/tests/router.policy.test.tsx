@@ -2732,9 +2732,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
     'true',
   )
   expect(
-    within(region).getByText(
-      'A cover with a fault gets a suggested replacement. Other covers are kept.',
-    ),
+    within(region).getByText('A cover with a fault is replaced. Other covers are kept.'),
   ).toBeVisible()
   expect(within(region).getByRole('status')).toBeEmptyDOMElement()
   const user = userEvent.setup()
@@ -2742,7 +2740,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
   await user.click(within(protection).getByRole('button', { name: 'When another is preferred' }))
   expect(
     within(region).getByText(
-      'A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf.',
+      'A cover is replaced when another is preferred, including a cover you set in Audiobookshelf.',
     ),
   ).toBeVisible()
   await user.click(within(protection).getByRole('button', { name: 'Never' }))

@@ -1,0 +1,15 @@
+{
+  "excludes": {
+    "current_cover": "confirmed",
+    "medium": "audiobook"
+  },
+  "identities": [
+    "cover_order:fixed_source_order:measured_replacement",
+    "cover_order:fixed_source_order:unconfirmed_replacement"
+  ],
+  "requirements": {
+    "covers_of_another_book": 0
+  },
+  "schema": "cover-replacement-qualification-manifest-v1",
+  "scope": "Owner-run replay of the measured cover rules over one full library with its cover images on 2026-12-29. Every switch was judged by AI, and the owner checked examples. No switch over an audiobook's confirmed cover was available to judge."
+}

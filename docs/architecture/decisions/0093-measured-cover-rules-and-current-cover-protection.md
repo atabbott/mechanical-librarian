@@ -412,3 +412,16 @@ withdraws it only if the cover setting changed. Once a write has started, only
 a strictly better cover or a replacement takes its place. A write that may have
 been sent before its connection was lost is read back, and the new write waits
 for that read.
+
+## Amendment: Automatic makes the checked replacements (#1418)
+
+- Status: accepted 2026-12-29. It also applies to ADR-0094 and ADR-0095.
+
+Automatic may make every cover replacement these rules or the taste profile
+choose, except over an audiobook's confirmed cover. A replay over a full
+library, judged by AI with examples checked by the owner, replaces the
+qualification asked for before. No switch chose another book's cover.
+
+A switch by taste to a film or TV cover is automatic only over a
+black-and-white or placeholder cover, or when every other choice is one too.
+Switches by taste stay suggestions until the taste profile passes its own check.
