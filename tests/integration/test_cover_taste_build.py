@@ -653,6 +653,19 @@ def test_only_a_first_profile_is_scheduled_while_books_are_waiting(
         repository.close()
 
 
+def test_a_later_profile_is_not_paid_for_while_books_are_waiting(tmp_path) -> None:
+    """#2979: a wake that says books are waiting asks for a first profile and
+    for no later one, until one says that none are."""
+    with _built(tmp_path) as built:
+        built.service.wake(NOW, preparing=True)
+        assert len(built.openrouter) == 1
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        built.service.wake(NOW + 120, preparing=True)
+        assert len(built.openrouter) == 1
+        built.service.wake(NOW + 240)
+        assert [len(client.requests) for client in built.openrouter] == [1, 1]
+
+
 def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
     """A store with a profile keeps it after a regeneration, shows no
     failure, and rebuilds once it has 25 new choices a build can use."""
