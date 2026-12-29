@@ -86,6 +86,9 @@ _CONNECTION_CHECK_DELAYS = (60, 300, 900, 3600)
 # scan, by how many automatic scans this process has made since; the last
 # repeats, and the polling interval is the least (#2198).
 _SCAN_RETRY_DELAYS = (3600, 7200, 14400, 28800, 57600, 86400)
+# While books are waiting, how long lane 1 prepares before it runs its
+# background work, such as a due taste profile build, again (#2979).
+_BACKGROUND_WORK_SECONDS = 10.0
 
 # Why a whole library's discovery stopped (#2013). The scans table's CHECK
 # repeats this list and a read-back test holds the two equal.
@@ -1039,6 +1042,8 @@ class ReviewPreparationPipeline:
         self._observation_repository: ReviewPipelineRepository | None = None
         self._owners_lock = threading.Lock()
         self._owners: dict[int, PipelineAction] = {}
+        # When the batch this thread runs claims no further stage (`run_next`).
+        self._batch = threading.local()
         self._recovery_incidents: dict[int, Incident] = {}
         self._recovery_stop = threading.Event()
 
@@ -1551,12 +1556,24 @@ class ReviewPreparationPipeline:
         # hold that writer, so both gate acquisitions must be nonblocking.
         acquired = self._claim_lock.acquire(blocking=False)
         try:
-            yield acquired and not self._draining.is_set()
+            yield acquired and self._may_claim_next()
         finally:
             if acquired:
                 self._claim_lock.release()
 
-    def run_next(self, maximum_actions: int = 64) -> bool:
+    def _may_claim_next(self) -> bool:
+        """Whether a finished stage's thread may claim the stage after it."""
+        until: float | None = getattr(self._batch, "until", None)
+        return not self._draining.is_set() and (
+            until is None or time.monotonic() < until
+        )
+
+    def run_next(
+        self, maximum_actions: int = 64, *, until: float | None = None
+    ) -> bool:
+        """Claim one stage and carry its item on, for at most
+        ``maximum_actions`` stages. Past ``until`` on the monotonic clock it
+        claims no further stage, and the item waits in the queue (#2979)."""
         if type(maximum_actions) is not int or not 1 <= maximum_actions <= 64:
             raise ReviewPipelineError("configuration")
         if self.recovery_required:
@@ -1591,6 +1608,7 @@ class ReviewPreparationPipeline:
                 if action is None:
                     return False
                 self._own(action)
+                self._batch.until = until
                 for index in range(maximum_actions):
                     next_action = self._run_claimed_action(
                         repository,
@@ -1608,6 +1626,7 @@ class ReviewPreparationPipeline:
                     self.stop_for_recovery("persistence")
                 raise
             finally:
+                self._batch.until = None
                 repository.bind_review_pipeline_owner(None)
                 repository.close()
 
@@ -1960,7 +1979,7 @@ class ReviewPreparationPipeline:
                         action,
                         output_id,
                         self._clock(),
-                        acquired and not self._draining.is_set(),
+                        acquired and self._may_claim_next(),
                     )
                 finally:
                     if acquired:
@@ -2076,7 +2095,9 @@ class ReviewPreparationSupervisor:
         recovery_drain: Callable[[], None] | None = None,
         recovery_resume: Callable[[], None] | None = None,
         on_stop: Callable[[], None] | None = None,
-        background_wake: Callable[[int, Callable[[], object]], object] | None = None,
+        background_wake: (
+            Callable[[int, Callable[[], object], bool], object] | None
+        ) = None,
         background_close: Callable[[], None] | None = None,
     ) -> None:
         if polling_interval_seconds is not None and (
@@ -2710,7 +2731,33 @@ class ReviewPreparationSupervisor:
             if admitted:
                 self._work(lane)
 
+    def _run_background(
+        self,
+        wake: Callable[[int, Callable[[], object], bool], object],
+        preparing: bool,
+    ) -> float:
+        """Run lane 1's background work once and say when, on the monotonic
+        clock, it is due again while books are waiting.
+
+        Lane 1 carries owner-requested work such as a taste profile build, so
+        a slow request never holds up recovery or scheduling on lane 0. The
+        work persists its own state; a failure here is contained like
+        recovery's in `_work` and retried at the next wake. ``preparing`` says
+        books are still waiting on this lane.
+        """
+        try:
+            # The work says when what Covers → Taste profile shows changed:
+            # Covers reads again on a library notice (#1372).
+            wake(self._clock(), lambda: self._announce("library", None), preparing)
+        except Exception:  # noqa: BLE001 - see above
+            pass
+        return time.monotonic() + _BACKGROUND_WORK_SECONDS
+
     def _work(self, lane: int) -> None:
+        # When lane 1's background work is due again; lane 0 carries none.
+        until: float | None = None
+        # Books may be waiting until a pass claims nothing at all.
+        preparing = True
         with (
             nullcontext()
             if self._pipeline._operation_admission is None
@@ -2769,30 +2816,28 @@ class ReviewPreparationSupervisor:
                                 pass
                         self._schedule_due()
                     elif self._background_wake is not None:
-                        # Lane 1 carries owner-requested background work such as
-                        # a taste profile build, so a slow request never holds
-                        # up recovery or scheduling on lane 0. The work persists
-                        # its own state; a failure here is contained like
-                        # recovery's above and retried at the next wake.
-                        try:
-                            # The work says when what Covers → Taste profile
-                            # shows changed: Covers reads again on a library
-                            # notice (#1372).
-                            self._background_wake(
-                                self._clock(),
-                                lambda: self._announce("library", None),
-                            )
-                        except Exception:  # noqa: BLE001 - see above
-                            pass
+                        until = self._run_background(self._background_wake, preparing)
+                        preparing = False
                     while (
                         not self._stop.is_set() and not self._pipeline.recovery_required
                     ):
-                        advanced = self._pipeline.run_next()
+                        advanced = self._pipeline.run_next(until=until)
                         if lane == 0:
                             self._schedule_due()
                             self._check_connection_due()
                         if not advanced:
                             break
+                        preparing = True
+                        if (
+                            until is not None
+                            and self._background_wake is not None
+                            and time.monotonic() >= until
+                            and not self._stop.is_set()
+                        ):
+                            # A library read in full keeps this loop going for
+                            # hours, so the work above cannot wait for its end
+                            # (#2979).
+                            until = self._run_background(self._background_wake, True)
                 except Exception:
                     self._pipeline.stop_for_recovery("persistence")
 

@@ -571,7 +571,7 @@ class CoverTasteBackground:
     """The taste profile's background work on lane 1, one step per wake:
     revoking stale unwritten taste switches (K6, #2382); else a due build;
     else admitting a taste switch (#1372 PR 5); else at most one judgement
-    (J6)."""
+    (J6), which waits while books are being prepared."""
 
     def __init__(
         self,
@@ -583,16 +583,25 @@ class CoverTasteBackground:
         self._judge = judge
         self._switching = switching
 
-    def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
+    def wake(
+        self,
+        now: int,
+        changed: Callable[[], object] = lambda: None,
+        preparing: bool = False,
+    ) -> bool:
         if self._switching.retire(now):
             changed()
             return True
-        if self._build.wake(now, changed):
+        if self._build.wake(now, changed, preparing):
             return True
         if self._switching.admit(now):
             changed()
             return True
-        return self._judge.wake(now, changed)
+        # Until the queue is empty the number of suggestions due is short, and
+        # the monthly limit is weighed over all of them (ADR-0120, decision
+        # 16); a work still to be read again would be compared, and paid for,
+        # twice (#2979).
+        return False if preparing else self._judge.wake(now, changed)
 
 
 __all__ = [
