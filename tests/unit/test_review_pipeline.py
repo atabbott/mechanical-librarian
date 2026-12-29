@@ -49,6 +49,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
 )
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
+from mechanical_librarian.application import review_pipeline
 from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
     CatalogueError,
@@ -5438,7 +5439,6 @@ def test_contended_guard_retries_the_same_claim_without_settling(
 
 
 def test_guard_contention_is_a_value_free_pipeline_error() -> None:
-    from mechanical_librarian.application import review_pipeline
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineGuardContention,
     )
@@ -9637,10 +9637,19 @@ def test_manual_return_successor_discards_only_stale_scan_absence_candidates(
     assert progress.state == "queued"
 
 
-@pytest.mark.parametrize("visible_run", [False, True])
+@pytest.mark.parametrize(
+    ("visible_run", "batch"),
+    [
+        pytest.param(False, {"maximum_actions": 1}, id="one-stage"),
+        pytest.param(True, {"maximum_actions": 1}, id="one-stage-visible-run"),
+        # A batch whose time is up ends as one of a single stage does (#2979).
+        pytest.param(False, {"until": 0.0}, id="time-is-up"),
+    ],
+)
 def test_one_work_progresses_through_every_persisted_stage(
     application_path: Path,
     visible_run: bool,
+    batch: dict[str, Any],
 ) -> None:
     trigger = PreparationTrigger.MANUAL_SCAN if visible_run else None
     report = _report()
@@ -9696,8 +9705,8 @@ def test_one_work_progresses_through_every_persisted_stage(
         clock=lambda: 20,
     )
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert sum(pipeline.run_next(1) for _ in range(6)) == 6
-    assert not pipeline.run_next(1)
+    assert sum(pipeline.run_next(**batch) for _ in range(6)) == 6
+    assert not pipeline.run_next(**batch)
     progress = pipeline.progress("primary", "ebooks")
     assert progress is not None
     assert (progress.state, progress.checked, progress.total, progress.ready) == (
@@ -9711,14 +9720,14 @@ def test_one_work_progresses_through_every_persisted_stage(
     assert prepared[0].startswith("review_case_")
 
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(1)
-    assert not pipeline.run_next(1)
+    assert pipeline.run_next(**batch)
+    assert not pipeline.run_next(**batch)
     assert len(extracted) == 1
 
     entries[0] = replace(entries[0], updated_at=2, source_fingerprint="9" * 64)
     pipeline.request("primary", "ebooks", trigger=trigger)
-    assert pipeline.run_next(1)
-    assert pipeline.run_next(1)
+    assert pipeline.run_next(**batch)
+    assert pipeline.run_next(**batch)
     assert len(extracted) == 2
 
     changed_producer = "e" * 64
@@ -10799,7 +10808,7 @@ class _LifecyclePipeline:
     def drain_library_additions(self) -> None:
         return None
 
-    def run_next(self, maximum_actions: int = 64) -> bool:
+    def run_next(self, maximum_actions: int = 64, **_: object) -> bool:
         self.events.append("run")
         self.maximum_actions.append(maximum_actions)
         self.run_started.set()
@@ -11794,7 +11803,7 @@ def test_lane_zero_rechecks_due_deadline_between_bounded_work_batches() -> None:
     supervisor._schedule_due()
     assert pipeline.requests == []
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         clock[0] = 160
         supervisor._stop.set()
         return True
@@ -11997,7 +12006,7 @@ def test_lane_zero_runs_a_due_connection_check() -> None:
         supervisor._stop.set()
         return changed
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         batches[0] += 1
         if batches[0] > 3:
             supervisor._stop.set()
@@ -12123,7 +12132,7 @@ def test_lane_zero_wakes_recovery_with_the_supervisor_clock() -> None:
         pipeline, clock=lambda: clock[0], recovery_wake=woken.append
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         supervisor._stop.set()
         return False
 
@@ -12158,7 +12167,7 @@ def test_lane_zero_announces_preparation_when_a_recovery_run_changes_state(
     )
     supervisor._announce = lambda topic, subject: topics.append((topic, subject))
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal wakes
         wakes += 1
         if wakes == len(states):
@@ -12214,7 +12223,7 @@ def test_lane_zero_contains_recovery_store_failure_and_continues() -> None:
         recovery_wake=recovery,
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == 3:
@@ -12250,7 +12259,7 @@ def test_lane_zero_contains_an_adapter_recovery_failure_and_continues() -> None:
         recovery_wake=recovery,
     )
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == 3:
@@ -14709,7 +14718,7 @@ def _lane_run(supervisor: ReviewPreparationSupervisor, lane: int, wakes: int) ->
     runs = 0
     pipeline = supervisor._pipeline
 
-    def run_next(maximum_actions: int = 64) -> bool:
+    def run_next(maximum_actions: int = 64, **_: object) -> bool:
         nonlocal runs
         runs += 1
         if runs == wakes:
@@ -14730,7 +14739,7 @@ def test_lane_one_carries_the_background_wake_with_the_supervisor_clock() -> Non
     supervisor = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: woken.append(now),
+        background_wake=lambda now, _changed, _preparing: woken.append(now),
     )
     assert _lane_run(supervisor, 1, 2) == 2
     assert woken == [41, 41]
@@ -14738,7 +14747,7 @@ def test_lane_one_carries_the_background_wake_with_the_supervisor_clock() -> Non
     other = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: lane_zero.append(now),
+        background_wake=lambda now, _changed, _preparing: lane_zero.append(now),
     )
     _lane_run(other, 0, 1)
     assert lane_zero == []
@@ -14757,7 +14766,7 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
         def attach_updates(self, announce: object) -> None:
             return None
 
-    def background(_now: int, changed: Callable[[], object]) -> None:
+    def background(_now: int, changed: Callable[[], object], _preparing: bool) -> None:
         count = next(calls)
         for _ in range(count):
             changed()
@@ -14822,7 +14831,7 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
 def test_lane_one_contains_a_background_failure_and_continues() -> None:
     wakes: list[int] = []
 
-    def background(now: int, _changed: Callable[[], object]) -> None:
+    def background(now: int, _changed: Callable[[], object], _preparing: bool) -> None:
         wakes.append(now)
         raise RuntimeError("synthetic build failure")
 
@@ -14838,12 +14847,80 @@ def test_a_stopped_supervisor_never_wakes_background_work() -> None:
     supervisor = ReviewPreparationSupervisor(
         _ScheduledPipeline(),
         clock=lambda: 41,
-        background_wake=lambda now, _changed: woken.append(now),
+        background_wake=lambda now, _changed, _preparing: woken.append(now),
     )
     supervisor._stop.set()
     supervisor._wake.set()
     supervisor._run(1)
     assert woken == []
+
+
+def test_background_work_goes_on_while_books_are_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2979: a library read in full keeps lane 1's queue from emptying for
+    hours. Its background work, such as a due taste profile build, still runs
+    every 10 seconds, is told that books are waiting, may fail, and the batch
+    before it ends in time for it."""
+    now = [100.0]
+    monkeypatch.setattr(review_pipeline.time, "monotonic", lambda: now[0])
+    order: list[object] = []
+    pipeline = _ScheduledPipeline()
+
+    def run_next(maximum_actions: int = 64, *, until: float | None = None) -> bool:
+        order.append(until)
+        now[0] += 4
+        if len(order) == 12:
+            supervisor._stop.set()
+        return True
+
+    def background(_now: int, _changed: Callable[[], object], preparing: bool) -> None:
+        order.append("preparing" if preparing else "idle")
+        # A long build: the next one is due 10 seconds after it ended.
+        now[0] += 50
+        raise RuntimeError("synthetic build failure")
+
+    pipeline.run_next = run_next
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, clock=lambda: 41, background_wake=background
+    )
+    supervisor._wake.set()
+    supervisor._run(1)
+    assert order == [
+        *("idle", 160.0, 160.0, 160.0),
+        *("preparing", 222.0, 222.0, 222.0),
+        *("preparing", 284.0, 284.0, 284.0),
+    ]
+
+
+def test_preparation_goes_on_during_a_long_build() -> None:
+    """#2979: a build that starts mid-read holds lane 1 alone."""
+    building = threading.Event()
+    prepared = threading.Event()
+    released: list[bool] = []
+
+    class _BusyPipeline(_LifecyclePipeline):
+        def run_next(self, maximum_actions: int = 64, **_: object) -> bool:
+            if building.is_set():
+                prepared.set()
+            return True
+
+    def background(_now: int, _changed: Callable[[], object], preparing: bool) -> None:
+        if preparing and not released:
+            building.set()
+            released.append(prepared.wait(5))
+
+    supervisor = ReviewPreparationSupervisor(
+        _BusyPipeline(), background_wake=background
+    )
+    with patch.object(review_pipeline, "_BACKGROUND_WORK_SECONDS", 0.01):
+        supervisor.start()
+        try:
+            assert building.wait(5)
+            assert prepared.wait(5)
+        finally:
+            supervisor.stop()
+    assert released == [True]
 
 
 def test_projection_reconciles_the_case_level_before_its_shadow_outcome() -> None:

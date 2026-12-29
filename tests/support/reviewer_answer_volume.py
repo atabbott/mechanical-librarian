@@ -327,7 +327,7 @@ class _Volume:
                 return
             background = cast(Any, supervisor)._background_wake
             for step in range(64):
-                if not background(NOW + step, lambda: None):
+                if not background(NOW + step, lambda: None, False):
                     break
             yield
         finally:

@@ -21,13 +21,14 @@ made since, so the count starts again and, while it leaves earlier picks out,
 reads "{n} of 25 picks saved since the upgrade." (ADR-0108).
 
 While a first profile is written, and from the 25th choice until its build
-starts (within a minute), "Writing your taste profile" is the heading. Once the
-build has started, the tab checks again every 5 seconds until it ends. A build
-that starts while the tab is open appears without a reload. After 10 seconds
-without input, it appears on your next input. A failed build says what failed
-in one line under "No taste profile yet", or above the profile in use, such as
-"The taste profile could not be written." ("could not be updated" beside a
-profile), and offers Try again. A daily limit or an unconfirmed charge names
+starts, "Writing your taste profile" is the heading. A build starts within a
+minute or two, also while books are being prepared, and they go on being
+prepared meanwhile. Once the build has started, the tab checks again every 5
+seconds until it ends. A build that starts while the tab is open appears
+without a reload. After 10 seconds without input, it appears on your next
+input. A failed build says what failed in one line under "No taste profile
+yet", or above the profile in use, such as "The taste profile could not be
+written." ("could not be updated" beside a profile), and offers Try again. A daily limit or an unconfirmed charge names
 the local time to try again after, and Try again waits until then; after that
 time it reads as a build that was not written. A build refused because the
 model's service is out of credit is sent again when you choose Try again, which
@@ -82,9 +83,9 @@ opens Taste profile, which reads "Writing your taste profile".
 ## Suggestions
 
 Once a profile exists and a suggestion model is set up, each work whose cover
-you can still choose is compared with the profile in use, once per version. A
-work whose comparison names another of its covers is listed under To decide's
-Switch suggested: Strong first, then Likely, then the measured rules'
+you can still choose is compared with the profile in use, once per version.
+Comparing waits while a library is being prepared. A work whose comparison
+names another of its covers is listed under To decide's Switch suggested: Strong first, then Likely, then the measured rules'
 suggestions. A suggestion is Strong when the model is at least 90% confident.
 A work you already answered is never suggested.
 

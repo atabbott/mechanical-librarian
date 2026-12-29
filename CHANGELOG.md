@@ -489,6 +489,10 @@ brackets are GitHub issues.
 - Scan now and Resume could fail after a change in Settings while a library's
   finished books were being worked through again, as after a policy save
   (#2939).
+- A taste profile starts within a minute or two of your 25th pick while a
+  library is being prepared. It waited for every book, for hours after an
+  upgrade that reads them all again, under "Writing your taste profile"
+  (#2979).
 
 ## 0.39.0 — Owner trust (in progress)
 
