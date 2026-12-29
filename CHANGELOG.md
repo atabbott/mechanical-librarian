@@ -30,7 +30,8 @@ brackets are GitHub issues.
   when your file and two sources agree on it, one of them found by the book's
   own ISBN, and only one source gives another title. A title is also no longer
   asked when the current one is the only choice and the book's own ISBN gives
-  no other (#2999).
+  no other. A heading such as "Copyright" at the back of a file no longer
+  counts as a title (#2999).
 - **Derived regeneration required.** With Cover on Automatic, a cover with a
   fault is now replaced, and with "When another is preferred" and "Prefer the
   edition's cover" so is a cover the book's own edition has a better match

@@ -249,7 +249,8 @@ A title may be elected by any of these, each with its own reason:
   author, title or variant evidence withholds it. So does a title that takes a
   volume number off the current one and leaves only the series' name. A current
   title that is the only one offered is kept all the same when every record from
-  the book's own ISBN states it (#2999)
+  the book's own ISBN states it and no record that does is of another edition
+  (#2999)
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A

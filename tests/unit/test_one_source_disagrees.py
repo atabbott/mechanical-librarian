@@ -7,22 +7,36 @@ Neither ever writes a title.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
+from mechanical_librarian.application.cover_policy import _title_conflict
+from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
     MetadataReport,
+    OwnerLinkFacts,
+    ProviderCandidate,
+    ProviderObservation,
+    ProviderQueryKind,
+    ProviderStatus,
     TargetDestination,
     TargetSeries,
 )
+from mechanical_librarian.domain.owner_link import link_record_identity
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
+    canonical_target_fields,
     evaluate_report,
 )
 from tests.support import evidence_led_titles
 from tests.support.evidence_led_titles import isbn_title_report
-from tests.support.proposal_evidence import consensus_local_title
-from tests.unit.test_written_form_competing_titles import _title as _competing_title
+from tests.support.owner_links import link_lane
+from tests.support.proposal_evidence import _claim, consensus_local_title
+from tests.support.proven_record_reports import _with_link
 
 _TITLE = "Example Title"
 _AGREE = (_TITLE, _TITLE, _TITLE)
@@ -91,6 +105,17 @@ def test_one_source_with_another_title_does_not_make_the_title_ask(options) -> N
         {"content_title": "Quite Another Heading"},
         {"provider_languages": ("eng", "fra", None)},
         {"local_language": "fra", "provider_languages": ("eng", None, None)},
+        # The record that looks like a translation credits a translator among
+        # its authors, or nobody at all.
+        *(
+            {
+                "local_language": "eng",
+                "provider_languages": ("eng", "eng", "fra"),
+                "each_provider_authors": (("Ada Author",), ("Ada Author",), authors),
+                "second_work_authors": ("Ada Author",),
+            }
+            for authors in (("Ada Author", "Tom Translator"), ())
+        ),
         {"opening_authors": ("Cy Third",)},
         {"provider_authors": ("Bo Other",)},
     ),
@@ -100,6 +125,8 @@ def test_one_source_with_another_title_does_not_make_the_title_ask(options) -> N
         "the_file_states_another",
         "agreeing_records_differ_in_language",
         "the_file_differs_in_language",
+        "a_translation_with_other_authors",
+        "a_translation_without_authors",
         "an_opening_author_is_missing",
         "the_records_name_other_authors",
     ),
@@ -122,11 +149,12 @@ def test_a_title_the_file_does_not_state_still_asks(monkeypatch) -> None:
 
 def test_records_not_found_by_the_books_own_isbn_still_ask() -> None:
     """Two sources agree, but no record came from the book's own ISBN."""
-    result = _competing_title("Plain Work", ("Plain Work", "Plain Work", "Other Work"))
-    # Two sources outnumber one, so #2250 already keeps it; one each asks.
-    assert result.outcome is ProposalOutcome.KEEP
-    result = _competing_title("Plain Work", ("Plain Work", "Other Work"))
-    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    report = isbn_title_report(**_STRAY)  # type: ignore[arg-type]  # reason: the builder's keywords are typed one by one.
+    targets = canonical_target_fields(report.target.fields)
+    titles = proposal_set._written_titles(report, targets)
+    assert proposal_set._one_source_disagrees(report, targets, _TITLE, titles)
+    unbacked = replace(titles, isbn_backed={})
+    assert not proposal_set._one_source_disagrees(report, targets, _TITLE, unbacked)
 
 
 @pytest.mark.parametrize("sources", (1, 2, 3))
@@ -146,6 +174,109 @@ def test_another_title_from_the_books_own_isbn_still_asks() -> None:
     """The file may be the book its ISBN names."""
     result = _title(titles=(_TITLE,), second_work_source=0)
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {"local_language": "fra", "provider_languages": ("eng",)},
+        {"opening_authors": ("Cy Third",)},
+        {
+            "local_variant": "Abe One",
+            "local_role": "abridger",
+            "role": "abridger",
+        },
+    ),
+    ids=("translation", "missing_opening_author", "another_abridger"),
+)
+def test_a_title_with_no_rival_asks_when_the_file_may_be_another_edition(
+    options,
+) -> None:
+    result = _result(isbn_title_report(current=_TITLE, titles=(_TITLE,), **options))
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert len(result.alternatives) == 1
+
+
+def test_a_title_with_no_rival_never_outvotes_the_linked_book() -> None:
+    """The linked record writes its edition's title differently, so its title
+    is not offered and the current one is the only choice."""
+    provider, edition, work = "open_library", "linked-edition", "/works/OL9W"
+    facts = OwnerLinkFacts(
+        medium="ebook",
+        scope="work",
+        provider=provider,
+        identity=work,
+        outcome="admitted",
+        reason=None,
+        anchor=("Linked Title", ("Ada Author",)),
+    )
+    record = ProviderCandidate(
+        edition,
+        link_record_identity(facts.lookup),
+        tuple(
+            _claim(provider, edition, kind, value, scope=scope, role=role, order=order)
+            for order, (kind, value, scope, role) in enumerate(
+                (
+                    (ClaimKind.TITLE, "Linked Title", ClaimScope.WORK, None),
+                    (ClaimKind.CREATOR, "Ada Author", ClaimScope.WORK, "author"),
+                    (
+                        ClaimKind.TITLE,
+                        "Linked Title: A Novel",
+                        ClaimScope.EDITION,
+                        None,
+                    ),
+                )
+            )
+        ),
+    )
+    lane = link_lane(provider, work, record, status=ProviderStatus.CANDIDATES)
+    report = _with_link(
+        isbn_title_report(current=_TITLE, titles=(_TITLE,)),
+        facts,
+        ProviderObservation(
+            provider,
+            ProviderStatus.CANDIDATES,
+            (),
+            (record,),
+            ProviderQueryKind.LINK,
+            authority=provider,
+            lanes=(lane,),
+        ),
+    )
+    result = _result(report)
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert [value.value.value for value in result.alternatives] == [_TITLE]
+
+
+@pytest.mark.parametrize(
+    ("options", "kept_over_another"),
+    (
+        ({}, True),
+        # One source names two works of one title.
+        (
+            {
+                "titles": (_TITLE,),
+                "second_work_source": 0,
+                "second_work_title": None,
+                "second_work_authors": ("Bo Other",),
+            },
+            True,
+        ),
+        # #2250 already kept a title one source writes otherwise.
+        ({"second_work": False, "titles": (_TITLE, _TITLE, "Another Work")}, False),
+        ({"second_work": False}, False),
+        # It still asks, so it was not kept.
+        ({"content_title": "Quite Another Heading"}, False),
+    ),
+    ids=("stray_work", "two_works", "outnumbered", "all_agree", "asks"),
+)
+def test_a_title_kept_over_another_work_is_known(options, kept_over_another) -> None:
+    """The cover rules hold a cover of that other work (ADR-0093)."""
+    report = isbn_title_report(**{**_STRAY, **options})  # type: ignore[arg-type]  # reason: the builder's keywords are typed one by one.
+    kept = proposal_set.title_kept_over_another_work(report, _result(report))
+    assert kept is kept_over_another
+    asks = _result(report).outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert _title_conflict(report) is (kept_over_another or asks)
 
 
 def test_the_authors_of_a_kept_title_still_ask() -> None:

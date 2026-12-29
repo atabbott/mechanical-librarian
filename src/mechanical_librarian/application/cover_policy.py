@@ -56,7 +56,11 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
 )
-from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
+    evaluate_report,
+    title_kept_over_another_work,
+)
 from mechanical_librarian.domain.work_identity_levels import (
     WorkIdentityLevel,
     collection_of_volumes,
@@ -491,15 +495,20 @@ def _record_title(
 
 
 def _title_conflict(report: MetadataReport) -> bool:
-    """Whether the case's title result is an unresolved choice that may name another book."""
+    """Whether the case's title may name another book than its sources do.
+
+    It is an unresolved choice, or was kept although one of the sources names
+    another work (#2999).
+    """
     title = next(
         result
         for result in evaluate_report(report).results
         if result.destination is TargetDestination.TITLE
     )
-    return title.outcome is ProposalOutcome.UNRESOLVED_CHOICE and bool(
-        _TITLE_CONFLICT_REASONS & set(title.reasons)
-    )
+    return (
+        title.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+        and bool(_TITLE_CONFLICT_REASONS & set(title.reasons))
+    ) or title_kept_over_another_work(report, title)
 
 
 def _measured_inputs(

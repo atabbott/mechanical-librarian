@@ -3469,25 +3469,56 @@ def _stated_series_names(report: MetadataReport) -> tuple[str, ...]:
     )
 
 
-def _only_the_current_title(result: ProposalResult, isbn_titles: set[str]) -> bool:
+def _only_the_current_title(
+    report: MetadataReport, result: ProposalResult, isbn_titles: set[str]
+) -> bool:
     """Whether a kept title has no other to choose, and every record the book's
     own ISBN found states it (#2999).
 
     Records of other books disagree with the book, but none of their titles is
-    offered, so a question would hold the current title alone. Another title
-    from the book's own ISBN still asks: the file may be that other book.
+    offered, so a question would hold the current title alone. It still asks
+    when a record of the book's own ISBN states another title, when a record
+    that agrees is of another edition or leaves out an author, and when the
+    book the owner linked goes by another title.
     """
-    return (
-        result.outcome is ProposalOutcome.KEEP
-        and len(result.alternatives) == 1
-        and result.alternatives[0].assessment is ProposalAssessment.PRESERVES_TARGET
-        and type(result.alternatives[0].value.value) is str
-        and isbn_titles <= {written_title_key(result.alternatives[0].value.value)}
+    if (
+        result.outcome is not ProposalOutcome.KEEP
+        or len(result.alternatives) != 1
+        or result.alternatives[0].assessment is not ProposalAssessment.PRESERVES_TARGET
+        or type(current := result.alternatives[0].value.value) is not str
+        or not isbn_titles <= {written_title_key(current)}
+    ):
+        return False
+    targets = canonical_target_fields(report.target.fields)
+    return not (
+        _agreeing_records_differ(report, _title_witnesses(report, current)[1])
+        or _linked_title_dissents(report, current, _book_series_names(report, targets))
+    )
+
+
+def title_kept_over_another_work(report: MetadataReport, title: ProposalResult) -> bool:
+    """Whether #2999 keeps this title although the sources name another work.
+
+    The title no longer asks, but what the records of that other work state
+    about the book, such as its cover, is no safer than before.
+    """
+    if title.outcome is not ProposalOutcome.KEEP:
+        return False
+    before = _evidence_led_title_election(report, title, keeps_only_title=False)
+    if before.outcome is not ProposalOutcome.UNRESOLVED_CHOICE:
+        return False
+    # The older written-form rule keeps a title only where nothing but how it
+    # is written sets the sources apart.
+    return title.reasons != (CURRENT_TITLE_MOST_STATED_REASON,) or (
+        _written_form_material_variance(
+            report,
+            _book_series_names(report, canonical_target_fields(report.target.fields)),
+        )
     )
 
 
 def _evidence_led_title_election(
-    report: MetadataReport, result: ProposalResult
+    report: MetadataReport, result: ProposalResult, *, keeps_only_title: bool = True
 ) -> ProposalResult:
     """Test the ISBN-linked title boundary independently of companion elections."""
     if report.file.format in AUDIO_FILE_FORMATS or not result.alternatives:
@@ -3674,7 +3705,11 @@ def _evidence_led_title_election(
         and title_article_key(c.canonical) != title
         for c in report.local_claims
     )
-    if conflict and _only_the_current_title(result, isbn_titles):
+    if (
+        conflict
+        and keeps_only_title
+        and _only_the_current_title(report, result, isbn_titles)
+    ):
         return result
     if conflict:
         return ProposalResult(
@@ -4207,6 +4242,42 @@ def _variant_identities_disagree(
     )
 
 
+def _title_witnesses(
+    report: MetadataReport, current: str
+) -> tuple[frozenset[str], tuple[ProviderCandidate, ...]]:
+    """The sources with a record that states another title than the current
+    one, and every record that states the current one alone (#2999)."""
+    key = written_title_key(current)
+    disagreeing: set[str] = set()
+    agreeing: list[ProviderCandidate] = []
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            stated = {
+                written_title_key(claim.value)
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.TITLE
+                and claim.state is FieldState.VALID
+                and type(claim.value) is str
+            }
+            if stated - {key}:
+                disagreeing.add(_provider_correlation(provider))
+            elif stated:
+                agreeing.append(candidate)
+    return frozenset(disagreeing), tuple(agreeing)
+
+
+def _agreeing_records_differ(
+    report: MetadataReport, agreeing: tuple[ProviderCandidate, ...]
+) -> bool:
+    """Whether a record that states the book's title is still of another
+    edition: it leaves out an author the opening pages name, or differs from
+    the book in language, translator, adapter or abridger."""
+    opening_authors = _opening_authors(report)
+    return any(
+        _lacks_opening_author(candidate, opening_authors) for candidate in agreeing
+    ) or _variant_identities_disagree(report, agreeing)
+
+
 def _written_form_material_variance(
     report: MetadataReport, names_series: Callable[[str], bool]
 ) -> bool:
@@ -4386,14 +4457,14 @@ def _one_source_disagrees(
     titles: _WrittenTitles,
 ) -> bool:
     """Whether no more than one source states another title than the current
-    one, while the file and at least two others agree on it (#2999).
+    one, while the file and at least two sources state it (#2999).
 
     The file's own metadata states the current title and nothing in the file
     states another. Two independent sources state it on records that carry the
     book's authors, one of them found by the book's own ISBN. The records of
     the source that disagrees set nothing apart; those that agree still must
     not differ from the book in language, translator, adapter or abridger, or
-    leave out an author its opening pages name.
+    leave out an author its opening pages name, whatever authors they credit.
     """
     key = written_title_key(current)
     support = titles.supported.get(key, frozenset())
@@ -4412,30 +4483,8 @@ def _one_source_disagrees(
         or any(stated != key for _, stated in file_titles)
     ):
         return False
-    book_authors = _book_author_lists(report, targets)
-    disagreeing: set[str] = set()
-    agreeing: list[ProviderCandidate] = []
-    for provider in field_evidence_providers(report):
-        for candidate in provider.candidates:
-            stated = {
-                written_title_key(claim.value)
-                for claim in candidate.claims
-                if claim.kind is ClaimKind.TITLE
-                and claim.state is FieldState.VALID
-                and type(claim.value) is str
-            }
-            if stated - {key}:
-                disagreeing.add(_provider_correlation(provider))
-            elif stated and _record_carries_book_authors(candidate, book_authors):
-                agreeing.append(candidate)
-    opening_authors = _opening_authors(report)
-    return (
-        len(disagreeing) <= 1
-        and not any(
-            _lacks_opening_author(candidate, opening_authors) for candidate in agreeing
-        )
-        and not _variant_identities_disagree(report, agreeing)
-    )
+    disagreeing, agreeing = _title_witnesses(report, current)
+    return len(disagreeing) <= 1 and not _agreeing_records_differ(report, agreeing)
 
 
 def _closed_decorations(
@@ -11006,6 +11055,7 @@ __all__ = [
     "strip_series_names",
     "subtitle_restates_series",
     "subtitle_segment_evidence",
+    "title_kept_over_another_work",
     "title_strip_series_label",
     "work_route_cover_offered",
     "work_route_cover_sources",
