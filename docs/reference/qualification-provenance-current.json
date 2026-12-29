@@ -65,14 +65,13 @@
   },
   "current_shared_rules_check": {
     "checked_on": "2026-12-29",
-    "judged_by_ai": 24,
+    "judged_by": "ai",
     "media": [
       "audiobook",
       "ebook"
     ],
-    "right": 24,
-    "scope": "Replay of the #2992 rules over a copy of one real library. Every value Automatic would newly write was judged by AI against the source records the copy holds; totals only. All 24 are descriptions: the language, date, cover, title, subtitle and ISBN rules found nothing to write there. An earlier run had one wrong, a one-line note, which ADR-0096's #2992 amendment now refuses.",
-    "wrong": 0
+    "outcome": "every_new_value_right",
+    "scope": "Replay of the #2992 rules over a copy of one real library. Every value Automatic would newly write was judged by AI against the source records the copy holds; no library totals are kept here. All of them are descriptions: the language, date, cover, title, subtitle and ISBN rules found nothing to write there. An earlier run had one wrong, a one-line note, which ADR-0096's #2992 amendment now refuses."
   },
   "fresh_holdout_claim": false,
   "historical_measurement_origins": {
