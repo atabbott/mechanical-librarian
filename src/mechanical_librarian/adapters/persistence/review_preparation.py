@@ -417,8 +417,9 @@ def request_matching_check(
     that is neither queued nor running, such as one that names another case,
     went stale, or failed extraction, is bound to the current case and
     projected again, as `_schedule_current_shadow_work` does. A work already
-    queued or running is left to finish. Every save runs this, so saving
-    again retries whatever gave up.
+    queued or running is left to finish; a reading that keeps its case asks
+    for this check of that case when it ends (#2991). Every save runs this,
+    so saving again retries whatever gave up.
 
     The level is first written where every gate reads it, so a case whose
     fields were reconciled at another level waits for this check, which
@@ -3527,7 +3528,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         changes waiting and its answers refused for good (#2246). Anything else
         proceeds as a fresh preparation, and returns None; otherwise returns
         the state the work is left in: `complete`, or `queued` where the
-        policy or genre list changed while it was read.
+        policy, the genre list or Book matching changed while it was read.
         """
         marked = self._connection.execute(
             "SELECT research_not_before FROM review_preparation_work "
@@ -3685,7 +3686,37 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 action.action_id, "complete", kept_report_id, completed_at
             )
             return "queued"
+        # A Book matching save left this work alone while its search ran, and
+        # the case stays as it was checked before it: it is checked now, as
+        # the save checks a finished work (#2991).
+        if review_case_id is not None and self._check_kept_case_matching(
+            action.action_id, review_case_id, completed_at
+        ):
+            return "queued"
         return "complete"
+
+    def _check_kept_case_matching(
+        self, work_id: str, review_case_id: str, checked_at: int
+    ) -> bool:
+        """Check a kept case against the configured Book matching level, and
+        return whether its work was queued to be checked (#1355, #2991)."""
+        (level,) = self._connection.execute(
+            "SELECT work_identity_level FROM review_preparation_owner_control "
+            "WHERE singleton=1"
+        ).fetchone()
+        if level is None:
+            return False
+        request_matching_check(
+            self._connection,
+            level,
+            updated_at=checked_at,
+            review_case_id=review_case_id,
+        )
+        row = self._connection.execute(
+            "SELECT state<>'complete' FROM review_preparation_work WHERE work_id=?",
+            (work_id,),
+        ).fetchone()
+        return row is not None and row[0] == 1
 
     def _stored_report(self, report_id: str) -> MetadataReport:
         # Publication validated both rows' envelopes in this transaction: the
