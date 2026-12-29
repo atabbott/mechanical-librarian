@@ -2066,13 +2066,44 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
     )
 
 
-def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str | None:
+def _genre_reading(
+    report: MetadataReport, genre_list: GenreList | None, held: bool | None
+) -> str | None:
     """The digest of what `genre_list` reads each genre name the report's
     sources send as, and of the order it gives those genres in, or None where
-    the shipped list reads them all alike and in the same order."""
+    the shipped list reads them all alike and in the same order.
+
+    With `held`, set where Automatic decides genres from the names the work
+    holds (#1347 S8), it reads those names too: apart from the sent ones, and
+    telling a name it does not know from one it leaves out, since Tidy and add
+    keeps the first and drops the second. A list other than the shipped one
+    with `held` unstated is refused: it is never read as False.
+    """
     starter = starter_genre_list()
     if genre_list is None or genre_list is starter:
         return None
+    if type(held) is not bool:
+        raise ProposalValueError("proposal held genre reading is unstated")
+    held_names = (
+        sorted(
+            {
+                value
+                for field in report.target.fields
+                if field.destination is TargetDestination.GENRES
+                and field.state is TargetFieldState.VALUE
+                and isinstance(field.value, tuple)
+                for value in field.value
+                if type(value) is str
+            }
+        )
+        if held
+        else []
+    )
+    held_read = [
+        (name, None if read is None else list(read))
+        for name in held_names
+        for read in (genre_list.read(name),)
+    ]
     names = {
         claim.value
         for provider in report.providers
@@ -2095,12 +2126,19 @@ def _genre_reading(report: MetadataReport, genre_list: GenreList | None) -> str 
     # A genre removed and added again moves to the end: each name reads as
     # before, and an offer that joins several names does not.
     order = list(genre_list.genres_of(names))
-    if order == list(starter.genres_of(names)) and all(
-        genres == list(starter.read(name) or ()) for name, genres in read
+    if (
+        order == list(starter.genres_of(names))
+        and all(genres == list(starter.read(name) or ()) for name, genres in read)
+        and all(
+            genres == (None if (was := starter.read(name)) is None else list(was))
+            for name, genres in held_read
+        )
     ):
         return None
     return hashlib.sha256(
-        canonical_json({"order": order, "read": read}).encode("utf-8")
+        canonical_json(
+            {"order": order, "read": read} | ({"held": held_read} if held_read else {})
+        ).encode("utf-8")
     ).hexdigest()
 
 
@@ -2113,6 +2151,7 @@ def evaluate_report(
     derived_epoch: int = 0,
     genre_list: GenreList | None = None,
     level_fills: LevelFills | None = None,
+    reads_held_genres: bool | None = None,
 ) -> ProposalSet:
     """Evaluate one exact report without I/O, configuration, or provider calls.
 
@@ -2120,6 +2159,10 @@ def evaluate_report(
     (ADR-0108); every caller in ``src`` names it. ``genre_list`` is the
     library's list the genres are read through, the shipped one when None;
     every caller in ``src`` but the title-only cover check names it (#1347).
+    ``reads_held_genres`` says whether the resolved policy has Automatic
+    decide genres from the names the work holds; a list other than the
+    shipped one needs it stated, except under the built-in policy, whose own
+    resolution says (#1347 S8).
 
     At ``identifier`` this is the live derivation, whatever level is
     configured. A wider ``work_identity_level`` derives the level set (#1355,
@@ -2138,6 +2181,7 @@ def evaluate_report(
                 work_identity_level=value,
                 derived_epoch=derived_epoch,
                 genre_list=genre_list,
+                reads_held_genres=reads_held_genres,
             )
             for value in (work_identity_level, level_fills.level)
         )
@@ -2337,10 +2381,13 @@ def evaluate_report(
             MetadataPolicyProfile,
             resolve_policy,
         )
+        from mechanical_librarian.domain.metadata_policy import (
+            reads_held_genres as reads_held,
+        )
 
-        resolved_policy_id = resolve_policy(
-            MetadataPolicyProfile.builtin(), report.target.library
-        ).resolved_id
+        builtin = resolve_policy(MetadataPolicyProfile.builtin(), report.target.library)
+        resolved_policy_id = builtin.resolved_id
+        reads_held_genres = reads_held(builtin)
     return ProposalSet.create(
         report_id=report.report_id,
         target_fingerprint=report.target.fingerprint,
@@ -2352,24 +2399,7 @@ def evaluate_report(
         ),
         derived_epoch=derived_epoch,
         policy_withheld=policy_withheld,
-        genre_reading=_genre_reading(report, genre_list),
-    )
-
-
-def source_named_genre_result(
-    report: MetadataReport, level: LevelEvidence | None = None
-) -> ProposalResult:
-    """The genres result read without the genre list (ADR-0118, decision 10).
-
-    Automatic reads genres as each source names them until the owner-run
-    check passes, so its projection, candidate ids and writes stay what they
-    were. The owner is offered the list's reading in `evaluate_report`.
-    """
-    if type(report) is not MetadataReport:
-        raise ProposalValueError("proposal report is invalid")
-    work_only = report.audio is not None and not admitted_audiobook_identity(report)
-    return _genre_result(
-        report, canonical_target_fields(report.target.fields), level, work_only, None
+        genre_reading=_genre_reading(report, genre_list, reads_held_genres),
     )
 
 
@@ -2378,19 +2408,12 @@ def _genre_result(
     targets: Mapping[TargetDestination, TargetField],
     level: LevelEvidence | None,
     work_only: bool,
-    genre_list: GenreList | None,
+    genre_list: GenreList,
 ) -> ProposalResult:
-    """One genres result, read through `genre_list` or, without one, as named."""
+    """One genres result, read through `genre_list`."""
     destination = TargetDestination.GENRES
     target = targets[destination]
-    # Read as named, a source whose name cannot be a value offers nothing,
-    # and the result chooses nothing (#1347): the list's reading had already
-    # dropped that name and published the case, so the reading Automatic
-    # previews and binds must be total over every report.
-    unrepresentable: set[str] | None = set() if genre_list is None else None
-    observations = _list_observations(
-        report, destination, level, genre_list, unrepresentable
-    )
+    observations = _list_observations(report, destination, level, genre_list)
     result = _evaluate(
         destination, target, observations, report, _dependencies(destination), level
     )
@@ -2399,25 +2422,7 @@ def _genre_result(
         result = _withhold_unoffered(result, unoffered, target)
     if work_only:
         result = _bound_immaterial_work_alternatives(result, target)
-    result = _populated_value_meets_floor(result, target)
-    if unrepresentable:
-        # Automatic abstains rather than decide from the other sources as if
-        # that one had said nothing: no alternative is left to elect, so the
-        # current value stays, as when no source is supported.
-        defer = target.state is TargetFieldState.VALUE
-        result = ProposalResult(
-            result.destination,
-            ProposalOutcome.DEFER if defer else ProposalOutcome.INELIGIBLE,
-            (),
-            None,
-            (
-                "no_positive_preservation_evidence"
-                if defer
-                else "no_supported_evidence",
-            ),
-            result.dependencies,
-        )
-    return result
+    return _populated_value_meets_floor(result, target)
 
 
 def _title_result(
@@ -5423,8 +5428,9 @@ def _list_observations(
     destination: TargetDestination,
     level: LevelEvidence | None = None,
     genre_list: GenreList | None = None,
-    unrepresentable: set[str] | None = None,
 ) -> tuple[_Observed, ...]:
+    """One observation per source list; genres are read through `genre_list`,
+    which only they take."""
     if destination is TargetDestination.AUTHORS:
         kind, role, scope = ClaimKind.CREATOR, "author", ClaimScope.WORK
     elif destination is TargetDestination.NARRATORS:
@@ -5451,7 +5457,6 @@ def _list_observations(
         observed_scope,
         work_only,
         genre_list,
-        unrepresentable,
     )
     if work_only and destination is TargetDestination.NARRATORS:
         return _unconfirmed_edition_narrators(report)
@@ -5466,7 +5471,6 @@ def _list_observations(
             work_only,
             level,
             genre_list,
-            unrepresentable,
         )
     )
     if genre_list is not None:
@@ -5529,7 +5533,6 @@ def _local_list_observations(
     observed_scope: ProposalScope,
     work_only: bool,
     genre_list: GenreList | None = None,
-    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per local basis."""
     values: list[_Observed] = []
@@ -5615,17 +5618,12 @@ def _local_list_observations(
                 )
             continue
         if claims:
-            named = _named_list_value(
-                destination,
-                tuple(cast("str", claim.canonical) for claim in claims),
-                tuple(claim.reference for claim in claims),
-                unrepresentable,
-            )
-            if named is None:
-                continue
             values.append(
                 _Observed(
-                    named,
+                    _value(
+                        destination,
+                        tuple(cast("str", claim.canonical) for claim in claims),
+                    ),
                     tuple(claim.reference for claim in claims),
                     _local_correlation(report),
                     observed_scope,
@@ -5645,7 +5643,6 @@ def _provider_list_observations(
     work_only: bool,
     level: LevelEvidence | None,
     genre_list: GenreList | None = None,
-    unrepresentable: set[str] | None = None,
 ) -> list[_Observed]:
     """One list observation per provider candidate.
 
@@ -5757,17 +5754,12 @@ def _provider_list_observations(
                     )
                 continue
             if claims:
-                named = _named_list_value(
-                    destination,
-                    tuple(cast("str", claim.value) for claim in claims),
-                    tuple(claim.reference for claim in claims),
-                    unrepresentable,
-                )
-                if named is None:
-                    continue
                 values.append(
                     _Observed(
-                        named,
+                        _value(
+                            destination,
+                            tuple(cast("str", claim.value) for claim in claims),
+                        ),
                         tuple(claim.reference for claim in claims),
                         _provider_correlation(provider),
                         observed_scope,
@@ -5775,27 +5767,6 @@ def _provider_list_observations(
                     )
                 )
     return values
-
-
-def _named_list_value(
-    destination: TargetDestination,
-    names: tuple[str, ...],
-    references: tuple[str, ...],
-    unrepresentable: set[str] | None,
-) -> ProposalValue | None:
-    """One source's list as it names it.
-
-    Without `unrepresentable` a name that cannot be a value raises, as it
-    always has. With it (the source-named genres reading) the source offers
-    nothing at all, never a partial list, and its claims are recorded there.
-    """
-    if unrepresentable is None:
-        return _value(destination, names)
-    try:
-        return _value(destination, names)
-    except ValueError:
-        unrepresentable.update(references)
-        return None
 
 
 def _listed_genres(
@@ -10847,7 +10818,6 @@ __all__ = [
     "bibliographic_tokens",
     "case_series_names",
     "evaluate_report",
-    "source_named_genre_result",
     "ignored_policy_targets",
     "mark_stripped_letters",
     "mark_stripped_member",

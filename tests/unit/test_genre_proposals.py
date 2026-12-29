@@ -23,7 +23,6 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
     evaluate_report,
-    source_named_genre_result,
 )
 from tests.support.genre_reports import (
     audiobook_genre_report,
@@ -90,17 +89,6 @@ def test_the_shipped_audnexus_book_offers_only_listed_genres() -> None:
             "Thriller",
         )
     ] == _offered(report)
-    # Automatic's reading is unchanged: the top shelf as Audible names it.
-    assert [
-        alternative.value.value
-        for alternative in source_named_genre_result(report).alternatives
-    ] == [
-        (
-            "Literature & Fiction",
-            "Mystery, Thriller & Suspense",
-            "Science Fiction & Fantasy",
-        )
-    ]
 
 
 def test_hardcover_genre_names_are_read_and_its_moods_are_not() -> None:
@@ -118,7 +106,6 @@ def test_a_source_whose_names_give_no_genre_offers_nothing() -> None:
     result = _result(report)
 
     assert (ProposalOutcome.INELIGIBLE, ()) == (result.outcome, result.alternatives)
-    assert source_named_genre_result(report).alternatives
 
 
 def test_unsupported_genres_and_epub_subjects_propose_nothing() -> None:

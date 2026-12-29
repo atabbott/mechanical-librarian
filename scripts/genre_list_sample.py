@@ -320,6 +320,14 @@ def read_work(
         derived_epoch=0 if proposal is None else proposal.derived_epoch,
         genre_list=reader,
         level_fills=None if proposal is None else proposal.level_fills,
+        # Only the stored digest of the reading differs with this, and the
+        # check reads the genres alone.
+        reads_held_genres=False,
+    )
+    result = next(
+        value
+        for value in proposed.results
+        if value.destination is TargetDestination.GENRES
     )
     level = level_fill_evidence(report, proposed, TargetDestination.GENRES)
     # Beside a recording nobody accepted, nothing about genres is Automatic
@@ -328,14 +336,9 @@ def read_work(
     if (
         report.audio is not None
         and not admitted_audiobook_identity(report)
-        and unaccepted_recording_genre_fill(report, "replace", level) is None
+        and unaccepted_recording_genre_fill(report, "replace", result, level) is None
     ):
         return None
-    result = next(
-        value
-        for value in proposed.results
-        if value.destination is TargetDestination.GENRES
-    )
     # The option only matters for tags; every genres option elects alike.
     candidate, evidence = select_automatic_taxonomy_candidate(
         report, result, "genres", "replace", level

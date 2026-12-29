@@ -8,6 +8,7 @@ same report still projects.
 
 import pytest
 
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
@@ -135,7 +136,9 @@ def _preview(
     )
     preview = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     return preview, proposal
@@ -232,7 +235,9 @@ def test_an_ebook_subtitle_fill_is_guarded_alike(subtitle, series, outcome):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     preview = next(
         value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if value.field == "subtitle"
     )
     assert preview.outcome == outcome

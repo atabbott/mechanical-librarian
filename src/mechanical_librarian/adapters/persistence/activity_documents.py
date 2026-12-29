@@ -105,6 +105,7 @@ class ActivityDocuments:
         derived_epoch: int,
         genre_list_revision: int,
         genre_list: GenreList,
+        reads_held_genres: bool,
         level_fills: LevelFills | None = None,
     ) -> str:
         """``evaluate_report(...).to_json()`` of one live set.
@@ -112,8 +113,8 @@ class ActivityDocuments:
         The caller passes the ``report`` that ``report_document`` parsed to;
         the report is keyed by that text. The policy id, the destinations, the
         epoch, the revision of the report's library list `genre_list` is and
-        the level fills, which the caller reads on every call, complete the
-        key. An
+        the level fills and whether the policy reads held genres, which the
+        caller reads on every call, complete the key. An
         input of any other type is evaluated without the store, so it refuses
         as before; a refusal is never held.
         """
@@ -123,6 +124,7 @@ class ActivityDocuments:
             or (resolved_policy_id is not None and type(resolved_policy_id) is not str)
             or type(derived_epoch) is not int
             or type(genre_list_revision) is not int
+            or type(reads_held_genres) is not bool
             or (level_fills is not None and type(level_fills) is not LevelFills)
             or (
                 policy_destinations is not None
@@ -142,6 +144,7 @@ class ActivityDocuments:
                 derived_epoch=derived_epoch,
                 genre_list=genre_list,
                 level_fills=level_fills,
+                reads_held_genres=reads_held_genres,
             ).to_json()
         memo = (
             *key,
@@ -151,6 +154,7 @@ class ActivityDocuments:
             else tuple(sorted(policy_destinations.items())),
             derived_epoch,
             genre_list_revision,
+            reads_held_genres,
             level_fills,
         )
         held = self._held(self._reviewed, memo)
@@ -163,6 +167,7 @@ class ActivityDocuments:
             derived_epoch=derived_epoch,
             genre_list=genre_list,
             level_fills=level_fills,
+            reads_held_genres=reads_held_genres,
         ).to_json()
         self._hold(self._reviewed, memo, value, len(value))
         return value

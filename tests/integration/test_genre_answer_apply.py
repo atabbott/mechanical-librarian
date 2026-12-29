@@ -53,6 +53,7 @@ from tests.support.genre_list_store import (
     genre_work_report,
     name_token,
     prepare_again,
+    save_genres_policy,
 )
 
 NAME = "Weird West"
@@ -617,6 +618,42 @@ def test_a_work_in_the_gap_is_not_offered_and_is_skipped_until_ready(
         .response
     )
     assert chosen["chosen"] == 1, chosen["skipped"]
+
+
+def test_a_tidy_library_offers_the_works_holding_the_name_once_ready(
+    tmp_path: Path,
+) -> None:
+    """Where Automatic tidies genres, a mapping prepares again the works that
+    only hold the name (#1347 S8), so Apply offers them once they are ready:
+    its count rises from none as preparation reaches them."""
+    repository, _ = genre_store(
+        tmp_path / "store",
+        ((("Fantasy",), ("Drama", NAME)), (("Fantasy",), (NAME,))),
+    )
+    items = ("item-0", "item-1")
+    resolved = save_genres_policy(repository, "add")
+    prepare_again(repository, items, resolved)
+    restarted = repository.record_genre_list_change(
+        GenreListChangeRequest(
+            LIBRARY, 0, "map_name", name=NAME, genres=(genre_id_for_starter("Horror"),)
+        ),
+        "a" * 64,
+        10,
+    ).restarted
+    assert restarted == 2
+    gap = _offer(repository)
+    assert (gap["listing_total"], gap["works"]) == (0, [])
+    (first,) = prepare_again(repository, items[:1], resolved)
+    assert [work["review_case_id"] for work in _offer(repository)["works"]] == [first]
+    second = prepare_again(repository, items[1:], resolved)
+    ready = _offer(repository)
+    assert [work["review_case_id"] for work in ready["works"]] == [first, *second]
+    chosen = (
+        _answers(repository)
+        .apply(LABELS, _request(ready), "genre-apply-key-000014", _section)
+        .response
+    )
+    assert chosen["chosen"] == 2, chosen["skipped"]
 
 
 @pytest.mark.parametrize(

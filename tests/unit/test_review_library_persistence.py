@@ -68,6 +68,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     FieldEffectPlan,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -3219,7 +3220,9 @@ def test_provider_withheld_reason_never_invents_policy_authority(tmp_path, mode)
 
     description = next(
         f
-        for f in compile_rich_metadata_preview(policy, report, proposal).fields
+        for f in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if f.field == "description_fill"
     )
     assert (description.outcome, description.reason) == ("abstain", "no_candidate")
@@ -3511,7 +3514,9 @@ def test_non_provider_abstention_keeps_review_without_provider_claim(tmp_path):
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
     preview = next(
         field
-        for field in compile_rich_metadata_preview(policy, report, proposal).fields
+        for field in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if field.field == "series"
     )
     assert (preview.outcome, preview.reason) == (

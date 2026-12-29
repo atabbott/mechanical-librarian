@@ -29,6 +29,7 @@ from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_qualification_policy import (
     cover_aware_qualified_policy_options,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
@@ -249,7 +250,7 @@ def test_a_subtitle_with_nothing_to_split_leaves_the_title_decided(
     case = ReviewCase.create(proposal, report)
     written = {
         decision.destination: _automatic_decision_value(
-            decision, case, report, proposal, outcome
+            decision, case, report, proposal, outcome, starter_genre_list()
         )
         for document in repository.get_review_case_decisions(case_id)
         for decision in (AutomaticDecision.from_json(document),)

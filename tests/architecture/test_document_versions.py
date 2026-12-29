@@ -346,7 +346,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.shadow_decision",
         "DECISION_POLICY_VERSION",
-        "deterministic-shadow-decision-policy-v42",
+        "deterministic-shadow-decision-policy-v43",
     ),
     (
         "mechanical_librarian.application.cover_observation",
@@ -429,7 +429,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.upgrade_notice",
         "UPGRADE_NOTICE_SCHEMA",
-        "upgrade-notice-v5",
+        "upgrade-notice-v6",
     ),
 )
 

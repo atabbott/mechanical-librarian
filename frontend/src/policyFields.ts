@@ -152,12 +152,12 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'genres',
     label: 'Genres',
-    meaning: "Use one source's genre list as it is.",
+    meaning: "Use the sources' genres, named as your genre list names them.",
     options: ['fill_empty', 'add', 'replace'],
     optionLabels: {
-      fill_empty: 'Fill only when empty',
-      add: 'Add missing values',
-      replace: 'Replace with source list',
+      fill_empty: 'Fill only',
+      add: 'Tidy and add',
+      replace: 'Replace',
     },
     chapter: 'curation',
   },
@@ -352,22 +352,25 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     fallback: 'asks you when Automatic cannot replace, or the sources do not agree',
   },
   'genres:fill_empty': {
-    admitted: 'one exact eligible source list',
-    transformation: 'keeps the list unchanged',
-    effect: 'fills empty Genres only',
-    fallback: 'makes no change when Genres already has values or no list can be used',
+    admitted: 'the genres the genre list reads from the sources',
+    transformation: 'keeps them in genre list order',
+    effect:
+      'fills Genres when it is empty or, on an audiobook, names only the format, such as Audiobook',
+    fallback: 'makes no change to genres already set',
   },
   'genres:add': {
-    admitted: 'one exact eligible source list',
-    transformation: 'adds only values absent from Genres',
-    effect: 'extends Genres',
-    fallback: 'makes no change when no list can be used',
+    admitted: 'the genres the genre list reads from the sources and from Genres',
+    transformation: 'renames and removes in place and adds the rest in genre list order',
+    // Tidy and add renames only beside a source that gives a genre (#1347).
+    effect:
+      "when a source gives a genre, adds the sources' genres and renames yours as your genre list names them",
+    fallback: 'removes names the list leaves out, keeps unknown names and never empties Genres',
   },
   'genres:replace': {
-    admitted: 'one exact eligible source list',
-    transformation: 'uses that list without combining providers',
-    effect: 'replaces Genres',
-    fallback: 'makes no change when no list can be used',
+    admitted: 'the genres the genre list reads from the sources',
+    transformation: 'keeps them in genre list order',
+    effect: "puts the sources' genres in place of the current ones",
+    fallback: 'makes no change when no source gives a genre',
   },
   'tags:off': {
     admitted: 'no source value',

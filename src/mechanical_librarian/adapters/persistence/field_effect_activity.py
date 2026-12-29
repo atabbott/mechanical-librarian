@@ -94,6 +94,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.field_effects import (
     readback_waiting_sql,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
@@ -2630,8 +2631,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _automatic_genres_stale(self, decision_id: str, review_case_id: str) -> bool:
         """Whether an Automatic genres decision stands on a set the library's
         current genre list reads differently: a list change makes it stale
-        until the work is prepared again (ADR-0118 decision 11). An owner's
-        choice names the values picked, so it stands.
+        until the work is prepared again (ADR-0118 decision 11). Where
+        Automatic decides genres from the names a work holds, the set's
+        reading covers those names too (#1347 S8). An owner's choice names
+        the values picked, so it stands.
 
         A case whose set, report or list cannot be read back is stale, the way
         an unreadable decision document is: it fails closed, and only a
@@ -3112,12 +3115,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 report = self._parsed_report(report_row[0])
                 proposal = self._parsed_proposal(proposal_row[0])
                 outcome_set = self._parsed_outcome(outcome_row[0])
+                _, genre_list = proposal_genre_list(
+                    self._connection,
+                    proposal.proposal_set_id,
+                    report.target.library,
+                    self._documents,
+                )
                 value = _automatic_decision_value(
                     cast(AutomaticDecision, automatic),
                     case,
                     report,
                     proposal,
                     outcome_set,
+                    genre_list,
                 )
                 from mechanical_librarian.domain.automatic_decision import (
                     audiobook_title_subtitle_bundle,
@@ -3162,6 +3172,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         report,
                         proposal,
                         outcome_set,
+                        genre_list,
                     )
                     paired_decision_id = sibling.decision_id
         except (
@@ -5983,6 +5994,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         report,
                         proposal,
                         outcome,
+                        proposal_genre_list(
+                            self._connection,
+                            proposal.proposal_set_id,
+                            report.target.library,
+                            self._documents,
+                        )[1],
                     )
                     if (
                         projected_automatic.destination == "description"

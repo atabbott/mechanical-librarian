@@ -46,6 +46,12 @@ from mechanical_librarian.domain.field_value_comparison import (
     values_match,
 )
 from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+from mechanical_librarian.domain.genre_list import (
+    GenreList,
+    replace_genres,
+    starter_genre_list,
+    tidy_genres,
+)
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
@@ -96,7 +102,6 @@ from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_work,
     segment_corroboration,
     series_name_equivalence_key,
-    source_named_genre_result,
     subtitle_restates_series,
 )
 from mechanical_librarian.domain.proven_record import (
@@ -566,10 +571,14 @@ def compile_rich_metadata_preview(
     policy: ResolvedMetadataPolicy,
     report: MetadataReport,
     proposal: ProposalSet,
+    genre_list: GenreList,
     *,
     work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
 ) -> RichMetadataPreview:
     """Compile a no-effect preview from one exact, already-admitted pair.
+
+    ``genre_list`` is the list the set was read with: genres are tidied and
+    replaced through it (ADR-0118, decision 9).
 
     A wider ``work_identity_level`` projects a level set (#1355, S10): its
     level admissions back their alternatives. The live projection passes none,
@@ -608,6 +617,7 @@ def compile_rich_metadata_preview(
             if levels[destination] is set_level
             else _retained_claims(report, levels[destination]),
             levels[destination],
+            genre_list,
         )
         for field, destination in RICH_PREVIEW_DESTINATIONS.items()
     )
@@ -662,6 +672,7 @@ def select_automatic_taxonomy_candidate(
 def unaccepted_recording_genre_fill(
     report: MetadataReport,
     option: str,
+    result: ProposalResult,
     level: LevelEvidence | None = None,
 ) -> ProposalAlternative | None:
     """The genre list written beside an audiobook with no accepted recording.
@@ -672,8 +683,9 @@ def unaccepted_recording_genre_fill(
     #2898). The list must be in the book's language, which its files, its
     library or its current value names, or with none of them its source. A list
     that holds a format word itself still asks: its source mixes other labels
-    into its genres. The lists are read as their sources name them (ADR-0118,
-    decision 10).
+    into its genres: the list leaves the format word out, so the records the
+    list cites are read for it. `result` is the set's genres result, read
+    through its genre list.
     Nothing else is automatic there.
     """
     if report.audio is None or admitted_audiobook_identity(report):
@@ -681,7 +693,6 @@ def unaccepted_recording_genre_fill(
     current = canonical_target_fields(report.target.fields)[TargetDestination.GENRES]
     if not audiobook_format_only_genres(_data_value(current.value)):
         return None
-    result = source_named_genre_result(report, level)
     offered = _one_list_candidate(
         result,
         tuple(
@@ -690,9 +701,8 @@ def unaccepted_recording_genre_fill(
             if not audiobook_format_only_genres(alternative.value.value)
         ),
     )
-    if offered is None or any(
-        audiobook_format_only_genres((genre,))
-        for genre in cast("tuple[str, ...]", offered.value.value)
+    if offered is None or cites_format_words(
+        report, offered.evidence_references, level
     ):
         return None
     elected, evidence = select_automatic_taxonomy_candidate(
@@ -723,6 +733,36 @@ def unaccepted_recording_genre_fill(
     ):
         return None
     return offered
+
+
+def cites_format_words(
+    report: MetadataReport,
+    references: Sequence[str],
+    level: LevelEvidence | None = None,
+) -> bool:
+    """Whether a record the references cite names a format word, such as
+    "Audiobook", among its genres.
+
+    The genre list leaves format words out of the genres it reads, so a source
+    that mixes them into its genres is found from its own record: a provider
+    record's genres, or the local genres stated beside a cited one (#2898).
+    """
+    retained = _retained_claims(report, level)
+    cited = [retained[reference] for reference in references if reference in retained]
+    names = [
+        claim.value
+        for source in cited
+        if type(source.candidate) is ProviderCandidate
+        for claim in source.candidate.claims
+        if claim.kind is ClaimKind.GENRE
+    ] + [
+        claim.canonical
+        for source in cited
+        if type(source.claim) is LocalClaim
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.GENRE and claim.basis == source.claim.basis
+    ]
+    return any(audiobook_format_only_genres((name,)) for name in names)
 
 
 def _language_evidence_unreadable(
@@ -790,8 +830,18 @@ def _project(
     retained_claims: dict[str, _RetainedClaim],
 ) -> RichFieldPreview:
     """One field's live projection; replay tools pin this signature."""
+    # Replays of other fields never read the list; genres read the shipped one.
     return _project_at(
-        field, option, destination, target, result, proposal, report, retained_claims, None
+        field,
+        option,
+        destination,
+        target,
+        result,
+        proposal,
+        report,
+        retained_claims,
+        None,
+        starter_genre_list(),
     )
 
 
@@ -805,6 +855,7 @@ def _project_at(
     report: MetadataReport,
     retained_claims: dict[str, _RetainedClaim],
     level: LevelEvidence | None,
+    genre_list: GenreList,
 ) -> RichFieldPreview:
     if (
         report.audio is not None
@@ -812,14 +863,10 @@ def _project_at(
         and destination == "automatic"
         and (
             field != "genres"
-            or unaccepted_recording_genre_fill(report, option, level) is None
+            or unaccepted_recording_genre_fill(report, option, result, level) is None
         )
     ):
         destination = "ask"
-    if field == "genres" and destination == "automatic":
-        # Automatic reads genres as their sources name them until the owner
-        # has checked the genre list (ADR-0118, decision 10).
-        result = source_named_genre_result(report, level)
     current = _data_value(target.value)
     # An audiobook genre list naming only the recording's format says nothing
     # about the work, so it is empty-equivalent like an unknown language (#1250).
@@ -967,7 +1014,16 @@ def _project_at(
             )
         )
     return _candidate_preview(
-        field, option, destination, target, proposal, candidate, references, current, format_only_genres
+        field,
+        option,
+        destination,
+        target,
+        proposal,
+        candidate,
+        references,
+        current,
+        format_only_genres,
+        genre_list,
     )
 
 
@@ -1277,6 +1333,7 @@ def _candidate_preview(
     references: tuple[str, ...],
     current: object,
     format_only_genres: bool,
+    genre_list: GenreList,
 ) -> RichFieldPreview:
     """The chosen candidate as the projected, no-op or abstain preview."""
     desired = _data_value(candidate.value.value)
@@ -1288,7 +1345,19 @@ def _candidate_preview(
             and audiobook_format_only_genres(candidate.value.value)
         ):
             return _abstain(field, option, target, current, "no_candidate")
-        if option == "add" and target.state is TargetFieldState.VALUE:
+        if field == "genres" and option in {"add", "replace"}:
+            present = (
+                cast("tuple[str, ...]", target.value)
+                if target.state is TargetFieldState.VALUE
+                else ()
+            )
+            offered = cast("tuple[str, ...]", candidate.value.value)
+            desired = (
+                tidy_genres(present, offered, genre_list)
+                if option == "add"
+                else replace_genres(present, offered, genre_list)
+            )
+        elif option == "add" and target.state is TargetFieldState.VALUE:
             desired = (
                 tuple(_add_audiobook_taxonomy_members(current, desired))
                 if proposal.media_kind == "audiobook"
@@ -2500,8 +2569,14 @@ def project_f20_automatic_decision_value(
     option: str,
     candidate_value: object,
     current_value: object = None,
+    *,
+    genre_list: GenreList | None = None,
 ) -> dict[str, object]:
-    """Project one qualified proposal value to its exact target shape."""
+    """Project one qualified proposal value to its exact target shape.
+
+    Genres under Tidy and add or Replace are read through ``genre_list``, the
+    list the set was read with, and are refused without one.
+    """
     if f"{field}:{option}" not in F20_PASSING_AUTOMATIC_OPTIONS:
         raise RichMetadataPreviewError("rich automatic projection is unavailable")
     if type(candidate_value) is not dict or set(candidate_value) != {"kind", "value"}:
@@ -2536,13 +2611,23 @@ def project_f20_automatic_decision_value(
             or any(type(value) is not str for value in values)
         ):
             raise RichMetadataPreviewError("rich automatic projection is invalid")
-        if option == "add" and current_value is not None:
-            if (
-                type(current_value) not in {list, tuple}
-                or any(type(value) is not str for value in current_value)
-            ):
+        tidied = field == "genres" and option in {"add", "replace"}
+        if (option == "add" or tidied) and current_value is not None and (
+            type(current_value) not in {list, tuple}
+            or any(type(value) is not str for value in current_value)
+        ):
+            raise RichMetadataPreviewError("rich automatic projection is invalid")
+        if tidied:
+            if genre_list is None:
                 raise RichMetadataPreviewError("rich automatic projection is invalid")
-            values = [*current_value, *(value for value in values if not _held(value, current_value))]
+            present = () if current_value is None else tuple(cast("Sequence[str]", current_value))
+            values = list(
+                tidy_genres(present, values, genre_list)
+                if option == "add"
+                else replace_genres(present, values, genre_list)
+            )
+        elif option == "add" and current_value is not None:
+            values = [*cast("Sequence[str]", current_value), *(value for value in values if not _held(value, current_value))]
         if len(values) > MAX_TAGS:
             raise RichMetadataPreviewError("rich automatic projection is oversized")
         return {"kind": "list", "value": values}
@@ -2555,8 +2640,13 @@ def project_audiobook_automatic_decision_value(
     qualified_option: str,
     candidate_value: object,
     current_value: object,
+    *,
+    genre_list: GenreList | None = None,
 ) -> dict[str, object]:
-    """Reconstruct the operation before removing its qualification suffix."""
+    """Reconstruct the operation before removing its qualification suffix.
+
+    Genres are projected as for an ebook, through ``genre_list``.
+    """
     option = qualified_option.rsplit(":", 1)[0]
     if type(candidate_value) is not dict or set(candidate_value) != {"kind", "value"}:
         raise RichMetadataPreviewError("rich automatic projection is invalid")
@@ -2572,7 +2662,7 @@ def project_audiobook_automatic_decision_value(
                 raise RichMetadataPreviewError("rich automatic projection is invalid")
             values = _add_series_associations(current, values)
         projected: dict[str, object] = {"kind": "series", "value": values}
-    elif field in {"genres", "tags"} and option == "add" and current_value is not None:
+    elif field == "tags" and option == "add" and current_value is not None:
         projected = project_f20_automatic_decision_value(
             field, "replace", {
                 "kind": candidate_value["kind"],
@@ -2611,6 +2701,7 @@ def project_audiobook_automatic_decision_value(
             "safe_plain_text" if option == "replace_safe_plain_text" else option,
             candidate_value,
             current_value,
+            genre_list=genre_list,
         )
     identity = identity_for_effect(
         destination, field, option, _data_value(current_value), projected["value"]
@@ -2663,6 +2754,7 @@ __all__ = [
     "RichFieldPreview",
     "RichMetadataPreview",
     "RichMetadataPreviewError",
+    "cites_format_words",
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
     "select_isbn_representation",

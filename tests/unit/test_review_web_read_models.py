@@ -4769,8 +4769,9 @@ def test_current_policy_exposes_exact_accepted_audiobook_operations(web):
     ]
     available = {entry["identity"] for entry in entries if entry["automatic_available"]}
     assert available == audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    # #1363 retired the audiobook cover replacement, F46's only cover option.
-    assert len(available) == 70
+    # #1363 retired the audiobook cover replacement, F46's only cover option;
+    # #1347 added Tidy and add's genres renames and removals.
+    assert len(available) == 72
     assert {
         entry["destination"] for entry in entries if entry["automatic_available"]
     } == {

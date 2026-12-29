@@ -1,10 +1,11 @@
 """A library's genre list changes, through the real store (#1347, ADR-0118).
 
 A change restarts exactly the works whose current report offers a value it
-reads otherwise; held values and works it does not move keep their finished
-preparation. Until the proposal stage runs again the old case opens, Activity
-and the policy preview read it, admission calls its set stale and a genres
-answer on it is refused; other fields still answer. Re-prepared, the question
+reads otherwise, and, in a library where Automatic tidies genres, the works
+that hold one; works it does not move keep their finished preparation. Until
+the proposal stage runs again the old case opens, Activity and the policy
+preview read it, admission calls its set stale and a genres answer on it is
+refused; other fields still answer. Re-prepared, the question
 offers the new reading, an identical set keeps its case and answers, and the
 store reopens throughout. Nothing the owner holds moves, and no change makes a
 proposal that empties genres.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -48,22 +50,33 @@ from mechanical_librarian.domain.genre_list import (
     genre_id_for_starter,
 )
 from mechanical_librarian.domain.human_decision import (
+    EMPTY_VALUE,
     HumanDecision,
     HumanDecisionError,
     decision_actions,
 )
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_policy import (
+    ResolvedMetadataPolicy,
+    human_review_destinations,
+    reads_held_genres,
+)
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+    TargetFieldState,
+)
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
     evaluate_report,
-    source_named_genre_result,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.genre_list_store import (
     LIBRARY,
     genre_store,
     local_genre_report,
+    prepare_again,
+    save_genres_policy,
 )
 from tests.support.genre_reports import genre_report, publish_genre_case
 
@@ -146,6 +159,17 @@ def _genre_values(proposal: ProposalSet) -> list[dict[str, object]]:
     return [alternative.value.to_data() for alternative in result.alternatives]
 
 
+def _genres_decision(
+    repository: SQLiteMetadataReportRepository, case_id: str
+) -> AutomaticDecision:
+    """The case's newest Automatic genres decision."""
+    return [
+        AutomaticDecision.from_json(raw)
+        for raw in repository.get_review_case_decisions(case_id)
+        if json.loads(raw)["destination"] == "genres"
+    ][-1]
+
+
 # --- B7: what restarts ---------------------------------------------------------
 
 
@@ -154,8 +178,9 @@ def test_an_unknown_name_restarts_the_works_sent_it_and_a_no_case_work(
 ) -> None:
     """An unknown name on four works: two sources send it, one work only holds
     it, and one work with no case names it in its own file. The held-only
-    work keeps its finished preparation; the no-case work is restarted, and
-    prepared again it now has something to ask."""
+    work keeps its finished preparation, since its library's Automatic does
+    not tidy genres (#1347 S8); the no-case work is restarted, and prepared
+    again it now has something to ask."""
     no_case = local_genre_report(9, ("Werewolves",))
     repository, published = genre_store(
         tmp_path / "store",
@@ -181,6 +206,45 @@ def test_an_unknown_name_restarts_the_works_sent_it_and_a_no_case_work(
         proposal, admitted = _prepare_again(repository, no_case)
         assert admitted["status"] == "admitted"
         assert _genre_values(proposal) == [{"kind": "list", "value": ["Horror"]}]
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("option", "destination", "restarts"),
+    (
+        ("add", "automatic", True),
+        ("add", "ask", False),
+        ("fill_empty", "automatic", False),
+        ("replace", "automatic", False),
+    ),
+)
+def test_a_held_name_restarts_its_work_only_where_automatic_tidies_genres(
+    tmp_path: Path, option: str, destination: str, restarts: bool
+) -> None:
+    """Only Tidy and add on Automatic decides from the names a work holds, so
+    only there does a change that reads a held name otherwise prepare the
+    work again (#1347 S8). Under Fill only and Replace, and when the owner
+    answers genres, the held name changes no value and the work keeps its
+    finished preparation."""
+    repository, _ = genre_store(
+        tmp_path / "store", ((("Fantasy",), ("Werewolves",)), (("Horror",), None))
+    )
+    try:
+        # The save prepares every work again; each finishes before the change.
+        prepare_again(
+            repository,
+            ("item-0", "item-1"),
+            save_genres_policy(repository, option, destination),
+        )
+        restarted = _change(
+            repository, 0, "map_name", "a", name="Werewolves", genres=(HORROR,)
+        )
+        assert restarted == int(restarts)
+        assert _stages(repository) == {
+            "item-0": "proposal" if restarts else "complete",
+            "item-1": "complete",
+        }
     finally:
         repository.close()
 
@@ -409,10 +473,8 @@ def test_nothing_the_owner_holds_moves_with_any_change(tmp_path: Path) -> None:
             )
         held = _owner_rows(repository)
         assert held["owner_field_answers"]
-        # Automatic writes genres as the sources name them, through no list.
-        automatic = [
-            source_named_genre_result(report).to_data() for report, _ in published
-        ]
+        # Automatic reads genres through the list, so its reading moves.
+        readings = {_genres_read(repository, published)}
         added = genre_id_for_owner(LIBRARY, 3)
         changes: tuple[tuple[str, dict[str, object]], ...] = (
             ("map_name", {"name": "Werewolves", "genres": (HORROR,)}),
@@ -427,11 +489,28 @@ def test_nothing_the_owner_holds_moves_with_any_change(tmp_path: Path) -> None:
         for revision, (change, fields) in enumerate(changes):
             _change(repository, revision, change, f"{revision}", **fields)
             assert _owner_rows(repository) == held, change
-            assert [
-                source_named_genre_result(report).to_data() for report, _ in published
-            ] == automatic
+            readings.add(_genres_read(repository, published))
+        assert len(readings) > 1
     finally:
         repository.close()
+
+
+def _genres_read(
+    repository: Any, published: Sequence[tuple[MetadataReport, object]]
+) -> str:
+    """The genres each report is read as under the library's current list."""
+    genre_list = repository.current_genre_list(LIBRARY)[1]
+    return json.dumps(
+        [
+            next(
+                result.to_data()
+                for result in evaluate_report(report, genre_list=genre_list).results
+                if result.destination is TargetDestination.GENRES
+            )
+            for report, _ in published
+        ],
+        sort_keys=True,
+    )
 
 
 # --- B12: never an empty genres proposal -------------------------------------------
@@ -600,20 +679,31 @@ def _genres_plan(
 ) -> tuple[AutomaticDecision, Any, Any, Any, Any]:
     """Automatic's genres decision on a published case, with consent granted
     and a plan made and seeded under it, not yet applied."""
-    from tests.support.description_advice import _guarded_application
-    from tests.support.field_effects import CAPABILITY
-
     case_id, _ = publish_genre_case(repository, report)
     (decision,) = (
         AutomaticDecision.from_json(raw)
         for raw in repository.get_review_case_decisions(case_id)
         if json.loads(raw)["destination"] == "genres"
     )
+    snapshot, service, target, operation = _plan(repository, tmp_path, decision)
+    return decision, snapshot, service, target, operation
+
+
+def _plan(
+    repository: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    decision: AutomaticDecision | HumanDecision,
+) -> tuple[Any, Any, Any, Any]:
+    """A plan made and seeded under one genres decision, consent granted,
+    not yet applied."""
+    from tests.support.description_advice import _guarded_application
+    from tests.support.field_effects import CAPABILITY
+
     authority = PersistedFieldEffectAuthority(repository)
     snapshot = authority.resolve(decision)
     service, target = _guarded_application(repository, tmp_path, authority)
     repository.grant_field_effect_consents(
-        "primary", (report.target.library,), ("genres",), 12
+        "primary", (snapshot.library,), ("genres",), 12
     )
     operation = service.plan(
         decision,
@@ -630,7 +720,7 @@ def _genres_plan(
     )
     assert operation is not None
     target.seed(operation.plan)
-    return decision, snapshot, service, target, operation
+    return snapshot, service, target, operation
 
 
 @pytest.mark.parametrize("damaged", (True, False))
@@ -751,3 +841,388 @@ def test_an_automatic_genres_decision_from_before_a_change_is_never_written(
                 repository.field_effect_authority_source(decision)
         else:
             assert repository.field_effect_authority_source(decision) == before
+
+
+@pytest.mark.parametrize(
+    ("option", "held", "stale"),
+    (
+        ("add", "held", True),
+        ("add", "left_out", True),
+        ("add", "unmoved", False),
+        ("fill_empty", "held", False),
+        ("fill_empty", "left_out", False),
+        ("replace", "held", False),
+        ("replace", "left_out", False),
+    ),
+)
+def test_a_change_that_reads_only_a_held_name_otherwise_stales_tidy_alone(
+    tmp_path: Path, option: str, held: str, stale: bool
+) -> None:
+    """Tidy and add writes from the names a work holds as well as the ones its
+    sources send, so a change that reads only a held name differently
+    makes its Automatic genres decision stale (#1347 S8). Leaving out a name
+    Tidy kept as unknown moves it too, since Tidy then drops it. Fill only
+    and Replace write nothing from a held name, so their decisions stand, as
+    a Tidy decision does when the change reads none of the work's names
+    otherwise."""
+    report = genre_report(
+        current=("Zzqx Shelf",),
+        state=TargetFieldState.VALUE,
+        genres=("Fantasy Fiction",),
+    )
+    with closing(open_repository(tmp_path / "held.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report, options={"genres": option})
+        decision = _genres_decision(repository, case_id)
+        before = repository.field_effect_authority_source(decision)
+        repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "leave_out",
+                name="Zzqx Shelf",
+            )
+            if held == "left_out"
+            else GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Zzqx Shelf" if held == "held" else "Zzqx Unsent",
+                genres=(HORROR,),
+                replace=True,
+            ),
+            "a" * 64,
+            100,
+        )
+        if stale:
+            with pytest.raises(FieldEffectError, match="authority_binding"):
+                repository.field_effect_authority_source(decision)
+        else:
+            assert repository.field_effect_authority_source(decision) == before
+
+
+def test_a_policy_saved_after_a_change_writes_from_the_current_list_alone(
+    tmp_path: Path,
+) -> None:
+    """A change on a Fill only library reads a held name otherwise and
+    prepares nothing again. When the owner then saves Tidy and add, the Fill
+    only decision from the older set writes nothing, and the work prepared
+    again under the saved policy is tidied through the current list
+    (#1347 S8)."""
+    report = genre_report(
+        current=("Zzqx Shelf",),
+        state=TargetFieldState.VALUE,
+        genres=("Fantasy Fiction",),
+    )
+    with closing(open_repository(tmp_path / "saved.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        older = _genres_decision(repository, case_id)
+        before = repository.field_effect_authority_source(older)
+        repository.record_genre_list_change(
+            GenreListChangeRequest(
+                report.target.library,
+                0,
+                "map_name",
+                name="Zzqx Shelf",
+                genres=(HORROR,),
+                replace=True,
+            ),
+            "a" * 64,
+            100,
+        )
+        assert repository.field_effect_authority_source(older) == before
+        resolved = save_genres_policy(repository, "add", library=report.target.library)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            repository.field_effect_authority_source(older)
+        _, reader = repository.current_genre_list(report.target.library)
+        tidied = evaluate_report(
+            report,
+            resolved.resolved_id,
+            human_review_destinations(resolved),
+            genre_list=reader,
+            reads_held_genres=True,
+        )
+        repository.publish_proposal(tidied)
+        tidied_case = json.loads(repository.admit_review_case(tidied))["review_case_id"]
+        repository.persist_shadow_outcome(tidied_case, 200)
+        decision = _genres_decision(repository, tidied_case)
+        assert decision.policy_option == "add"
+        assert repository.field_effect_authority_source(decision)["decision_value"] == {
+            "kind": "list",
+            "value": ["Horror", "Fantasy"],
+        }
+
+
+# --- Held names where Automatic tidies genres (#1347 S8) ----------------------
+
+
+def _held_report(*held: str) -> MetadataReport:
+    """A work holding `held`, whose source sends Fantasy Fiction."""
+    return genre_report(
+        current=held or None,
+        state=TargetFieldState.VALUE if held else TargetFieldState.MISSING,
+        genres=("Fantasy Fiction",),
+    )
+
+
+def _prepared_again(
+    repository: SQLiteMetadataReportRepository,
+    report: MetadataReport,
+    at: int,
+    *,
+    publish: bool = False,
+) -> str:
+    """Prepare `report` again under the active resolution and the current
+    list, as the proposal stage and projection do; returns its case."""
+    if publish:
+        current = repository._connection.execute(
+            "SELECT report_id FROM current_metadata_reports WHERE item_id=?",
+            (report.target.item,),
+        ).fetchone()
+        repository.publish(report, lambda: True, current and current[0])
+    (document,) = repository._connection.execute(
+        "SELECT r.document FROM metadata_policy_state s "
+        "JOIN metadata_policy_resolutions r ON r.generation=s.generation"
+    ).fetchone()
+    resolved = ResolvedMetadataPolicy.from_data(json.loads(document))
+    _, reader = repository.current_genre_list(report.target.library)
+    proposal = evaluate_report(
+        report,
+        resolved.resolved_id,
+        human_review_destinations(resolved),
+        derived_epoch=repository.derived_epoch(),
+        genre_list=reader,
+        reads_held_genres=reads_held_genres(resolved),
+    )
+    repository.publish_proposal(proposal)
+    case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+    repository.persist_shadow_outcome(case_id, at)
+    return str(case_id)
+
+
+def _map_held(repository: SQLiteMetadataReportRepository, genre: str = HORROR) -> None:
+    revision, _ = repository.read_genre_list(LIBRARY)
+    repository.record_genre_list_change(
+        GenreListChangeRequest(
+            LIBRARY,
+            revision,
+            "map_name",
+            name="Zzqx Shelf",
+            genres=(genre,),
+            replace=True,
+        ),
+        hashlib.sha256(f"held-{revision}".encode()).hexdigest(),
+        100 + revision,
+    )
+
+
+@pytest.mark.parametrize("earlier", (False, True), ids=("first", "earlier-change"))
+@pytest.mark.parametrize(
+    ("held", "before", "after"),
+    (
+        (("Zzqx Shelf",), ["Zzqx Shelf", "Fantasy"], ["Horror", "Fantasy"]),
+        (("Zzqx Shelf", "Fantasy"), None, ["Horror", "Fantasy"]),
+    ),
+    ids=("value-moves", "no-change-to-write"),
+)
+def test_a_held_only_change_prepares_a_new_tidy_decision_that_writes(
+    tmp_path: Path,
+    earlier: bool,
+    held: tuple[str, ...],
+    before: list[str] | None,
+    after: list[str],
+) -> None:
+    """A set read where Automatic tidies genres names how the list reads the
+    names the work holds, so a change that reads only one of them otherwise
+    gives the work a new set, case and decision when it is prepared again,
+    also after an earlier change (#1347 S8). The decision from before is
+    refused before and after; the new one survives a later change that reads
+    none of the work's names, is applied and read back, and both cases still
+    open after a reopen."""
+    report = _held_report(*held)
+    path = tmp_path / "held.sqlite"
+    with closing(open_repository(path)) as repository:
+        if earlier:
+            _change(
+                repository, 0, "map_name", "e", name="Zzqx Unsent", genres=(HORROR,)
+            )
+        case_id, _ = publish_genre_case(repository, report, options={"genres": "add"})
+        older = _genres_decision(repository, case_id)
+        assert repository.field_effect_authority_source(older)["decision_value"] == (
+            None if before is None else {"kind": "list", "value": before}
+        )
+        _map_held(repository)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            repository.field_effect_authority_source(older)
+        newer_case = _prepared_again(repository, report, 200)
+        assert newer_case != case_id
+        newer = _genres_decision(repository, newer_case)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            repository.field_effect_authority_source(older)
+        # A later change that reads none of the work's names leaves it.
+        revision, _ = repository.read_genre_list(LIBRARY)
+        _change(
+            repository, revision, "map_name", "l", name="Zzqx Later", genres=(HORROR,)
+        )
+        _, service, target, operation = _plan(repository, tmp_path, newer)
+        assert service.apply(operation.plan.plan_id).state == "verified"
+        assert target.read(operation.plan).value == after
+    with closing(open_repository(path, create=False)) as repository:
+        repository.get_review_case(case_id)
+        repository.get_review_case(newer_case)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            repository.field_effect_authority_source(older)
+
+
+def test_a_tidy_write_verified_before_a_held_only_change_still_reads_back(
+    tmp_path: Path,
+) -> None:
+    """A write Automatic made and read back before the change stays verified:
+    the store reopens, its case opens, and preparing the work again gives a
+    new case beside it (#1347 S8)."""
+    report = _held_report("Zzqx Shelf")
+    path = tmp_path / "written.sqlite"
+    with closing(open_repository(path)) as repository:
+        case_id, _ = publish_genre_case(repository, report, options={"genres": "add"})
+        decision = _genres_decision(repository, case_id)
+        _, service, target, operation = _plan(repository, tmp_path, decision)
+        assert service.apply(operation.plan.plan_id).state == "verified"
+        plan_id = operation.plan.plan_id
+        _map_held(repository)
+        newer_case = _prepared_again(repository, report, 200)
+        assert newer_case != case_id
+    with closing(open_repository(path, create=False)) as repository:
+        repository.get_review_case(case_id)
+        repository.get_review_case(newer_case)
+        (state,) = repository._connection.execute(
+            "SELECT json_extract(document,'$.state') FROM field_effects "
+            "WHERE json_extract(document,'$.plan.plan_id')=?",
+            (plan_id,),
+        ).fetchone()
+        assert state == "verified"
+
+
+def _owner_answer(
+    repository: SQLiteMetadataReportRepository, case_id: str, action: str
+) -> HumanDecision:
+    case = _case(repository, case_id)
+    proposal = _proposal(case, "genres")
+    result = proposal["result"]
+    assert type(result) is dict
+    choices: dict[str, tuple[str, dict[str, Any] | None]] = {
+        "accept": ("accept", result["alternatives"][0]["value"]),
+        "keep": ("keep_current", None),
+        "clear": ("owner_entered", dict(EMPTY_VALUE)),
+        "subset": (
+            "owner_entered",
+            {"kind": "list", "value": ["Zzqx Shelf", "Fantasy"]},
+        ),
+    }
+    outcome, value = choices[action]
+    decision = HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="genres",
+        actor="owner",
+        outcome=outcome,
+        selected_value=value,
+        idempotency_key=f"genre-list-integration-own-{action}",
+        occurred_at=50,
+    )
+    repository.record_human_decision(decision)
+    return decision
+
+
+def _carried(repository: SQLiteMetadataReportRepository, case_id: str) -> list[str]:
+    return [
+        outcome
+        for (outcome,) in repository._connection.execute(
+            "SELECT outcome FROM carry_outcomes WHERE review_case_id=? "
+            "AND destination='genres'",
+            (case_id,),
+        )
+    ]
+
+
+@pytest.mark.parametrize("action", ("accept", "keep", "clear"))
+def test_an_owner_answer_waiting_through_a_held_only_change_is_carried(
+    tmp_path: Path, action: str
+) -> None:
+    """Where Automatic tidies genres, a change that reads only a held name
+    gives the work a new case with the same offers, so the owner's answer
+    waiting on the old one is carried, never asked again. Until the work is
+    prepared again a new answer to its genres is refused (#1347 S8)."""
+    report = _held_report("Zzqx Shelf")
+    with closing(open_repository(tmp_path / "owner.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report, options={"genres": "add"})
+        _owner_answer(repository, case_id, action)
+        _map_held(repository)
+        with pytest.raises(HumanDecisionError, match="genre_list_changed"):
+            repository.record_human_decision(
+                _answer(_case(repository, case_id), "genres", "keep_current", "late")
+            )
+        newer_case = _prepared_again(repository, report, 200)
+        assert newer_case != case_id
+        assert _carried(repository, newer_case) == ["carried"]
+
+
+@pytest.mark.parametrize(
+    ("action", "written", "moves"),
+    (
+        ("subset", ("Zzqx Shelf", "Fantasy"), True),
+        ("accept", ("Fantasy",), False),
+        ("clear", (), False),
+    ),
+)
+def test_a_written_owner_answer_stands_through_a_held_only_change(
+    tmp_path: Path, action: str, written: tuple[str, ...], moves: bool
+) -> None:
+    """A written answer that keeps the held name is carried to the new case
+    the change gives the work. One that wrote the name away leaves nothing
+    for the change to read: the case stays current and its answer stands
+    (#1347 S8)."""
+    report = _held_report("Zzqx Shelf")
+    with closing(open_repository(tmp_path / "owner.sqlite")) as repository:
+        case_id, _ = publish_genre_case(repository, report, options={"genres": "add"})
+        decision = _owner_answer(repository, case_id, action)
+        _, service, _, operation = _plan(repository, tmp_path, decision)
+        assert service.apply(operation.plan.plan_id).state == "verified"
+        read_back = _held_report(*written)
+        read_case = _prepared_again(repository, read_back, 150, publish=True)
+        carried = _carried(repository, read_case)
+        _map_held(repository)
+        assert (
+            repository._review_cases.review_case_genre_list_current(read_case)
+            is not moves
+        )
+        newer_case = _prepared_again(repository, read_back, 200)
+        assert (newer_case != read_case) is moves
+        assert _carried(repository, newer_case) == (["carried"] if moves else carried)
+
+
+def test_a_list_other_than_the_shipped_one_needs_the_held_reading_stated(
+    tmp_path: Path,
+) -> None:
+    """Whether a set reads the names a work holds is never assumed: under a
+    changed list an evaluation that does not say is refused, and so is a
+    resolution the store cannot name (#1347 S8)."""
+    from mechanical_librarian.adapters.persistence.genre_lists import (
+        resolution_reads_held_genres,
+    )
+    from mechanical_librarian.domain.genre_list import GenreListError
+    from mechanical_librarian.domain.proposal_set import ProposalValueError
+
+    report = _held_report("Zzqx Shelf")
+    with closing(open_repository(tmp_path / "unstated.sqlite")) as repository:
+        _, proposal = publish_genre_case(repository, report, options={"genres": "add"})
+        _map_held(repository)
+        _, reader = repository.current_genre_list(LIBRARY)
+        with pytest.raises(ProposalValueError, match="unstated"):
+            evaluate_report(report, proposal.resolved_policy_id, genre_list=reader)
+        assert resolution_reads_held_genres(
+            repository._connection, proposal.resolved_policy_id, LIBRARY
+        )
+        with pytest.raises(GenreListError):
+            resolution_reads_held_genres(
+                repository._connection, "resolved_policy_" + "0" * 64, LIBRARY
+            )

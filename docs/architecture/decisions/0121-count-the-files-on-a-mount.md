@@ -133,8 +133,7 @@ never added or a second copy inside one work.
 1. **What is opened.** Only a book file the last walk saw whose size, above
    zero, another file on a mount shares. Paths that are one stored file (one
    device and inode) are links to it: one path is read for all, and a link is
-   never called a copy. One name on disk that two mounts show is one file,
-   neither a copy nor a link. A path that is not valid UTF-8, or that `local_media`
+   never called a copy. A path that is not valid UTF-8, or that `local_media`
    refuses (a backslash, or over 1,024 bytes), is not opened and is kept as not
    read. Nothing else is opened. Only mounts whose last walk finished and was
    compared with the catalogue are read; a mount away or not compared is left
@@ -183,7 +182,7 @@ never added or a second copy inside one work.
    size read; catalogue and walk paths pair as the census pairs them, Unicode
    forms included. The answer says whether the day's comparison is finished,
    in progress or not started, and how many files could not be read. An audiobook's copy is a folder that holds a
-   copy of each of its files and no other book file that the count sees. A folder of several books is never
+   copy of each of its files and nothing else. A folder of several books is never
    offered to move whole.
 7. **Meaning.** The digests inform the owner. They merge, decide and write
    nothing, and change no identity.

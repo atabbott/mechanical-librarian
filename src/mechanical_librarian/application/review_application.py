@@ -2894,6 +2894,7 @@ class ReviewApplication:
             notice.added_destinations,
             restore_point_kept,
             notice.reset,
+            notice.changed_options,
         )
 
     def _preparation_running(self) -> bool:

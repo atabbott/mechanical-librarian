@@ -3402,6 +3402,49 @@ def test_a_decision_is_named_by_what_it_does_to_the_field() -> None:
     assert kind("title", "candidate", "same", empty, None) == "fill"
 
 
+@pytest.mark.parametrize("option", ("fill_empty", "add", "replace"))
+def test_an_automatic_genres_decision_on_the_held_value_is_same_as_current(
+    tmp_path: Path, option: str
+) -> None:
+    """Automatic's genres candidate is one of its case's alternatives, read
+    through the genre list, so a candidate that is the genre a work already
+    holds in other letter case is named the same as current, not a replace
+    (#1347 S14). The old source-named reading wrote a candidate outside the
+    alternatives, which this read as a replace."""
+    from tests.support.genre_reports import genre_report, publish_genre_case
+
+    report = genre_report(
+        current=("fantasy",),
+        state=TargetFieldState.VALUE,
+        genres=("Fantasy Fiction",),
+    )
+    repository = open_repository(tmp_path / "reports.sqlite")
+    try:
+        case_id, proposal = publish_genre_case(
+            repository, report, options={"genres": option}
+        )
+        decisions = [
+            json.loads(document)
+            for document in repository.get_review_case_decisions(case_id)
+            if json.loads(document)["destination"] == "genres"
+        ]
+    finally:
+        repository.close()
+    kinds = {
+        settled._decision_kind(
+            "genres",
+            decision["outcome"],
+            decision.get("candidate_id"),
+            report.to_json(),
+            proposal.to_json(),
+        )
+        for decision in decisions
+    }
+    # Fill only and Tidy and add keep the held spelling; Replace writes the
+    # list's own, which reads as the same genre.
+    assert kinds == ({"same_as_current"} if option == "replace" else {"keep"})
+
+
 def _shadow_copy(
     connection: sqlite3.Connection,
     label: str,

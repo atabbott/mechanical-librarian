@@ -86,6 +86,7 @@ from mechanical_librarian.adapters.persistence import regeneration, schema
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -407,7 +408,14 @@ def _decided(
             actions[decision.destination] = (state, None)
             continue
         value = _automatic_decision_value(
-            decision, case, report, proposal, sources[decision.source_outcome_id]
+            decision,
+            case,
+            report,
+            proposal,
+            sources[decision.source_outcome_id],
+            proposal_genre_list(
+                connection, proposal.proposal_set_id, report.target.library
+            )[1],
         )
         held = targets[TargetDestination(decision.destination)].state
         actions[decision.destination] = (

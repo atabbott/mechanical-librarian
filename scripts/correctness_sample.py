@@ -76,6 +76,7 @@ from mechanical_librarian.adapters.persistence.decisions import (
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.identifiers import canonical_json
@@ -327,6 +328,11 @@ class _Written:
             self._report,
             self._proposal,
             sources[(decision.policy_generation, decision.source_outcome_id)],
+            proposal_genre_list(
+                self._connection,
+                self._proposal.proposal_set_id,
+                self._report.target.library,
+            )[1],
         )
         if type(value) is not dict or set(value) != {"kind", "value"}:
             raise ValueError("no decided value")

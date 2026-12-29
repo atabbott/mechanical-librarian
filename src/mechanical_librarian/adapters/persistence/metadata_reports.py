@@ -63,6 +63,7 @@ from mechanical_librarian.adapters.persistence.field_effects import (
 from mechanical_librarian.adapters.persistence.file_health import read_file_health
 from mechanical_librarian.adapters.persistence.genre_lists import (
     current_genre_list,
+    proposal_genre_list,
     read_genre_name_uses,
     read_genre_works,
     record_genre_list_change,
@@ -2964,6 +2965,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             report,
             proposal,
             media_kind=case.media_kind,
+            genre_list=proposal_genre_list(
+                self._connection, proposal.proposal_set_id, library
+            )[1],
         )
         if expected.to_json() != row[7]:
             raise MetadataReportError("shadow outcome persistence is invalid")
@@ -3060,6 +3064,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 report,
                 proposal,
                 media_kind=case.media_kind,
+                genre_list=proposal_genre_list(
+                    self._connection, proposal.proposal_set_id, library
+                )[1],
             )
             serialized = outcome.to_json()
             existing = self._connection.execute(

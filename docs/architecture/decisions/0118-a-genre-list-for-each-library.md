@@ -1,7 +1,8 @@
 # ADR-0118: Give each library a genre list, starting from a shipped one
 
-- Status: accepted (2026-12-27, the owner's own answer; decision 10's AI
-  judge accepted by the owner on 2026-12-28)
+- Status: accepted (2026-12-27, the owner's own answer; decision 8's
+  exception for Replace and decision 10's AI judge accepted by the owner on
+  2026-12-28)
 - Date: 2026-12-27
 - Owners: project maintainers
 - Issues: #1347
@@ -102,11 +103,12 @@ names the sources send.
    with the number of books that hold or are offered it. The owner maps it to
    one or two genres, leaves it out, or adds a genre, and the answer is
    remembered for the library. An unknown name is never proposed from a source.
-   One already on a book stays there until the owner answers. Applying the
-   owner's answer to the books that hold the name makes one ordinary owner
-   decision per book, under the design-stage security review on #1347 (at most
-   200 books a choice, each with its own fingerprint; a changed, pinned, held
-   or unconsented book is skipped and counted).
+   One already on a book stays there until the owner answers, unless the owner
+   has chosen Replace. Applying the owner's answer to the books that hold the
+   name makes one ordinary owner decision per book, under the design-stage
+   security review on #1347 (at most 200 books a choice, each with its own
+   fingerprint; a changed, pinned, held or unconsented book is skipped and
+   counted).
 9. **The owner chooses what Automatic may do to genres already on a book.**
    Policy offers all three, in place of today's "Fill only when empty", "Add
    missing values" and "Replace with source list", which write the source's own

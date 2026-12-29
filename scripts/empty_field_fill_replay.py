@@ -128,6 +128,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionPreferences,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
@@ -458,7 +459,10 @@ def _advice_texts(report: MetadataReport) -> int:
 def _work(report: MetadataReport, emission: Emission) -> dict[str, object]:
     policy = emission.policy(report.target.library)
     proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
-    preview = compile_rich_metadata_preview(policy, report, proposal)
+    # Both read genres through the shipped list (#1347).
+    preview = compile_rich_metadata_preview(
+        policy, report, proposal, starter_genre_list()
+    )
     left = rich_fields_left_to_owner(preview, policy, report, proposal)
     fields: dict[str, object] = {}
     for preview_field in preview.fields:

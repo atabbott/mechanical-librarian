@@ -29,6 +29,7 @@ from mechanical_librarian.domain import metadata_report as metadata_report_modul
 from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_report import (
     CLAIM_BASES,
     ClaimKind,
@@ -889,6 +890,7 @@ def test_an_automatic_decision_answers_only_for_the_proposal_it_names(
         report=report,
         proposal_set=proposal,
         source_outcome=outcome,
+        genre_list=starter_genre_list(),
     )
     first = value(decision)
     named = case.proposal(decision.destination)
@@ -926,6 +928,7 @@ def test_an_automatic_decision_answers_only_for_the_proposal_it_names(
             report,
             proposal,
             lenient(outcome, outcomes=(moved,)),
+            starter_genre_list(),
         )
 
 
@@ -985,5 +988,7 @@ def test_an_automatic_decision_writes_its_own_proposal_alone(
 
     with monkeypatch.context() as patch:
         patch.setattr(json, "dumps", counted)
-        _automatic_decision_value(stored.decision, case, report, proposal, outcome)
+        _automatic_decision_value(
+            stored.decision, case, report, proposal, outcome, starter_genre_list()
+        )
     assert writings == [stored.decision.destination]

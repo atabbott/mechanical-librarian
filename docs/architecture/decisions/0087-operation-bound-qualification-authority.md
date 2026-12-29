@@ -9,7 +9,8 @@
 - Superseded by: none
 - Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted
   2026-11-26: automatic decisions are derived state); Amendment 1 below
-  (#1261, accepted by the owner on 2026-12-27)
+  (#1261, accepted by the owner on 2026-12-27); Amendment 2 below (#1347,
+  accepted by the owner on 2026-12-28)
 
 ## Context
 
@@ -169,3 +170,28 @@ and it still happened. So:
   takes a new `DERIVED_VERSION`, and its first start replaces every automatic
   decision before the server opens (#2706). This amendment covers Activity
   alone.
+
+## Amendment 2: Tidy and add widens genres without an ebook operation (#1347)
+
+Under Tidy and add (`genres:add`), Automatic reads genres through the
+library's genre list (ADR-0118): when a source gives the book a genre, it also
+renames the genres the book holds and removes the names the list leaves out.
+That is a broader write under existing operations, which decision 2 counts as
+widening.
+
+- **Audiobooks.** The F46 record names the two operations the wider write
+  takes, `genres:add:audiobook_genres_normalize` and
+  `genres:add:audiobook_genres_replace`, and its digest rotates as decision 1
+  says.
+- **Ebooks.** F20 names an operation by `field:option` alone, so
+  `genres:add` is the same string before and after, and its digest cannot
+  rotate without a change to the record's grammar. It is left as it is. The
+  widening is recorded instead by the build's new `DERIVED_VERSION`: its first
+  start replaces every automatic decision before the server opens (#2706), so
+  no decision made under the narrower meaning stands.
+- **Evidence.** The owner-run genre list check
+  (`scripts/genre_list_score.py`) stands as the measurement, though it
+  judges how the list reads genres and not Tidy and add's merging or
+  removals. Its totals only, never a path or record from a library, go in
+  `qualification-provenance-current.json` under `current_genre_list_check`
+  once the check passes, and this amendment takes effect with them.

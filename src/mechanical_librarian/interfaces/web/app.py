@@ -213,6 +213,7 @@ from mechanical_librarian.domain.upgrade_notice import (
     RESET_WORD_CHARACTERS_MAX,
     RESET_WORDS_MAX,
     UPGRADE_NOTICE_SCHEMA,
+    ChangedOption,
     UpgradeNoticeSchemaVersion,
 )
 from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
@@ -3886,6 +3887,13 @@ class _UpgradeNotice(_ClosedModel):
             ]
         ],
         Field(max_length=RESET_WORDS_MAX),
+    ]
+    # The options whose meaning an upgrade since the last dismissed notice
+    # changed, for a library that sends them to Automatic (#1347).
+    changed_options: Annotated[
+        list[ChangedOption],
+        Field(max_length=1, json_schema_extra={"uniqueItems": True}),
+        AfterValidator(_distinct),
     ]
 
 

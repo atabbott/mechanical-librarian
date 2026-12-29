@@ -135,6 +135,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
     field_value_version,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
@@ -1927,7 +1928,9 @@ def test_full_date_reaches_one_durable_publication_candidate_and_read_models() -
             json.loads(repository.get_review_case(case_id))["case"]
         )
         assert {"kind": "text", "value": "2001-02-03"} == (
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
         )
 
         detail = InspectCurrentReviewCase(repository).run(case_id)
@@ -2075,19 +2078,34 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
             preservation[0]["assessment"] = "replaces_target"
             with pytest.raises(FieldEffectError, match="authority_binding"):
                 _automatic_decision_value(
-                    decision, corrupt_case, report, proposal_set, persisted
+                    decision,
+                    corrupt_case,
+                    report,
+                    proposal_set,
+                    persisted,
+                    starter_genre_list(),
                 )
             preservation[0]["assessment"] = "preserves_target"
             preservation[0]["value"] = {"kind": "text", "value": "Different Title"}
             with pytest.raises(FieldEffectError, match="authority_binding"):
                 _automatic_decision_value(
-                    decision, corrupt_case, report, proposal_set, persisted
+                    decision,
+                    corrupt_case,
+                    report,
+                    proposal_set,
+                    persisted,
+                    starter_genre_list(),
                 )
             preservation[0]["value"] = {"kind": "text", "value": "Secret History"}
             preservation[0]["evidence_references"] = []
             with pytest.raises(FieldEffectError, match="authority_binding"):
                 _automatic_decision_value(
-                    decision, corrupt_case, report, proposal_set, persisted
+                    decision,
+                    corrupt_case,
+                    report,
+                    proposal_set,
+                    persisted,
+                    starter_genre_list(),
                 )
             preservation[0]["evidence_references"] = list(
                 next(
@@ -2139,6 +2157,7 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                     report,
                     proposal_set,
                     source_with(citation_ids=[]),
+                    starter_genre_list(),
                 )
             with pytest.raises(FieldEffectError, match="authority_binding"):
                 _automatic_decision_value(
@@ -2147,6 +2166,7 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                     report,
                     proposal_set,
                     source_with(combination_ids=[]),
+                    starter_genre_list(),
                 )
         assert repository.persist_shadow_outcome(case_id, 5) == persisted.to_json()
         expected_attention = repository.count_current_attention_fields(None)
@@ -2490,10 +2510,12 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             "genres",
             {
                 "kind": "list",
+                # Read through the list, in its order; the unknown
+                # "Existing" stays where it is.
                 "value": [
                     "Existing",
-                    "Fantasy",
                     "Adventure",
+                    "Fantasy",
                 ],
             },
         ),
@@ -2502,7 +2524,7 @@ def test_every_f20_automatic_option_reaches_persisted_effect_authority() -> None
             "replace",
             genre_report,
             "genres",
-            {"kind": "list", "value": ["Fantasy", "Adventure"]},
+            {"kind": "list", "value": ["Adventure", "Fantasy"]},
         ),
         (
             "tags",
@@ -2733,7 +2755,9 @@ def test_ebook_isbn_keep_binds_exactly_the_preview_preservation(
     )
     assert decision.outcome == "keep_current"
     assert (
-        _automatic_decision_value(decision, case, report, proposal_set, persisted)
+        _automatic_decision_value(
+            decision, case, report, proposal_set, persisted, starter_genre_list()
+        )
         is None
     )
 
@@ -2752,6 +2776,7 @@ def test_ebook_isbn_keep_binds_exactly_the_preview_preservation(
                 values["report"],
                 values["proposal_set"],
                 values["outcome"],
+                starter_genre_list(),
             )
 
     # Each forgery differs from the accepted keep by the one fact it names.
@@ -2865,7 +2890,9 @@ def test_audiobook_isbn_keep_still_reprojects_its_identifier(tmp_path: Path) -> 
         repository.close()
     assert (decision.destination, decision.outcome) == ("isbn", "keep_current")
     assert (
-        _automatic_decision_value(decision, case, report, proposal_set, persisted)
+        _automatic_decision_value(
+            decision, case, report, proposal_set, persisted, starter_genre_list()
+        )
         is None
     )
     # The shape an ebook keep now binds: no ISBN alternative at all.
@@ -2879,7 +2906,9 @@ def test_audiobook_isbn_keep_still_reprojects_its_identifier(tmp_path: Path) -> 
         ),
     )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
-        _automatic_decision_value(decision, case, report, unproposed, persisted)
+        _automatic_decision_value(
+            decision, case, report, unproposed, persisted, starter_genre_list()
+        )
     # Nor does a recording whose set and option were forged to an ebook's.
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
         _automatic_decision_value(
@@ -2896,6 +2925,7 @@ def test_audiobook_isbn_keep_still_reprojects_its_identifier(tmp_path: Path) -> 
                     for value in persisted.outcomes
                 ),
             ),
+            starter_genre_list(),
         )
 
 
@@ -4132,8 +4162,8 @@ def test_persistence_rejects_fresh_populated_series_from_faulty_preview(
 ) -> None:
     report, category, _, _ = _automatic_no_change_inputs("series_source_order")
 
-    def faulty_preview(policy, report, proposal):
-        preview = compile_rich_metadata_preview(policy, report, proposal)
+    def faulty_preview(policy, report, proposal, genre_list):
+        preview = compile_rich_metadata_preview(policy, report, proposal, genre_list)
         result = next(
             item for item in proposal.results if item.destination.value == "series"
         )
@@ -4192,8 +4222,8 @@ def _faulty_isbn_keep() -> Any:
     The preview's own ebook ISBN keep binds (#1368); this one must not.
     """
 
-    def faulty(policy, report, proposal):
-        preview = compile_rich_metadata_preview(policy, report, proposal)
+    def faulty(policy, report, proposal, genre_list):
+        preview = compile_rich_metadata_preview(policy, report, proposal, genre_list)
         cited = (
             next(
                 result
@@ -7939,7 +7969,9 @@ def test_provider_consensus_title_persists_the_exact_qualified_automatic_tranche
             json.loads(repository.get_review_case(case_id))["case"]
         )
         assert {"kind": "text", "value": "Plain Work"} == (
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
         )
         detail = InspectCurrentReviewCase(repository).run(case_id)
         projected = next(
@@ -8029,6 +8061,7 @@ def test_recording_guards_never_read_an_ebook_projection(
             report,
             proposal,
             media_kind="ebook",
+            genre_list=starter_genre_list(),
         )
 
     before = project()
@@ -8107,7 +8140,9 @@ def test_decoration_tidy_title_persists_its_own_qualified_automatic_option(
             json.loads(repository.get_review_case(case_id))["case"]
         )
         assert {"kind": "text", "value": "Plain Work"} == (
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
         )
         detail = InspectCurrentReviewCase(repository).run(case_id)
         projected = next(
@@ -8279,6 +8314,7 @@ def test_provider_consensus_contributor_display_preserves_local_provenance_and_o
                 report,
                 proposal,
                 outcome,
+                starter_genre_list(),
             )
         )
 
@@ -8666,7 +8702,7 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
             preview = next(
                 value
                 for value in compile_rich_metadata_preview(
-                    resolved, report, proposal
+                    resolved, report, proposal, starter_genre_list()
                 ).fields
                 if value.field == "series"
             )
@@ -8713,7 +8749,9 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
             }
         )
         assert (
-            _automatic_decision_value(decision, case, report, proposal, outcome)
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
             == expected
         )
         from mechanical_librarian.domain.rich_metadata_qualification import (
@@ -8736,7 +8774,7 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
                 == F19A_QUALIFICATION_MANIFEST_SHA256
             )
             assert _automatic_decision_value(
-                title_decision, case, report, proposal, outcome
+                title_decision, case, report, proposal, outcome, starter_genre_list()
             ) == {"kind": "text", "value": "Plain Work"}
         repository.close()
         repository = open_repository(path)
@@ -8752,7 +8790,9 @@ def _assert_retained_decoration_automatic_value(component, option, keep, *, appl
         )
         assert reopened == decision
         assert (
-            _automatic_decision_value(reopened, case, report, proposal, outcome)
+            _automatic_decision_value(
+                reopened, case, report, proposal, outcome, starter_genre_list()
+            )
             == expected
         )
         repository.close()
@@ -8867,7 +8907,9 @@ def test_an_audiobook_series_identity_cannot_authorize_an_ebook_effect(
                 ebook.policy_option,
                 ebook.outcome,
             )
-            expected = _automatic_decision_value(ebook, case, report, proposal, outcome)
+            expected = _automatic_decision_value(
+                ebook, case, report, proposal, outcome, starter_genre_list()
+            )
             assert expected == {
                 "kind": "series",
                 "value": [{"name": "Reading Order", "sequence": "2"}],
@@ -8944,7 +8986,12 @@ def test_an_audiobook_series_identity_cannot_authorize_an_ebook_effect(
             # projected from the same candidate.
             with pytest.raises(FieldEffectError, match="authority_binding"):
                 _automatic_decision_value(
-                    audiobook_decision, case, report, proposal, audiobook_outcome
+                    audiobook_decision,
+                    case,
+                    report,
+                    proposal,
+                    audiobook_outcome,
+                    starter_genre_list(),
                 )
         finally:
             repository.close()
@@ -9169,6 +9216,7 @@ def test_qualified_recording_narrators_and_series_reach_actual_effect_values(
             evaluate_report(
                 report, resolved.resolved_id, human_review_destinations(resolved)
             ),
+            starter_genre_list(),
         )
         fields = {field.field: field for field in preview.fields}
         assert fields["series"].outcome == "projected"
@@ -9186,7 +9234,9 @@ def test_qualified_recording_narrators_and_series_reach_actual_effect_values(
             decision = next(
                 item for item in decisions if item.destination == destination
             )
-            value = _automatic_decision_value(decision, case, report, proposal, outcome)
+            value = _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )
             assert value["value"]
             assert decision.qualification_manifest_sha256 == "7" * 64
         assert repository.automatic_safety_state() == AutomaticSafetyState(
@@ -9398,7 +9448,9 @@ def test_audio_date_selected_projection_survives_reopen_and_effect(
         proposal = evaluate_report(
             report, resolved.resolved_id, human_review_destinations(resolved)
         )
-        value = _automatic_decision_value(decision, case, report, proposal, outcome)
+        value = _automatic_decision_value(
+            decision, case, report, proposal, outcome, starter_genre_list()
+        )
         assert value == (
             None if expected is None else {"kind": "text", "value": expected}
         )
@@ -9525,9 +9577,9 @@ def test_accepted_audio_record_reaches_only_its_registered_effects(tmp_path):
                 decision.qualification_manifest_sha256
                 == audiobook_decision_qualification.F46_QUALIFICATION_MANIFEST_SHA256
             )
-            assert _automatic_decision_value(decision, case, report, proposal, outcome)[
-                "value"
-            ]
+            assert _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )["value"]
         assert repository.automatic_safety_state() == AutomaticSafetyState(
             False, None, ()
         )
@@ -11517,6 +11569,7 @@ def retained_rich_predecessor(tmp_path, request):
                 report,
                 proposal,
                 media_kind=case.media_kind,
+                genre_list=starter_genre_list(),
             )
         # Ephemeral current-schema row, under a non-current F20 digest when one
         # is given; the frozen predecessor documents above are never migrated.
@@ -11614,7 +11667,9 @@ def test_retained_rich_outcome_refuses_changed_semantics(
     data = json.loads(row[-1])
     rich = {
         value.field: value
-        for value in compile_rich_metadata_preview(policy, report, proposal).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
     }
     field = next(
         value for value in data["outcomes"] if value["policy_category"] == "isbn_form"
@@ -11819,3 +11874,42 @@ def test_preview_after_automatic_does_not_say_a_decided_result_was_not_decided()
     assert (0,) == never_decided
     assert [undecided_case] == [item["review_case_id"] for item in undecided["items"]]
     assert undecided["none_decided"] is True
+
+
+@pytest.mark.parametrize("option", ("fill_empty", "add", "replace"))
+@pytest.mark.parametrize("present", (None, ("Zorblax", "Thrillers")))
+def test_the_stored_genres_decision_names_one_of_the_case_s_alternatives(
+    tmp_path: Path, option: str, present: tuple[str, ...] | None
+) -> None:
+    """Automatic decides genres from the alternatives the case offers, read
+    through the genre list, under every choice (#1347)."""
+    from tests.support.genre_reports import audnexus_book_report, publish_genre_case
+
+    report = MetadataReport.from_json(audnexus_book_report(present).to_json())
+    repository = open_repository(tmp_path / "reports.sqlite")
+    try:
+        case_id, proposal = publish_genre_case(
+            repository, report, options={"genres": option}
+        )
+        offered = {
+            alternative.alternative_id
+            for result in proposal.results
+            if result.destination is TargetDestination.GENRES
+            for alternative in result.alternatives
+        }
+        stored = [
+            json.loads(document)
+            for document in repository.get_review_case_decisions(case_id)
+            if json.loads(document)["destination"] == "genres"
+        ]
+        candidates = [
+            value["candidate_id"] for value in stored if value["outcome"] == "candidate"
+        ]
+        assert offered
+        assert all(candidate in offered for candidate in candidates)
+        # Fill only keeps a present value. The audiobook qualification record
+        # names Tidy's renames, so a Tidy that renames "Thrillers" is decided,
+        # as Replace is.
+        assert bool(candidates) is (present is None or option != "fill_empty")
+    finally:
+        repository.close()

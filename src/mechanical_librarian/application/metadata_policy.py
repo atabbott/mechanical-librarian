@@ -26,7 +26,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256,
     cover_aware_qualified_policy_options,
 )
-from mechanical_librarian.domain.genre_list import GenreList
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.level_proposal_set import live_proposal_set
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -534,6 +534,7 @@ def _outcomes(
     generation: int,
     report: MetadataReport,
     proposal: ProposalSet,
+    genre_list: GenreList,
 ) -> tuple[ShadowFieldOutcome, ...]:
     """One work's outcomes from the real in-memory pipeline. Nothing is stored."""
     case = ReviewCase.create(proposal, report)
@@ -548,6 +549,7 @@ def _outcomes(
         report,
         proposal,
         media_kind=case.media_kind,
+        genre_list=genre_list,
     ).outcomes
 
 
@@ -824,6 +826,7 @@ def _owner_reading(
     work_outcomes: _WorkOutcomes,
     report: MetadataReport,
     proposal: ProposalSet,
+    genre_list: GenreList,
 ) -> RichMetadataPreview:
     """One work's rich preview as the owner reads it.
 
@@ -831,7 +834,7 @@ def _owner_reading(
     reason (#2231). Beside a recording only their link keeps, what stops
     Automatic is the link, so an offered change names no reason (#2220).
     """
-    preview = compile_rich_metadata_preview(policy, report, proposal)
+    preview = compile_rich_metadata_preview(policy, report, proposal, genre_list)
     left = rich_fields_left_to_owner(preview, policy, report, proposal)
     if _subtitle_split_held(preview, policy, work_outcomes, proposal):
         left.setdefault("subtitle", "title_subtitle_split_held")
@@ -862,6 +865,9 @@ def _library_impact(
     generation: int,
 ) -> LibraryPolicyImpact:
     count, pairs = captured.current_unapplied_count, captured.pairs
+    genre_list = (
+        starter_genre_list() if captured.genre_list is None else captured.genre_list
+    )
     resolved_options = dict(resolved.options)
     resolved_destinations = dict(resolved.destinations)
     active_options = dict(active.options)
@@ -893,14 +899,14 @@ def _library_impact(
                 active,
                 captured.level,
                 proposal.derived_epoch,
-                captured.genre_list,
+                genre_list,
             ),
             live_proposal_set(
                 report,
                 resolved,
                 captured.level,
                 proposal.derived_epoch,
-                captured.genre_list,
+                genre_list,
             ),
         )
         for report, proposal in pairs
@@ -909,19 +915,25 @@ def _library_impact(
     # outcomes at most once under each policy.
     work_outcomes = tuple(
         (
-            cache(partial(_outcomes, active, generation, report, compiled[0])),
-            cache(partial(_outcomes, resolved, generation, report, compiled[1])),
+            cache(
+                partial(_outcomes, active, generation, report, compiled[0], genre_list)
+            ),
+            cache(
+                partial(
+                    _outcomes, resolved, generation, report, compiled[1], genre_list
+                )
+            ),
         )
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     active_cases = tuple(
-        _owner_reading(active, outcomes[0], report, compiled[0])
+        _owner_reading(active, outcomes[0], report, compiled[0], genre_list)
         for (report, _), compiled, outcomes in zip(
             pairs, compiled_pairs, work_outcomes, strict=True
         )
     )
     cases = tuple(
-        _owner_reading(resolved, outcomes[1], report, compiled[1])
+        _owner_reading(resolved, outcomes[1], report, compiled[1], genre_list)
         for (report, _), compiled, outcomes in zip(
             pairs, compiled_pairs, work_outcomes, strict=True
         )

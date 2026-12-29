@@ -11,8 +11,15 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 
 beforeAll(loadRouteModules)
 
+const tidies =
+  'Add missing values for genres is now Tidy and add. When a source gives a genre, it now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in Policy.'
+// A notice for a library that sends genres to Automatic under Tidy and add.
+const tidying = (current: Notice): Notice => ({
+  ...current,
+  changed_options: ['genres_add_tidies'],
+})
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v5',
+  schema_version: 'upgrade-notice-v6',
   notice,
 })
 const notice = (
@@ -35,6 +42,7 @@ const notice = (
   added_destinations: added,
   restore_point_kept: true,
   reset: [],
+  changed_options: [],
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -155,6 +163,8 @@ describe('upgrade notice copy', () => {
       notice(1, 0, false, 4, ['narrators']),
       '1 of your answers was kept after the upgrade. Mechanical Librarian now also writes the narrators in each library with write permission.',
     ],
+    // Tidy and add's paragraph links to Policy, so it is read on Activity
+    // with the router: see 'lists each group with its works on Activity'.
     [null, null],
   ])('says %o as %s', async (current, expected) => {
     expect(await noticeText(current)).toBe(expected)
@@ -204,6 +214,12 @@ describe('upgrade notice in brief, for the Attention rail', () => {
     [
       notice(0, 0, true, 0, ['narrators']),
       'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    // The counts come first; the Tidy line is said when nothing else is.
+    [tidying(notice(12, 3)), '3 of your answers are asked again after the upgrade.'],
+    [
+      tidying(notice(0, 0)),
+      'Add missing values for genres is now Tidy and add, which also renames and removes genres.',
     ],
   ])('says one sentence of %o: %s', async (current, expected) => {
     expect(await noticeText(current, undefined, true)).toBe(expected)
@@ -439,6 +455,7 @@ describe('what the upgrade set aside (#2155)', () => {
       reviewer_requests: 2,
       writes_kept_for_readback: 2,
       added_destinations: ['explicit'],
+      changed_options: ['genres_add_tidies'],
     },
   )
   const fullHttp = () => {
@@ -471,6 +488,7 @@ describe('what the upgrade set aside (#2155)', () => {
       'Resume automatic handling was closed for these fields, and each is asked again:',
       'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
       'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
+      tidies,
       'Audiobookshelf may have received 2 changes just before the upgrade. Each is checked there, and Activity shows what was found. ' +
         'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
         'Since the upgrade, the reviewer has been asked 2 questions it had not answered before. ' +
@@ -492,6 +510,11 @@ describe('what the upgrade set aside (#2155)', () => {
     expect(within(section).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
       'href',
       '/settings?group=access',
+    )
+    // Tidy and add's paragraph links to where Fill only is chosen (#1347).
+    expect(within(section).getByRole('link', { name: 'Policy' })).toHaveAttribute(
+      'href',
+      '/policy?section=curation',
     )
   })
 

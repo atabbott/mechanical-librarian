@@ -2374,6 +2374,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         (
@@ -2388,6 +2389,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2405,6 +2407,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2470,6 +2473,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": [],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2487,6 +2491,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "added_destinations": ["explicit", "narrators"],
                 "restore_point_kept": False,
                 "reset": [],
+                "changed_options": [],
             },
         ),
         # What the upgrade's ledger migrations reset, in the steps' words
@@ -2509,6 +2514,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                     "the test shelf and its labels",
                     "notes you made on test items",
                 ],
+                "changed_options": [],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),

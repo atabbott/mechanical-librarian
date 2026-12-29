@@ -9,6 +9,7 @@ from mechanical_librarian.application.metadata_report import (
     qualify_provider_observation,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -252,6 +253,7 @@ def _recording_outcomes(
         report,
         proposal,
         media_kind="audiobook",
+        genre_list=starter_genre_list(),
     )
     return {value.destination: value for value in outcome.outcomes}
 

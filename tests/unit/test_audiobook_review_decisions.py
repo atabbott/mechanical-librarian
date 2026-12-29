@@ -48,6 +48,7 @@ from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
     project_decision_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import (
     RECORDED_ONLY_REASON,
     DecisionScope,
@@ -1462,7 +1463,8 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             "add",
             ["Fantasy", "Mystery"],
             ["Fantasy", "Horror"],
-            None,
+            # Tidy and add removes names through the genre list (#1347).
+            "genres:add:audiobook_genres_replace",
         ),
         (
             "series",
@@ -1584,7 +1586,7 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "tags-add-keeps-every-member",
         "tags-add-drops-a-member",
         "tags-replace-drops-a-member",
-        "genres-add-drops-a-member",
+        "genres-add-drops-a-member-as-tidy",
         "series-add-drops-a-member",
         "series-add-beside-separate-accents",
         "isbn-same-book",
@@ -1847,7 +1849,8 @@ def test_audio_series_add_preserves_equivalent_existing_pair(name, sequence, ope
             )
 
 
-@pytest.mark.parametrize("destination", ("genres", "tags"))
+# Genres under add are tidied through the genre list instead (test_genre_tidy).
+@pytest.mark.parametrize("destination", ("tags",))
 @pytest.mark.parametrize("new_member", (False, True))
 def test_audio_taxonomy_add_retains_equivalent_incumbent(destination, new_member):
     current = ["SCIENCE FICTION & FANTASY"]
@@ -1960,7 +1963,9 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
     )
     preview = next(
         item
-        for item in compile_rich_metadata_preview(policy, report, proposal).fields
+        for item in compile_rich_metadata_preview(
+            policy, report, proposal, starter_genre_list()
+        ).fields
         if item.field == field
     )
     assert preview.outcome == ("projected" if new_member else "no_op")
@@ -1977,6 +1982,7 @@ def test_audio_add_actual_preview_matches_effect_reconstruction(field, new_membe
         option + ":audiobook_" + field + "_" + operation,
         selected_candidate.value.to_data(),
         current,
+        genre_list=starter_genre_list(),
     )
     preview_value = preview.desired_value
     assert type(preview_value) is list or type(preview_value) is tuple
@@ -2035,7 +2041,7 @@ def test_audiosilo_complete_sets_survive_or_refuse_at_reopened_effect_boundary(
             if malformed == "authors" and not populated:
                 assert len(matching) == 1
                 assert _automatic_decision_value(
-                    matching[0], case, report, proposal, outcome
+                    matching[0], case, report, proposal, outcome, starter_genre_list()
                 ) == {"kind": "list", "value": ["Synthetic Author"]}
             else:
                 assert not matching
@@ -2048,9 +2054,9 @@ def test_audiosilo_complete_sets_survive_or_refuse_at_reopened_effect_boundary(
             assert not matching
             continue
         assert len(matching) == 1, field
-        value = _automatic_decision_value(matching[0], case, report, proposal, outcome)[
-            "value"
-        ]
+        value = _automatic_decision_value(
+            matching[0], case, report, proposal, outcome, starter_genre_list()
+        )["value"]
         assert (
             value
             == {
@@ -2375,6 +2381,7 @@ def test_final_author_target_precedes_lookup_and_normalization_authority(
                 report,
                 proposal,
                 ShadowOutcomeSet.from_json(raw_outcome),
+                starter_genre_list(),
             )
             is None
         )

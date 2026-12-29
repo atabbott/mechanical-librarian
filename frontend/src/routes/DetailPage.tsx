@@ -216,7 +216,11 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
                     ? coverOwnerSentences.reject
                     : 'You declined the proposed change.'
         : item.outcome === 'candidate'
-          ? `Automatic chose a proposed ${thing}.`
+          ? // Automatic reads genres through the genre list, so the value it
+            // wrote may be no single proposal (#1347).
+            item.destination === 'genres'
+            ? 'Automatic set the genres through your genre list.'
+            : `Automatic chose a proposed ${thing}.`
           : item.outcome === 'keep_current'
             ? `Automatic kept the current ${thing}.`
             : 'Automatic left this field unchanged.'

@@ -399,13 +399,13 @@ def test_level_genre_evidence_keeps_a_nested_record_only_at_the_wide_level() -> 
 
 
 @pytest.mark.parametrize(
-    ("name", "noted"),
-    (("Fantasy", True), ("Fantasy Fiction", False)),
+    "name",
+    ("Fantasy", "Fantasy Fiction"),
     ids=("the_list_reads_it_as_named", "the_list_renames_it"),
 )
-def test_a_level_genre_note_names_only_an_offered_list(name: str, noted: bool) -> None:
-    """Automatic decides genres as named and the level offers the list's
-    reading, so a note stands only where the two are the same (#1347)."""
+def test_a_level_genre_note_names_the_offered_list(name: str) -> None:
+    """Automatic decides the genres the level offers, read through the list,
+    so its note names the offered list however the source names it (#1347)."""
     genre = _claim("refused-1", ClaimKind.GENRE, name, raw_order=3)
     report = _report(_refused(_synopsis(), genre))
     live, case = _sources(report)
@@ -418,9 +418,9 @@ def test_a_level_genre_note_names_only_an_offered_list(name: str, noted: bool) -
     (alternative,) = offer["genres"]["result"]["alternatives"]
     assert alternative["value"]["value"] == ["Fantasy"]
     notes = [value for value in derivation.notes if value.field == "genres"]
-    assert [note.alternative_reference for note in notes] == (
-        [alternative["alternative_id"]] if noted else []
-    )
+    assert [note.alternative_reference for note in notes] == [
+        alternative["alternative_id"]
+    ]
 
 
 def test_the_v2_level_documents_read_back_and_v1_is_refused() -> None:

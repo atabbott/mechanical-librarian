@@ -259,7 +259,8 @@ def test_genres_picked_from_the_list_stay_against_automatic_replace(
     store.publish(report)
     queued = _queued(store, "genres")
     assert queued is not None
-    assert store.plan(queued).plan.desired_value == ["Fantasy Fiction", "Ghost Stories"]
+    # Automatic replaces with the list's reading too (#1347).
+    assert store.plan(queued).plan.desired_value == ["Fantasy", "Horror"]
     listed = {"kind": "list", "value": ["Fantasy", "Horror"]}
     proposed = _field(store, "genres")["proposed_values"]
     assert isinstance(proposed, list)
@@ -422,4 +423,77 @@ def test_a_withdrawal_that_restores_an_earlier_hold_still_refuses_automatic(
     store.repository.persist_shadow_outcome(store.case.review_case_id, store.clock())
     assert _automatic(store, "title")[-1].decision_id == decided.decision_id
     assert _queued(store) is None
+    store.close()
+
+
+@pytest.mark.parametrize("option", ("add", "replace"))
+@pytest.mark.parametrize("hold", ("picked", "pinned", "edited", "none"))
+def test_genres_the_owner_holds_stay_against_tidy_and_replace(
+    tmp_path: Path, option: str, hold: str
+) -> None:
+    """Tidy and add and Replace read genres through the genre list, and an
+    owner's pick, a pin and an Audiobookshelf edit held as the owner's still
+    keep Automatic off the field; with none of them Automatic writes it
+    (#1347)."""
+    report = genre_report(
+        current=("Drama", "Ghost Stories"), genres=("Fantasy Fiction",)
+    )
+    store = OwnerStore(tmp_path, None)
+    library = report.target.library
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    profile = MetadataPolicyProfile.create(
+        "Genres automatic",
+        {**DEFAULT_OPTIONS, "genres": option},
+        {**destinations, "genres": "automatic"},
+    )
+    store.resolved = resolve_policy(profile, library)
+    repository = store.repository
+    repository.enter_shadow_preview(1, ())
+    repository.create_metadata_policy_draft(profile.canonical_json)
+    repository.activate_metadata_policy(
+        profile.policy_id,
+        MetadataPolicyProfile.builtin().policy_id,
+        ((library, store.resolved.resolved_id, store.resolved.canonical_json),),
+        2,
+        expected_active_generation=1,
+    )
+    first = store.publish(report)
+    if hold == "picked":
+        proposed = _field(store, "genres")["proposed_values"]
+        assert isinstance(proposed, list) and proposed
+        store.decide("accept", proposed[0], destination="genres")
+    elif hold == "pinned":
+        store.decide("pin", destination="genres")
+    elif hold == "edited":
+        with repository._connection:
+            repository._connection.execute(
+                "INSERT INTO owner_library_edits(edit_id,connection_name,"
+                "library_name,item_id,destination,ordinal,basis_kind,basis_id,"
+                "basis_version,observed_version,observed_value_document,"
+                "review_case_id,recorded_at) VALUES(?,?,?,?,'genres',1,'write',"
+                "'plan',?,?,'[]',?,1)",
+                (
+                    "library_edit_" + "e" * 64,
+                    report.target.connection,
+                    library,
+                    report.target.item,
+                    "1" * 64,
+                    "2" * 64,
+                    first.review_case_id,
+                ),
+            )
+    repository.activate_qualified_automatic(store.clock())
+    repository.persist_shadow_outcome(first.review_case_id, store.clock())
+    queued = _queued(store, "genres")
+    if hold == "none":
+        assert queued is not None
+        assert store.plan(queued).plan.desired_value == (
+            # The list leaves Drama out and reads Ghost Stories as Horror.
+            ["Horror", "Fantasy"] if option == "add" else ["Fantasy"]
+        )
+    else:
+        assert queued is None
     store.close()

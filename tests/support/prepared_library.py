@@ -314,6 +314,7 @@ def prepared(
     keeps_recent_writes: bool = False,
     also_automatic: tuple[str, ...] = (),
     amend: Callable[[MetadataReport], MetadataReport] | None = None,
+    also_options: dict[str, str] | None = None,
 ) -> Iterator[Library]:
     """One work prepared under a qualified Automatic contributor-names policy.
 
@@ -336,8 +337,9 @@ def prepared(
     does, so a work written in the last 30 days keeps its case though
     nothing is left to decide (#1523); without it the window never applies.
 
-    `also_automatic` names further fields the policy makes automatic, and
-    `amend`, when given, changes the report before the store reads it.
+    `also_automatic` names further fields the policy makes automatic,
+    `also_options` sets further options, and `amend`, when given, changes the
+    report before the store reads it.
     """
     database = tmp_path / "application.sqlite3"
     report = author_report(tmp_path / "media", "supported")
@@ -361,6 +363,7 @@ def prepared(
     options["contributor_names"] = "canonical"
     destinations["contributor_names"] = "automatic"
     destinations.update(dict.fromkeys(also_automatic, "automatic"))
+    options.update(also_options or {})
     if cover_order is not None:
         options["cover_order"] = cover_order
         destinations["cover_order"] = "automatic"

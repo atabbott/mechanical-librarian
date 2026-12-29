@@ -37,7 +37,7 @@ def test_current_records_match_runtime_permissions():
         "F20": F20_PASSING_AUTOMATIC_OPTIONS,
         "F46": audio.F46_PASSING_AUTOMATIC_OPTIONS,
     }
-    assert [len(current[f]) for f in ("F19A", "F20", "F46")] == [11, 13, 70]
+    assert [len(current[f]) for f in ("F19A", "F20", "F46")] == [11, 13, 72]
     # The F46 record is left exactly as measured, so it still names the cover
     # replacement the measured cover rules retired (#1363); nothing else.
     retired = {

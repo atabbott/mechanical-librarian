@@ -51,6 +51,7 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
 )
+from mechanical_librarian.adapters.persistence.genre_lists import proposal_genre_list
 from mechanical_librarian.adapters.persistence.level_live_set import (
     target_level,
 )
@@ -819,6 +820,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 raise MetadataReportError("review case snapshot is unavailable")
             return (), ()
         proposal = self._documents.proposal(row[0])
+        _, genre_list = proposal_genre_list(
+            self._connection,
+            proposal.proposal_set_id,
+            report.target.library,
+            self._documents,
+        )
         # Outcome ids repeat across generations, so each decision binds to the
         # outcome set of its own generation (#1575).
         sources = {
@@ -836,6 +843,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report,
                     proposal,
                     sources[(decision.policy_generation, decision.source_outcome_id)],
+                    genre_list,
                 )
                 if type(value) is not dict:
                     raise FieldEffectError("authority_binding")
@@ -852,6 +860,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     report,
                     proposal,
                     sources[(decision.policy_generation, decision.source_outcome_id)],
+                    genre_list,
                 )
             except (KeyError, ValueError, FieldEffectError):
                 continue

@@ -53,6 +53,7 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.genre_lists import (
     genre_list_current,
     proposal_genre_list,
+    resolution_reads_held_genres,
 )
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_live_set import (
@@ -477,7 +478,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
         )
         # The set is checked under the list it was read under; whether the
         # library's list has moved on since is staleness, not damage (#1347).
-        _, own_genre_list = proposal_genre_list(
+        own_revision, own_genre_list = proposal_genre_list(
             self._connection,
             proposal_set.proposal_set_id,
             report.target.library,
@@ -494,6 +495,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 derived_epoch=derived_epoch(self._connection),
                 genre_list=own_genre_list,
                 level_fills=proposal_set.level_fills,
+                reads_held_genres=self._reads_held_genres(
+                    own_revision, proposal_set, report.target.library
+                ),
             ).to_json()
         ):
             raise ReviewAdmissionIncompatibleError
@@ -854,6 +858,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                     derived_epoch=derived_epoch(self._connection),
                     genre_list_revision=genre_list_revision,
                     genre_list=genre_list,
+                    reads_held_genres=self._reads_held_genres(
+                        genre_list_revision, proposal, report.target.library
+                    ),
                     level_fills=proposal.level_fills,
                 )
                 or report.target.to_data() != case.target
@@ -1505,6 +1512,16 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             )
         except GenreListError as error:
             raise MetadataReportError("genre list is unavailable") from error
+
+    def _reads_held_genres(
+        self, revision: int, proposal: ProposalSet, library: str
+    ) -> bool:
+        """Whether a set read under `revision` reads the genres its work
+        holds. The shipped list reads every name as shipped, so a set read
+        under it needs no resolution (#1347 S8)."""
+        return revision != 0 and resolution_reads_held_genres(
+            self._connection, proposal.resolved_policy_id, library
+        )
 
     def _source_report_for_review_case(self, review_case_id: str) -> MetadataReport:
         row = self._connection.execute(

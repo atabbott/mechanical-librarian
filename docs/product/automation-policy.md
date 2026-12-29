@@ -195,7 +195,7 @@ audiobook "none" never takes the ebook entry.
 | `series` | `add_qualified` | none | series: add, fill, preserve |
 | `series` | `replace_qualified` | none | series: fill, normalize, preserve, replace |
 | `genres` | `fill_empty` (default) | fill | genres: fill, preserve |
-| `genres` | `add` | add | genres: add, fill, preserve |
+| `genres` | `add` | add, rename or remove | genres: add, fill, normalize, preserve, replace |
 | `genres` | `replace` | replace | genres: add, fill, normalize, preserve, replace |
 | `tags` | `off` (default) | none | none |
 | `tags` | `fill_empty` | fill | tags: fill |
@@ -606,14 +606,18 @@ is read for its top shelf and the shelves under it, and Hardcover for its
 Genre names. Two sources that share a genre are offered as one list in the
 list's order. Two that share none are offered side by side.
 
-Automatic does not read the list. Genres and tags copy one complete, ordered
-list from a source tied to this work, with nothing added or renamed. Filling
-empty genres needs a record that proves the list is about this book
-([Empty fields](#empty-fields)). Changing genres already set, or filling an
-audiobook's list of only format words, needs only no contradiction, and creator
-names that differ only in a fixed set of display forms count as none. They do
-not prove the same work. When real alternatives compete, Automatic abstains.
-Under `fill_empty`, genres already set are kept.
+Automatic reads the same list. Fill only fills empty genres, and an
+audiobook's genres of only format words. When a source gives a genre, Tidy
+and add renames genres through the list, removes names it leaves out, keeps
+unknown names and adds the sources' genres. Replace puts the sources' genres
+in place. A field is never emptied, and when two sources share no genre
+Automatic leaves them to you. Tags copy one complete, ordered list from a
+source tied to this work, with nothing added or renamed. Filling empty
+genres needs a record that proves the list is about this book ([Empty
+fields](#empty-fields)). Changing genres already set, or filling an
+audiobook's list of only format words, needs only no contradiction, and
+creator names that differ only in a fixed set of display forms count as
+none. They do not prove the same work.
 
 For audiobooks, a genre list holding only format words such as "Audiobook" is
 empty, so fill-empty may fill it, and adding beside it is a fill. A proposed

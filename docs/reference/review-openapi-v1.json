@@ -20288,6 +20288,16 @@
             "title": "Asked Again",
             "type": "integer"
           },
+          "changed_options": {
+            "items": {
+              "const": "genres_add_tidies",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "title": "Changed Options",
+            "type": "array",
+            "uniqueItems": true
+          },
           "kept": {
             "minimum": 0.0,
             "title": "Kept",
@@ -20362,7 +20372,8 @@
           "writes_kept_for_readback",
           "added_destinations",
           "restore_point_kept",
-          "reset"
+          "reset",
+          "changed_options"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -20381,8 +20392,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v5",
-            "default": "upgrade-notice-v5",
+            "const": "upgrade-notice-v6",
+            "default": "upgrade-notice-v6",
             "title": "Schema Version",
             "type": "string"
           }

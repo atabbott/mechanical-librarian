@@ -33,7 +33,7 @@ from mechanical_librarian.domain.work_identity import closed_creator_display_pos
 
 # Retained wire name: SHA-256 of the canonical current authority object only.
 F46_QUALIFICATION_MANIFEST_SHA256: Final[str | None] = (
-    "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+    "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
 )
 
 _FIELD_OPTIONS: Final = {
@@ -84,7 +84,11 @@ def _operations(destination: str, option: str) -> tuple[str, ...]:
     ):
         return ("fill", "preserve")
     if option in {"add", "add_qualified"}:
-        return ("fill", "preserve", "normalize", "add")
+        # Tidy and add renames genres through the genre list and removes the
+        # names it leaves out, so its genres can also replace (#1347).
+        return ("fill", "preserve", "normalize", "add") + (
+            ("replace",) if destination == "genres" else ()
+        )
     if destination == "asin":
         return ("fill", "preserve", "normalize", "replace_invalid", "replace_recording")
     if destination == "isbn":
@@ -297,7 +301,9 @@ F46_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
         "explicit:adult_product:audiobook_explicit_replace",
         "genres:add:audiobook_genres_add",
         "genres:add:audiobook_genres_fill",
+        "genres:add:audiobook_genres_normalize",
         "genres:add:audiobook_genres_preserve",
+        "genres:add:audiobook_genres_replace",
         "genres:fill_empty:audiobook_genres_fill",
         "genres:fill_empty:audiobook_genres_preserve",
         "genres:replace:audiobook_genres_add",

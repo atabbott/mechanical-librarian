@@ -8,7 +8,7 @@
         "identity": "asin:preserve_exact:audiobook_asin_fill",
         "operation": "fill",
         "option": "preserve_exact",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -53,7 +53,7 @@
         "identity": "contributor_names:preserve:audiobook_authors_fill",
         "operation": "fill",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -62,7 +62,7 @@
         "identity": "contributor_names:preserve:audiobook_authors_preserve",
         "operation": "preserve",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -71,7 +71,7 @@
         "identity": "contributor_names:preserve:audiobook_authors_normalize",
         "operation": "normalize",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -80,7 +80,7 @@
         "identity": "contributor_names:preserve:audiobook_authors_add",
         "operation": "add",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -89,7 +89,7 @@
         "identity": "contributor_names:preserve:audiobook_authors_replace",
         "operation": "replace",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -98,7 +98,7 @@
         "identity": "contributor_names:canonical:audiobook_authors_fill",
         "operation": "fill",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -107,7 +107,7 @@
         "identity": "contributor_names:canonical:audiobook_authors_preserve",
         "operation": "preserve",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -116,7 +116,7 @@
         "identity": "contributor_names:canonical:audiobook_authors_normalize",
         "operation": "normalize",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -125,7 +125,7 @@
         "identity": "contributor_names:canonical:audiobook_authors_add",
         "operation": "add",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -134,7 +134,7 @@
         "identity": "contributor_names:canonical:audiobook_authors_replace",
         "operation": "replace",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -161,7 +161,7 @@
         "identity": "description_fill:safe_plain_text:audiobook_description_fill",
         "operation": "fill",
         "option": "safe_plain_text",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -170,7 +170,7 @@
         "identity": "description_fill:safe_plain_text:audiobook_description_preserve",
         "operation": "preserve",
         "option": "safe_plain_text",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -179,7 +179,7 @@
         "identity": "description_fill:replace_safe_plain_text:audiobook_description_fill",
         "operation": "fill",
         "option": "replace_safe_plain_text",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -188,7 +188,7 @@
         "identity": "description_fill:replace_safe_plain_text:audiobook_description_preserve",
         "operation": "preserve",
         "option": "replace_safe_plain_text",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -206,7 +206,7 @@
         "identity": "description_fill:replace_safe_plain_text:audiobook_description_replace",
         "operation": "replace",
         "option": "replace_safe_plain_text",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -215,7 +215,7 @@
         "identity": "explicit:adult_product:audiobook_explicit_fill",
         "operation": "fill",
         "option": "adult_product",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -224,7 +224,7 @@
         "identity": "explicit:adult_product:audiobook_explicit_preserve",
         "operation": "preserve",
         "option": "adult_product",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -242,7 +242,7 @@
         "identity": "explicit:adult_product:audiobook_explicit_replace",
         "operation": "replace",
         "option": "adult_product",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -251,7 +251,7 @@
         "identity": "genres:fill_empty:audiobook_genres_fill",
         "operation": "fill",
         "option": "fill_empty",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -260,7 +260,7 @@
         "identity": "genres:fill_empty:audiobook_genres_preserve",
         "operation": "preserve",
         "option": "fill_empty",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -269,7 +269,7 @@
         "identity": "genres:add:audiobook_genres_fill",
         "operation": "fill",
         "option": "add",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -278,16 +278,16 @@
         "identity": "genres:add:audiobook_genres_preserve",
         "operation": "preserve",
         "option": "add",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
-        "automatic_available": false,
+        "automatic_available": true,
         "destination": "genres",
         "field": "genres",
         "identity": "genres:add:audiobook_genres_normalize",
         "operation": "normalize",
         "option": "add",
-        "record_sha256": null
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -296,7 +296,16 @@
         "identity": "genres:add:audiobook_genres_add",
         "operation": "add",
         "option": "add",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
+      },
+      {
+        "automatic_available": true,
+        "destination": "genres",
+        "field": "genres",
+        "identity": "genres:add:audiobook_genres_replace",
+        "operation": "replace",
+        "option": "add",
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -305,7 +314,7 @@
         "identity": "genres:replace:audiobook_genres_fill",
         "operation": "fill",
         "option": "replace",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -314,7 +323,7 @@
         "identity": "genres:replace:audiobook_genres_preserve",
         "operation": "preserve",
         "option": "replace",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -323,7 +332,7 @@
         "identity": "genres:replace:audiobook_genres_normalize",
         "operation": "normalize",
         "option": "replace",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -332,7 +341,7 @@
         "identity": "genres:replace:audiobook_genres_add",
         "operation": "add",
         "option": "replace",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -341,7 +350,7 @@
         "identity": "genres:replace:audiobook_genres_replace",
         "operation": "replace",
         "option": "replace",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -350,7 +359,7 @@
         "identity": "isbn_form:preserve_exact:audiobook_isbn_fill",
         "operation": "fill",
         "option": "preserve_exact",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -359,7 +368,7 @@
         "identity": "isbn_form:preserve_exact:audiobook_isbn_preserve",
         "operation": "preserve",
         "option": "preserve_exact",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -395,7 +404,7 @@
         "identity": "isbn_form:prefer_isbn13:audiobook_isbn_fill",
         "operation": "fill",
         "option": "prefer_isbn13",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -413,7 +422,7 @@
         "identity": "isbn_form:prefer_isbn13:audiobook_isbn_normalize",
         "operation": "normalize",
         "option": "prefer_isbn13",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -422,7 +431,7 @@
         "identity": "isbn_form:prefer_isbn13:audiobook_isbn_replace",
         "operation": "replace",
         "option": "prefer_isbn13",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -440,7 +449,7 @@
         "identity": "language_rendering:display_name:audiobook_language_fill",
         "operation": "fill",
         "option": "display_name",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -449,7 +458,7 @@
         "identity": "language_rendering:display_name:audiobook_language_preserve",
         "operation": "preserve",
         "option": "display_name",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -458,7 +467,7 @@
         "identity": "language_rendering:display_name:audiobook_language_normalize",
         "operation": "normalize",
         "option": "display_name",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -476,7 +485,7 @@
         "identity": "contributor_names:canonical:audiobook_narrators_fill",
         "operation": "fill",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -485,7 +494,7 @@
         "identity": "contributor_names:canonical:audiobook_narrators_preserve",
         "operation": "preserve",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -494,7 +503,7 @@
         "identity": "contributor_names:canonical:audiobook_narrators_normalize",
         "operation": "normalize",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -503,7 +512,7 @@
         "identity": "contributor_names:canonical:audiobook_narrators_add",
         "operation": "add",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -512,7 +521,7 @@
         "identity": "contributor_names:canonical:audiobook_narrators_replace",
         "operation": "replace",
         "option": "canonical",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -557,7 +566,7 @@
         "identity": "date_precision:full_date:audiobook_publisheddate_fill",
         "operation": "fill",
         "option": "full_date",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -593,7 +602,7 @@
         "identity": "publisher_preference:publisher:audiobook_publisher_fill",
         "operation": "fill",
         "option": "publisher",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -602,7 +611,7 @@
         "identity": "publisher_preference:publisher:audiobook_publisher_preserve",
         "operation": "preserve",
         "option": "publisher",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -665,7 +674,7 @@
         "identity": "series:primary_narrative:audiobook_series_fill",
         "operation": "fill",
         "option": "primary_narrative",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -674,7 +683,7 @@
         "identity": "series:primary_narrative:audiobook_series_preserve",
         "operation": "preserve",
         "option": "primary_narrative",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -683,7 +692,7 @@
         "identity": "series:source_order:audiobook_series_fill",
         "operation": "fill",
         "option": "source_order",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -692,7 +701,7 @@
         "identity": "series:source_order:audiobook_series_preserve",
         "operation": "preserve",
         "option": "source_order",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -701,7 +710,7 @@
         "identity": "series:all_qualified:audiobook_series_fill",
         "operation": "fill",
         "option": "all_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -710,7 +719,7 @@
         "identity": "series:all_qualified:audiobook_series_preserve",
         "operation": "preserve",
         "option": "all_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -719,7 +728,7 @@
         "identity": "series:add_qualified:audiobook_series_fill",
         "operation": "fill",
         "option": "add_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -728,7 +737,7 @@
         "identity": "series:add_qualified:audiobook_series_preserve",
         "operation": "preserve",
         "option": "add_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -746,7 +755,7 @@
         "identity": "series:add_qualified:audiobook_series_add",
         "operation": "add",
         "option": "add_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -755,7 +764,7 @@
         "identity": "series:replace_qualified:audiobook_series_fill",
         "operation": "fill",
         "option": "replace_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -764,7 +773,7 @@
         "identity": "series:replace_qualified:audiobook_series_preserve",
         "operation": "preserve",
         "option": "replace_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -773,7 +782,7 @@
         "identity": "series:replace_qualified:audiobook_series_normalize",
         "operation": "normalize",
         "option": "replace_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -791,7 +800,7 @@
         "identity": "series:replace_qualified:audiobook_series_replace",
         "operation": "replace",
         "option": "replace_qualified",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -800,7 +809,7 @@
         "identity": "subtitle:fill_empty:audiobook_subtitle_fill",
         "operation": "fill",
         "option": "fill_empty",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -818,7 +827,7 @@
         "identity": "subtitle:corroborated_split:audiobook_subtitle_fill",
         "operation": "fill",
         "option": "corroborated_split",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -845,7 +854,7 @@
         "identity": "subtitle:replace_descriptive:audiobook_subtitle_preserve",
         "operation": "preserve",
         "option": "replace_descriptive",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -863,7 +872,7 @@
         "identity": "subtitle:replace_descriptive:audiobook_subtitle_replace",
         "operation": "replace",
         "option": "replace_descriptive",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -872,7 +881,7 @@
         "identity": "tags:fill_empty:audiobook_tags_fill",
         "operation": "fill",
         "option": "fill_empty",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -917,7 +926,7 @@
         "identity": "tags:add:audiobook_tags_add",
         "operation": "add",
         "option": "add",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -971,7 +980,7 @@
         "identity": "title_layout:preserve:audiobook_title_fill",
         "operation": "fill",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -980,7 +989,7 @@
         "identity": "title_layout:preserve:audiobook_title_preserve",
         "operation": "preserve",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -998,7 +1007,7 @@
         "identity": "title_layout:preserve:audiobook_title_replace",
         "operation": "replace",
         "option": "preserve",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -1007,7 +1016,7 @@
         "identity": "title_layout:title_and_subtitle:audiobook_title_fill",
         "operation": "fill",
         "option": "title_and_subtitle",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": true,
@@ -1016,7 +1025,7 @@
         "identity": "title_layout:title_and_subtitle:audiobook_title_preserve",
         "operation": "preserve",
         "option": "title_and_subtitle",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       },
       {
         "automatic_available": false,
@@ -1034,7 +1043,7 @@
         "identity": "title_layout:title_and_subtitle:audiobook_title_replace",
         "operation": "replace",
         "option": "title_and_subtitle",
-        "record_sha256": "21ff5e5e1421cedf424e67a0892ce3ebfe4458a14d6fcebc2b749363aa777a0f"
+        "record_sha256": "47c560929bc001db600f5b081f296bb637a5f057a2a4352c5e57ac15c6de4c9e"
       }
     ],
     "policy_id": "policy_c1280edcaffc78aa739aad98249e425e850797ba513f223af594a97e10f555a9",

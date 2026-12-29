@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, cast
 
@@ -26,10 +26,11 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.field_value_comparison import (
     audiobook_format_only_genres,
 )
-from mechanical_librarian.domain.genre_list import GenreList
+from mechanical_librarian.domain.genre_list import GenreList, starter_genre_list
 from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
     human_review_destinations,
+    reads_held_genres,
 )
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -50,7 +51,6 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
     keeps_combinations,
     level_evidence,
-    source_named_genre_result,
     with_level_fills,
 )
 from mechanical_librarian.domain.review_case import (
@@ -62,6 +62,7 @@ from mechanical_librarian.domain.review_case import (
 from mechanical_librarian.domain.rich_metadata_preview import (
     RICH_PREVIEW_DESTINATIONS,
     RichFieldPreview,
+    cites_format_words,
     compile_rich_metadata_preview,
 )
 from mechanical_librarian.domain.shadow_decision import (
@@ -254,6 +255,7 @@ def _outcomes(
     policy: ResolvedMetadataPolicy,
     policy_generation: int,
     level: WorkIdentityLevel,
+    genre_list: GenreList,
 ) -> tuple[str, ShadowOutcomeSet | None]:
     """One set's decision set id and its outcome set, computed in memory.
 
@@ -281,6 +283,7 @@ def _outcomes(
         report,
         proposal,
         media_kind=case.media_kind,
+        genre_list=genre_list,
         work_identity_level=level,
     )
 
@@ -318,7 +321,9 @@ def live_proposal_set(
     list or agreed series Automatic cannot fill there is taken from the level's set when
     Automatic would fill it from a record only the level admits (ADR-0096,
     #2899). Whatever else the level offers stays beside it, for the owner.
+    Genres are read through ``genre_list``, the shipped list when None.
     """
+    genre_list = starter_genre_list() if genre_list is None else genre_list
     destinations = human_review_destinations(policy)
     live = evaluate_report(
         report,
@@ -326,10 +331,11 @@ def live_proposal_set(
         destinations,
         derived_epoch=derived_epoch,
         genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
     )
     if level is WorkIdentityLevel.IDENTIFIER:
         return live
-    fields = _unfilled(report, policy, live)
+    fields = _unfilled(report, policy, live, genre_list)
     if not fields:
         return live
     level_set = evaluate_report(
@@ -339,11 +345,12 @@ def live_proposal_set(
         work_identity_level=level,
         derived_epoch=derived_epoch,
         genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
     )
     evidence = cast("LevelEvidence", level_evidence(report, level))
     admitted = evidence.references()
     preview = compile_rich_metadata_preview(
-        policy, report, level_set, work_identity_level=level
+        policy, report, level_set, genre_list, work_identity_level=level
     )
     filled = tuple(
         destination
@@ -358,7 +365,7 @@ def live_proposal_set(
         )
     )
     if TargetDestination.SERIES in filled and not _fills_agreed_series(
-        report, policy, evidence, live, level_set
+        report, policy, evidence, live, level_set, genre_list
     ):
         filled = tuple(
             value for value in filled if value is not TargetDestination.SERIES
@@ -374,6 +381,7 @@ def _fills_agreed_series(
     evidence: LevelEvidence,
     live: ProposalSet,
     level_set: ProposalSet,
+    genre_list: GenreList,
 ) -> bool:
     """Whether the level's series is the one its evidence agrees on (#1748).
 
@@ -396,6 +404,7 @@ def _fills_agreed_series(
         with_level_fills(
             live, level_set, LevelFills(evidence.level, (TargetDestination.SERIES,))
         ),
+        genre_list,
     )
     field = next(value for value in preview.fields if value.field == "series")
     return field.outcome == "projected" and any(
@@ -406,7 +415,10 @@ def _fills_agreed_series(
 
 
 def _unfilled(
-    report: MetadataReport, policy: ResolvedMetadataPolicy, live: ProposalSet
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+    live: ProposalSet,
+    genre_list: GenreList,
 ) -> frozenset[str]:
     """The empty automatic fields the ``identifier`` set does not fill."""
     routed = dict(policy.destinations)
@@ -441,7 +453,9 @@ def _unfilled(
         return empty
     return empty - {
         value.field
-        for value in compile_rich_metadata_preview(policy, report, live).fields
+        for value in compile_rich_metadata_preview(
+            policy, report, live, genre_list
+        ).fields
         if value.outcome == "projected"
     }
 
@@ -452,19 +466,14 @@ def _mixes_format_words(
     destination: TargetDestination,
     field: RichFieldPreview,
 ) -> bool:
-    """Whether the elected genre list holds a format word such as "Audiobook".
+    """Whether a record the elected genre list cites names a format word,
+    such as "Audiobook", among its genres.
 
     Such a source mixes other labels into its genres, so its list stays the
-    owner's choice (#2898). The list is read as its source names it, as
-    Automatic reads it (ADR-0118, decision 10).
+    owner's choice (#2898).
     """
-    if destination is not TargetDestination.GENRES:
-        return False
-    return any(
-        audiobook_format_only_genres((genre,))
-        for alternative in source_named_genre_result(report, level).alternatives
-        if alternative.alternative_id == field.source_candidate_id
-        for genre in cast("Sequence[object]", alternative.value.value)
+    return destination is TargetDestination.GENRES and cites_format_words(
+        report, field.source_evidence_references, level
     )
 
 
@@ -498,6 +507,7 @@ def derive_level(
         or case.report_id != report.report_id
     ):
         raise LevelProposalSetError("level derivation input is invalid")
+    genre_list = starter_genre_list() if genre_list is None else genre_list
     evidence = cast("LevelEvidence", level_evidence(report, level))
     level_set = evaluate_report(
         report,
@@ -506,11 +516,18 @@ def derive_level(
         work_identity_level=level,
         derived_epoch=live.derived_epoch,
         genre_list=genre_list,
+        reads_held_genres=reads_held_genres(policy),
     )
     lineage = _lineage(level_set, evidence)
     identity, document = level_proposal_set_document(live, level_set, level, lineage)
     decision_set_id, live_outcome = _outcomes(
-        case, live, report, policy, policy_generation, WorkIdentityLevel.IDENTIFIER
+        case,
+        live,
+        report,
+        policy,
+        policy_generation,
+        WorkIdentityLevel.IDENTIFIER,
+        genre_list,
     )
     live_dispositions = _dispositions(live_outcome)
     _, level_outcome = _outcomes(
@@ -520,6 +537,7 @@ def derive_level(
         policy,
         policy_generation,
         level,
+        genre_list,
     )
     level_alternatives = {
         cast("str", entry["alternative_id"]): entry for entry in lineage

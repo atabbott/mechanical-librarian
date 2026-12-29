@@ -46,7 +46,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v42"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v43"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -187,6 +187,28 @@ _RULE_TABLE = {
         "language_gate": "stated_source_language_or_marketplace",
         "language_gate_refusal": "candidate_language_differs",
         "ebook_unchanged": True,
+    },
+    # Automatic reads genres through the library's genre list under every
+    # option, as the owner's question does (#1347, ADR-0118 decision 9).
+    "genres_list_reading": {
+        "execution": "rich_metadata_preview",
+        "media": ["audiobook", "ebook"],
+        "list": "the_list_the_proposal_set_was_read_under",
+        "source_genres": "the_elected_genres_alternative",
+        "fill_empty": "source_genres",
+        "add": "tidy_then_source_genres_not_held",
+        "replace": "source_genres",
+        "tidy_unknown_name": "kept_in_place",
+        "tidy_left_out_name": "removed",
+        "tidy_listed_name": "its_genres_in_place_in_list_order",
+        "tidy_same_key_name_keeps_its_spelling": True,
+        "tidy_reorders": False,
+        "replace_keeps_unknown_names": False,
+        "empty_result_keeps_present": True,
+        "most_genres": 32,
+        "oversized_refusal": "target_projection_oversized",
+        "sources_sharing_no_genre_refusal": "ambiguous_evidence",
+        "no_source_genre_refusal": "no_candidate",
     },
     "audiobook_language_gate": {
         "known_language": [

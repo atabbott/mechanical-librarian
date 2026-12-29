@@ -151,6 +151,109 @@ describe('Policy route', () => {
     expect(within(series).queryByText('Main series:', { selector: 'strong' })).toBeNull()
   })
 
+  // The three genre choices, each read through the genre list (#1347).
+  const genresState = (option: 'fill_empty' | 'add' | 'replace'): PolicyStateView => ({
+    schema_version: 'metadata-policy-notebook-v2',
+    policy_id: 'policy-1',
+    profile: { name: 'Default', options: { genres: option }, destinations: { genres: 'ask' } },
+    rich_qualification: (['fill_empty', 'add', 'replace'] as const).map((value) => ({
+      automatic_available: true,
+      candidate_sha256: 'a'.repeat(64),
+      disposition: 'passing_automatic',
+      field: 'genres',
+      operation_scope: value === 'fill_empty' ? 'fill' : value,
+      option: value,
+    })),
+    audiobook_qualification: [
+      ...(['fill_empty', 'add', 'replace'] as const).flatMap((value) =>
+        (value === 'fill_empty'
+          ? (['fill', 'preserve'] as const)
+          : (['fill', 'preserve', 'normalize', 'add', 'replace'] as const)
+        ).map((operation) => ({
+          automatic_available: true,
+          destination: 'genres' as const,
+          field: 'genres' as const,
+          identity: `genres:${value}:audiobook_genres_${operation}`,
+          operation,
+          option: value,
+          record_sha256: 'd'.repeat(64),
+        })),
+      ),
+      ...inertAudiobookQualification,
+    ],
+  })
+  it.each([
+    [
+      'fill_empty',
+      'Fill only',
+      'Fills empty genres.',
+      'Fills empty genres, or genres that name only the format.',
+    ],
+    [
+      'add',
+      'Tidy and add',
+      'Renames, removes and adds genres through your genre list.',
+      'Renames, removes and adds genres through your genre list.',
+    ],
+    [
+      'replace',
+      'Replace',
+      "Replaces genres with the sources' genres.",
+      "Replaces genres with the sources' genres.",
+    ],
+  ] as const)(
+    'says what Automatic does to genres under %s, for ebooks and audiobooks',
+    async (option, label, ebooks, audiobooks) => {
+      const user = userEvent.setup()
+      renderRoute('/policy?section=curation', {
+        ...createHttp(),
+        getPolicyState: vi.fn(async () => genresState(option)),
+      })
+      const genres = await screen.findByRole('region', { name: 'Genres' })
+      expect(
+        within(genres).getByText("Use the sources' genres, named as your genre list names them."),
+      ).toBeVisible()
+      expect(within(genres).getByRole('combobox', { name: 'Genres option' })).toHaveTextContent(
+        label,
+      )
+      const scope = genres.querySelector('.cm-policy-media-scope')
+      // One line where both kinds of book read the same.
+      expect(scope?.textContent).toBe(
+        ebooks === audiobooks
+          ? `Automatic on ebooks and audiobooks: ${ebooks}`
+          : `Automatic on ebooks: ${ebooks}Automatic on audiobooks: ${audiobooks}`,
+      )
+      // The qualification's operation words never show for genres.
+      expect(within(genres).queryByText('Audiobook operations')).toBeNull()
+      // The operations' own words never reach the genres line.
+      expect(scope?.textContent).not.toMatch(/keep current|normalise|Add only/u)
+      await user.click(within(genres).getByText('What this changes'))
+      expect(
+        within(genres).getByText(
+          'When two sources share no genre, Automatic leaves the genres to you.',
+        ),
+      ).toBeVisible()
+      expect(
+        [...genres.querySelectorAll('.cm-policy-disclosures li')].map((item) => item.textContent),
+      ).toEqual([
+        'Fill only: Fills Genres when it is empty or, on an audiobook, names only the format, such as Audiobook. Makes no change to genres already set.',
+        "Tidy and add: When a source gives a genre, adds the sources' genres and renames yours as your genre list names them. Removes names the list leaves out, keeps unknown names and never empties Genres.",
+        "Replace: Puts the sources' genres in place of the current ones. Makes no change when no source gives a genre.",
+      ])
+    },
+  )
+
+  it('says the two-sources sentence only on Genres', async () => {
+    const user = userEvent.setup()
+    renderRoute('/policy?section=curation', {
+      ...createHttp(),
+      getPolicyState: vi.fn(async () => genresState('add')),
+    })
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByText('What this changes'))
+    expect(within(tags).queryByText(/share no genre/u)).toBeNull()
+  })
+
   it('normalizes Policy deep links to the four protected semantic chapters', () => {
     expect(normalizePolicySearch({ section: 'publication' })).toEqual({ section: 'publication' })
     expect(normalizePolicySearch({ section: 'curation' })).toEqual({ section: 'curation' })
@@ -2070,7 +2173,7 @@ describe('Policy route', () => {
     expect(values('Genres')).toEqual({
       Current: ['Mystery'],
       'Active policy': ['No change'],
-      Draft: ['Mystery, Historical'],
+      Draft: ['Mystery · Historical'],
     })
     expect(values('Language')).toEqual({
       Current: ['Not set'],

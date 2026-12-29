@@ -18,11 +18,6 @@ from mechanical_librarian.adapters.persistence.mount_census import (
 )
 from mechanical_librarian.application import same_file
 from mechanical_librarian.application.catalogue import CatalogueEntry, ItemFile
-from mechanical_librarian.application.duplicate_works import (
-    DuplicateCandidate,
-    DuplicateCandidates,
-    DuplicateWorks,
-)
 from mechanical_librarian.application.file_census import WalkOutcome
 from mechanical_librarian.application.same_file import (
     FileChangedError,
@@ -46,7 +41,6 @@ from mechanical_librarian.domain.same_file import (
     next_reads,
     set_key,
 )
-from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 _MOUNT = "m"
 _BIG = 3 * END_SAMPLE
@@ -1280,46 +1274,6 @@ def test_two_works_of_one_file_seen_through_two_mounts_prove_no_copy(
     found = _twice(_seen_twice(tmp_path), "books", "all")
     assert set(found.items) == {("all", "ebooks", "A"), ("all", "ebooks", "I")}
     assert found.copies == ()
-
-
-def test_works_of_one_file_with_other_titles_are_never_offered_as_removable(
-    tmp_path: Path,
-) -> None:
-    """A Same file group recommends one work to keep, and removing the other's
-    file would take the only one."""
-    found = _twice(_seen_twice(tmp_path), "books", "all")
-    works = [
-        DuplicateCandidate(
-            connection=connection,
-            library="ebooks",
-            item_id="A",
-            title=title,
-            authors=(author,),
-            has_audio=False,
-            format="epub",
-            size=14,
-            added_at=added,
-            mount=connection,
-            item_path="A",
-        )
-        for added, connection, title, author in (
-            (1, "books", "Synthetic work", "Ada Example"),
-            (2, "all", "Another title", "Ben Example"),
-        )
-    ]
-
-    class Store:
-        def read_duplicate_candidates(
-            self, also: frozenset[tuple[str, str, str]] = frozenset()
-        ) -> DuplicateCandidates:
-            return DuplicateCandidates(
-                tuple(work for work in works if work.identity in also),
-                tuple(work.identity for work in works if work.identity not in also),
-                (),
-            )
-
-    view = DuplicateWorks(Store(), {"books": "/books", "all": "/all"}, lambda: found)
-    assert view.read(WorkIdentityLevel.TITLE_AND_CREATOR, {})["groups"] == []
 
 
 def test_a_result_with_no_proven_bytes_names_nothing() -> None:

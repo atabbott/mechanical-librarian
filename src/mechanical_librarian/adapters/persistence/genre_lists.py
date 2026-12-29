@@ -44,6 +44,12 @@ from mechanical_librarian.domain.genre_list import (
     genre_name_key,
     starter_effective_list,
 )
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
+    reads_held_genres,
+    resolve_policy,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 
@@ -259,9 +265,41 @@ def genre_list_current(
             derived_epoch=proposal.derived_epoch,
             genre_list=effective.reader,
             level_fills=proposal.level_fills,
+            reads_held_genres=resolution_reads_held_genres(
+                connection, proposal.resolved_policy_id, library
+            ),
         ).to_json()
         == proposal.to_json()
     )
+
+
+def resolution_reads_held_genres(
+    connection: sqlite3.Connection, resolved_policy_id: str, library: str
+) -> bool:
+    """Whether the resolution a set was evaluated under has Automatic decide
+    genres from the names a work holds (#1347 S8): a stored resolution, or,
+    as a first generation stores none, the built-in policy or a saved one
+    resolved for the library. Any other is refused, never read as False."""
+    row = connection.execute(
+        "SELECT document FROM metadata_policy_resolutions "
+        "WHERE resolved_policy_id=? LIMIT 1",
+        (resolved_policy_id,),
+    ).fetchone()
+    if row is not None:
+        return reads_held_genres(ResolvedMetadataPolicy.from_data(json.loads(row[0])))
+    for profile in (
+        MetadataPolicyProfile.builtin(),
+        *(
+            MetadataPolicyProfile.from_data(json.loads(document))
+            for (document,) in connection.execute(
+                "SELECT document FROM metadata_policy_drafts"
+            )
+        ),
+    ):
+        resolved = resolve_policy(profile, library)
+        if resolved.resolved_id == resolved_policy_id:
+            return reads_held_genres(resolved)
+    raise GenreListError("proposal policy resolution is unavailable")
 
 
 def record_proposal_genre_list(
@@ -296,12 +334,11 @@ GENRE_NAME_USES_SQL = (
     + _LIBRARY_GENRE_NAMES_SQL
     + _STILL_HELD_SQL
 )
-# What a change can move: each offered value with the work and the report
-# Library shows for it.
-GENRE_OFFERED_VALUES_SQL = (
-    "SELECT ml.connection_name,ml.item_id,ml.report_id,gn.name "
+# What a change can move: each value a work holds or is offered, with the
+# work and the report Library shows for it.
+GENRE_NAMED_VALUES_SQL = (
+    "SELECT ml.connection_name,ml.item_id,ml.report_id,gn.origin,gn.name "
     + _LIBRARY_GENRE_NAMES_SQL
-    + " AND gn.origin='offered'"
 )
 # The forms a token names in one library: binds the library and the token.
 GENRE_TOKEN_FORMS_SQL = (
@@ -420,7 +457,8 @@ def record_genre_list_change(
     documents: ActivityDocuments | None = None,
 ) -> tuple[GenreListChangeOutcome, tuple[str, ...]]:
     """Check one change, append it, and send back to the proposal stage the
-    works whose offered values it reads otherwise (contract 3.1).
+    works whose offered values it reads otherwise (contract 3.1), and those
+    holding one where Automatic tidies genres (#1347 S8).
 
     Call it inside the caller's write transaction. Every refusal is raised
     before any row is written. Returns the outcome and the restarted works.
@@ -491,16 +529,26 @@ def _restart_changed_works(
     restart: Restart,
 ) -> tuple[str, ...]:
     """Restart each work whose current report offers a value the change reads
-    otherwise; unknown and left out both read as no genre (contract 3.1)."""
-    offered = connection.execute(GENRE_OFFERED_VALUES_SQL, (library,)).fetchall()
-    moved: dict[str, bool] = {}
+    otherwise (contract 3.1), or, where Automatic decides genres from the
+    names a work holds, holds one (#1347 S8). An offered value that is unknown
+    or left out offers no genre either way; a held one is kept when unknown
+    and dropped when left out by Tidy and add, so it is told apart."""
+    reads_held = _automatic_reads_held_genres(connection, library)
+    named = connection.execute(GENRE_NAMED_VALUES_SQL, (library,)).fetchall()
+    moved: dict[tuple[str, str], bool] = {}
     candidates: dict[tuple[str, str], str] = {}
-    for connection_name, item_id, report_id, value in offered:
-        if value not in moved:
-            moved[value] = (before.reader.read(value) or ()) != (
-                after.reader.read(value) or ()
+    for connection_name, item_id, report_id, origin, value in named:
+        if origin == "held" and not reads_held:
+            continue
+        if (origin, value) not in moved:
+            read_before = before.reader.read(value)
+            read_after = after.reader.read(value)
+            moved[(origin, value)] = (
+                read_before != read_after
+                if origin == "held"
+                else (read_before or ()) != (read_after or ())
             )
-        if moved[value]:
+        if moved[(origin, value)]:
             candidates[(connection_name, item_id)] = report_id
     restarted: list[str] = []
     for (connection_name, item_id), report_id in sorted(candidates.items()):
@@ -510,3 +558,34 @@ def _restart_changed_works(
         if outcome == "restarted" and work_id is not None:
             restarted.append(work_id)
     return tuple(restarted)
+
+
+def _automatic_reads_held_genres(connection: sqlite3.Connection, library: str) -> bool:
+    """Whether the library's current resolution sends genres to Automatic
+    under an option that reads the names a work holds."""
+    resolved = current_library_resolution(connection, library)
+    return resolved is not None and reads_held_genres(resolved)
+
+
+def current_library_resolution(
+    connection: sqlite3.Connection, library: str
+) -> ResolvedMetadataPolicy | None:
+    """The active policy's resolution for a library: the one stored at the
+    current generation, or, for a library none of whose books was proposed
+    since the policy was saved, the saved policy resolved for it, as
+    preparation does (#2941), though without a configured override, which
+    only its first proposal reads. None before any policy is active."""
+    row = connection.execute(
+        "SELECT r.document,d.document FROM metadata_policy_state s "
+        "JOIN metadata_policy_drafts d ON d.policy_id=s.active_policy_id "
+        "LEFT JOIN metadata_policy_resolutions r "
+        "ON r.generation=s.generation AND r.library_name=? WHERE s.singleton=1",
+        (library,),
+    ).fetchone()
+    if row is None:
+        return None
+    return (
+        resolve_policy(MetadataPolicyProfile.from_data(json.loads(row[1])), library)
+        if row[0] is None
+        else ResolvedMetadataPolicy.from_data(json.loads(row[0]))
+    )

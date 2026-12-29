@@ -98,6 +98,7 @@ from mechanical_librarian.domain.field_effect import (
     field_value_version,
     validate_effect_value,
 )
+from mechanical_librarian.domain.genre_list import starter_genre_list
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
@@ -8644,13 +8645,16 @@ def test_audiobook_pair_recomputed_plan_tamper_still_refuses_persist(
     assert not audiobook_pair.patches()
 
 
-@pytest.mark.parametrize("genre", ("Fantasy", "Hard Sci-Fi"))
+@pytest.mark.parametrize(
+    ("genre", "written"),
+    (("Fantasy", "Fantasy"), ("Hard Sci-Fi", "Hard Science Fiction")),
+)
 def test_an_unaccepted_recording_writes_its_one_genre_list(
-    effects: _EffectEnvironment, genre: str
+    effects: _EffectEnvironment, genre: str, written: str
 ) -> None:
     """Every other field routed to Automatic beside it still asks (#2898).
 
-    A genre the list reads as another is written as its source names it.
+    A genre the list reads as another is written as the list reads it (#1347).
     """
     from tests.support.genre_reports import audiobook_genre_report
 
@@ -8670,7 +8674,7 @@ def test_an_unaccepted_recording_writes_its_one_genre_list(
     authority = PersistedFieldEffectAuthority(effects.repository)
     snapshot = authority.resolve(decision)
     assert snapshot.pre_value == ["Audiobook"]
-    assert snapshot.decision_value == {"kind": "list", "value": [genre]}
+    assert snapshot.decision_value == {"kind": "list", "value": [written]}
     effects.repository.grant_field_effect_consents(
         "primary", ("audio",), ("genres",), 5
     )
@@ -8861,7 +8865,7 @@ def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, chan
     outcome = ShadowOutcomeSet.from_json(raw)
     for source in audiobook_pair.decisions.values():
         assert _automatic_decision_value(
-            source, case, audiobook_pair.report, proposal, outcome
+            source, case, audiobook_pair.report, proposal, outcome, starter_genre_list()
         )
     report = audiobook_pair.report
     members = list(outcome.outcomes)
@@ -8961,7 +8965,9 @@ def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, chan
             bundle_id=bundle,
         )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
-        _automatic_decision_value(decision, case, report, proposal, altered)
+        _automatic_decision_value(
+            decision, case, report, proposal, altered, starter_genre_list()
+        )
     assert not audiobook_pair.patches()
 
 
@@ -9361,9 +9367,9 @@ def test_audiobook_selected_sources_survive_reopen_and_refuse_resealed_authority
             ).fetchone()[0]
         )
         assert (
-            _automatic_decision_value(decision, case, report, proposal, outcome)[
-                "value"
-            ]
+            _automatic_decision_value(
+                decision, case, report, proposal, outcome, starter_genre_list()
+            )["value"]
             == expected
         )
         from mechanical_librarian.application.review_web import (
@@ -9583,7 +9589,9 @@ def test_audiobook_selected_sources_survive_reopen_and_refuse_resealed_authority
         forged = AutomaticDecision.create(**arguments)
         forged = AutomaticDecision.from_json(forged.to_json())
         with pytest.raises(FieldEffectError, match="authority_binding"):
-            _automatic_decision_value(forged, case, report, proposal, forged_outcome)
+            _automatic_decision_value(
+                forged, case, report, proposal, forged_outcome, starter_genre_list()
+            )
         with monkeypatch.context() as forged_snapshot:
             forged_snapshot.setattr(
                 repository._review_projections,

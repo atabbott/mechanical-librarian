@@ -8,8 +8,9 @@ import { coverNoteLabel, languageName } from './labels'
 import { readableCategory } from './policyFields'
 
 // A language value reads by its name, `English (en)` (#1286).
-// A preview value as Activity states one: a list joined, a series as
-// `Name (sequence)`, never as raw JSON (#1286).
+// A preview value as the case page states one: a list of names joined with
+// ` · `, as displayValue joins it, a series as `Name (sequence)`, never as raw
+// JSON (#1286, #1347).
 const previewValue = (value: unknown, language = false): string => {
   if (value === null || value === undefined || value === '') return 'Not set'
   if (typeof value === 'string') return language ? languageName(value) : value
@@ -18,7 +19,7 @@ const previewValue = (value: unknown, language = false): string => {
   if (Array.isArray(value)) {
     if (!value.length) return 'Not set'
     if (value.every((item) => typeof item === 'string'))
-      return value.map((item) => (language ? languageName(item) : item)).join(', ')
+      return value.map((item) => (language ? languageName(item) : item)).join(' · ')
     const series = value.map((item: unknown) =>
       typeof item === 'object' &&
       item !== null &&

@@ -274,6 +274,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # unconfirmed run that pauses a service, and the codes of a question left
     # out at the limit (#2278).
     78: ("5fcdf614079898762387826c1043bec90ff49d51046336c046e7e559c5c04fa3", 2278),
+    # Automatic reads genres through the genre list, and the F46 record names
+    # Tidy and add's audiobook renames (#1347).
+    79: ("08db7d14ff32d42624ddd00fc3a8138eebf9ae79f04285cbdba0f8264f5e6821", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

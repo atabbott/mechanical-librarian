@@ -135,10 +135,11 @@ def test_the_chosen_level_writes_an_empty_description(
     assert target.read(operation.plan).value == SYNOPSIS
 
 
-def test_the_chosen_level_writes_genres_as_the_source_names_them(
+def test_the_chosen_level_writes_genres_through_the_genre_list(
     tmp_path: Path,
 ) -> None:
-    """The check before a write reads the level's records as named (#1347)."""
+    """The check before a write reads the level's records through the list
+    the set was read with (#1347)."""
     genres = tuple(
         _claim("refused-1", ClaimKind.GENRE, value, raw_order=3 + index)
         for index, value in enumerate(("Hard Sci-Fi", "Fantasy & Magic"))
@@ -162,7 +163,7 @@ def test_the_chosen_level_writes_genres_as_the_source_names_them(
         library.now[0] = 51
         scheduler.schedule()
         operation = _plan(library, AutomaticDecision.from_json(document))
-        assert operation.plan.desired_value == ["Hard Sci-Fi", "Fantasy & Magic"]
+        assert operation.plan.desired_value == ["Fantasy", "Hard Science Fiction"]
         target.seed(operation.plan)
         assert service.apply(operation.plan.plan_id).state == "verified"
 
