@@ -10,7 +10,7 @@ import pytest
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.dropped_volume import series_name_in_own_title
-from mechanical_librarian.domain.metadata_report import TargetDestination
+from mechanical_librarian.domain.metadata_report import TargetDestination, TargetSeries
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.audiobook_reports import publish_audiobook_preview
@@ -162,12 +162,8 @@ def test_a_series_the_title_does_not_repeat_is_still_taken_alone() -> None:
         for value in combination.selections
         if value.destination is TargetDestination.SERIES
     )
-    assert [
-        member.name
-        for value in series.alternatives
-        if value.alternative_id == taken
-        for member in value.value.value
-    ] == ["Harbour Saga"]
+    (value,) = (value for value in series.alternatives if value.alternative_id == taken)
+    assert value.value.value == (TargetSeries("Harbour Saga", "1"),)
 
 
 @pytest.mark.parametrize(

@@ -401,8 +401,7 @@ ISBN. The last two still ask when a record is of another edition. Automatic
 records the conflict without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
-series beside a kept title. So may one inside the book's own title, but not a
-label. That grants no title change, sequence exemption or series merge.
+series beside a kept title. So may one the title holds as its own words. That grants no title change, sequence exemption or series merge.
 
 ## Authors and narrators
 
