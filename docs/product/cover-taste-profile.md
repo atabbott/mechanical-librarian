@@ -3,8 +3,8 @@
 Covers → Taste profile shows the taste profile a vision model wrote from the
 covers you chose and passed over, and lets you edit it. A second vision model
 compares each work's covers with it and [suggests switches](#suggestions), or
-[switches covers itself](#automatic-switching) once you turn that on and its
-check passes; until then it only suggests (#1372). The tab has no count, and
+[switches covers itself](#automatic-switching) once you turn that on (#1372).
+The tab has no count, and
 the other tabs keep theirs while it is open. It belongs to the [review
 experience](review-experience.md); what the model receives is in the [AI trust
 boundary](../architecture/ai-boundary.md#taste-profile-builder).
@@ -34,7 +34,10 @@ failed in one line under "No taste profile yet", or above the profile in use,
 such as "The taste profile could not be written." ("could not be updated"
 beside a profile), and offers Try again. A daily limit or an unconfirmed charge
 names the local time to try again after, and Try again waits until then; after
-that time it reads as a build that was not written. A build refused because the
+that time it reads as a build that was not written. A new profile is first
+tried on up to 12 of your picks. One that goes against most of them is not
+used, and reads as one that could not be written or updated. A profile written
+before this check was added stays in use without being tried. A build refused because the
 model's service is out of credit is sent again when you choose Try again, which
 does not wait for the [paused service](../operations/review-case.md#covers).
 Try again counts against the daily limit, and focus moves to the build's state.
@@ -131,8 +134,9 @@ profile again, up to the daily limit, and Switching says so beside the box.
 While Current covers is Never, Suggest only is in force, Automatic is off and
 Switching links to it. Setting Never in Policy also sets Switching back to
 Suggest only; lifting Never leaves it there.
-Until your check passes, which a later release records, Automatic only
-suggests switches, and Switching says so.
+Two switches stay suggestions: one over an audiobook's confirmed cover, and one
+to a film or TV cover while the current cover and another choice are both good
+covers.
 
 Choosing Automatic first opens a preview above the rules and saves nothing. It
 shows up to 5 switches the profile would make among at most 100 covers already

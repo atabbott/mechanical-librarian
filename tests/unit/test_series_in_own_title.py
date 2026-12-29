@@ -12,6 +12,9 @@ from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.dropped_volume import series_name_in_own_title
 from mechanical_librarian.domain.metadata_report import TargetDestination, TargetSeries
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
+from mechanical_librarian.domain.rich_metadata_preview import (
+    _title_holds_the_one_series,
+)
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.audiobook_reports import publish_audiobook_preview
 from tests.support.same_name_series import same_name_series_report
@@ -261,3 +264,32 @@ def test_a_series_held_by_its_label_in_the_title_says_so(tmp_path: Path) -> None
         "abstention",
         "series_repeats_title",
     )
+
+
+@pytest.mark.parametrize(
+    ("positions", "second_series", "one"),
+    (
+        (("1",), None, True),
+        # Two positions, or a list of two series, is more than the title's name.
+        (("1", "3"), None, False),
+        (("1",), ("Harbour Songs", "2"), False),
+    ),
+)
+def test_only_one_offered_series_is_named_as_the_titles(
+    positions: tuple[str, ...], second_series: tuple[str, str] | None, one: bool
+) -> None:
+    report = same_name_series_report(
+        "ebook",
+        name="Tide Cycle",
+        ebook_title="The Glass Harbour (Tide Cycle)",
+        positions=positions,
+        second_series=second_series,
+    )
+    (series,) = (
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.SERIES
+    )
+
+    assert series.reasons == ("no_safe_bibliographic_combination",)
+    assert _title_holds_the_one_series(report, series) is one

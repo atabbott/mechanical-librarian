@@ -49,6 +49,7 @@ import sqlite3
 import tempfile
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -81,6 +82,10 @@ from mechanical_librarian.application.cover_taste_build import CoverTasteBuildSe
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
 )
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.genre_answers import (
@@ -333,6 +338,20 @@ class _TasteBuilder:
         sections = {"drawn_to": ["Calm colour."], "avoid": ["Busy layouts."]}
         return TasteBuildReply(
             {"sections": {"keep_or_switch": [], "trade_offs": [], **sections}}, True
+        )
+
+    def run_taste_judge(
+        self,
+        _profile: bytes,
+        _request: AdmittedTasteJudgeRequest,
+        *,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        """The check of the new profile on the owner's picks (#1418). The
+        fixture was frozen before it, so no charge of it is opened."""
+        return TasteJudgeReply(
+            '{"decision":"abstain","candidate":null,"confidence":50,"rules":[1]}', True
         )
 
     def close(self) -> None:

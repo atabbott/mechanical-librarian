@@ -394,11 +394,11 @@ different one each have enough support to be chosen, the title is your choice.
 
 When the ISBN and title conflict on something material, the title stays your
 choice even if a proposed value equals the current title. The current title is
-kept in three cases: two or more sources state it and outnumber every other;
-your file and two sources state it, one found by the book's own ISBN, and one
-source disagrees; or no other title is offered, nor given by the book's own
-ISBN. The last two still ask when a record is of another edition. Automatic
-records the conflict without suspending automatic titles.
+kept when two or more sources state it and outnumber every other; your file and
+two sources state it, one found by the book's own ISBN, and one source
+disagrees; or no other title is offered, nor given by its ISBN. The last two
+still ask when a record is of another edition. Automatic records the conflict
+without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
 series beside a kept title. So may one within the title's own words. That
@@ -755,9 +755,9 @@ Switching on Taste profile lets your taste profile switch covers
 automatically too. It is Suggest only by default. Under Automatic, "Only
 covers with a fault", when ticked, lets the profile switch a cover only to cure
 a fault the measured rules found; cleared, it also lets the profile switch a
-cover with no fault. Switching by taste needs its own qualification, and no
-release has it yet, so until then every taste switch stays a suggestion. A
-switch is tied to the profile version that chose it. If you go back to Suggest
+cover with no fault. A film or TV cover stays a suggestion while the current
+cover and another choice are both good covers: ones with colour that are not a
+placeholder. A switch is tied to the profile version that chose it. If you go back to Suggest
 only before the switch is written, it is withdrawn and shows as a suggestion
 again; if the profile changes first, it is withdrawn and the work is checked
 again under the new version. Switched names the profile version behind each
