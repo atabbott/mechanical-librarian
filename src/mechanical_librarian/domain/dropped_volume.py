@@ -68,14 +68,29 @@ _SERIES_WORDS: Final = frozenset(
 )
 _SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
 # What parts a title's own name from a label, a subtitle or a series beside it.
-_TITLE_PARTS: Final = re.compile(r"[:;,()\[\]{}|/]|\s[-\u2013\u2014]\s")
-_POSSESSIVE: Final = re.compile(r"['\u2019]s\b", re.IGNORECASE)
-# Words that only say what a book is when they close a title after a series
-# name: "The Glass Harbour a Tide Cycle Novel".
-_BOOK_WORDS: Final = frozenset(
-    "adventure book books mystery novel novella novels saga stories story tale "
-    "tales thriller".split()
+# A full stop does so before a space, but not after an initial, "Dr" or "Mrs".
+_TITLE_PARTS: Final = re.compile(
+    r"[:;,()\[\]{}<>|/~\u2014\u2015\u2022\u00b7\u301c\u201c\u201d\u201e\u00ab\u00bb]"
+    r"|[\u3008-\u3011\u3014-\u301b]|\s[-\u2013]|[-\u2013]\s"
+    r"|(?<!\b\w)(?<!\b\w\w)(?<!\bmrs)[.!?]\s"
 )
+_POSSESSIVE: Final = re.compile(r"['\u2019]s\b", re.IGNORECASE)
+# Words that only say what a book is beside a series name: "The Glass Harbour a
+# Tide Cycle Novel", "A Tale of the Tide Cycle".
+_BOOK_WORDS: Final = frozenset(
+    "adventure book books krimi mystery novel novela novella novelle novels roman "
+    "romance saga short stories story tale tales thriller".split()
+)
+# Words that with a series name only name the whole of it or a set of its books:
+# "The Complete Tide Cycle", "Tide Cycle Omnibus", "Tide Cycle Sammelband".
+_SET_WORDS: Final = frozenset(
+    "a an and of the all book books box boxed boxset bundle chronicles collected "
+    "collection compendium complete edition entire full novellas novels omnibus "
+    "saga set sets short stories tales volumes whole "
+    "gesamtausgabe komplett komplette sammelband integral integrale integrales "
+    "completa completo coffret".split()
+)
+_SEASON_WORDS: Final = frozenset({"episode", "saison", "season", "staffel"})
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -176,9 +191,13 @@ def series_name_in_own_title(title: str, name: str) -> bool:
     """Whether a title's own name holds a series name as part of it (#3000).
 
     "Tide Cycle and the Glass Harbour" does. A label does not: the name in
-    brackets or after a colon, comma or dash, the name alone, the name with a
-    volume number, or the name before a closing word such as "Novel".
+    brackets or after a colon, comma, dash or full stop, the name alone, the
+    name with a volume number, or the name beside a word such as "Novel". Nor
+    does a set, such as "The Complete Tide Cycle". A name cut short ("The Tide
+    That ...") is no name at all.
     """
+    if name.rstrip().endswith(("...", "\u2026")):
+        return False
     # "Harbour's End" holds "Harbour".
     title, name = (_POSSESSIVE.sub("", text) for text in (title, name))
     own = next(
@@ -191,10 +210,13 @@ def series_name_in_own_title(title: str, name: str) -> bool:
         if words[index : index + len(inner)] != inner:
             continue
         before, after = words[:index], words[index + len(inner) :]
+        lead = [word for word in before if word not in {"a", "an", "the"}]
         return (
-            set(before + after) - _SERIES_WORDS != set()
+            not set(before + after) <= _SERIES_WORDS | _SET_WORDS
             and _volume_first(" ".join(after)) is None
+            and not (after and after[0] in _SEASON_WORDS)
             and not (before and after and set(after) <= _BOOK_WORDS | _SERIES_WORDS)
+            and not (lead[-1:] == ["of"] and set(lead[-2:-1]) & _BOOK_WORDS)
         )
     return False
 

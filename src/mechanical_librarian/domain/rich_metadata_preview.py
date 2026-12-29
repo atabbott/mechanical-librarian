@@ -1763,8 +1763,8 @@ def _corroborating_subtitle_references(
 def _title_holds_the_one_series(
     report: MetadataReport, result: ProposalResult
 ) -> bool:
-    """Whether the one series offered is held back only because the current
-    title states its name too (#3000): no source disagrees then."""
+    """Whether one series is offered, no source disagrees with it, and the
+    current title states its name (#3000)."""
     title = canonical_target_fields(report.target.fields)[TargetDestination.TITLE].value
     if (
         result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE

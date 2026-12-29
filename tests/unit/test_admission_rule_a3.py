@@ -1220,11 +1220,11 @@ def test_the_mirror_agrees_on_a_series_the_books_own_title_names(
     assert probe.failed == 0
     (replay,) = probe.cases.values()
     assert (replay.replay, replay.a3) == ("equal", ())
-    assert replay.combinations
-    assert not any(item.verdict for item in replay.combinations)
-    assert not any(
-        a3.clauses(item, same_name_rule=True) for item in replay.combinations
-    )
+    # The name is vetoed first, and allowed once no other series is left.
+    assert [item.verdict for item in replay.combinations] == [True, False]
+    assert [
+        bool(a3.clauses(item, same_name_rule=True)) for item in replay.combinations
+    ] == [True, False]
 
 
 def test_the_child_reports_a_stored_set_altered_off_the_a3_fields(

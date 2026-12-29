@@ -10240,6 +10240,44 @@ def _bibliographic_combinations(
     tuple[BibliographicCombination, ...],
     tuple[TargetDestination, ...],
 ]:
+    """Every safe combination of title, subtitle and series, and the fields no
+    safe one carries.
+
+    A series the book's own title names counts only when no other series can be
+    taken (#3000): it never competes with one the title does not repeat.
+    """
+    values, unresolved = _safe_combinations(
+        targets, results, observations, title_associations, title_kept, {}
+    )
+    if not title_kept or any(
+        selection.destination is TargetDestination.SERIES
+        and selection.kind is BibliographicSelectionKind.CANDIDATE
+        for value in values
+        for selection in value.selections
+    ):
+        return values, unresolved
+    record_titles: dict[str, set[str]] = {}
+    for observation in observations.get(TargetDestination.TITLE, ()):
+        if type(observation.value.value) is str:
+            record_titles.setdefault(observation.representation, set()).add(
+                observation.value.value
+            )
+    return _safe_combinations(
+        targets, results, observations, title_associations, title_kept, record_titles
+    )
+
+
+def _safe_combinations(
+    targets: dict[TargetDestination, TargetField],
+    results: dict[TargetDestination, ProposalResult],
+    observations: dict[TargetDestination, tuple[_Observed, ...]],
+    title_associations: Mapping[str, str],
+    title_kept: bool,
+    record_titles: Mapping[str, set[str]],
+) -> tuple[
+    tuple[BibliographicCombination, ...],
+    tuple[TargetDestination, ...],
+]:
     alternative_index = {
         destination: {
             (
@@ -10307,12 +10345,6 @@ def _bibliographic_combinations(
         # unresolved title with a preserving alternative otherwise raises.
         and results[TargetDestination.TITLE].outcome is ProposalOutcome.KEEP
     )
-    record_titles: dict[str, set[str]] = {}
-    for observation in observations.get(TargetDestination.TITLE, ()):
-        if type(observation.value.value) is str:
-            record_titles.setdefault(observation.representation, set()).add(
-                observation.value.value
-            )
     for representation, represented in sorted(members.items()):
         own_titles = frozenset(record_titles.get(representation, ()))
         component_destinations = represented.keys() & {

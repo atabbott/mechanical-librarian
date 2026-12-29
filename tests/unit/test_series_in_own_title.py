@@ -30,6 +30,9 @@ _TITLE = "Tide Cycle and the Glass Harbour"
         ("The Harbour Mystery", "Harbour"),
         ("Return to the Tide-Cycle", "Tide Cycle"),
         ("Tide Cycle Rising: A Novel", "The Tide Cycle"),
+        ("Dr. Tide Cycle Returns", "Tide Cycle"),
+        ("Mrs. Harbour Returns", "Harbour"),
+        ("The Complete Guide to Tide Cycle", "Tide Cycle"),
     ),
 )
 def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
@@ -55,6 +58,32 @@ def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
         ("The Glass Harbour", "Tide Cycle"),
         ("Tidecycles", "Tide Cycle"),
         ("The Glass Harbour", ""),
+        # Other brackets, dashes and stops.
+        ("The Glass Harbour\u2014Tide Cycle", "Tide Cycle"),
+        ("The Glass Harbour- Tide Cycle", "Tide Cycle"),
+        ("The Glass Harbour \u00abTide Cycle\u00bb", "Tide Cycle"),
+        ("The Glass Harbour \u201cTide Cycle\u201d", "Tide Cycle"),
+        ("The Glass Harbour \u2022 Tide Cycle", "Tide Cycle"),
+        ("The Glass Harbour. Tide Cycle", "Tide Cycle"),
+        ("ガラスの港【潮の輪】", "潮の輪"),
+        ("ガラスの港「潮の輪」", "潮の輪"),
+        # Labels with no mark before them.
+        ("Das Glashaus ein Tide Cycle Roman", "Tide Cycle"),
+        ("The Glass Harbour A Tide Cycle Short Story", "Tide Cycle"),
+        ("The Glass Harbour A Novel of the Tide Cycle", "Tide Cycle"),
+        ("Tide Cycle Season 2", "Tide Cycle"),
+        ("Second Book of the Tide Cycle", "Tide Cycle"),
+        # The whole series, or a set of it.
+        ("The Complete Tide Cycle", "Tide Cycle"),
+        ("Tide Cycle Compendium", "Tide Cycle"),
+        ("Tide Cycle Gesamtausgabe", "Tide Cycle"),
+        ("Tide Cycle Intégrale", "Tide Cycle"),
+        ("Tide Cycle Saga", "Tide Cycle"),
+        ("The Tide Cycle Short Stories", "Tide Cycle"),
+        ("The Complete Tide Cycle Boxed Set", "Tide Cycle"),
+        # A series name cut short.
+        ("The Tide That Sang", "The Tide That ..."),
+        ("The Tide That Sang", "The Tide That\u2026"),
     ),
 )
 def test_a_label_or_another_word_is_not(title, name) -> None:
@@ -87,6 +116,44 @@ def test_the_series_is_offered_beside_the_kept_title() -> None:
         is not ProposalOutcome.UNRESOLVED_CHOICE
     )
     assert len(proposal.bibliographic_combinations) == 1
+
+
+def test_a_series_the_title_does_not_repeat_is_still_taken_alone() -> None:
+    """The name inside the title never competes with it: that would ask about
+    a series that was filled before."""
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=_TITLE,
+            providers=tuple(
+                _bibliographic_source(
+                    source,
+                    f"edition-{source}",
+                    titles=(_TITLE,),
+                    series=name,
+                    sequence="1",
+                )
+                for source, name in (
+                    ("first", "Harbour Saga"),
+                    ("second", "Tide Cycle"),
+                )
+            ),
+        )
+    )
+    (combination,) = proposal.bibliographic_combinations
+    series = next(
+        value for value in proposal.results if value.destination.value == "series"
+    )
+    taken = next(
+        value.alternative_id
+        for value in combination.selections
+        if value.destination is TargetDestination.SERIES
+    )
+    assert [
+        member.name
+        for value in series.alternatives
+        if value.alternative_id == taken
+        for member in value.value.value
+    ] == ["Harbour Saga"]
 
 
 @pytest.mark.parametrize(

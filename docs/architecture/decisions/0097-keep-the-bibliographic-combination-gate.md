@@ -279,15 +279,20 @@ lets that series fill an empty field beside the title. All of these must hold:
 
 - the current title is kept, set to Ignore or masked, as for the same-name
   rule of #1099;
-- the name stands in the title's own name, before any bracket, colon, comma
-  or dash, with at least one other word of the title's own;
-- it is not the name with a volume number or a closing word such as "Series"
-  or "Novel" ("Tide Cycle 2", "Tide Cycle Trilogy", "a Tide Cycle Novel");
+- the name stands in the title's own name, before any bracket, quotation mark,
+  colon, comma, dash or full stop, with at least one other word of the title's
+  own;
+- the title is not the name with a volume number, a word that only says what
+  the book is, or a word for the whole series or a set of it ("Tide Cycle 2",
+  "a Tide Cycle Novel", "The Complete Tide Cycle");
 - the record that gives the series writes the name in its own title the same
-  way.
+  way;
+- no other series can be taken, so a series that was filled stays filled.
 
-A subtitle or series number repeated in the title, a new title and a filled
-series field are refused as before. What may then be written is unchanged:
+These words are fixed lists: a label with no mark before it and a word outside
+them reads as part of the title. A subtitle or series number repeated in the
+title, a new title and a filled series field are refused as before. The kept
+title beside the series is then settled too, and no longer asks. What may then be written is unchanged:
 Automatic still needs a record proven to be this book, and an ebook offered
 several series is still the owner's.
 
@@ -297,7 +302,7 @@ field and every other field keeps its own rule. For this rule only, a replay
 over a full library copy, with every series it fills checked by AI against
 public sources, replaces the owner labels of Decision 6 and ADR-0092.
 
-A series still held back because the current title states its name says so
+A series still held back while the current title states its name says so
 (`series_repeats_title`), where it used to say that the sources disagree.
 
 **Versions.** The proposal policy moves to `fixed-conservative-v72`.
