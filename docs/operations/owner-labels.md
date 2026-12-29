@@ -239,9 +239,10 @@ and how many changed since you judged them, then the share right with its
 Wilson 95% lower limit, and PASS, FAIL, NOT FINISHED or CANNOT PASS. A label
 counts only while the list would still write the genres you judged. When any
 label changed since, it says "The list changed after these books were judged.
-Make a new sheet." and never gives PASS. The size and pass mark are yours to
-set. Until you set them, the check passes with 100 works judged and at most 4
-wrong, and fails as soon as 5 are wrong. `--wrong-list
+Make a new sheet." and never gives PASS. The check passes with 100 works
+judged and at most 4 wrong, and fails as soon as 5 are wrong. `--size` does not
+change that: a sheet of fewer than 100 works cannot pass, and of a larger one
+only the first 100 count. `--wrong-list
 ~/ml-labels/genres-wrong.tsv` also writes the wrong works, with their genres
 and source names, so you can correct the list. A field that starts with `=`,
 `+`, `-` or `@` begins with `'` there, so a spreadsheet shows it as text.
@@ -250,7 +251,8 @@ After you correct the list, make a new sheet to check it.
 The sheet and the wrong list hold your library's titles and genres. Only your
 user account can read them, and the tools refuse a path inside the checkout
 or one where a file already exists. Delete them when you have finished.
-`--size` and `--reserve` work as for the correctness sheet. `--origin` works
+`--size` (1 to 500) and `--reserve` set how many works the sheet asks about and
+how many more it holds. `--origin` works
 as under Options below, for each work's Library link.
 
 ## Options

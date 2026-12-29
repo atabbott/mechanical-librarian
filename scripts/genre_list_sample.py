@@ -138,6 +138,9 @@ NOTE_LENGTH = 1000
 DEFAULT_RESERVE = 30
 # A fresh seed is drawn below this when --seed is not given.
 SEED_RANGE = 1_000_000
+# The sheet's script holds its seed as a number, which past this rounds: its
+# labels file would name another draw.
+MOST_SEED = 2**53 - 1
 DEFAULT_ORIGIN = "http://localhost:8080"
 MEDIA = ("ebook", "audiobook")
 # Any generation after every stored one: whether the owner keeps Automatic
@@ -222,7 +225,7 @@ def _source_names(report: MetadataReport, candidate: ProposalAlternative) -> lis
         if claim.canonical is not None
     }
     for provider in report.providers:
-        for found in provider.candidates:
+        for found in (*provider.candidates, *provider.identity_refused_candidates):
             for claim in found.claims:
                 if claim.value is not None:
                     named[claim.reference] = (
@@ -741,7 +744,8 @@ input.addEventListener("change", () => {
     let value = null;
     try { value = JSON.parse(reader.result); } catch (error) {}
     if (!value || value.schema_version !== SCHEMA || !Array.isArray(value.works)
-      || !value.works.every(readable)) {
+      || !value.works.every(readable)
+      || new Set(value.works.map(w => w.key)).size !== value.works.length) {
       say("That file is not a labels file from this sheet. Choose one that "
         + "Save labels downloaded."); return;
     }
@@ -841,6 +845,15 @@ def _library_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _seed(value: str) -> int:
+    seed = correctness._seed(value)
+    if abs(seed) > MOST_SEED:
+        raise argparse.ArgumentTypeError(
+            f"give a whole number from -{MOST_SEED} to {MOST_SEED}"
+        )
+    return seed
+
+
 def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     parser = argparse.ArgumentParser(description=_DESCRIPTION)
     parser.add_argument(
@@ -874,7 +887,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     )
     parser.add_argument(
         "--seed",
-        type=correctness._seed,
+        type=_seed,
         help="the seed of a sheet to make again (default a new random one). "
         "Never use it after you change the list",
     )

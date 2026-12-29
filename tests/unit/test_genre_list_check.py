@@ -276,6 +276,8 @@ def test_genres_a_book_matching_level_fills_are_read(tmp_path: Path) -> None:
     (work,) = _library(_database(tmp_path / "store")).works
 
     assert work.written == ("Fantasy",)
+    # The record matched only by title and creator is named as its source.
+    assert [line.split(" (")[0] for line in work.sources] == ["Fantasy"]
 
 
 def test_a_work_whose_genres_the_owner_decided_is_left_out(tmp_path: Path) -> None:
@@ -413,6 +415,28 @@ def test_each_sheet_has_a_new_seed_unless_one_is_given(
         "library: LIBRARY, seed: SEED, size: SIZE, reserve: RESERVE, works"
         in sample._SHEET_SCRIPT
     )
+
+
+def test_a_seed_the_sheet_s_script_would_round_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A script number holds whole numbers exactly up to 2**53 - 1: a larger
+    seed would be saved in the labels file as another."""
+    repository, _ = _store(tmp_path / "store")
+    repository.close()
+    database = _database(tmp_path / "store")
+    for index, seed in enumerate((2**53, -(2**53))):
+        output = tmp_path / f"refused-{index}.html"
+        with pytest.raises(SystemExit) as refused:
+            _run(database, output, f"--seed={seed}")
+        assert refused.value.code == 2
+        assert "give a whole number from -9007199254740991" in capsys.readouterr().err
+        assert not output.exists()
+
+    _run(database, tmp_path / "most.html", "--seed", str(2**53 - 1))
+
+    page = (tmp_path / "most.html").read_text(encoding="utf-8")
+    assert "const SEED=9007199254740991;" in page
 
 
 def test_hostile_text_is_set_as_text_under_the_sheet_s_policy() -> None:
