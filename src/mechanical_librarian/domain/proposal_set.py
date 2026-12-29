@@ -10262,9 +10262,10 @@ def _bibliographic_combinations(
             record_titles.setdefault(observation.representation, set()).add(
                 observation.value.value
             )
-    return _safe_combinations(
+    named, still_unresolved = _safe_combinations(
         targets, results, observations, title_associations, title_kept, record_titles
     )
+    return (named, still_unresolved) if named else (values, unresolved)
 
 
 def _safe_combinations(

@@ -65,6 +65,11 @@ def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
         ("The Glass Harbour \u201cTide Cycle\u201d", "Tide Cycle"),
         ("The Glass Harbour \u2022 Tide Cycle", "Tide Cycle"),
         ("The Glass Harbour. Tide Cycle", "Tide Cycle"),
+        ('The Glass Harbour "Tide Cycle"', "Tide Cycle"),
+        ("The Glass Harbour \u2018Tide Cycle\u2019", "Tide Cycle"),
+        ("The Glass Harbour \u2039Tide Cycle\u203a", "Tide Cycle"),
+        ("The Glass Harbour \u27e8Tide Cycle\u27e9", "Tide Cycle"),
+        ("The Glass Harbour\u2013Tide Cycle", "Tide Cycle"),
         ("ガラスの港【潮の輪】", "潮の輪"),
         ("ガラスの港「潮の輪」", "潮の輪"),
         # Labels with no mark before them.
@@ -78,7 +83,14 @@ def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
         ("Tide Cycle Compendium", "Tide Cycle"),
         ("Tide Cycle Gesamtausgabe", "Tide Cycle"),
         ("Tide Cycle Intégrale", "Tide Cycle"),
+        ("Die Tide Cycle Gesamtausgabe", "Tide Cycle"),
+        ("La Tide Cycle Intégrale", "Tide Cycle"),
+        ("Le Coffret Tide Cycle", "Tide Cycle"),
         ("Tide Cycle Saga", "Tide Cycle"),
+        # Any one book of it.
+        ("A Tide Cycle Novel", "Tide Cycle"),
+        ("Tide Cycle Roman", "Tide Cycle"),
+        ("The Tide Cycle Story", "Tide Cycle"),
         ("The Tide Cycle Short Stories", "Tide Cycle"),
         ("The Complete Tide Cycle Boxed Set", "Tide Cycle"),
         # A series name cut short.
