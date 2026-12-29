@@ -47,14 +47,18 @@ from tests.support.prepared_library import current_proposal
 PRODUCER = "f" * 64
 
 
-def profile(name: str, **modes: str) -> MetadataPolicyProfile:
+def profile(
+    name: str, options: dict[str, str] | None = None, **modes: str
+) -> MetadataPolicyProfile:
     base = MetadataPolicyProfile.builtin()
     destinations = {
         key: "unsupported" if key == "explicit" else "ask"
         for key, _ in base.destinations
     }
     destinations.update(modes)
-    return MetadataPolicyProfile.create(name, dict(base.options), destinations)
+    return MetadataPolicyProfile.create(
+        name, dict(base.options) | (options or {}), destinations
+    )
 
 
 @dataclass
@@ -252,13 +256,18 @@ class Reader:
 
 
 def reader(
-    tmp_path: Path, report: MetadataReport, *, posture: str = "automatic", **modes: str
+    tmp_path: Path,
+    report: MetadataReport,
+    *,
+    posture: str = "automatic",
+    options: dict[str, str] | None = None,
+    **modes: str,
 ) -> Reader:
     """Prepare `report` once under a policy with these field modes."""
     store = OwnerStore(tmp_path, None)
     repository = store.repository
     repository.enter_shadow_preview(1, ())
-    first = profile("Audit policy", **modes)
+    first = profile("Audit policy", options, **modes)
     resolved = resolve_policy(first, report.target.library)
     repository.create_metadata_policy_draft(first.canonical_json)
     repository.activate_metadata_policy(
