@@ -310,7 +310,11 @@ def test_the_lanes_wait_out_a_database_held_between_jobs(
     try:
         for _ in range(2):
             assert idle.acquire(timeout=20)
-        store.hold("writer")
+        # The first scan may have ended by now, and its next status read would
+        # wait for the polling interval: have it read again at once.
+        with supervisor._schedule_lock:
+            store.hold("writer")
+            supervisor._next_schedule_at = None
         _until(
             lambda: len(store.events(event)) >= 3,
             "the lanes never met the held database",
