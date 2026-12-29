@@ -34,6 +34,7 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _cover_automatic_decision_value,
+    cover_pre_value,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
@@ -793,6 +794,31 @@ def test_a_written_switch_stays_and_is_not_judged_again(
         assert not _wake(library, NOW + 3)
         assert len(_taste_selections(library)) == 1
         assert library.repository.cover_taste_judge_store().due(2, 64) == ()
+
+
+def test_a_cover_set_in_audiobookshelf_after_a_switch_is_only_suggested_another(
+    tmp_path: Path, record: None
+) -> None:
+    """Automatic wrote a cover for the book, so the old one, put back by hand
+    in Audiobookshelf, stays and a new verdict is only suggested (ADR-0085,
+    Amendment 7)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        application, operation, target = _plan(library, tmp_path)
+        target.seed(operation.plan)
+        assert application.apply(operation.plan.plan_id).state == "verified"
+        switched = _taste_selections(library)
+        # The later reading shows the cover the switch replaced.
+        _successor_case(library, "keep")
+        assert (
+            cover_pre_value(_current_report(library, "keep"))
+            == operation.plan.pre_value
+        )
+        _stored_choose(library, "keep", NOW + 20)
+        assert _wakes(library, NOW + 21) == 0
+        assert _taste_selections(library) == switched
+        assert _detail_suggestion(library, "keep") is not None
 
 
 def test_suggest_only_retires_unwritten_switches(tmp_path: Path, record: None) -> None:
