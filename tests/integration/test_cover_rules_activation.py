@@ -104,7 +104,7 @@ from tests.support.cover_rule_changes import (
     _service,
 )
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.support.owner_field_record import mark_cover_taken_over
+from tests.support.owner_field_record import mark_cover_taken_over, resume
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.prepared_library import current_proposal
 
@@ -1120,6 +1120,15 @@ def _answer_cover(
     return decision
 
 
+def _asked_reading_ended(repository: SQLiteMetadataReportRepository) -> None:
+    """The next scan claimed the fresh reading a verified write asks for, and
+    it completed."""
+    repository._connection.execute(
+        "UPDATE review_preparation_work SET refresh_requested=0"
+    )
+    repository._connection.commit()
+
+
 def _cover_closed(later: _Prepared) -> bool:
     snapshot = later.repository.read_current_review_case(later.review_case_id, None)
     return "cover" in snapshot.override_blocked_destinations
@@ -1169,6 +1178,45 @@ def test_a_written_switch_is_answered_once_its_work_is_read_again(
             assert _cover_closed(later)
             again = _reading_with_cover(prepared, 2, original, later.report)
             assert not _cover_closed(again)
+
+
+@pytest.mark.parametrize("by_hand", (False, True))
+def test_a_cover_changed_in_audiobookshelf_is_only_suggested_a_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_hand: bool
+) -> None:
+    # The owner uploads the old cover in Audiobookshelf itself: Automatic
+    # wrote another, so it leaves this one and only suggests the switch
+    # again (ADR-0085, Amendment 7). The owner's Keep then holds the cover
+    # until Resume, which hands it back.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _prepared(tmp_path) as prepared:
+        repository = prepared.repository
+        original, switched = _switched(prepared)
+        later = _reading_with_cover(
+            prepared, 1, original if by_hand else switched, prepared.report
+        )
+        document = repository.current_cover_consideration_document(later.review_case_id)
+        assert document is not None
+        assert _pending(repository) == []
+        # A reading that overlapped the write shows the old cover too, so one
+        # that shows it opens only once the reading the write asked for ends.
+        assert _cover_closed(later) is by_hand
+        _asked_reading_ended(repository)
+        assert not _cover_closed(later)
+        if not by_hand:
+            assert _stage(document)["outcome"] != "replace"
+            return
+        assert _stage(document)["outcome"] == "replace"
+        _answer_cover(later, "keep_current")
+        kept = _reading_with_cover(prepared, 2, original, later.report)
+        _asked_reading_ended(repository)
+        assert _pending(repository) == []
+        assert resume(repository, kept.review_case_id, "cover", 300)
+        assert len(_pending(repository)) == 1
 
 
 def test_the_owner_can_choose_a_larger_copy_without_a_record(

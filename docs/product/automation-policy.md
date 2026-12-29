@@ -737,7 +737,8 @@ store is full, the replacement is suggested, unless Audiobookshelf had no image 
 keep. Automatic fills only an ebook cover known to be empty, with a confirmed cover and no lookup for that report running or
 being checked; lookups waiting to retry do not hold it back. An empty
 audiobook cover is never filled automatically. A cover you choose in To decide
-stays yours, and Automatic never changes it. Changing Current covers stops any
+stays yours, and Automatic never changes it. Once a cover has been written for a
+book, another cover set in Audiobookshelf only gets suggestions. Changing Current covers stops any
 automatic change not yet written. When you take a cover over from Automatic
 (Keep, Put back or Others on a switched cover), the work offers Resume
 automatic handling for its cover on a later check where the measured rules

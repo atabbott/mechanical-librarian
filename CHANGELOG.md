@@ -25,8 +25,9 @@ brackets are GitHub issues.
   fault is now replaced, and with "When another is preferred" and "Prefer the
   edition's cover" so is a cover the book's own edition has a better match
   for. The old cover is kept to put back. An audiobook's
-  confirmed cover is still only given a suggestion. To keep replacing covers
-  yourself, set Current covers to Never before upgrading (#1418).
+  confirmed cover is still only given a suggestion, and so is a cover you set
+  in Audiobookshelf after one was written for that book. To keep replacing
+  covers yourself, set Current covers to Never before upgrading (#1418).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your

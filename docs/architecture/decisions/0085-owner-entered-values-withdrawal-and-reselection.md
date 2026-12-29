@@ -576,8 +576,9 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   stays off it.
 - **Unchanged.** A field the record holds keeps ADR-0108's question check: a
   changed library value asks it again, and Automatic stays off it until
-  Resume. A pin keeps comparing with its own fingerprint. Covers are not
-  checked, as Automatic never replaces a populated cover. A change made by
+  Resume. A pin keeps comparing with its own fingerprint. A cover is
+  checked once the product has written one for the book: where the library holds
+  another cover, Automatic only suggests there. A change made by
   another tool is treated the same way. The change grants no authority: it
   only withholds Automatic's, so it forms no owner decision and plans no
   write.
