@@ -528,7 +528,7 @@ title's hold), and
 - Status: accepted (accepted by the owner on 2026-12-24, after choosing the
   behaviour on a decision card that day, "Treat a hand edit as mine"; the
   sentences added after review were accepted by decision cards on 2026-12-24
-  and 2026-12-25).
+  and 2026-12-25, and the sentence on covers on 2026-12-29, #1418).
 
 A value the owner typed in Audiobookshelf itself, after the product wrote or
 kept the field, was one source among others: the next reading of the work
