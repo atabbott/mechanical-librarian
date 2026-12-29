@@ -33,14 +33,6 @@ brackets are GitHub issues.
   the three was offered something new. A changed Book matching setting still
   asks again. An answer given before this version may be asked once more after
   the upgrade (#2986).
-- Saving Book matching while a scheduled search of a book is running no longer
-  leaves that book waiting to be checked. When the search kept the book's
-  review as it was, for example because a source could not answer, the book was
-  never checked at the new level: its review stayed "being checked" and its
-  automatic description, genre and series changes waited until the next
-  restart, the next save of Book matching, or an answer you tried to give on
-  it. The book is now checked as soon as that search ends, and no upgrade step
-  is needed (#2991).
 - Saving Book matching while a book is being read no longer leaves it waiting
   to be checked when that reading kept its review, for example because a
   source could not answer. Its automatic changes waited until the next restart
