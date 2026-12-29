@@ -335,13 +335,12 @@ class CoverTasteBuildService:
             if inputs is None or request is None:
                 repository.fail(build_id, self._clock(), "unavailable")
                 return
-            picks = taste_check_picks(decisions, self._read_preview)[
-                : self._judge_daily_limit
-            ]
-            refusal = self._check_refusal(repository, len(picks), owner)
+            picks = taste_check_picks(decisions, self._read_preview)
+            refusal = self._check_refusal(repository, picks, owner)
             if refusal is not None:
                 repository.fail(build_id, self._clock(), refusal)
                 return
+            picks = picks[: self._judge_daily_limit]
             if repository.claim(build_id, self._clock(), model, self._daily_limit):
                 return
             # From here a request may have reached the provider (#1372 S9).
@@ -424,11 +423,18 @@ class CoverTasteBuildService:
             client.close()
 
     def _check_refusal(
-        self, repository: CoverTasteRepository, questions: int, owner: bool
+        self,
+        repository: CoverTasteRepository,
+        picks: tuple[TasteCheckPick, ...],
+        owner: bool,
     ) -> TasteBuildFailure | None:
         """Why the check of a new profile could not be asked today, read
         before the profile is paid for: the judge's day is stopped or has no
-        room for its questions, or its service is paused or out of reach."""
+        room for its questions, its limit allows fewer than the check needs,
+        or its service is paused or out of reach."""
+        questions = min(len(picks), self._judge_daily_limit)
+        if questions < min(len(picks), TASTE_CHECK_ANSWERS):
+            return "ceiling"
         room = self._judge_daily_limit - questions + 1
         stopped = repository.judge_read(self._clock(), room)["stopped"]
         if stopped is not None:

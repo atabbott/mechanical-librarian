@@ -807,6 +807,21 @@ def test_a_profile_is_not_paid_for_on_a_day_it_cannot_be_checked(
         assert _judge_questions(built) == requests
 
 
+@pytest.mark.parametrize(("limit", "asked"), ((7, 0), (8, 8)))
+def test_a_low_daily_limit_never_keeps_an_unchecked_profile(
+    tmp_path, limit: int, asked: int
+) -> None:
+    """Too few questions a day to tell whether a profile goes against the
+    owner: none is written. With just enough, one that does is refused."""
+    with _built(tmp_path, check=_ends_on("passed over")) as built:
+        built.service._judge_daily_limit = limit
+        built.service.wake(NOW)
+        assert _build_failure(built) == ("unavailable" if asked else "ceiling")
+        assert built.service.read()["versions"] == []
+        assert _judge_questions(built) == asked
+        assert len(built.openrouter) == (1 if asked else 0)
+
+
 def test_a_check_refused_at_the_daily_limit_names_the_limit(tmp_path) -> None:
     """The day filled up after the profile was asked for: the first refused
     question ends the build as the limit, not as an unreadable answer."""

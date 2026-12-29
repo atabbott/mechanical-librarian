@@ -660,6 +660,8 @@ images, within 24 MB. What is sent is in
 `cover_taste_judge_daily_requests` is how many requests the suggestion model
 may be sent in one UTC day, one per work it compares with the profile, with
 the same counting and stops; its answers are suggestions in To decide (#1372).
+A new taste profile's check takes up to 12 of them; below 8 no profile can be
+checked, so none is asked for (#1418).
 Settings → Reviewer shows the limit read-only; in store mode it is 5,000.
 A suggestion kept from before an upgrade is used without a request and is
 not counted.

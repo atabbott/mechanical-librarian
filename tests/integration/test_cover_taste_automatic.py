@@ -489,6 +489,26 @@ def test_a_held_film_or_tv_cover_mints_nothing(
     assert asked and all(asked)
 
 
+def test_a_switch_the_qualification_did_not_check_mints_nothing(
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The taste path asks the same check as the rules: with an answer of no,
+    as for an audiobook's confirmed cover, the verdict stays a suggestion."""
+    asked: list[dict[str, object]] = []
+
+    def unchecked(**facts: object) -> bool:
+        asked.append(facts)
+        return False
+
+    monkeypatch.setattr(cover_considerations, "replacement_checked", unchecked)
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        asked.clear()
+        assert not _wake(library)
+        assert _taste_selections(library) == []
+        assert [facts["audiobook"] for facts in asked] == [False]
+
+
 def test_a_fault_is_cured_with_the_judges_art(tmp_path: Path, record: None) -> None:
     """Branch b: a stage `replace` mints the art the judge chose, which need
     not be the stage's own recommendation, with the stage's fault."""
@@ -879,15 +899,17 @@ def test_a_taste_switch_is_refused_at_write(
 
 
 @pytest.mark.parametrize(
-    "tamper", ("candidate", "verdict", "target_state", "reason", "tie_in")
+    "tamper",
+    ("candidate", "verdict", "target_state", "reason", "tie_in", "unchecked"),
 )
 def test_the_write_binding_reads_the_verdict_row(
     tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch, tamper: str
 ) -> None:
     """The binding reads the stored verdict, never the decision's copy: a
     candidate or verdict the row does not name, a target state outside the
-    identity's two, a changed reason and a film or TV cover that should wait are
-    each refused (K1, K6, #1418)."""
+    identity's two, a changed reason, a film or TV cover that should wait and a
+    kind of switch the qualification did not check are each refused (K1, K6,
+    #1418)."""
     with _switching(tmp_path, ("wrong_shape",), protection="protected") as library:
         _automatic(library)
         assert _wake(library)
@@ -930,6 +952,10 @@ def test_the_write_binding_reads_the_verdict_row(
                 return True
 
             monkeypatch.setattr(field_effect_validation, "avoidable_tie_in", held)
+        if tamper == "unchecked":
+            monkeypatch.setattr(
+                field_effect_validation, "replacement_checked", lambda **_: False
+            )
         if tamper == "candidate":
             # Another selectable candidate, bound in every member but the
             # verdict, which names this decision's own.
