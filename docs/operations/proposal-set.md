@@ -247,7 +247,9 @@ A title may be elected by any of these, each with its own reason:
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
   author, title or variant evidence withholds it. So does a title that takes a
-  volume number off the current one and leaves only the series' name
+  volume number off the current one and leaves only the series' name. A current
+  title that is the only one offered is kept all the same when every record from
+  the book's own ISBN states it (#2999)
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A
@@ -293,7 +295,10 @@ book twice under two work records names one work when the second title is
 written alike or is longer by a subtitle, sales line or generic tail, never
 by series text or a volume number. A longer form of the current title
 that only the book states does not keep the title asking when two sources
-state the current title and none states another (#2901).
+state the current title and none states another (#2901). When the file and two
+sources state the current title, one of them found by the book's own ISBN, and
+only one source states any other, that source's records count for nothing here
+and the title is kept (`current_title_most_stated`, #2999).
 
 Authors left unresolved after the contributor-display election are decided by
 the same comparison on both media. The current names are kept, including

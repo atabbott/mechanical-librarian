@@ -663,6 +663,38 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 **Versions.** The proposal policy moves to `fixed-conservative-v65`.
 **Derived regeneration required**; no clean rebuild.
 
+### One source that disagrees, and a title with no rival (#2999)
+
+- Status: proposed (2026-12-29)
+
+Both rules only keep an ebook's current title. Neither writes or offers one.
+
+1. *One source that disagrees.* The current title is kept
+   (`current_title_most_stated`) when all of these hold:
+   - the file's own metadata states it, and nothing else in the file states
+     another title;
+   - at least two independent sources state it on records that carry the
+     book's authors, and the book's own ISBN found one of those records;
+   - no more than one source states any other title, on however many records.
+
+   The records that state another title, and the works they name, then set
+   nothing apart. The records that agree still must not differ from the book
+   in language, translator, adapter or abridger, or leave out an author its
+   opening pages name.
+2. *A title with no rival.* ADR-0075's election no longer turns a kept title
+   into a question when the current title is the only one offered and every
+   record the book's own ISBN found states it. Another title on such a record
+   still asks, because the file may be that other book.
+
+The book the owner linked still decides against both, and a title that no
+safe bibliographic combination carries still asks.
+
+**Evidence.** A replay of the builds before and after over a full library
+copy, with every title it keeps read against the sources.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive
