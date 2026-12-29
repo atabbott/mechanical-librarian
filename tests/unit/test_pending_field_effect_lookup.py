@@ -658,7 +658,7 @@ def _lookups(
         ),
         "replacement": (
             lambda: repository.record_human_decision(later),
-            "SELECT 1 FROM field_effects WHERE rowid IN",
+            "SELECT 1 FROM field_effects effect WHERE rowid IN",
         ),
         "authority": (
             # With no write to go back from, the keep binds nothing (#1523);
