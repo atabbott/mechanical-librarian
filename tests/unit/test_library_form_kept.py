@@ -110,7 +110,12 @@ def test_a_series_label_asks_beside_an_article_as_beside_none() -> None:
         book = _audiobook(f"{title} (Harbour Tales Book 1)", "Orchard of Bells")
         field = decide(book).fields["title"]
 
-        assert (field.destination, field.writes, field.value) == ("ask", False, title)
+        # Automatic holds back, which Attention lists as a question (#2992).
+        assert (field.destination, field.disposition, field.writes) == (
+            "automatic",
+            "abstention",
+            False,
+        )
 
 
 def _ebook(
