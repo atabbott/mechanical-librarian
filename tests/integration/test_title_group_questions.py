@@ -264,15 +264,19 @@ def _level_book(
 
 
 @pytest.mark.parametrize("widened", (True, False), ids=("changed", "same"))
-@pytest.mark.parametrize("path", ("later_case", "returned_case", "ignored_between"))
+@pytest.mark.parametrize(
+    "path",
+    ("later_case", "returned_case", "ignored_between", "ignored_after_upgrade"),
+)
 def test_a_changed_book_matching_level_still_asks_again(
     tmp_path: Path, path: str, widened: bool
 ) -> None:
     """A series whose own choices stand is asked again where Book matching
     changed what the title offers since it was answered: on a later case, on
     the answered case when the book returns to it, and after a time on Ignore,
-    whose carried row names a case already at the new level. At the same level
-    it is carried on every path."""
+    whose carried row names a case already at the new level, or, after an
+    upgrade removed the answered case, the only case that keeps the old level.
+    At the same level it is carried on every path."""
     store = _store(tmp_path)
     _change(store, WorkIdentityLevel.IDENTIFIER, 0)
     store.publish(_level_book())
@@ -288,11 +292,19 @@ def test_a_changed_book_matching_level_still_asks_again(
         assert _checked(store) == {"series": "question_changed"}
     elif path == "ignored_between":
         activate_policy(store, ignore, _ASKED, "ebooks")
+    elif path == "ignored_after_upgrade":
+        store = regenerate_store(store)
+        activate_policy(store, ignore, _ASKED, "ebooks")
+        store.publish(rewritten(_level_book(), publisher="Elsewhere"))
+        assert _checked(store) == {"series": "carried"}
     if widened:
         _change(store, WorkIdentityLevel.TITLE_AND_CREATOR, 5)
     if path == "ignored_between":
         store.publish(rewritten(_level_book(), publisher="Elsewhere"))
         assert _checked(store) == {"series": "carried"}
+        activate_policy(store, _ASKED, ignore, "ebooks")
+        store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
+    elif path == "ignored_after_upgrade":
         activate_policy(store, _ASKED, ignore, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
     elif path == "returned_case":

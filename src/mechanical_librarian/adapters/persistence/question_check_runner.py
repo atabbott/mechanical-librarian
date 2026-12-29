@@ -381,7 +381,8 @@ def _given_offer(
 
     A case keeps the offer of every level it was read at, and the answer the
     digest of the one it answered. An answer carried onto a field on Ignore
-    was offered nothing there, so its root's case is read instead."""
+    was offered nothing there, so its root's case is read instead while it is
+    stored."""
     row = connection.execute(
         "SELECT decision.document,answered.document FROM human_decisions decision "
         "JOIN review_cases answered USING(review_case_id) "
@@ -393,7 +394,9 @@ def _given_offer(
     decision = HumanDecision.from_json(row[0])
     case = ReviewCase.from_json(row[1])
     if decision.carried_from is not None and ignored_field(case.proposals, destination):
-        return _given_offer(connection, decision.carried_from, destination)
+        root = _given_offer(connection, decision.carried_from, destination)
+        if root is not None:
+            return root
     current = current_offer(case, current_level_offer(connection, case.review_case_id))
     answered = decision.offered_alternatives_digest
     if answered == offer_digest(current, destination):
