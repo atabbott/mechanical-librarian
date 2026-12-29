@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.application.genre_lists import GenreListChangeRequest
+from mechanical_librarian.domain.genre_list import genre_id_for_starter
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderObservation,
@@ -25,10 +27,10 @@ from tests.support.genre_reports import genre_report
 from tests.support.rereading_library import Reader, reader
 
 
-def _looked_up(status: ProviderStatus) -> MetadataReport:
+def _looked_up(status: ProviderStatus, held: str = "Fantasy Fiction") -> MetadataReport:
     """A book holding a name the list renames, no source genre, and one lookup."""
     return genre_report(
-        current=("Fantasy Fiction",),
+        current=(held,),
         state=TargetFieldState.VALUE,
         genres=(),
         extra=(
@@ -158,3 +160,33 @@ def test_a_book_without_a_review_keeps_everything(tmp_path: Path) -> None:
     assert connection.execute(
         "SELECT report_id FROM current_metadata_reports"
     ).fetchall() == [(report_before,)]
+
+
+def test_the_wait_is_read_with_the_librarys_own_list(tmp_path: Path) -> None:
+    """The shipped list does not know the name the book holds; the library's
+    list renames it, so its genres waited and the search is kept."""
+    held = "Zzqx Shelf"
+    work = reader(
+        tmp_path,
+        _looked_up(ProviderStatus.MALFORMED, held),
+        options={"genres": "add"},
+        genres="automatic",
+        publisher_preference="automatic",
+    )
+    work.store.repository.record_genre_list_change(
+        GenreListChangeRequest(
+            work.report.target.library,
+            0,
+            "map_name",
+            name=held,
+            genres=(genre_id_for_starter("Horror"),),
+        ),
+        "a" * 64,
+        work.now,
+    )
+    work.drain()
+    assert not _writes(work)
+    work.read(_looked_up(ProviderStatus.NO_MATCH, held), scheduled=True)
+    queued = work.queued("genres")
+    assert queued is not None
+    assert work.store.write(queued).plan.desired_value == ["Horror"]
