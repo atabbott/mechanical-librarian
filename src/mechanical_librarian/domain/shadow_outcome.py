@@ -1444,7 +1444,7 @@ class ShadowOutcomeSet:
                 policy_option=policy_option,
                 policy_destination=policy_destination,
                 withheld="title_drops_series"
-                if drops_series
+                if drops_series and policy_destination == "automatic"
                 else "no_eligible_action"
                 if _title_without_authority(
                     decision,
