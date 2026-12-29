@@ -10,7 +10,8 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -24,6 +25,7 @@ from mechanical_librarian.application import review_pipeline
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
+from tests.support.cover_taste import judge_request
 from tests.support.reviewer_answer_volume import (
     _limit,
     _Volume,
@@ -145,21 +147,17 @@ def test_a_charge_that_met_a_held_database_closes_at_what_it_cost(
         revision = operations.read().revision
         identity = (revision, "openrouter", "synthetic/reviewer", b"")
 
-        def left_open(worst_case: int) -> None:
-            charge = operations._charge("description_rewrite", identity)
-            charge.open(worst_case)
-            _hold(holder, connection, "writer")
+        charges = [
+            operations._charge("description_rewrite", identity) for _ in range(2)
+        ]
+        for charge in charges:
+            charge.open(1_000)
+        _hold(holder, connection, "writer")
+        for charge in charges:
             charge.release() if free else charge.settle(400)
-            holder.execute("ROLLBACK")
-
-        left_open(1_000)
-        assert _month(connection) == (1, 0, 0, 0)
-        # One that fails again is kept.
-        holder.execute("BEGIN EXCLUSIVE")
+        # Each that fails again is kept.
         operations._close_left_open()
         holder.execute("ROLLBACK")
-        assert _month(connection) == (1, 0, 0, 0)
-        left_open(2_000)
         assert _month(connection) == (2, 0, 0, 0)
         if then == "wake":
             operations.resume_after_spending()
@@ -178,6 +176,30 @@ def test_a_charge_that_met_a_held_database_closes_at_what_it_cost(
         assert _month(connection) == closed
         operations.resume_after_spending()
         assert _month(connection) == closed
+
+
+def test_a_taste_question_is_not_refused_for_a_charge_left_open(
+    volume: _Volume, holder: sqlite3.Connection
+) -> None:
+    """With a $1 limit, a charge of at most $0.90 that cost $0.10 leaves room
+    for a taste question of $0.20, though its closing met a held database."""
+    volume.prices = {"cover_taste_judge": 200_000_000}
+    _limit(volume, 1)
+    with closing(sqlite3.connect(volume.database, isolation_level=None)) as connection:
+        store = ReviewerAccessStore(connection)
+        operations = volume.access(
+            cast("Any", SimpleNamespace(reviewer_access_store=lambda: store))
+        )
+        identity = (operations.read().revision, "openrouter", "synthetic/reviewer", b"")
+        charge = operations._charge("description_rewrite", identity, exempt=True)
+        charge.open(900_000_000)
+        _hold(holder, connection, "writer")
+        charge.settle(100_000_000)
+        holder.execute("ROLLBACK")
+        assert _month(connection) == (1, 0, 0, 0)
+        _engine, _model, profile, judge = operations.open_taste_judge(cleared=True)
+        judge.run_taste_judge(profile, judge_request())
+        assert _month(connection) == (0, 2, 300_000_000, 0)
 
 
 def test_a_charge_whose_closing_failed_otherwise_is_not_closed_later(
