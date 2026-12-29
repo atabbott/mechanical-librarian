@@ -482,6 +482,35 @@ def _kindle_destination(report: MetadataReport, policy_destination: str) -> str:
     return policy_destination
 
 
+def _title_strip_unkept_series(
+    current: object,
+    desired: object,
+    carried_subtitle: object,
+    report: MetadataReport,
+    proposal: ProposalSet,
+    *,
+    series_preserved: bool,
+) -> bool:
+    """Whether a new title deletes a series label the book keeps nowhere else.
+
+    The title, in a combination or not, removes a label while the same outcome
+    set leaves the series unpopulated and unfilled. A subtitle the same
+    decision writes that is the removed segment moves the label and keeps it
+    (#1252). Both media ask then (#2992).
+    """
+    removed = title_strip_series_label(
+        current, desired, strip_series_names(report, proposal)
+    )
+    return not (
+        removed is None
+        or series_preserved
+        or (
+            type(carried_subtitle) is str
+            and title_identity_key(carried_subtitle) == title_identity_key(removed)
+        )
+    )
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -495,25 +524,20 @@ def _withdrawn_audiobook_identity(
     """Whether a qualified recording effect must reach the owner instead.
 
     Both guards only withdraw an identity, so the field is asked and never
-    gains authority: a title replacement, in a combination or not, that deletes
-    a series label while the same outcome set leaves the series unpopulated
-    and unfilled, and a narrator replacement whose cast shares nobody with the
-    recording's own file credits (#1252). The paired layout, whose elected
-    subtitle fill is the removed segment, moves the label and keeps it.
+    gains authority: a title replacement that `_title_strip_unkept_series`
+    flags, and a narrator replacement whose cast shares nobody with the
+    recording's own file credits (#1252).
     """
     if identity is None:
         return False
     if identity.endswith(":audiobook_title_replace"):
-        removed = title_strip_series_label(
-            current, desired, strip_series_names(report, proposal)
-        )
-        return not (
-            removed is None
-            or series_preserved
-            or (
-                type(carried_subtitle) is str
-                and title_identity_key(carried_subtitle) == title_identity_key(removed)
-            )
+        return _title_strip_unkept_series(
+            current,
+            desired,
+            carried_subtitle,
+            report,
+            proposal,
+            series_preserved=series_preserved,
         )
     if identity == _NARRATORS_REPLACE_IDENTITY and type(desired) in {list, tuple}:
         # An `.opf` or `.nfo` narrator withheld as Audiobookshelf's record
@@ -995,6 +1019,31 @@ def _decision_policy_route(
             "unsupported" if category is None else destinations[category]
         )
         policy_option = None if category is None else options[category]
+    if (
+        media_kind != "audiobook"
+        and decision.destination == "title"
+        and decision.recommendation == "recommend_candidate"
+        and policy_destination == "automatic"
+        and _title_strip_unkept_series(
+            current_values["title"],
+            next(
+                (
+                    alternative.value.value
+                    for result in proposal.results
+                    if result.destination is TargetDestination.TITLE
+                    for alternative in result.alternatives
+                    if alternative.alternative_id == decision.candidate_id
+                ),
+                None,
+            ),
+            # An ebook's subtitle is never written by a title split.
+            None,
+            report,
+            proposal,
+            series_preserved=routing.series_preserved,
+        )
+    ):
+        policy_destination = "ask"
     if media_kind == "audiobook":
         category = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
         policy_option = None if category is None else options[category]

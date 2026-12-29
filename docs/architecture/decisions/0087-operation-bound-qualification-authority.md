@@ -196,3 +196,27 @@ widening.
   removals. Its totals only, never a path or record from a library, go in
   `qualification-provenance-current.json` under `current_genre_list_check`
   once the check passes, and this amendment takes effect with them.
+
+## Amendment 3: rules shared by both media (#2992)
+
+Status: proposed (waits for the owner's acceptance) (#2992)
+
+[ADR-0073](0073-audiobook-decision-qualification.md) lists the rules. They
+reach the records in two ways:
+
+- **Named, so the digest rotates.** The audiobook record names three new
+  operations: language replace, the year fill of the publication date, and
+  cover fill. The ebook record names `subtitle:replace_descriptive`.
+- **Not nameable, as in Amendment 2.** An ebook operation is a `field:option`
+  pair, so these keep their names: a title that asks before losing its series
+  label, a subtitle that refuses marketing copy, a description that also fills
+  over a placeholder or over a cut-off text it completes, and an ISBN-10
+  written as its ISBN-13. Two audiobook rules widen operations the record
+  already names: the written-form titles and the description sources. The new
+  `DERIVED_VERSION` replaces every automatic decision at the first start.
+
+**Evidence.** The owner chose on 2026-12-29 that a replay over a full library
+copy, with every changed value checked against public sources, stands as the
+measurement. Its totals only go in `qualification-provenance-current.json`
+under `current_shared_rules_check`, and this amendment takes effect with
+them.

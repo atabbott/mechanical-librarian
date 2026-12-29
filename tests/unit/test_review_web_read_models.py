@@ -4770,11 +4770,13 @@ def test_current_policy_exposes_exact_accepted_audiobook_operations(web):
     available = {entry["identity"] for entry in entries if entry["automatic_available"]}
     assert available == audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
     # #1363 retired the audiobook cover replacement, F46's only cover option;
-    # #1347 added Tidy and add's genres renames and removals.
-    assert len(available) == 72
+    # #1347 added Tidy and add's genres renames and removals; #2992 the
+    # cover fill, the year date fill and the language replace.
+    assert len(available) == 75
     assert {
         entry["destination"] for entry in entries if entry["automatic_available"]
     } == {
+        "cover",
         "title",
         "authors",
         "narrators",
@@ -5395,11 +5397,6 @@ def test_unrecorded_synopsis_does_not_reconstruct_a_refusal(mode):
     )
 
 
-_REGION = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
 _EMPTY = {"state": "missing", "value": None}
 _ONE = [{"kind": "text", "value": "Proposed"}]
 _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
@@ -5468,7 +5465,13 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "notices": ["language_display_name"],
             },
             False,
-            (_REGION, None),
+            # An audiobook's regional tag has no text of its own now that it
+            # is respelled for you (#2992): the reason's own text stands.
+            (
+                "The sources disagree about the work or title. Choose the title "
+                "yourself.",
+                "isbn_title_material_conflict",
+            ),
         ),
         (
             "narrators",

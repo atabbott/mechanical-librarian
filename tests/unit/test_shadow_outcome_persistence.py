@@ -1979,7 +1979,6 @@ def test_full_date_reaches_one_durable_publication_candidate_and_read_models() -
         "exact_authors",
         "canonical_authors",
         "formatted_isbn",
-        "formatted_isbn13",
         "unmatched_isbn",
         "unproposed_isbn",
         "series_source_order",
@@ -8028,8 +8027,9 @@ def test_provider_consensus_title_persists_the_exact_qualified_automatic_tranche
 def test_recording_guards_never_read_an_ebook_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#1252's guards belong to the recording branch alone: forcing both to
-    withdraw leaves an ebook's automatic title strip byte-identical."""
+    """#1252's narrator guard belongs to the recording branch alone: forcing
+    it to withdraw leaves an ebook's automatic title strip byte-identical. The
+    series-label guard reads an ebook's title too (#2992)."""
     from mechanical_librarian.domain import shadow_outcome
     from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
     from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -8066,15 +8066,17 @@ def test_recording_guards_never_read_an_ebook_projection(
 
     before = project()
     monkeypatch.setattr(
-        shadow_outcome, "title_strip_series_label", lambda *_args: "Saga, Book 1"
-    )
-    monkeypatch.setattr(
         audiobook_decision_qualification, "narrator_cast_disjoint", lambda *_: True
     )
     after = project()
     assert after.to_json() == before.to_json()
     title = next(value for value in after.outcomes if value.destination == "title")
     assert (title.policy_destination, title.disposition) == ("automatic", "candidate")
+    monkeypatch.setattr(
+        shadow_outcome, "title_strip_series_label", lambda *_args: "Saga, Book 1"
+    )
+    title = next(value for value in project().outcomes if value.destination == "title")
+    assert (title.policy_destination, title.disposition) == ("ask", "manual")
 
 
 @pytest.mark.parametrize("subtitle", ("fill_empty", "corroborated_split"))
@@ -9301,16 +9303,9 @@ def test_an_ebook_projection_is_byte_identical_beside_an_audiobook_record(
 
 @pytest.mark.parametrize("populated", (False, True))
 def test_audio_cover_fill_is_persisted_reopened_and_never_lends_replacement_authority(
-    tmp_path, monkeypatch, populated
+    tmp_path, populated
 ):
-    monkeypatch.setattr(
-        audiobook_decision_qualification,
-        "F46_PASSING_AUTOMATIC_OPTIONS",
-        frozenset({audiobook_decision_qualification.F46_COVER_FILL_IDENTITY}),
-    )
-    monkeypatch.setattr(
-        audiobook_decision_qualification, "F46_QUALIFICATION_MANIFEST_SHA256", "7" * 64
-    )
+    # The real F46 record passes the audiobook cover fill (#2992).
     original_service, original_document, dispatches, _ = _audiobook_case()
     source = MetadataReport.from_json(original_document).cover_sources[0]
     base = asserted_asin_report(provider_duration="58200.000")
@@ -9376,6 +9371,10 @@ def test_audio_cover_fill_is_persisted_reopened_and_never_lends_replacement_auth
         assert (
             decision.qualification_identity
             == audiobook_decision_qualification.F46_COVER_FILL_IDENTITY
+        )
+        assert (
+            decision.qualification_manifest_sha256
+            == audiobook_decision_qualification.F46_QUALIFICATION_MANIFEST_SHA256
         )
         consideration = repository.current_cover_consideration_document(case_id)
         assert consideration is not None

@@ -170,27 +170,25 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; an audiobook description holding only
-a placeholder, or cut off with "…" where the new text completes it, counts as
-empty. "Preserve" records no
-change. Each
-operation still needs its own evidence and an up-to-date library value. An
+"Fill" needs a field known to be empty. A description holding only a
+placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no change. Each operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
 
 | Policy field | Option | Ebook | Audiobook |
 | --- | --- | --- | --- |
 | `title_layout` | `preserve` | fill or replace | title: fill, preserve, replace |
 | `title_layout` | `title_and_subtitle` (default) | fill or replace | title: fill, preserve, replace; title/subtitle pair |
-| `date_precision` | `year` (default) | fill or replace | none |
+| `date_precision` | `year` (default) | fill or replace | publishedDate: fill |
 | `date_precision` | `full_date` | fill or replace | publishedDate: fill |
-| `language_rendering` | `display_name` (default) | fill, respell or replace | language: fill, normalize, preserve |
+| `language_rendering` | `display_name` (default) | fill, respell or replace | language: fill, normalize, preserve, replace |
 | `contributor_names` | `preserve` | fill or replace | authors: add, fill, normalize, preserve, replace |
 | `contributor_names` | `canonical` (default) | fill or replace | authors and narrators: add, fill, normalize, preserve, replace |
 | `publisher_preference` | `publisher` (default) | fill or replace | publisher: fill, preserve |
 | `publisher_preference` | `imprint` | none | none |
 | `subtitle` | `fill_empty` (default) | fill | subtitle: fill |
 | `subtitle` | `corroborated_split` | none | subtitle: fill |
-| `subtitle` | `replace_descriptive` | none | subtitle: preserve, replace |
+| `subtitle` | `replace_descriptive` | replace | subtitle: preserve, replace |
 | `series` | `primary_narrative` (default), `source_order`, `all_qualified` | fill | series: fill, preserve |
 | `series` | `add_qualified` | none | series: add, fill, preserve |
 | `series` | `replace_qualified` | none | series: fill, normalize, preserve, replace |
@@ -205,17 +203,17 @@ audiobook "none" never takes the ebook entry.
 | `description_fill` | `google_visible_text` | none | none |
 | `description_fill` | `replace_safe_plain_text` | none | description: fill, preserve, replace |
 | `isbn_form` | `preserve_exact` (default) | fill | isbn: fill, preserve |
-| `isbn_form` | `prefer_isbn13` | fill | isbn: fill, normalize, replace |
-| `cover_order` | `fixed_source_order` (default) | fill | none |
+| `isbn_form` | `prefer_isbn13` | fill or replace | isbn: fill, normalize, replace |
+| `cover_order` | `fixed_source_order` (default) | fill | cover: fill |
 | `asin` | `preserve_exact` (default) | none | asin: fill |
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
 | `explicit` | `adult_product` | none | explicit: fill, preserve, replace |
 
-The Policy page calls `contributor_names:preserve` "Ask me about narrators",
-`date_precision:year` "Ask me about audiobook dates" and `title_layout:preserve`
-"Ask me before splitting a title": on an audiobook each leaves that change to
-you.
+The Policy page calls `contributor_names:preserve` "Ask me about narrators"
+and `title_layout:preserve` "Ask me before splitting a title": on an audiobook
+each leaves that change to you. It calls `date_precision:year` "Year only for
+audiobooks".
 
 ## Evidence
 
@@ -378,10 +376,10 @@ Ebook automatic title replacement has three qualified operations:
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
 The [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
-decide an ebook title these leave asking only over how it is written: it is
-kept, or takes the sources' agreed or tidied title. Without ISBN records only
+decide a title these leave asking only over how it is written: it is kept, or takes the sources' agreed or tidied title. Without ISBN records only
 spelling or one decoration changes, and series text goes only when the book
-keeps the series. Edition names, the book's heading and audiobook titles stay.
+keeps the series. Edition names and the book's heading stay. On an audiobook, Audible and
+Audnexus count as one source.
 
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
@@ -451,9 +449,11 @@ marketing and never become a proposal, even when the book's own package states
 them. When Subtitle is Automatic, the fill decides the subtitle unless an
 automatic title and subtitle split already covers it.
 
-Audiobook subtitles may fill an empty value, or replace a subtitle that is only
-an award, bestseller or adaptation announcement with descriptive text. On
-either medium, a proposed title is never automatic when any part is such an
+Audiobook subtitles may fill an empty value. On either medium,
+`subtitle:replace_descriptive` replaces a subtitle that is only an award,
+bestseller or adaptation announcement with descriptive text; an ebook still
+needs a second source for it. Marketing copy, such as "The million-copy
+bestseller", is never written as a subtitle for you. A proposed title is never automatic when any part is such an
 announcement. A part follows a colon, an underscore and a space, a spaced dash,
 a comma or a semicolon, or sits in parentheses or square brackets. A current
 title holding one may still be replaced by a plain title.
@@ -531,7 +531,7 @@ library date that already agrees with the sources and is more exact, such as
 1997-10-11 beside 1997, is kept.
 
 For audiobooks, publication means original work publication. Recording release,
-copyright and edition dates do not vote. Year-only has no automatic effect.
+copyright and edition dates do not vote. Year only fills an empty date with the year alone.
 An audiobook that has a publication date keeps it without asking.
 Publisher fills; imprint does not. Publisher and imprint roles are compared
 separately and real conflicts stay visible.
@@ -545,19 +545,17 @@ language is written as one display name, such as "English" or "Chinese
 spelled that way stays unchanged. A current value of the same language spelled
 another way, such as `en`, `en-GB` or "Deutsch", is respelled
 automatically, as a fill is, and never asks you. Codes are read in any letter
-case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
-which still asks: dropping the region is a replacement the audiobook
-qualification never measured. Beside a different language, a value that only
+case. Beside a different language, a value that only
 respells the current one is not offered. Region is not written, and script
 disagreements stay your choice. No language is inferred.
 
-An ebook's language is replaced when at least two independent sources, on
-records its own ISBN reached, name one other language, and no source names the
-current one or a third. Sources that repeat one record count once, and each
-must have this title and author. The file may name the current language but no
+A language is replaced when at least two independent sources name one other
+language, on records an ebook's own ISBN reached or that are confirmed for an
+audiobook's recording, and no source names the
+current one or a third. Sources that repeat one record, as Audnexus repeats Audible, count
+once, and each must have this title and author. The file may name the current language but no
 third or unreadable one. Any other disagreement, like Norwegian beside
-Norwegian Bokmål or "Multiple languages", and every one on an audiobook, needs
-your choice
+Norwegian Bokmål or "Multiple languages", needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 
 A current value of `und`, in any letter case, counts as an empty field and is
@@ -569,7 +567,8 @@ your choice. An audiobook is also filled from its matched recording.
 
 ## Description
 
-Ebook `safe_plain_text` fills an empty description from one source record tied
+Ebook `safe_plain_text` fills an empty description, or one holding only a
+placeholder, from one source record tied
 to this exact work, whose text the description adviser also reads
 ([Empty fields](#empty-fields)). A local or embedded description can be
 inspected but never
@@ -583,8 +582,8 @@ from a source outside that order, Automatic abstains. Text is never combined.
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
 equally preferred sources, a fixed source and record order decides. Length,
-wording and vote counts never rank text. Unsafe text, or competing text within
-one record, stops automatic selection. A synopsis that is only a credit line, a
+wording and vote counts never rank text. Unsafe text, or text cut off that nothing completes, is left out. Competing
+text within one record stops automatic selection. A synopsis that is only a credit line, a
 format word, a chapter or track marker, an encoder watermark, empty markup or
 `n/a`, `none`, `unknown` or `tbd` describes nothing. It never fills, and under
 `replace_safe_plain_text` a current synopsis like that can be replaced.
@@ -644,8 +643,10 @@ stated that way is offered as a replacement for you to choose. Automatic makes
 no such ISBN replacement until its
 [qualification record](rich-metadata-qualification.md#separate-records) exists,
 and is never offered an ASIN replacement. Automatic keeps a valid identifier,
-except that with Prefer ISBN-13 it replaces a valid audiobook ISBN only when
-Audnexus states one ISBN for the identified recording, with an ISBN-13 form.
+except with Prefer ISBN-13. It then replaces a valid audiobook ISBN only when
+Audnexus states one ISBN for the identified recording, with an ISBN-13 form. It
+writes a valid ebook ISBN-10 as the ISBN-13 of the same ISBN only when a source
+accepted for this edition states that form.
 
 One valid content ISBN establishes an edition only when an independent
 source for that format returns the same canonical ISBN and the item, work and
@@ -733,9 +734,9 @@ that is not confirmed needs a second, separate one. No release has either yet,
 so today every such replacement is a suggestion in Covers' To decide.
 It also needs room to keep the replaced cover to put back; while that store is
 full, the replacement is suggested, unless Audiobookshelf had no image to
-keep. Automatic fills only an ebook cover known to be empty, with a confirmed cover and no lookup for that report running or
-being checked; lookups waiting to retry do not hold it back. An audiobook cover
-is never filled or replaced automatically. A cover you choose in To decide
+keep. Automatic fills only a cover known to be empty, with a confirmed cover and no lookup for that report running or
+being checked; lookups waiting to retry do not hold it back. An audiobook also needs its
+recording accepted. A cover you choose in To decide
 stays yours, and Automatic never changes it. Changing Current covers stops any
 automatic change not yet written. When you take a cover over from Automatic
 (Keep, Put back or Others on a switched cover), the work offers Resume
@@ -798,7 +799,7 @@ How a recording is matched is in the
 - Narrator agreement counts only when every plausible source gives the same
   complete cast, and it never confirms an identifier.
 
-A title replacement that deletes a series label asks you. It does not when the
+On either medium, a title replacement that deletes a series label asks you. It does not when the
 series is already set or filled automatically in the same outcome, or when an
 automatic subtitle split keeps the removed text. The removed text is read in
 parts split at the same separators, including an underscore and a space

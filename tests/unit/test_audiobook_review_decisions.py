@@ -70,6 +70,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
@@ -83,6 +84,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
 )
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
+    ShadowFieldOutcome,
     ShadowOutcomeSet,
 )
 from mechanical_librarian.domain.shadow_review import (
@@ -2829,6 +2831,75 @@ def test_a_paired_layout_carries_the_stripped_series_label_to_its_subtitle(split
         assert audiobook_title_subtitle_bundle((title, elsewhere)) is None
     else:
         assert _routing(title) == ("ask", "manual", "title_and_subtitle")
+
+
+def _ebook_title(report: MetadataReport) -> ShadowFieldOutcome:
+    """Project an ebook's title outcome with Title layout Automatic."""
+    from mechanical_librarian.domain.metadata_policy import (
+        DEFAULT_OPTIONS,
+        OPTION_CATALOGUE,
+        MetadataPolicyProfile,
+        human_review_destinations,
+        resolve_policy,
+    )
+
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    destinations["title_layout"] = "automatic"
+    policy = resolve_policy(
+        MetadataPolicyProfile.create(
+            "Ebook title", dict(DEFAULT_OPTIONS), destinations
+        ),
+        report.target.library,
+    )
+    proposal = evaluate_report(
+        report, policy.resolved_id, human_review_destinations(policy)
+    )
+    case = ReviewCase.create(proposal, report)
+    outcome = ShadowOutcomeSet.create(
+        case,
+        decide_shadow_packet(ShadowReviewPacket.create(case, proposal, report)),
+        policy,
+        2,
+        report,
+        proposal,
+        media_kind="ebook",
+        genre_list=starter_genre_list(),
+    )
+    return next(value for value in outcome.outcomes if value.destination == "title")
+
+
+@pytest.mark.parametrize(
+    "current,series,routing",
+    (
+        ("Example Title (Saga Book 2)", None, "ask"),
+        ("Example Title (Saga Book 2)", "Saga", "automatic"),
+        ("Example Title (Unabridged)", None, "automatic"),
+    ),
+    ids=("series_empty", "series_populated", "no_series_label"),
+)
+def test_an_ebook_title_strip_losing_its_series_label_is_asked(
+    current, series, routing, monkeypatch
+):
+    """An ebook's title loses a series label only where the series is kept
+    too, as an audiobook's does (#2992)."""
+    from tests.support.evidence_led_titles import isbn_title_report
+
+    report = isbn_title_report(
+        current=current,
+        titles=("Example Title",),
+        target_series=() if series is None else (TargetSeries(series, "2"),),
+    )
+    title = _ebook_title(report)
+    assert title.policy_option == "replace_target:isbn_creator_supported"
+    assert (title.policy_destination, title.disposition) == (
+        (routing, "candidate") if routing == "automatic" else ("ask", "manual")
+    )
+    # Without the guard, as at the base, every such strip was Automatic.
+    monkeypatch.setattr(shadow_outcome, "title_strip_series_label", lambda *_args: None)
+    assert _ebook_title(report).disposition == "candidate"
 
 
 @pytest.mark.parametrize(

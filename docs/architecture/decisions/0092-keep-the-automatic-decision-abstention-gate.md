@@ -278,6 +278,16 @@ decision then needs no agreement from the file. Every other language conflict
 still abstains. The decision policy moves to
 `deterministic-shadow-decision-policy-v40`.
 
+## Amendment: two rules shared by both media (#2992)
+
+Status: proposed (waits for the owner's acceptance) (#2992)
+
+An audiobook's language is now replaced as an ebook's is under the #2256
+amendment, on sources confirmed for its recording. An ebook's title
+replacement now asks when it would drop a series label the book keeps nowhere
+else, as an audiobook's does. No relaxation of Decision 5 is switched on. The
+decision policy moves to `deterministic-shadow-decision-policy-v46`.
+
 ## Alternatives considered
 
 ### Take the first alternative

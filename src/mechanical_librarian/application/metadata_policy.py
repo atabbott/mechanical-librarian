@@ -12,8 +12,13 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
+    F46_COVER_FILL_IDENTITY,
     qualified_policy_bases,
+    written_audiobook_date,
 )
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -597,6 +602,9 @@ def _outcome_fields(
             and outcome.disposition in {"abstention", "candidate", "manual"}
             else None
         )
+        if outcome is not None and outcome.disposition == "candidate":
+            # What is written, which under Year is an audiobook's year (#2992).
+            desired = written_audiobook_date(outcome.policy_option, desired)
         # Review asks the owner to settle a conflict even with no value chosen.
         conflict = (
             outcome is not None
@@ -690,7 +698,18 @@ def _cover_field(
     elif cover.outcome == "fill":
         result = (
             ("projected", "Fills the empty cover", None)
-            if setting == "automatic" and cover.fillable and report.audio is None
+            if setting == "automatic"
+            and cover.fillable
+            # An audiobook's empty cover is filled once the record names the
+            # fill and the recording is admitted (#2992).
+            and (
+                report.audio is None
+                or (
+                    F46_COVER_FILL_IDENTITY
+                    in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+                    and admitted_audiobook_identity(report)
+                )
+            )
             else ("suggested", "Suggests a confirmed cover", None)
         )
     else:
@@ -1099,6 +1118,9 @@ def rich_qualification(profile: MetadataPolicyProfile) -> tuple[dict[str, object
                 # replaced by another language (#1496).
                 else "fill_or_respell"
                 if field == "language_rendering"
+                # Replace descriptive replaces a promotional subtitle (#2992).
+                else "replace"
+                if (field, option) == ("subtitle", "replace_descriptive")
                 else "fill"
                 # A cover is only filled: a current one is replaced by the
                 # measured rules under their own identity (#1363).

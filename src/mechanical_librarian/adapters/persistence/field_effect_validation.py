@@ -28,6 +28,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     audiobook_identity,
     identity_for_effect,
+    written_audiobook_date,
 )
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
@@ -641,6 +642,11 @@ def _automatic_decision_value(
         ):
             raise FieldEffectError("authority_binding")
     value = selected["value"]
+    if decision.policy_category == "date_precision" and type(value) is dict:
+        value = {
+            **value,
+            "value": written_audiobook_date(decision.policy_option, value.get("value")),
+        }
     if decision.policy_category == "language_rendering":
         language_candidate = next(
             (

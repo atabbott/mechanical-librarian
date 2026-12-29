@@ -21,6 +21,18 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** Ebooks and audiobooks now share the
+  automatic rules that had no reason to differ (#2992):
+  - On audiobooks, Automatic fills an empty cover and, with "Year only for
+    audiobooks", an empty publication year. It writes a regional language such
+    as `en-GB` by its name, replaces a language that two sources confirmed for
+    the recording contradict, and settles titles that differ only in how they
+    are written. One unusable description no longer stops the others.
+  - On ebooks, Automatic no longer writes marketing copy as a subtitle, and
+    asks before a new title drops a series name the book keeps nowhere else.
+    It fills over a placeholder or cut-off description. "Replace a promotional
+    subtitle" now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13
+    when a source states it.
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your

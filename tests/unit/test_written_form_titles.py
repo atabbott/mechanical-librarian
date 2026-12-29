@@ -914,3 +914,172 @@ def test_records_naming_other_people_still_carry_no_authors(options) -> None:
     )
 
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+def _recording_report(current: str, sources: tuple[tuple[str, str], ...]):
+    """A recording whose sources were looked up by ASIN, with these titles."""
+    from mechanical_librarian.application.metadata_report import (
+        MetadataLookup,
+        qualify_provider_observation,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        FileFacts,
+        MetadataReport,
+        ProviderObservation,
+        ProviderQueryKind,
+        ProviderStatus,
+        TargetDestination,
+        TargetFacts,
+        TargetField,
+        TargetFieldState,
+    )
+    from tests.support.audiobook_reports import (
+        audio_local_claims,
+        audio_target_fields,
+        audiobook_candidate,
+    )
+    from tests.support.metadata_report_doubles import single_track_audio_facts
+
+    claims = audio_local_claims()
+    audio = single_track_audio_facts("b" * 64)
+    lookup = MetadataLookup(
+        ProviderQueryKind.ASIN,
+        claims,
+        work_title="Ember Tide Protocol",
+        work_authors=("Corin Halloway",),
+        audio=audio,
+    )
+    providers = tuple(
+        qualify_provider_observation(
+            ProviderObservation(
+                name,
+                ProviderStatus.CANDIDATES,
+                (),
+                (
+                    audiobook_candidate(
+                        claims, provider=name, title=title, identity=f"product-{i}"
+                    ),
+                ),
+                ProviderQueryKind.ASIN,
+                authority,
+            ),
+            lookup,
+        )
+        for i, (authority, title) in enumerate(sources)
+        for name in ("catalogue" if i == 0 else f"source{i}",)
+    )
+    fields = tuple(
+        TargetField(TargetDestination.TITLE, TargetFieldState.VALUE, current)
+        if field.destination is TargetDestination.TITLE
+        else field
+        for field in audio_target_fields()
+    )
+    return MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=tuple(sorted(providers, key=lambda value: value.provider)),
+        audio=audio,
+    )
+
+
+def _recording_title(current: str, sources: tuple[tuple[str, str], ...]):
+    proposal = evaluate_report(_recording_report(current, sources))
+    return next(r for r in proposal.results if r.destination.value == "title")
+
+
+def test_an_audiobooks_sources_elect_the_written_form_of_its_title() -> None:
+    """Two recording sources that differ only in how they write the title
+    elect it on an audiobook as on an ebook (#2992)."""
+    result = _recording_title(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+    assert _selected(result) == "Ember Tide Protocol"
+
+
+def test_audible_and_audnexus_are_one_source_for_a_written_form() -> None:
+    """Audnexus repeats Audible's record, so the two never make two sources
+    (#2992)."""
+    result = _recording_title(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audnexus", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert len(result.alternatives) == 2
+
+
+def test_an_audiobook_written_form_that_loses_a_series_label_is_not_elected() -> None:
+    result = _recording_title(
+        "Ember Tide Protocol (Saga Book 2)",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "decoration_tidy_series_unpreserved" in result.reasons
+
+
+def test_an_owners_answer_on_an_audiobook_title_is_never_written_over(
+    tmp_path,
+) -> None:
+    """The written form an audiobook now elects never replaces the title the
+    owner kept (#2992)."""
+    import json
+
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+    from tests.support.owner_values import OwnerStore
+
+    report = _recording_report(
+        "Saga 05 - Ember Tide Protocol",
+        (
+            ("audible_catalog", "Ember Tid\u00e9 Protocol"),
+            ("audiosilo", "Ember Tide Protocol"),
+        ),
+    )
+    builtin = MetadataPolicyProfile.builtin()
+    profile = MetadataPolicyProfile.create(
+        "Titles",
+        dict(builtin.options),
+        {**dict(builtin.destinations), "title_layout": "automatic"},
+    )
+    store = OwnerStore(tmp_path, None)
+
+    def about_to_write() -> set[str]:
+        return {
+            str(document["destination"])
+            for document in map(
+                json.loads,
+                store.repository.pending_field_effect_case_decision_documents(
+                    store.case.review_case_id
+                ),
+            )
+            if str(document.get("schema_version", "")).startswith("automatic")
+            and document["outcome"] == "candidate"
+        }
+
+    try:
+        store.activate(profile, report.target.library)
+        store.publish(report)
+        assert "title" in about_to_write()
+        store.decide("keep_current", destination="title")
+        assert "title" not in about_to_write()
+        store.publish(report)
+        assert "title" not in about_to_write()
+    finally:
+        store.close()

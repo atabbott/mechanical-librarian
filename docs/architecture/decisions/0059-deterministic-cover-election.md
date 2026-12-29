@@ -133,3 +133,18 @@ the automation policy page describes it, and Ask me would ask about ebook
 covers that are filled today. No owner decision was found on record before
 2026-12-24. The approved scope in #1047 said category defaults would stay as
 they were.
+
+## Amendment: an audiobook's empty cover is filled (#2992)
+
+Status: proposed (waits for the owner's acceptance) (#2992)
+
+The amendment "Cover starts as Automatic" changes:
+
+- Now: "An audiobook's empty cover is not filled automatically, because the
+  shipped audiobook record does not qualify it."
+- Becomes: "An audiobook's empty cover is filled automatically once its
+  recording is accepted, by the election rules that already suggest one. The
+  audiobook record names that fill."
+
+Replacing an audiobook's cover keeps its own rules
+([ADR-0093](0093-measured-cover-rules-and-current-cover-protection.md)).

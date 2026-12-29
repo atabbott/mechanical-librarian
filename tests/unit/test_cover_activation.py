@@ -1682,11 +1682,8 @@ def test_an_audiobook_cover_fill_decodes_only_while_its_record_is_current(
         "qualification_identity": identity,
     }
     passing = audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    monkeypatch.setattr(
-        audiobook_decision_qualification,
-        "F46_PASSING_AUTOMATIC_OPTIONS",
-        passing | {identity},
-    )
+    # The record passes the audiobook cover fill itself (#2992).
+    assert identity in passing
     document = CoverAutomaticDecision.create(**arguments).to_json()
     assert parse_automatic_authority(document).to_json() == document
     # A record that no longer passes the identity refuses the persisted

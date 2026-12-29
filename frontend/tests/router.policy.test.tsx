@@ -799,12 +799,39 @@ describe('Policy route', () => {
     const language = await screen.findByRole('region', { name: 'Language' })
     const scope = language.querySelector('.cm-policy-media-scope')
     expect(scope).not.toBeNull()
-    expect(scope).toHaveTextContent('Automatic on ebooks: Fill empty or respell the same language.')
-    expect(scope).toHaveTextContent(
-      'Automatic on audiobooks: Fill empty or respell the same language.',
-    )
-    expect(scope?.textContent.match(/Fill empty or respell the same language/gu)).toHaveLength(2)
+    // A language the sources contradict is replaced too (#2992).
+    const label = 'Fill empty, respell the same language or replace one the sources contradict'
+    expect(scope).toHaveTextContent(`Automatic on ebooks: ${label}.`)
+    expect(scope).toHaveTextContent(`Automatic on audiobooks: ${label}.`)
+    expect(scope?.textContent.split(label)).toHaveLength(3)
     expect(scope).not.toHaveTextContent('Fill empty only')
+  })
+
+  it.each([
+    ['prefer_isbn13', 'Fills an empty ISBN, or writes an ISBN-10 as its ISBN-13.'],
+    ['preserve_exact', 'Fill empty only.'],
+  ])('says what Prefer ISBN-13 writes on ebooks (%s, #2992)', async (option, ebook) => {
+    renderRoute('/policy?section=publication', {
+      ...createHttp(),
+      getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
+        schema_version: 'metadata-policy-notebook-v2',
+        policy_id: 'policy-1',
+        profile: { name: 'Default', options: { isbn_form: option }, destinations: {} },
+        rich_qualification: (['preserve_exact', 'prefer_isbn13'] as const).map((value) => ({
+          automatic_available: true,
+          candidate_sha256: 'a'.repeat(64),
+          disposition: 'passing_automatic',
+          field: 'isbn_form',
+          option: value,
+          operation_scope: 'fill',
+        })),
+        audiobook_qualification: inertAudiobookQualification,
+      })),
+    })
+    const isbn = await screen.findByRole('region', { name: 'ISBN' })
+    const scope = isbn.querySelector('.cm-policy-media-scope')
+    expect(scope).toHaveTextContent(`Automatic on ebooks: ${ebook}`)
+    expect(scope).not.toHaveTextContent('Automatic on audiobooks: Fills an empty ISBN')
   })
 
   // #1760: one sentence per set of operations, the fields as its object, one

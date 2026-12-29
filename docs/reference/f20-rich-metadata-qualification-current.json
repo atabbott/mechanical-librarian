@@ -16,6 +16,7 @@
       "series:source_order": "passing_automatic",
       "subtitle:corroborated_split": "not_qualified",
       "subtitle:fill_empty": "passing_automatic",
+      "subtitle:replace_descriptive": "passing_automatic",
       "tags:add": "passing_automatic",
       "tags:fill_empty": "passing_automatic",
       "tags:off": "policy_only",
@@ -34,6 +35,7 @@
       "series:primary_narrative",
       "series:source_order",
       "subtitle:fill_empty",
+      "subtitle:replace_descriptive",
       "tags:add",
       "tags:fill_empty",
       "tags:replace"

@@ -37,7 +37,7 @@ and the container regenerates them when it starts
 
 | Result | Meaning | Options |
 | --- | --- | --- |
-| `passing_automatic` | Can be Automatic | `subtitle:fill_empty`, all three ebook `series` fill options, the fill, add and replace options of `genres` and of `tags`, `description_fill:safe_plain_text` and both `isbn_form` options |
+| `passing_automatic` | Can be Automatic | `subtitle:fill_empty`, `subtitle:replace_descriptive`, all three ebook `series` fill options, the fill, add and replace options of `genres` and of `tags`, `description_fill:safe_plain_text` and both `isbn_form` options |
 | `not_qualified` | Never Automatic on an ebook | `subtitle:corroborated_split`, `description_fill:google_visible_text` |
 | `insufficient_coverage` | Never Automatic on an ebook | both `asin` options |
 | `policy_only` | Writes nothing. It is the default | `tags:off` |

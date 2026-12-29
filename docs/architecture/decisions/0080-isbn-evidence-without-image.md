@@ -91,3 +91,13 @@ Status: accepted (accepted by the owner on 2026-12-25, #2429)
   qualification identity. Automatic does not write it until an owner
   qualification record names it. Until then the value is offered and the field
   is left to the owner with a sentence saying why (#2429)."
+
+## Amendment: an ISBN-10 written as its ISBN-13 (#2992)
+
+Status: proposed (waits for the owner's acceptance) (#2992)
+
+Under "Prefer ISBN-13", a valid ebook ISBN-10 is replaced by the ISBN-13 of
+the same ISBN when a source accepted for this edition states that form. The
+file stating it is not enough. Without such a source the ISBN-10 stays, and so
+does any other valid ISBN. "Use the ISBN as recorded" and the ASIN are
+unchanged.

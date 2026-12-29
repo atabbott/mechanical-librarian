@@ -20,7 +20,7 @@ export const operationScopeLabels = {
   none: 'No automatic effect',
   fill: 'Fill empty only',
   fill_or_replace: 'Fill empty or replace',
-  fill_or_respell: 'Fill empty or respell the same language',
+  fill_or_respell: 'Fill empty, respell the same language or replace one the sources contradict',
   preserve: 'Keep the current value',
   add: 'Add only',
   replace: 'Replace',
@@ -107,7 +107,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: "Audiobooks use the date the work was first published, and ebooks the edition's date.",
     options: ['year', 'full_date'],
     optionLabels: {
-      year: 'Ask me about audiobook dates',
+      year: 'Year only for audiobooks',
       full_date: 'Full date when the source gives one',
     },
     chapter: 'publication',
@@ -178,7 +178,7 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'description_fill',
     label: 'Description',
-    meaning: "Use one source's description. Audiobooks keep useful text they already have.",
+    meaning: "Use one source's description. Useful text a book already has is kept.",
     options: ['safe_plain_text', 'google_visible_text', 'replace_safe_plain_text'],
     optionLabels: {
       safe_plain_text: 'Fill empty with plain text',

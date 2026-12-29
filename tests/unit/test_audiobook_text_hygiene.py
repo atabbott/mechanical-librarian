@@ -49,10 +49,16 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
     project_audiobook_automatic_decision_value,
+    project_f20_automatic_decision_value,
 )
 from tests.support.audiobook_reports import synthetic_audiobook_product_lookup_report
 from tests.support.audiobook_synopsis import recording_synopsis_report
 from tests.support.genre_reports import audiobook_genre_report
+from tests.support.proposal_evidence import (
+    _local_subtitle,
+    bibliographic_report,
+    bibliographic_source,
+)
 
 _SYNOPSIS = "A voyage reveals a hidden city."
 _CUT = "A voyage reveals a hid…"
@@ -237,15 +243,21 @@ def test_a_cut_off_source_stops_vetoing_once_another_source_completes_it():
     } == {_CUT, _SYNOPSIS}
 
 
-def test_a_cut_off_source_no_other_source_completes_still_vetoes():
+def test_a_cut_off_source_no_other_source_completes_is_left_out():
+    """The other source fills, as on an ebook (#2992)."""
     field, _ = _preview(
         recording_synopsis_report(None, ("An explorer crosses the sea…", _SYNOPSIS)),
         "description_fill",
     )
-    assert (field.outcome, field.reason) == (
-        "abstain",
-        "description_quality_floor_not_met",
+    assert (field.outcome, field.desired_value) == ("projected", _SYNOPSIS)
+
+
+def test_a_cut_off_only_source_fills_nothing():
+    field, _ = _preview(
+        recording_synopsis_report(None, ("An explorer crosses the sea…",)),
+        "description_fill",
     )
+    assert (field.outcome, field.desired_value) == ("abstain", None)
 
 
 @pytest.mark.parametrize("option", ["safe_plain_text", "replace_safe_plain_text"])
@@ -391,6 +403,23 @@ def _subtitle_report(subtitle: str) -> MetadataReport:
     )
 
 
+def _ebook_subtitle_report(subtitle: str) -> MetadataReport:
+    """An ebook whose file and one source state the same subtitle."""
+    return bibliographic_report(
+        current_title="Hollow Lantern",
+        providers=(
+            bibliographic_source(
+                "hardcover",
+                "edition-1",
+                titles=("Hollow Lantern",),
+                subtitle=subtitle,
+            ),
+        ),
+        local_claims=(_local_subtitle(subtitle, ClaimScope.WORK),),
+    )
+
+
+@pytest.mark.parametrize("media", ("audiobook", "ebook"))
 @pytest.mark.parametrize(
     ("subtitle", "outcome"),
     [
@@ -398,8 +427,16 @@ def _subtitle_report(subtitle: str) -> MetadataReport:
         ("The must-read Sunday Times bestseller", "abstain"),
     ],
 )
-def test_a_marketing_subtitle_is_never_filled_but_stays_choosable(subtitle, outcome):
-    field, proposal = _preview(_subtitle_report(subtitle), "subtitle")
+def test_a_marketing_subtitle_is_never_filled_but_stays_choosable(
+    subtitle, outcome, media
+):
+    """On either medium (#2992)."""
+    report = (
+        _subtitle_report(subtitle)
+        if media == "audiobook"
+        else _ebook_subtitle_report(subtitle)
+    )
+    field, proposal = _preview(report, "subtitle")
     assert field.outcome == outcome
     assert [
         alternative.value.value
@@ -407,15 +444,28 @@ def test_a_marketing_subtitle_is_never_filled_but_stays_choosable(subtitle, outc
     ] == [subtitle]
 
 
-def test_persisted_reconstruction_refuses_a_marketing_subtitle():
+@pytest.mark.parametrize("media", ("audiobook", "ebook"))
+def test_persisted_reconstruction_refuses_a_marketing_subtitle(media):
+    marketing = {"kind": "text", "value": "From the author of Example Matter"}
     with pytest.raises(RichMetadataPreviewError):
-        project_audiobook_automatic_decision_value(
-            "subtitle",
-            "subtitle",
-            "replace_descriptive:audiobook_subtitle_replace",
-            {"kind": "text", "value": "From the author of Example Matter"},
-            None,
-        )
+        if media == "audiobook":
+            project_audiobook_automatic_decision_value(
+                "subtitle",
+                "subtitle",
+                "replace_descriptive:audiobook_subtitle_replace",
+                marketing,
+                None,
+            )
+        else:
+            project_f20_automatic_decision_value(
+                "subtitle", "fill_empty", marketing, None
+            )
+
+
+def test_an_ebook_subtitle_that_is_not_marketing_copy_is_still_written() -> None:
+    assert project_f20_automatic_decision_value(
+        "subtitle", "fill_empty", {"kind": "text", "value": "A Lantern Tale"}, None
+    ) == {"kind": "text", "value": "A Lantern Tale"}
 
 
 # -- language gates ------------------------------------------------------------

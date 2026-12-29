@@ -779,3 +779,21 @@ its amendment. Issue #1047 lists the first under "Accepted matching
 corrections" and says the owner approved the combined implementation on
 2026-09-14. ADR-0073 mentions the second. For the second, no owner decision
 was found on record before 2026-12-24.
+
+## Amendment: written-form title rules on audiobooks (#2992)
+
+Status: proposed (waits for the owner's acceptance) (#2992)
+
+The "Media" paragraph of the #2250 amendment changes:
+
+- Now: "Title rules 2 to 4 apply to ebooks only. Audiobook title authority is
+  chosen by the effect of a write, not by the rule that proposed it (F46), so
+  an audiobook title rule would act at once under an option already qualified
+  on other evidence. Audiobooks join only with their own measurement."
+- Becomes: "Title rules 2 to 4 apply to both media. An audiobook title they
+  decide is written under the audiobook title operation its effect names
+  (F46). On an audiobook, Audible and Audnexus count as one source."
+
+The rest of the paragraph stays. The replay over a full library copy that
+[ADR-0073](0073-audiobook-decision-qualification.md) describes stands in place
+of the measurement the old sentence asked for.

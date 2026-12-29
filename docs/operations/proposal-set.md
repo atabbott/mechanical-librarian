@@ -174,11 +174,12 @@ AI.
   states the class's display name, such as `English`. `bh` resolves to `bih`,
   and `und` gives no authority. A current value of that class spelled another
   way gets a `language_display_name` proposal, which Automatic decides like a
-  fill, except an audiobook's regional tag, which stays the owner's. Beside
+  fill. Beside
   another language, an alternative of the current value's class is dropped, so
-  only the other language is offered. When an ebook's sources all name one
-  unrelated language, two independent ones do so on a record its ISBN reached that
-  names its title and author, and the file names no third or unreadable
+  only the other language is offered. When the sources all name one
+  unrelated language, two independent ones do so on a record that names the
+  book's title and author and that its ISBN reached, or for an audiobook that is
+  confirmed for its recording (Audible and Audnexus counting once), and the file names no third or unreadable
   language, the proposal is `language_sources_contradict_current`, which Automatic
   decides too; any other conflict is `field_policy_conflict`
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
@@ -259,7 +260,7 @@ A title may be elected by any of these, each with its own reason:
   value equals one of them. It keeps (`decoration_equivalent_<family>`) or
   tidies (`decoration_tidy_<family>`), subject to closing guards
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
-- **Written form**: runs last, on an ebook title the elections above leave
+- **Written form**: runs last, on a title the elections above leave
   unresolved with `competing_evidence` or `isbn_title_material_conflict`.
   Titles compare by one key that folds case, accents, quote marks, whitespace
   and `&` against `and`. It keeps the current title
@@ -275,7 +276,8 @@ A title may be elected by any of these, each with its own reason:
   series or position not kept (`decoration_tidy_series_unpreserved`) or another
   source-backed title (`decoration_equivalence_provider_dissent`). It writes
   only a spelling a source states, or the current title's letters where every
-  source writes capitals. It leaves alone an audiobook title, a title an
+  source writes capitals. On an audiobook, Audible and Audnexus count as
+  one source. It leaves alone a title an
   earlier election asks about with `provider_consensus_title_colon_unused`,
   `provider_consensus_title_series_unpreserved` or
   `decoration_tidy_series_unpreserved`, a title only the book states, a title

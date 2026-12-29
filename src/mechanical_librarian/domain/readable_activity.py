@@ -269,7 +269,7 @@ _POLICY_OPTION_LABELS = {
     ("subtitle", "fill_empty"): "Fill only when empty",
     ("subtitle", "replace_descriptive"): "Replace a promotional subtitle",
     ("subtitle", "corroborated_split"): "Use a confirmed split",
-    ("date_precision", "year"): "Ask me about audiobook dates",
+    ("date_precision", "year"): "Year only for audiobooks",
     ("date_precision", "full_date"): "Full date when the source gives one",
     ("publisher_preference", "publisher"): "Prefer publisher",
     ("publisher_preference", "imprint"): "Prefer imprint",

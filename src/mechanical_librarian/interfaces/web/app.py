@@ -4058,7 +4058,7 @@ class _SubtitleFillQualification(_RichQualificationBase):
     automatic_available: Literal[True]
     disposition: Literal["passing_automatic"]
     field: Literal["subtitle"]
-    option: Literal["fill_empty"]
+    option: Literal["fill_empty", "replace_descriptive"]
 
 
 class _SubtitleSplitQualification(_RichQualificationBase):
@@ -4180,13 +4180,6 @@ class _ImprintEbookQualification(_RichQualificationBase):
     option: Literal["imprint"]
 
 
-class _SubtitleReplaceEbookQualification(_RichQualificationBase):
-    automatic_available: Literal[False]
-    disposition: Literal["not_qualified"]
-    field: Literal["subtitle"]
-    option: Literal["replace_descriptive"]
-
-
 class _SeriesEditEbookQualification(_RichQualificationBase):
     automatic_available: Literal[False]
     disposition: Literal["not_qualified"]
@@ -4227,7 +4220,6 @@ _RichQualification: TypeAlias = (
     | _ContributorEbookQualification
     | _PublisherEbookQualification
     | _ImprintEbookQualification
-    | _SubtitleReplaceEbookQualification
     | _SeriesEditEbookQualification
     | _DescriptionReplaceEbookQualification
     | _AdultEbookQualification

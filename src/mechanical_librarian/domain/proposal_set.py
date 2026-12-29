@@ -195,7 +195,7 @@ PROPOSAL_SCHEMA = "proposal-set-v9"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v70"
+POLICY_VERSION = "fixed-conservative-v71"
 # The ASIN grammar a stored value is read by: ten ASCII letters and digits, in
 # either case.
 _STORED_ASIN = re.compile(r"[A-Za-z0-9]{10}")
@@ -4039,7 +4039,11 @@ def _written_titles(
     isbn_backed: dict[str, set[str]] = {}
     spellings: dict[str, set[str]] = {}
     for provider in field_evidence_providers(report):
-        correlation = _provider_correlation(provider)
+        # Audnexus repeats Audible's record, so the two count once (#2992).
+        correlation = _correlation(
+            "provider:"
+            + ONE_WITNESS.get(provider.authority or "", provider.authority or "unknown")
+        )
         for candidate in provider.candidates:
             book = provider.authority is not None and _record_carries_book_authors(
                 candidate, book_authors
@@ -4593,15 +4597,15 @@ def _written_form_title_election(
     result: ProposalResult,
     observations: tuple[_Observed, ...],
 ) -> tuple[ProposalResult, dict[str, str]]:
-    """Decide an ebook title that asks only because of how it is written.
+    """Decide a title that asks only because of how it is written.
 
     #2250 rules 2 to 4 run only on a title the elections above leave
-    unresolved, so each title they decide is decided as before. An audiobook
-    title is left alone: its authority is chosen by the write's effect (F46).
+    unresolved, so each title they decide is decided as before. An audiobook's
+    title is decided by the same rules and written under the audiobook title
+    operation its effect names (#2992).
     """
     if (
-        report.file.format in AUDIO_FILE_FORMATS
-        or result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
         or not {"competing_evidence", "isbn_title_material_conflict"}.intersection(
             result.reasons
         )
@@ -8501,7 +8505,7 @@ def _language_sources_contradict(
     alternatives: tuple[ProposalAlternative, ...],
     report: MetadataReport,
 ) -> ProposalAlternative | None:
-    """The language an ebook's sources state in place of its current one (#2256).
+    """The language a book's sources state in place of its current one (#2256).
 
     Every source that states a language names this one, and at least two
     independent sources do so on a record the book's own ISBN reached that
@@ -8514,7 +8518,6 @@ def _language_sources_contradict(
     """
     if (
         destination is not TargetDestination.LANGUAGE
-        or report.audio is not None
         or target.state is not TargetFieldState.VALUE
         or type(target.value) is not str
         or (current := language_equivalence_class(target.value)) is None
@@ -8551,8 +8554,12 @@ def _language_sources_contradict(
         return None
     # An edition link names the book's own ISBN; the file's may be another's.
     linked = _edition_link_stands(report)
+    # An audiobook's witness is a record confirmed for its recording, and
+    # Audnexus repeats Audible's (#2992).
     witnesses = {
         _provider_correlation(provider)
+        if report.audio is None
+        else ONE_WITNESS.get(provider.authority or "", provider.authority)
         for provider in field_evidence_providers(report)
         for candidate in provider.candidates
         if any(
@@ -8565,7 +8572,9 @@ def _language_sources_contradict(
             for claim in candidate.claims
         )
         and (
-            owner_link_holds(report, provider.provider, candidate)
+            provider_candidate_represents_target_recording(report, provider, candidate)
+            if report.audio is not None
+            else owner_link_holds(report, provider.provider, candidate)
             if linked
             else _accepted_provider_manifestation_anchor(
                 report, provider.provider, candidate
@@ -10472,6 +10481,10 @@ def _local_correlation(report: MetadataReport) -> str:
         if report.file.format in AUDIO_FILE_FORMATS
         else "local:selected_epub"
     )
+
+
+# Audnexus republishes Audible's catalogue, so the two are one witness.
+ONE_WITNESS: Final = {"audnexus": "audible_catalog"}
 
 
 def _provider_correlation(provider: ProviderObservation) -> str:

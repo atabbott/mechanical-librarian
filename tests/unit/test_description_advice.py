@@ -846,3 +846,42 @@ def test_connector_review_cases(text: str, source: str, adds: bool) -> None:
 def test_no_sources_hold_nothing() -> None:
     assert adds_unsourced_address("A story.", ()) is False
     assert adds_unsourced_address("A story at example.com.", ()) is True
+
+
+@pytest.mark.parametrize(
+    "media,digest",
+    (
+        ("ebook", "42e784ee05c9b23e664846c4377df5bf5d9838a25d6991bcbbc80f9dc80066f9"),
+        (
+            "audiobook",
+            "795800f68450442c4fda6e92469d99cf2e2a4c4f908e3d1797be64917b250a9d",
+        ),
+    ),
+)
+def test_a_description_now_filled_asks_the_question_already_answered(
+    media, digest
+) -> None:
+    """The description rules #2992 changed leave the advice question as it was
+    before them, so a kept answer is found under the same key and never paid
+    for again. Each digest was taken from the release before."""
+    from mechanical_librarian.application.description_advice import (
+        description_requests,
+    )
+    from tests.support.audiobook_synopsis import recording_synopsis_report
+    from tests.support.ebook_synopsis import synopsis_report
+
+    report = (
+        synopsis_report(
+            current="No description available",
+            summaries=("A voyage reveals a hidden city.",),
+        )
+        if media == "ebook"
+        else recording_synopsis_report(
+            None,
+            (
+                "An explorer crosses the sea\u2026",
+                "An explorer crosses the sea to find the lost harbour city.",
+            ),
+        )
+    )
+    assert description_requests(report, DescriptionPreferences())[0].digest == digest
