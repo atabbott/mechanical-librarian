@@ -74,7 +74,8 @@ _TITLE_PARTS: Final = re.compile(
     r"|[\u00ab\u00b7\u00bb\u27e8\u27e9\u3008-\u3011\u3014-\u301c]|\s-|-\s"
     r"|(?<!\b\w)(?<!\b\w\w)(?<!\bmrs)[.!?]\s"
 )
-_POSSESSIVE: Final = re.compile(r"['\u2019]s\b", re.IGNORECASE)
+# "Harbour's End" holds "Harbour", and "L'int\u00e9grale" opens with an article.
+_POSSESSIVE: Final = re.compile(r"['\u2019]s\b|\b[ld]['\u2019](?=\w)", re.IGNORECASE)
 # Words that only say what a book is beside a series name: "The Glass Harbour a
 # Tide Cycle Novel", "A Tale of the Tide Cycle".
 _BOOK_WORDS: Final = frozenset(
@@ -200,7 +201,6 @@ def series_name_in_own_title(title: str, name: str) -> bool:
     """
     if name.rstrip().endswith(("...", "\u2026")):
         return False
-    # "Harbour's End" holds "Harbour".
     title, name = (_POSSESSIVE.sub("", text) for text in (title, name))
     own = next(
         (part for part in _TITLE_PARTS.split(_comparable(title)) if _loose(part)), ""

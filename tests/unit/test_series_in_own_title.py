@@ -86,6 +86,8 @@ def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:
         ("Die Tide Cycle Gesamtausgabe", "Tide Cycle"),
         ("La Tide Cycle Intégrale", "Tide Cycle"),
         ("Le Coffret Tide Cycle", "Tide Cycle"),
+        ("L'intégrale Tide Cycle", "Tide Cycle"),
+        ("L\u2019intégrale de Tide Cycle", "Tide Cycle"),
         ("Tide Cycle Saga", "Tide Cycle"),
         # Any one book of it.
         ("A Tide Cycle Novel", "Tide Cycle"),
