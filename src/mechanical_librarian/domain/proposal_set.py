@@ -2190,6 +2190,7 @@ def evaluate_report(
                 derived_epoch=derived_epoch,
                 genre_list=genre_list,
                 reads_held_genres=reads_held_genres,
+                keeps_disputed_titles=keeps_disputed_titles,
             )
             for value in (work_identity_level, level_fills.level)
         )
