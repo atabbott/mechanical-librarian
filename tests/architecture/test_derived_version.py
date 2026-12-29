@@ -282,6 +282,9 @@ PINNED: dict[int, tuple[str, int]] = {
     80: ("4c4ffbef313dd20fe98a8594691a8ca6848c9035895e12c74cea18e45e9bc56a", 1347),
     # Tidy and add also acts where no source offers the book a genre (#1347).
     81: ("c8c2d88ec11684f999559b0249677b58c13336b7fef8af83b998d20790338fee", 1347),
+    # Automatic replaces an ebook's confirmed cover with a close, larger copy of
+    # the same picture, under its own record (#1418).
+    82: ("b495f2ae2ec4aeac10356bdc4535588fa8e542aa753cdbaac11d1163bfc66671", 1418),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

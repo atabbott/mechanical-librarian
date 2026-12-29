@@ -55,6 +55,9 @@ above:
   grants only `contributor_names:canonical:provider_consensus_display`.
 - The cover election qualification grants ebook
   `cover_order:fixed_source_order`.
+- The [cover replacement record](../reference/measured-cover-replacement-qualification-manifest-v1.json)
+  grants only an ebook's confirmed cover a larger copy of the same picture
+  whose colours match closely.
 - An empty ebook ISBN chosen from the
   [file's own statement](automation-policy.md#identifiers) needs no record of
   its own ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).

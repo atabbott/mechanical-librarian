@@ -17,12 +17,14 @@ from mechanical_librarian.domain.cover_qualification import (
 )
 from mechanical_librarian.domain.cover_qualification_policy import (
     MEASURED_REPLACEMENT_IDENTITY,
+    MEASURED_REPLACEMENT_MEDIA,
     REPLACEMENT_TARGET_STATES,
     UNCONFIRMED_REPLACEMENT_IDENTITY,
     measured_replacement_record,
     unconfirmed_replacement_record,
 )
 from mechanical_librarian.domain.cover_rules import (
+    AUTOMATIC_COPY_MAX_COLOUR_DISTANCE,
     COLOUR_BINS,
     COVER_FLOOR_SHORT_EDGE,
     LAYOUT_VALUES,
@@ -265,9 +267,8 @@ def _stage(state: Any) -> dict[str, Any]:
 
 def test_measured_replacement_without_a_record_is_a_suggestion(tmp_path):
     # The incumbent is under the floor and a square copy clears it: the stage
-    # replaces, but no shipped record qualifies the switch, so it stays a
-    # suggestion and nothing is decided (#1363 D9).
-    assert measured_replacement_record() is None
+    # replaces, but without a record the switch stays a suggestion and
+    # nothing is decided (#1363 D9).
     with audiobook_cover_environment(
         tmp_path / "case", [(200, 200), (600, 600)]
     ) as state:
@@ -300,6 +301,18 @@ def test_a_synthetic_measured_record_admits_the_switch(tmp_path):
             "kind": "cover",
             "value": row["artifact_id"],
         }
+
+
+def test_the_shipped_media_leave_an_audiobook_switch_a_suggestion(tmp_path):
+    # The same picture and record that switch above (#1418).
+    with audiobook_cover_environment(
+        tmp_path / "case",
+        [(600, 600), (1200, 1200)],
+        measured_record=SYNTHETIC_MEASURED_RECORD,
+        measured_media=MEASURED_REPLACEMENT_MEDIA,
+    ) as state:
+        assert state.decisions == []
+        assert _stage(state)["outcome"] == "replace"
 
 
 def test_measured_record_never_admits_a_kept_cover(tmp_path):
@@ -342,7 +355,26 @@ def test_a_larger_copy_of_the_same_picture_is_a_sharper_copy(tmp_path):
         assert state.decisions[0].candidate_reference == stage["choice"]
 
 
-def test_measured_identity_is_absent_from_every_shipped_manifest():
+MEASURED_MANIFEST = (
+    Path(__file__).parents[2]
+    / "docs/reference/measured-cover-replacement-qualification-manifest-v1.json"
+)
+
+
+def test_the_measured_record_is_its_manifest_and_matches_the_rule():
+    payload = MEASURED_MANIFEST.read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == measured_replacement_record()
+    manifest = json.loads(payload)
+    assert manifest["identity"] == MEASURED_REPLACEMENT_IDENTITY
+    assert set(manifest["media"]) == MEASURED_REPLACEMENT_MEDIA
+    assert (
+        manifest["permits"]["colour_distance_at_most"]
+        == AUTOMATIC_COPY_MAX_COLOUR_DISTANCE
+    )
+    assert unconfirmed_replacement_record() is None
+
+
+def test_the_measured_identity_is_in_no_other_shipped_manifest():
     root = Path(__file__).parents[2]
     shipped = [
         path
@@ -351,7 +383,8 @@ def test_measured_identity_is_absent_from_every_shipped_manifest():
     ]
     assert shipped
     for path in shipped:
-        assert MEASURED_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
+        if path.name != MEASURED_MANIFEST.name:
+            assert MEASURED_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
     assert MEASURED_REPLACEMENT_IDENTITY not in F46_PASSING_AUTOMATIC_OPTIONS
     assert all(
         MEASURED_REPLACEMENT_IDENTITY not in identities
@@ -401,14 +434,14 @@ def test_retained_audiobook_cover_replacement_stays_refused():
     # so even a current digest cannot rebind it: the sentinel stays refused.
     with pytest.raises(AutomaticDecisionError):
         CoverAutomaticDecision.create(**values)
-    # Rebinding it under the measured identity needs a stage reason and a
+    # Rebinding it under the unconfirmed identity needs a stage reason and a
     # qualification record, which no shipped build carries.
     with pytest.raises(AutomaticDecisionError):
         CoverAutomaticDecision.create(
             **{
                 **values,
-                "qualification_identity": MEASURED_REPLACEMENT_IDENTITY,
-                "policy_option": "fixed_source_order:measured_replacement",
+                "qualification_identity": UNCONFIRMED_REPLACEMENT_IDENTITY,
+                "policy_option": "fixed_source_order:unconfirmed_replacement",
                 "reason": "below_floor",
             }
         )

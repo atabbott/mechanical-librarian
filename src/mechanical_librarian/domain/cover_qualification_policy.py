@@ -11,13 +11,20 @@ COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256: Final = (
     "b91ae72a8c4e55c9bfe1d514c28210e22427b57a03082d2b5d1ae0b40df7c457"
 )
 COVER_QUALIFIED_POLICY_OPTION: Final = "cover_order:fixed_source_order"
-# The shadow identity of a measured-rule replacement of a confirmed current
-# cover (ADR-0093, #1363 S6). No shipped record names it, so until #1418
-# records a qualification every rule-made switch is a suggestion.
+# The identity of a measured-rule replacement of a confirmed current cover
+# (ADR-0093, #1363 S6). Its record, the digest of
+# docs/reference/measured-cover-replacement-qualification-manifest-v1.json,
+# covers only an ebook's larger copy of the same picture (#1418); every other
+# rule-made switch is a suggestion.
 MEASURED_REPLACEMENT_IDENTITY: Final = (
     "cover_order:fixed_source_order:measured_replacement"
 )
-MEASURED_REPLACEMENT_QUALIFICATION_SHA256: str | None = None
+MEASURED_REPLACEMENT_QUALIFICATION_SHA256: str | None = (
+    "f2fc1f04420fd58b86b403643a0474a67dbf5db1a01e500a33c26a9735d44145"
+)
+# The media the measured record covers: its replay held no audiobook switch
+# over a confirmed current cover (ADR-0093's #1418 amendment).
+MEASURED_REPLACEMENT_MEDIA: frozenset[str] = frozenset({"ebook"})
 # The shadow identity of a replacement of a current cover that is not
 # confirmed: readable but unconfirmed, or unreadable (ADR-0094, #1362 S9). It
 # has its own record, so #1418 can activate it apart from the measured one.
@@ -52,6 +59,11 @@ def measured_replacement_record() -> str | None:
     audiobook envelope, so a record activates it without another edit.
     """
     return MEASURED_REPLACEMENT_QUALIFICATION_SHA256
+
+
+def measured_replacement_covers(medium: str) -> bool:
+    """Whether the measured record covers this medium; read on each ask."""
+    return medium in MEASURED_REPLACEMENT_MEDIA
 
 
 def unconfirmed_replacement_record() -> str | None:

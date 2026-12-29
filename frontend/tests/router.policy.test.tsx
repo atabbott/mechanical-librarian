@@ -2706,16 +2706,16 @@ it('saves current cover settings with their own button (#1363)', async () => {
   )
   expect(
     within(region).getByText(
-      'A cover with a fault gets a suggested replacement. Other covers are kept.',
+      'A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault gets a suggested replacement.',
     ),
   ).toBeVisible()
   expect(within(region).getByRole('status')).toBeEmptyDOMElement()
   const user = userEvent.setup()
-  // Each line is true while no release can replace a cover automatically.
+  // Each line is true while only a copy of the same picture switches itself.
   await user.click(within(protection).getByRole('button', { name: 'When another is preferred' }))
   expect(
     within(region).getByText(
-      'A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf.',
+      'A confirmed ebook cover is replaced by a sharper copy of the same picture. Any other fault or preferred cover gets a suggestion, even over a cover you set in Audiobookshelf.',
     ),
   ).toBeVisible()
   await user.click(within(protection).getByRole('button', { name: 'Never' }))

@@ -84,7 +84,7 @@ from tests.support.cover_pipeline import (
     _run_qualified_cover_pipeline,
     _test_reviewer_access,
 )
-from tests.support.cover_producers import incumbent_identity
+from tests.support.cover_producers import SAME_PICTURE, incumbent_identity
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.cover_rule_changes import (
     _UNDECODABLE,
@@ -930,6 +930,46 @@ def test_a_larger_copy_of_the_current_picture_replaces_an_undersized_cover(
     assert [row["kind"] for row in selections] == ["automatic"]
     decision = CoverAutomaticDecision.from_json(selections[0]["decision_document"])
     assert decision.artifact_id == artifact_id
+
+
+@pytest.mark.parametrize(
+    ("candidate", "switched"),
+    (
+        (SAME_PICTURE, True),
+        # The same art, its colours just too far apart (0.0951).
+        (replace(SAME_PICTURE, colour=(9_049, 951, *((0,) * 62))), False),
+        # Another art.
+        (replace(SAME_PICTURE, phash="5" * 16), False),
+        (None, False),
+    ),
+)
+def test_the_shipped_record_takes_only_a_close_copy_of_the_same_picture(
+    tmp_path: Path, candidate: CoverMeasures | None, switched: bool
+) -> None:
+    # Every case is a switch the measured rules make; without the close-copy
+    # check each one would be written (ADR-0093's #1418 amendment).
+    with _prepared(
+        tmp_path,
+        candidate_size=(800, 1200),
+        shared_measures=None if candidate is None else SAME_PICTURE,
+        candidate_measures=candidate,
+        different_art=candidate is None,
+    ) as prepared:
+        document = prepared.repository.current_cover_consideration_document(
+            prepared.review_case_id
+        )
+        assert document is not None
+        stage = _stage(document)
+        assert (stage["outcome"], stage["reason"]) == ("replace", "below_floor")
+        selections = _selections(prepared.repository)
+        assert [row["kind"] for row in selections] == (
+            ["automatic"] if switched else []
+        )
+
+
+def test_the_shipped_record_covers_no_audiobook() -> None:
+    assert cover_qualification_policy.measured_replacement_covers("ebook")
+    assert not cover_qualification_policy.measured_replacement_covers("audiobook")
 
 
 def test_without_the_larger_copy_the_undersized_cover_is_kept(

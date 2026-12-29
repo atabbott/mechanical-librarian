@@ -51,15 +51,22 @@ def audiobook_cover_environment(
     option: str = "fixed_source_order",
     measured_record: str | None = None,
     unconfirmed_record: str | None = None,
+    measured_media: frozenset[str] = frozenset({"audiobook", "ebook"}),
 ) -> Iterator[Any]:
     """Prepare one audiobook comparison; ``measured_record`` and
     ``unconfirmed_record`` stand in for the replacement identities'
-    qualification records, which no shipped build has."""
+    qualification records. No shipped record covers an audiobook, so the
+    measured one's media are widened by ``measured_media`` (#1418)."""
     with (
         mock.patch.object(
             cover_qualification_policy,
             "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
             measured_record,
+        ),
+        mock.patch.object(
+            cover_qualification_policy,
+            "MEASURED_REPLACEMENT_MEDIA",
+            measured_media,
         ),
         mock.patch.object(
             cover_qualification_policy,

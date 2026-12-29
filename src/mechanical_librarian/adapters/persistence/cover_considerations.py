@@ -54,6 +54,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as POLICY_REPORT_SCHEMA_VERSION,
 )
+from mechanical_librarian.application.cover_policy import close_copy_of_current
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -69,10 +70,12 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.cover_qualification_policy import (
+    MEASURED_REPLACEMENT_IDENTITY,
     RECORDED_IDENTITIES,
     REPLACEMENT_TARGET_STATES,
     TASTE_REPLACEMENT_IDENTITY,
     TASTE_REPLACEMENT_TARGET_STATES,
+    measured_replacement_covers,
     replacement_record,
     taste_replacement_record,
 )
@@ -311,10 +314,11 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         A fill of a known-empty cover keeps the fixed-source-order path. A
         replacement of a populated cover is admitted only under a shadow
         identity with its own record: the measured one for a confirmed current
-        cover (ADR-0093), the unconfirmed one for any other (ADR-0094). It
-        needs room for its original in the retained store, unless the write
-        replaces nothing (a 404 cover), and no owner choice or hold on the
-        field; otherwise it stays the suggestion the policy report records.
+        cover (ADR-0093), only for an ebook's larger copy of the same picture
+        (#1418), and the unconfirmed one for any other (ADR-0094). It needs
+        room for its original in the retained store, unless the write replaces
+        nothing (a 404 cover), and no owner choice or hold on the field;
+        otherwise it stays the suggestion the policy report records.
         """
         # The mark is worked out again on each admission of the comparison
         # (K9): it goes first, so an admission that stops short, say while
@@ -391,8 +395,23 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 keeps_original = cover_pre_value(report) is not None
             except FieldEffectError:
                 return
-            if replacement_record(qualification_identity) is None or (
-                keeps_original and not retained_cover_store_has_room(self._connection)
+            if (
+                replacement_record(qualification_identity) is None
+                or (
+                    qualification_identity == MEASURED_REPLACEMENT_IDENTITY
+                    and (
+                        not measured_replacement_covers(
+                            "ebook" if report.audio is None else "audiobook"
+                        )
+                        or not close_copy_of_current(
+                            report, candidate.get("artifact_id")
+                        )
+                    )
+                )
+                or (
+                    keeps_original
+                    and not retained_cover_store_has_room(self._connection)
+                )
             ):
                 return
             if (

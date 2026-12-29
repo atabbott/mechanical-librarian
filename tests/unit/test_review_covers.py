@@ -204,6 +204,7 @@ def _library(
     works: dict[str, _Work] | None = None,
     shared_measures: CoverMeasures | None = None,
     small_current: bool = False,
+    different_art: bool = False,
     larger_copy: bool = False,
     target_state: TargetFieldState = TargetFieldState.VALUE,
 ) -> Iterator[_Library]:
@@ -211,7 +212,8 @@ def _library(
     With ``works``, the base report offers three extra candidates and each
     named work keeps its own authors, series and share of them; with
     ``shared_measures`` every image is one art; with ``small_current`` the current
-    cover is under the size floor, and with ``larger_copy`` too a larger copy
+    cover is under the size floor (and, with ``different_art``, the other cover
+    is not a copy of it), and with ``larger_copy`` too a larger copy
     of it is offered. ``target_state`` is the cover's target state, so with
     ``readable_current=False`` an empty one is a work with no cover at all.
     With ``put_back``, item-1's current cover is a verified automatic switch
@@ -225,6 +227,7 @@ def _library(
         abs_state=abs_state,
         abs_digest=abs_digest,
         shared_measures=shared_measures,
+        different_art=different_art,
         incumbent_size=(200, 300) if small_current or larger_copy else None,
         incumbent_duplicate_size=(2_000, 3_000) if larger_copy else None,
         target_state=target_state,
@@ -1990,7 +1993,10 @@ def test_calibration_offers_a_suggested_switch_and_an_open_choice(
     tmp_path: Path,
 ) -> None:
     with _library(
-        tmp_path / "proposal", works={"item-1": _Work()}, small_current=True
+        tmp_path / "proposal",
+        works={"item-1": _Work()},
+        small_current=True,
+        different_art=True,
     ) as library:
         assert _page(library.repository, "decide", None)["items"][0]["group"] == (
             "proposal"

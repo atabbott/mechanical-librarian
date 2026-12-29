@@ -104,6 +104,10 @@ SQUARE_MIN_ASPECT = 0.9
 SQUARE_MAX_ASPECT = 1.1
 """Largest height-to-width ratio of square art; anything taller is portrait."""
 
+# Fixed on the owner's library before it was tested on unseen copies (#1418).
+AUTOMATIC_COPY_MAX_COLOUR_DISTANCE = 0.095
+"""Largest colour distance at which Automatic takes a larger copy of one art."""
+
 COVER_FLOOR_SHORT_EDGE = 300
 """ADR-0093's floor: an image under this many pixels on its short edge fails."""
 
@@ -402,6 +406,20 @@ def same_art(
     )
 
 
+def close_copy(
+    left: CoverMeasures,
+    left_size: tuple[int, int],
+    right: CoverMeasures,
+    right_size: tuple[int, int],
+) -> bool:
+    """Whether two images are one art whose colours match closely (#1418)."""
+    return (
+        same_art(left, left_size, right, right_size)
+        and _colour_distance(left.colour, right.colour)
+        <= AUTOMATIC_COPY_MAX_COLOUR_DISTANCE
+    )
+
+
 def _is_square(width: int, height: int) -> bool:
     return SQUARE_MIN_ASPECT <= _aspect(width, height) <= SQUARE_MAX_ASPECT
 
@@ -694,6 +712,7 @@ def elect_measured_covers(
 
 
 __all__ = [
+    "AUTOMATIC_COPY_MAX_COLOUR_DISTANCE",
     "COLOUR_BINS",
     "COVER_FLOOR_SHORT_EDGE",
     "LAYOUT_VALUES",
