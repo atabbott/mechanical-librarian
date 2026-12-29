@@ -889,6 +889,44 @@ def _record_asks_sql(item: str = "c") -> str:
     )
 
 
+def cover_read_again_sql(case: str, decision: str, effect: str) -> str:
+    """Whether the book was read again since the verified cover write row
+    `effect` of cover decision `decision`, so the case's current comparison
+    shows the written cover, or one put there since, as the current one.
+    `case` and `decision` are SQL expressions.
+
+    Until then the comparison still shows the replaced cover, and the owner
+    has nothing to answer; from then on the cover may be kept, put back or
+    replaced (ADR-0093). The comparison reads another report than the one the
+    decision was made on (a regeneration drops that one). Such a report may
+    have been read while the cover was being written: it shows the replaced
+    cover, or none it could read, and counts once the reading the write asks
+    for is complete (`mark_preparation_work_fresh`).
+    """
+    made_on = " UNION ALL ".join(
+        f"SELECT made.consideration_id FROM {kind}_cover_selections made "
+        f"WHERE made.decision_id={decision}"
+        for kind in ("owner", "automatic")
+    )
+    return (
+        "EXISTS (SELECT 1 FROM current_cover_considerations offered "
+        "JOIN cover_considerations compared "
+        "ON compared.consideration_id=offered.consideration_id "
+        f"WHERE offered.review_case_id={case} AND compared.report_id IS NOT ("
+        "SELECT decided.report_id FROM cover_considerations decided "
+        f"WHERE decided.consideration_id IN ({made_on})) "
+        "AND (EXISTS (SELECT 1 FROM json_each(compared.document,'$.candidates') shown "
+        "WHERE json_extract(shown.value,'$.incumbent')=1 "
+        "AND json_extract(shown.value,'$.artifact_id') IS NOT "
+        f"json_extract({effect}.document,'$.plan.pre_value')) "
+        "OR EXISTS (SELECT 1 FROM review_preparation_work reading "
+        f"WHERE reading.connection_name={effect}.connection_name "
+        f"AND reading.library_name={effect}.library_name "
+        f"AND reading.item_id={effect}.work_id "
+        "AND reading.state='complete' AND reading.refresh_requested=0)))"
+    )
+
+
 def library_edit_held_sql(edit: str) -> str:
     """Whether `owner_library_edits` row `edit`, a value changed in
     Audiobookshelf since the product last left it, holds its field against

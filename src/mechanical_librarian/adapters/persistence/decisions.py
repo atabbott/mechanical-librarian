@@ -76,6 +76,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _pin_record_sql,
     _record_holds_sql,
     carry_asked_again_sql,
+    cover_read_again_sql,
     library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -161,9 +162,8 @@ def _question_halves(
     )
 
 
-_REPLACEMENT_BLOCKING_EFFECT_SQL = (
-    "(state IN ('claimed','applying','reconciling') OR (state='verified' AND ?))"
-)
+# A write still out with the service refuses an owner's answer.
+_REPLACEMENT_BLOCKING_EFFECT_SQL = "state IN ('claimed','applying','reconciling')"
 # What the owner did that keeps Automatic from deciding a field on a case in
 # a generation: an owner decision of any episode, a withdrawal or an unpin
 # included, or a pin on the record, in force or changed (ADR-0085, Amendment
@@ -1604,30 +1604,37 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ).fetchone()
         if cover_automatic is not None and cover_automatic[1] == "automatic":
             automatic = cover_automatic
-        if previous is not None:
-            effect = self._connection.execute(
-                "SELECT 1 FROM field_effects WHERE rowid IN (SELECT rowid FROM field_effects "
-                "WHERE decision_id=? UNION ALL SELECT rowid FROM field_effects WHERE "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=?) AND "
-                + _REPLACEMENT_BLOCKING_EFFECT_SQL
-                + " LIMIT 1",
-                (previous[0], previous[0], decision.destination == "cover"),
-            ).fetchone()
-            if effect is not None:
-                raise HumanDecisionError("already_decided")
-        for earlier in replaced_automatic:
-            if self._connection.execute(
-                "SELECT 1 FROM field_effects WHERE rowid IN (SELECT rowid FROM field_effects "
-                "WHERE decision_id=? UNION ALL SELECT rowid FROM field_effects WHERE "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=?) AND "
-                + _REPLACEMENT_BLOCKING_EFFECT_SQL
-                + " LIMIT 1",
-                (earlier, earlier, decision.destination == "cover"),
-            ).fetchone():
-                raise HumanDecisionError("already_decided")
+        replaced = () if previous is None else (str(previous[0]),)
+        if any(
+            self._write_blocks_replacement(decision, earlier)
+            for earlier in (*replaced, *replaced_automatic)
+        ):
+            raise HumanDecisionError("already_decided")
         return previous, authored, automatic
+
+    def _write_blocks_replacement(self, decision: HumanDecision, replaced: str) -> bool:
+        """Whether a write of decision ``replaced`` keeps the owner from
+        replacing it with ``decision``: one still out with the service, or a
+        cover's verified one until the book is read again."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM field_effects effect WHERE rowid IN ("
+                "SELECT rowid FROM field_effects WHERE decision_id=:replaced "
+                "UNION ALL SELECT rowid FROM field_effects WHERE "
+                + _FIELD_EFFECT_COMPANION_DECISION_SQL
+                + "=:replaced) AND ("
+                + _REPLACEMENT_BLOCKING_EFFECT_SQL
+                + " OR (state='verified' AND :cover AND NOT "
+                + cover_read_again_sql(":case", ":replaced", "effect")
+                + ")) LIMIT 1",
+                {
+                    "case": decision.review_case_id,
+                    "replaced": replaced,
+                    "cover": decision.destination == "cover",
+                },
+            ).fetchone()
+            is not None
+        )
 
     def _require_current_offer(self, case: ReviewCase) -> tuple[dict[str, object], ...]:
         """The case's current offer, read inside the command's transaction.

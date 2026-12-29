@@ -25,6 +25,9 @@ from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     cover_pre_value,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    cover_changed_in_library,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     COVER_TAKEN_OVER_SQL,
 )
@@ -389,7 +392,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             try:
                 # A cover Audiobookshelf answered 404 for is written as
                 # known-empty, so nothing is kept and no room is needed.
-                keeps_original = cover_pre_value(report) is not None
+                current_cover = cover_pre_value(report)
             except FieldEffectError:
                 return
             if (
@@ -399,7 +402,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                     target_state=policy_report.get("actual_target_state"),
                 )
                 or (
-                    keeps_original
+                    current_cover is not None
                     and not retained_cover_store_has_room(self._connection)
                 )
             ):
@@ -411,6 +414,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 is not None
             ):
                 self._held_for_owner(case.review_case_id, value, occurred_at)
+                return
+            if cover_changed_in_library(
+                self._connection, lineage, report.report_id, current_cover
+            ):
                 return
         else:
             return
@@ -566,14 +573,22 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             return True
         stage = cast("dict[str, object]", policy_report["stage"])
         try:
-            keeps_original = cover_pre_value(report) is not None
+            current_cover = cover_pre_value(report)
         except FieldEffectError:
             return False
         if (
-            keeps_original and not retained_cover_store_has_room(self._connection)
-        ) or self._connection.execute(
-            COVER_TAKEN_OVER_SQL, (case.review_case_id,)
-        ).fetchone() is not None:
+            (
+                current_cover is not None
+                and not retained_cover_store_has_room(self._connection)
+            )
+            or cover_changed_in_library(
+                self._connection, lineage, report.report_id, current_cover
+            )
+            or self._connection.execute(
+                COVER_TAKEN_OVER_SQL, (case.review_case_id,)
+            ).fetchone()
+            is not None
+        ):
             return False
         return self._mint_cover_authority(
             document,

@@ -22,6 +22,9 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    case_level_unreconciled,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
@@ -29,6 +32,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     RESEARCH_INTERVAL_SECONDS,
     SQLiteReviewPreparationRepository,
     _newly_failed,
+    matching_check_counts,
 )
 from mechanical_librarian.application.genre_lists import GenreListChangeRequest
 from mechanical_librarian.domain.genre_list import genre_id_for_starter
@@ -240,6 +244,43 @@ def test_a_genre_list_change_during_a_kept_read_prepares_the_genres_again(
     assert (work.case_id() == case_before) is written
     assert work.load().report_id == report_before
     assert work.offered("genres") == [["Fantasy"] if written else ["Fantasy", "Horror"]]
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+
+
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "ordinary"])
+def test_a_book_matching_save_during_a_kept_read_checks_the_book(
+    tmp_path: Path, scheduled: bool
+) -> None:
+    """Book matching is saved while the book is read, and a source is down at
+    that read. The save leaves the running work alone and the reading keeps
+    the case, which was checked at the level before: it is checked at the new
+    one when the reading ends, not at the next start or save, and its
+    automatic writes stop waiting for it (#2991)."""
+    report = _two_sources_disagree()
+    work = _automatic_title_reader(tmp_path, report)
+    connection = work.store.repository._connection
+    case_before = work.case_id()
+    assert matching_check_counts(connection, "identifier") == (1, 0, 0)
+
+    def save(repository: SQLiteMetadataReportRepository) -> None:
+        repository.align_book_matching("title_and_creator", work.now)
+        # The reading runs, so the check waits for it.
+        assert matching_check_counts(repository._connection, "title_and_creator") == (
+            1,
+            1,
+            0,
+        )
+
+    work.during = save
+    work.read(_unavailable(report, "open_library"), scheduled=scheduled)
+    assert work.case_id() == case_before
+    assert matching_check_counts(connection, "title_and_creator") == (1, 0, 0)
+    assert not case_level_unreconciled(connection, case_before)
+    assert connection.execute(
+        "SELECT stage,state FROM review_preparation_work"
+    ).fetchone() == ("complete", "complete")
+    # The check keeps the reading's own mark: the book is still asked again
+    # within the week.
     assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
 
 
