@@ -25,6 +25,7 @@ from mechanical_librarian.adapters.field_effect_fakes import FakeCapabilityObser
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence import (
     cover_considerations,
+    field_effect_validation,
     retained_covers,
 )
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
@@ -341,10 +342,14 @@ def _taste_selections(library: _Library) -> list[CoverAutomaticDecision]:
 
 @pytest.fixture(autouse=True)
 def _no_rule_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave every fault to the judge: a rule's own switch comes first (#1418)."""
+    """Leave every fault to the judge: a rule's own switch comes first (#1418).
+
+    The taste record is each test's own to give, through `record`.
+    """
     for name in (
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
         "UNCONFIRMED_REPLACEMENT_QUALIFICATION_SHA256",
+        "TASTE_REPLACEMENT_QUALIFICATION_SHA256",
     ):
         monkeypatch.setattr(cover_qualification_policy, name, None)
 
@@ -436,7 +441,7 @@ def test_a_colourless_cover_is_grey_throughout(
 def test_a_film_or_tv_cover_waits_only_between_good_covers(
     chosen: str, current: str, other: str, held: bool
 ) -> None:
-    """ADR-0095's #1418 amendment, on the check every path shares."""
+    """ADR-0093's #1418 amendment, on the check every path shares."""
 
     def source(grey: bool) -> CoverSource:
         measures = _colours(100, (90, 90, 90) if grey else (200, 40, 40))
@@ -877,11 +882,12 @@ def test_a_taste_switch_is_refused_at_write(
     "tamper", ("candidate", "verdict", "target_state", "reason", "tie_in")
 )
 def test_the_write_binding_reads_the_verdict_row(
-    tmp_path: Path, record: None, tamper: str
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch, tamper: str
 ) -> None:
     """The binding reads the stored verdict, never the decision's copy: a
     candidate or verdict the row does not name, a target state outside the
-    identity's two and a changed reason are each refused (K1, K6)."""
+    identity's two, a changed reason and a film or TV cover that should wait are
+    each refused (K1, K6, #1418)."""
     with _switching(tmp_path, ("wrong_shape",), protection="protected") as library:
         _automatic(library)
         assert _wake(library)
@@ -914,6 +920,15 @@ def test_the_write_binding_reads_the_verdict_row(
                 1 : CoverAutomaticDecision.create.__code__.co_kwonlyargcount + 1
             ]
         }
+        if tamper == "tie_in":
+            # Nothing is changed but the answer of the shared check, which the
+            # write asks about the comparison's own covers.
+            def held(candidates: object, chosen: object, sources: object) -> bool:
+                assert candidates == library.considerations["wrong_shape"]["candidates"]
+                assert sources == report.cover_sources
+                return True
+
+            monkeypatch.setattr(field_effect_validation, "avoidable_tie_in", held)
         if tamper == "candidate":
             # Another selectable candidate, bound in every member but the
             # verdict, which names this decision's own.
@@ -953,21 +968,6 @@ def test_the_write_binding_reads_the_verdict_row(
         if tamper == "target_state":
             policy["actual_target_state"] = "known_empty"
         consideration = dict(library.considerations["wrong_shape"])
-        if tamper == "tie_in":
-            # The chosen cover is a TV one, and the others are not.
-            consideration["candidates"] = [
-                {
-                    **row,
-                    "observation": {
-                        "tie_in_branding": (
-                            "present"
-                            if row["reference"] == decision.candidate_reference
-                            else "absent"
-                        )
-                    },
-                }
-                for row in consideration["candidates"]
-            ]
         consideration["policy_report_document"] = canonical_json(policy)
         if tamper == "candidate":
             verdict = json.loads(
@@ -991,7 +991,7 @@ def test_the_write_binding_reads_the_verdict_row(
                     separators=(",", ":"),
                     sort_keys=True,
                 )
-                if tamper in {"target_state", "tie_in"}
+                if tamper == "target_state"
                 else document,
             )
 

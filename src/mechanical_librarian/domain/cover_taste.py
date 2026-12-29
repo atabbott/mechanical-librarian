@@ -396,7 +396,7 @@ def avoidable_tie_in(
 ) -> bool:
     """Whether a film or TV cover would replace a good one, or beat a good one.
 
-    Such a switch stays a suggestion (ADR-0095's #1418 amendment). A cover
+    Such a switch stays a suggestion (ADR-0093's #1418 amendment). A cover
     without colour or a placeholder is worth neither keeping nor waiting for.
     An unobserved alternative counts as a good cover, so doubt asks the owner.
     """

@@ -424,3 +424,4 @@ qualification asked for before. No switch chose another book's cover.
 
 A switch by taste to a film or TV cover is automatic only over a
 black-and-white or placeholder cover, or when every other choice is one too.
+Switches by taste stay suggestions until the taste profile passes its own check.

@@ -780,7 +780,7 @@ and author search found but did not match, with the source line "same title
 and author". A field decided automatically keeps its live offer. The owner may
 choose in one tap. Automatic chooses from such records only to fill an empty
 description, genre list or [agreed series](../product/automation-policy.md#series),
-and nothing else until #1418's qualification passes. An author
+and nothing else, because the rest did not pass #1418's check. An author
 whose dotted initials are written differently ("R.F." for "R. F.") is not a
 contradiction at a wider value. The default is `title_and_creator`.
 
