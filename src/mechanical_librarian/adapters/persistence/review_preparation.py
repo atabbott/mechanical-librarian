@@ -3442,18 +3442,24 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         receipt and the pipeline's advance, settle the item here.
         """
         row = self._connection.execute(
-            "SELECT item.transition_id,item.report_id,work.state,work.report_id "
-            "FROM metadata_policy_transition_items item "
+            "SELECT item.transition_id,item.report_id,work.state,work.report_id,"
+            "work.stage FROM metadata_policy_transition_items item "
             "JOIN review_preparation_work work ON work.work_id=item.work_id "
             "WHERE item.work_id=? AND item.state='pending'",
             (action.action_id,),
         ).fetchone()
         if row is None:
             return
-        transition_id, item_report_id, work_state, work_report_id = row
-        if work_report_id == item_report_id and work_state == "queued":
+        transition_id, item_report_id, work_state, work_report_id, stage = row
+        if (
+            work_report_id == item_report_id
+            and work_state == "queued"
+            and stage == "proposal"
+        ):
             # The report just published was not kept, and the work proposes
-            # the item's own again under the policy now active.
+            # the item's own again under the policy now active. A kept case
+            # queued only for its Book matching check proposes nothing, so
+            # its item settles as any kept reading's does (#2991).
             return
         # A reading that kept the previous report leaves the work on it, not
         # on the report just published: the item is not rebound.

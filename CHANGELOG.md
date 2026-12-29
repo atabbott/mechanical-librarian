@@ -41,6 +41,10 @@ brackets are GitHub issues.
   restart, the next save of Book matching, or an answer you tried to give on
   it. The book is now checked as soon as that search ends, and no upgrade step
   is needed (#2991).
+- Saving Book matching while a book is being read no longer leaves it waiting
+  to be checked when that reading kept its review, for example because a
+  source could not answer. Its automatic changes waited until the next restart
+  or save; it is now checked as soon as the reading ends (#2991).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your
