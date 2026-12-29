@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from typing import Final, Literal, Protocol, cast
+from typing import Literal, Protocol, cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     chosen_description_value,
@@ -19,6 +19,8 @@ from mechanical_librarian.adapters.persistence.description_advice import (
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
+    reconciled_level,
+    stored_level_offer_documents,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     ANSWER_OWNERS_SQL,
@@ -32,15 +34,20 @@ from mechanical_librarian.adapters.persistence.question_check import (
     record_carry_outcome,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.domain.decision_question import DecisionQuestion
+from mechanical_librarian.domain.decision_question import (
+    DecisionQuestion,
+    asked_offer_part,
+)
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     project_decision_value,
 )
 from mechanical_librarian.domain.human_decision import (
+    HumanDecision,
     HumanDecisionError,
     case_question,
     case_target_part,
+    offer_digest,
     policy_ignored_proposal,
 )
 from mechanical_librarian.domain.owner_field_answer import ItemKey
@@ -56,6 +63,7 @@ from mechanical_librarian.domain.review_case import (
     ReviewCaseValueError,
     current_offer,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 # A carried row's recording, as `SQLiteDecisionRepository` forms it inside the
 # check's savepoint: the case, its current offer, the answer, the question it
@@ -336,6 +344,82 @@ def _question(
     return case_question(case, offer, answer.destination), actionable
 
 
+_GIVEN_ON_SQL = (
+    "SELECT decision.document,given.document FROM human_decisions decision "
+    "JOIN review_cases given USING(review_case_id) WHERE decision.decision_id="
+)
+
+
+def _asked_offer_part(
+    connection: sqlite3.Connection,
+    case: ReviewCase,
+    offer: tuple[dict[str, object], ...],
+    destination: str,
+    stored: str | None,
+    answer_id: str,
+    *,
+    ignored: bool,
+) -> str | None:
+    """The offer half the answer keeps, as ``case``'s question for the field is
+    compared with it (`asked_offer_part`). Ignore offers nothing to compare,
+    so Book matching asks nothing there."""
+    if stored is None or destination not in LEVEL_COMBINATION_DESTINATIONS:
+        return stored
+    given = None if ignored else _given_offer(connection, answer_id, destination)
+    if given is None:
+        return asked_offer_part(stored, offer, destination, None, level_changed=False)
+    asked, level = given
+    return asked_offer_part(
+        stored,
+        offer,
+        destination,
+        asked,
+        level_changed=level is not reconciled_level(connection, case.review_case_id),
+    )
+
+
+def _given_offer(
+    connection: sqlite3.Connection, answer_id: str, destination: str
+) -> tuple[tuple[dict[str, object], ...], WorkIdentityLevel | None] | None:
+    """The offer an owner's answer was given in and its Book matching level,
+    None where Book matching has changed that offer on its own case since.
+    None as a whole where the case is no longer stored.
+
+    A case keeps the offer of every level it was read at, and the answer the
+    digest of the one it answered. An answer carried onto a field on Ignore
+    was offered nothing there, so the first case still stored that holds the
+    same answer, its root's or a carried one, is read instead."""
+    row = connection.execute(_GIVEN_ON_SQL + "?", (answer_id,)).fetchone()
+    if row is None:
+        return None
+    decision, case = HumanDecision.from_json(row[0]), ReviewCase.from_json(row[1])
+    if decision.carried_from is not None and ignored_field(case.proposals, destination):
+        row = connection.execute(
+            _GIVEN_ON_SQL + "?1 OR decision.carried_from=?1 "
+            "ORDER BY decision.ordinal LIMIT 1",
+            (decision.carried_from,),
+        ).fetchone()
+        decision = HumanDecision.from_json(row[0])
+        case = ReviewCase.from_json(row[1])
+    current = current_offer(case, current_level_offer(connection, case.review_case_id))
+    answered = decision.offered_alternatives_digest
+    if answered == offer_digest(current, destination):
+        return current, reconciled_level(connection, case.review_case_id)
+    earlier = (
+        case.proposals,
+        *(
+            current_offer(case, document)
+            for document in stored_level_offer_documents(
+                connection, case.review_case_id
+            )
+        ),
+    )
+    return next(
+        (value for value in earlier if answered == offer_digest(value, destination)),
+        current,
+    ), None
+
+
 def _check_answer(
     connection: sqlite3.Connection,
     case: ReviewCase,
@@ -349,6 +433,7 @@ def _check_answer(
     """One field's check in its own savepoint (ADR-0108, steps 0 to 5)."""
     destination, answer_id, existing = str(row[0]), str(row[2]), row[9]
     key: ItemKey = (*item, destination)
+    ignored = ignored_field(offer, destination)
     connection.execute("SAVEPOINT question_check")
     try:
         plan, written = _chain_plan(connection, answer_id, destination)
@@ -365,7 +450,15 @@ def _check_answer(
             plan=plan,
             written=written,
             corrective=bool(row[8]),
-            offer_digest=cast("str | None", row[6]),
+            offer_digest=_asked_offer_part(
+                connection,
+                case,
+                offer,
+                destination,
+                cast("str | None", row[6]),
+                answer_id,
+                ignored=ignored,
+            ),
             seen_target_digest=cast("str | None", row[7]),
             unchanged_target=None if unchanged is None else unchanged[0],
             read_during_write=existing == "deferred",
@@ -385,7 +478,7 @@ def _check_answer(
                 answer,
                 question,
                 actionable,
-                ignored=ignored_field(connection, offer, item, destination),
+                ignored=ignored,
             )
         outcome = step.outcome
         if outcome is None or outcome == existing:
@@ -458,9 +551,6 @@ _WAITING_CHOICES_SQL = (
     "AND record.destination<>'cover' "
     f"AND NOT {answer_written_sql('record.answer_id')}"
 )
-_OFFERED_OUTCOMES: Final = frozenset(
-    {"propose_change", "acceptable_choice", "unresolved_choice"}
-)
 
 
 def _waiting_fields(
@@ -474,33 +564,12 @@ def _waiting_fields(
     }
 
 
-def ignored_field(
-    connection: sqlite3.Connection,
-    offer: Sequence[Mapping[str, object]],
-    item: tuple[str, str, str],
-    destination: str,
-) -> bool:
+def ignored_field(offer: Sequence[Mapping[str, object]], destination: str) -> bool:
     """Whether ``destination`` is withheld only because it is on Ignore, so a
-    choice there not yet written is written all the same (#2721). Title,
-    subtitle and series share one question: where a member the case still
-    offers a choice on has its own unwritten choice, the ignored member is
-    not written alone either: it waits, whether that other choice is carried
-    or asked again, and is written at a later check."""
-    by_destination = {proposal.get("destination"): proposal for proposal in offer}
-    proposal = by_destination.get(destination)
-    if proposal is None or not policy_ignored_proposal(proposal):
-        return False
-    if destination not in LEVEL_COMBINATION_DESTINATIONS:
-        return True
-    waiting = _waiting_fields(connection, item)
-    return not any(
-        sibling != destination
-        and sibling in waiting
-        and cast(
-            "dict[str, object]", by_destination.get(sibling, {}).get("result", {})
-        ).get("outcome")
-        in _OFFERED_OUTCOMES
-        for sibling in LEVEL_COMBINATION_DESTINATIONS
+    choice there not yet written is written all the same (#2721)."""
+    return any(
+        proposal.get("destination") == destination and policy_ignored_proposal(proposal)
+        for proposal in offer
     )
 
 
@@ -512,7 +581,7 @@ def ignored_choice_waits(
     its write is not stopped for the owner, its value can be written, and
     the library still holds the value the owner saw."""
     for destination, (answer, seen, value) in _waiting_fields(connection, item).items():
-        if not ignored_field(connection, case.proposals, item, destination):
+        if not ignored_field(case.proposals, destination):
             continue
         if seen != case_target_part(case, destination):
             continue

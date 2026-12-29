@@ -198,7 +198,7 @@ def test_offer_part_names_no_proposal_id() -> None:
     )
 
 
-def test_title_subtitle_and_series_are_one_offer_part() -> None:
+def test_title_subtitle_and_series_each_ask_their_own_question() -> None:
     case = _case(
         _title_report("Current Title", "Current Title", ("Plain Work", "Other Work"))
     )
@@ -210,10 +210,10 @@ def test_title_subtitle_and_series_are_one_offer_part() -> None:
     }
     title, series = _question(case, "title"), _question(case, "series")
 
-    assert title.offer_part == series.offer_part
+    assert title.offer_part != series.offer_part
     # Each answered destination keeps its own target half.
     assert title.target_part != series.target_part
-    # A series-only change asks the title answer again.
+    # A change of the series choices asks the series answer again, alone (#2986).
     changed = copy.deepcopy(case.proposals)
     group = next(
         proposal for proposal in changed if proposal["destination"] == "series"
@@ -225,9 +225,10 @@ def test_title_subtitle_and_series_are_one_offer_part() -> None:
             "value": {"kind": "series", "value": [{"name": "Other", "sequence": "1"}]},
         },
     ]
-    asked = decision_question(changed, _target_field(case, "title"), "title")
+    assert decision_question(changed, _target_field(case, "title"), "title") == title
+    asked = decision_question(changed, _target_field(case, "series"), "series")
     assert asked is not None
-    assert asked.offer_part != title.offer_part
+    assert asked.offer_part != series.offer_part
 
 
 def _ordered_series_key(destination: TargetDestination, value: ProposalValue) -> str:
@@ -260,9 +261,9 @@ def test_only_a_book_whose_series_options_merged_is_asked_again(
     carried: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Merging two orders of one list changes the question that series shares
-    with title and subtitle (#2216); a book whose sources agree on the order
-    keeps the question it had, and so its answers."""
+    """Merging two orders of one list changes the series question (#2216) and
+    no other field's (#2986); a book whose sources agree on the order keeps
+    the question it had, and so its answers."""
 
     def provider(name: str, memberships: tuple[tuple[str, str], ...]) -> Any:
         claims = tuple(
@@ -288,7 +289,7 @@ def test_only_a_book_whose_series_options_merged_is_asked_again(
         answered = _question(_case(report), destination)
 
     assert (asked.offer_part == answered.offer_part) is (
-        carried or destination == "genres"
+        carried or destination != "series"
     )
     assert asked.target_part == answered.target_part
 

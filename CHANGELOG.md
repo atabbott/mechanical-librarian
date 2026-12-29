@@ -33,6 +33,11 @@ brackets are GitHub issues.
     It fills over a placeholder or cut-off description. "Replace a promotional
     subtitle" now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13
     when a source states it.
+- A title, subtitle or series you answered is asked again only when its own
+  choices or its own value in Audiobookshelf changed, no longer when another of
+  the three was offered something new. A changed Book matching setting still
+  asks again. An answer given before this version may be asked once more after
+  the upgrade (#2986).
 - **Derived regeneration required.** A record your book link brings in counts
   like any other match, for every field. Automatic decides the fields your
   Policy lets it, including beside a recording up to ten minutes from your
