@@ -217,6 +217,8 @@ reach the records in two ways:
 
 **Evidence.** The owner chose on 2026-12-29 that a replay over a full library
 copy, with every changed value checked by AI against the source records the
-copy holds, stands as the measurement. Its totals only go in `qualification-provenance-current.json`
-under `current_shared_rules_check`, and this amendment takes effect with
-them.
+copy holds, stands as the measurement. Its totals only are in
+`qualification-provenance-current.json` under `current_shared_rules_check`.
+Only description rules wrote a value there. The language, date, cover, title,
+subtitle and ISBN rules found nothing to write, so they stand on the evidence
+the other medium already gave.
