@@ -553,10 +553,10 @@ disagreements stay your choice. No language is inferred.
 A language is replaced when at least two independent sources name one other
 language, on records an ebook's own ISBN reached or that are confirmed for an
 audiobook's recording, and no source names the
-current one or a third. Sources that repeat one record, as Audnexus repeats Audible, count
+current one or a third. Sources that repeat one record count
 once, and each must have this title and author. The file may name the current language but no
 third or unreadable one. Any other disagreement, like Norwegian beside
-Norwegian Bokmål or "Multiple languages", needs your choice
+Bokmål or "Multiple languages", needs your choice
 ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 
 A current value of `und`, in any letter case, counts as an empty field and is
@@ -576,13 +576,14 @@ fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
 dropped, even the only one. Of several, the fixed order Hardcover, Google
-Books, Open Library chooses, even when a source is unavailable. If one comes
-from a source outside that order, Automatic abstains. Text is never combined.
+Books, Open Library chooses, even with one unavailable. If one comes
+from a source outside that order, Automatic abstains. Texts never combine.
 
 An audiobook synopsis prefers a safe, non-empty summary over a short
 description, which is used only when the summary is missing or empty. Among
 equally preferred sources, a fixed source and record order decides. Length,
-wording and vote counts never rank text. Unsafe text, or text cut off that nothing completes, is left out. Competing
+wording and votes never rank text. Unsafe or cut-off text is left out unless another
+source completes it. Competing
 text within one record stops automatic selection. A synopsis that is only a credit line, a
 format word, a chapter or track marker, an encoder watermark, empty markup or
 `n/a`, `none`, `unknown` or `tbd` describes nothing. It never fills, and under
