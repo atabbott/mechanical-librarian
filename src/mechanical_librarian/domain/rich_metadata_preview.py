@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from mechanical_librarian.domain.audiobook_corroboration import admitted_audiobook_identity
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, replace
 from collections.abc import Sequence
@@ -52,6 +54,7 @@ from mechanical_librarian.domain.genre_list import (
     starter_genre_list,
     tidy_genres,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
@@ -66,6 +69,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderClaim,
     ProviderEvidenceKind,
     ProviderObservation,
+    ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
     TargetField,
@@ -107,6 +111,7 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.proven_record import (
     EMPTY_TARGET_STATES,
     Record,
+    any_failed_lookup_kind,
     failed_lookup_kind,
     first_refusal,
     item_language_values,
@@ -557,6 +562,24 @@ class RichFieldPreview:
 
 
 @dataclass(frozen=True, slots=True)
+class SourcelessGenreTidy:
+    """A book's own genres read through the list, with no source beside them."""
+
+    candidate_id: str
+    genres: tuple[str, ...]
+    # The failed lookup it waits for: nothing is written until it answers.
+    waits_for: ProviderQueryKind | None
+
+
+# What a genres field records while such a lookup has not answered.
+_FAILED_LOOKUP_REASONS: Final = {
+    ProviderQueryKind.ISBN: "provider_failure_isbn",
+    ProviderQueryKind.WORK: "provider_failure_work",
+    ProviderQueryKind.ASIN: "provider_failure_asin",
+}
+
+
+@dataclass(frozen=True, slots=True)
 class RichMetadataPreview:
     report_id: str
     proposal_set_id: str
@@ -733,6 +756,102 @@ def unaccepted_recording_genre_fill(
     ):
         return None
     return offered
+
+
+def sourceless_genre_tidy(
+    report: MetadataReport,
+    proposal: ProposalSet,
+    option: str,
+    genre_list: GenreList,
+) -> SourcelessGenreTidy | None:
+    """The genres Tidy and add writes on a book no source offers genres for.
+
+    Only the names the book holds are read, through ``genre_list``, the list
+    ``proposal`` was read with: renamed, or removed where the list leaves them
+    out (ADR-0118 decision 9, ADR-0087 Amendment 2). None when the set offers
+    any genres, which Automatic decides from or leaves to the owner, when the
+    book holds no genres, when the list changes none of them, and on a book
+    Automatic does not act on. The value cites nothing, so its identity binds
+    the set, the names held and the names written, and the preview and the
+    write authority both derive it here.
+    """
+    if (
+        option != "add"
+        or automatic_excluded_format(report.file.format)
+        or (report.audio is not None and not admitted_audiobook_identity(report))
+        or proposal.report_id != report.report_id
+        or any(
+            result.destination is TargetDestination.GENRES and result.alternatives
+            for result in proposal.results
+        )
+    ):
+        return None
+    target = canonical_target_fields(report.target.fields)[TargetDestination.GENRES]
+    if target.state is not TargetFieldState.VALUE:
+        return None
+    present = cast("tuple[str, ...]", target.value)
+    tidied = tidy_genres(present, (), genre_list)
+    if tidied == present or (
+        report.audio is not None and audiobook_format_only_genres(tidied)
+    ):
+        return None
+    identity = json.dumps(
+        {
+            "held": list(present),
+            "kind": "sourceless_genre_tidy_v1",
+            "proposal_set_id": proposal.proposal_set_id,
+            "written": list(tidied),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return SourcelessGenreTidy(
+        "alternative_" + hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+        tidied,
+        any_failed_lookup_kind(report),
+    )
+
+
+def _sourceless_tidy_preview(
+    field: str,
+    option: str,
+    target: TargetField,
+    proposal: ProposalSet,
+    report: MetadataReport,
+    current: object,
+    genre_list: GenreList,
+) -> RichFieldPreview | None:
+    """Tidy and add beside no offered genres, or None where it changes nothing.
+
+    It waits while a lookup of the book failed, since that source may still
+    give a genre.
+    """
+    tidy = sourceless_genre_tidy(report, proposal, option, genre_list)
+    if tidy is None:
+        return None
+    if tidy.waits_for is not None:
+        return _abstain(
+            field,
+            option,
+            target,
+            current,
+            _FAILED_LOOKUP_REASONS.get(tidy.waits_for, "no_candidate"),
+        )
+    if len(tidy.genres) > MAX_TAGS:
+        return _abstain(field, option, target, current, "target_projection_oversized")
+    return RichFieldPreview(
+        field,
+        option,
+        target.state.value,
+        current,
+        "projected",
+        _data_value(tidy.genres),
+        None,
+        False,
+        None,
+        tidy.candidate_id,
+    )
 
 
 def cites_format_words(
@@ -984,6 +1103,12 @@ def _project_at(
             reason = "subtitle_restates_series"
         if reason is not None:
             return _abstain(field, option, target, current, reason)
+    if candidate is None and field == "genres" and destination == "automatic":
+        tidied = _sourceless_tidy_preview(
+            field, option, target, proposal, report, current, genre_list
+        )
+        if tidied is not None:
+            return tidied
     if candidate is None:
         reason = _no_candidate_reason(field, destination, result, proposal, automatic_work)
         return RichFieldPreview(
@@ -2757,7 +2882,9 @@ __all__ = [
     "cites_format_words",
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
+    "SourcelessGenreTidy",
     "select_isbn_representation",
     "series_claim_pairs",
+    "sourceless_genre_tidy",
     "unaccepted_recording_genre_fill",
 ]

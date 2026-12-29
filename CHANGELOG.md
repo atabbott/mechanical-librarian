@@ -992,9 +992,10 @@ brackets are GitHub issues.
   than half those of the book's most voted genre; Hardcover is asked about each
   book again, and books with many tags now get genres. Automatic now reads
   genres through your genre list under Fill only, Tidy and add (formerly Add
-  missing values) and Replace. After the upgrade, a genres answer is asked again
-  where the list reads that book's genres differently from its sources' names
-  (#1347).
+  missing values) and Replace. Tidy and add tidies a reviewed book's genres even
+  when no source gives it one, once every lookup of the book has answered. After
+  the upgrade, a genres answer is asked again where the list reads that book's
+  genres differently from its sources' names (#1347).
 - **Ledger migration.** Library has a Genres view for each library's genre
   list. It lists first the names your works hold or your sources send that the
   list does not know, with how many works use each. Map a name to one or two

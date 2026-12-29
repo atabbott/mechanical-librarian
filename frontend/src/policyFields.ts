@@ -361,9 +361,8 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
   'genres:add': {
     admitted: 'the genres the genre list reads from the sources and from Genres',
     transformation: 'renames and removes in place and adds the rest in genre list order',
-    // Tidy and add renames only beside a source that gives a genre (#1347).
     effect:
-      "when a source gives a genre, adds the sources' genres and renames yours as your genre list names them",
+      "renames your genres as your genre list names them, and adds the sources' genres when a source gives any",
     fallback: 'removes names the list leaves out, keeps unknown names and never empties Genres',
   },
   'genres:replace': {

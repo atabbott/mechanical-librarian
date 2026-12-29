@@ -12,7 +12,7 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 beforeAll(loadRouteModules)
 
 const tidies =
-  'Add missing values for genres is now Tidy and add. When a source gives a genre, it now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in Policy.'
+  'Add missing values for genres is now Tidy and add. It now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in Policy.'
 // A notice for a library that sends genres to Automatic under Tidy and add.
 const tidying = (current: Notice): Notice => ({
   ...current,

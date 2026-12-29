@@ -174,8 +174,9 @@ and it still happened. So:
 ## Amendment 2: Tidy and add widens genres without an ebook operation (#1347)
 
 Under Tidy and add (`genres:add`), Automatic reads genres through the
-library's genre list (ADR-0118): when a source gives the book a genre, it also
-renames the genres the book holds and removes the names the list leaves out.
+library's genre list (ADR-0118): it also renames the genres the book holds and
+removes the names the list leaves out, whether or not a source gives the book
+a genre.
 That is a broader write under existing operations, which decision 2 counts as
 widening.
 

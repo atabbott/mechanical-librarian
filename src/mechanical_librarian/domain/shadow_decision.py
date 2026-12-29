@@ -46,7 +46,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v43"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v44"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -209,6 +209,16 @@ _RULE_TABLE = {
         "oversized_refusal": "target_projection_oversized",
         "sources_sharing_no_genre_refusal": "ambiguous_evidence",
         "no_source_genre_refusal": "no_candidate",
+        # Tidy and add also acts where the set offers the book no genres: it
+        # reads the held names alone and cites nothing.
+        "add_without_offered_genres": {
+            "value": "tidy",
+            "citations": "none",
+            "candidate": "derived_from_the_set_the_held_and_the_written_names",
+            "waits_for": "every_failed_lookup_of_the_book",
+            "failed_lookup_refusal": "provider_failure_by_kind",
+            "outside": ["offered_genres", "unaccepted_recording", "kindle_formats"],
+        },
     },
     "audiobook_language_gate": {
         "known_language": [

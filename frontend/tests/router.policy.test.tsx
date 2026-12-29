@@ -237,7 +237,7 @@ describe('Policy route', () => {
         [...genres.querySelectorAll('.cm-policy-disclosures li')].map((item) => item.textContent),
       ).toEqual([
         'Fill only: Fills Genres when it is empty or, on an audiobook, names only the format, such as Audiobook. Makes no change to genres already set.',
-        "Tidy and add: When a source gives a genre, adds the sources' genres and renames yours as your genre list names them. Removes names the list leaves out, keeps unknown names and never empties Genres.",
+        "Tidy and add: Renames your genres as your genre list names them, and adds the sources' genres when a source gives any. Removes names the list leaves out, keeps unknown names and never empties Genres.",
         "Replace: Puts the sources' genres in place of the current ones. Makes no change when no source gives a genre.",
       ])
     },

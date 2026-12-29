@@ -31,7 +31,7 @@ import {
   askedAgainPicture,
   questionReason,
   selectedAutomaticLanguageForm,
-  sourceNamedAutomaticGenres,
+  automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
 import { seriesSetAsideLine, titleDropsSeries } from '../recordingMatch'
@@ -582,7 +582,7 @@ export function FieldDecisionCanvas({
               <>
                 {combinedAutomaticTags(selected, mediaKind) ||
                 selectedAutomaticLanguageForm(selected) ||
-                sourceNamedAutomaticGenres(selected) ? (
+                automaticGenresOnNoCard(selected) ? (
                   <RecordedOutcome
                     field={selected}
                     mediaKind={mediaKind}

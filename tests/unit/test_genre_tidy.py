@@ -20,11 +20,16 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
+    ProviderObservation,
+    ProviderQueryKind,
+    ProviderStatus,
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proven_record import FAILED_LOOKUP_STATUSES
 from mechanical_librarian.domain.rich_metadata_preview import (
     compile_rich_metadata_preview,
+    sourceless_genre_tidy,
 )
 from tests.support.genre_reports import (
     audiobook_genre_report,
@@ -118,6 +123,16 @@ ROWS = {
     "11 no usable source": (
         _ebook(("Fantasy Fiction", "Fiction"), "Fiction"),
         KEEP,
+        ("Fantasy",),
+    ),
+    "13 no source genre at all": (
+        _ebook(("Zorblax", "Romantasy", "Fiction")),
+        KEEP,
+        ("Zorblax", "Fantasy", "Romance"),
+    ),
+    "16 no source genre and nothing to tidy": (
+        _ebook(("Zorblax", "fantasy")),
+        KEEP,
         KEEP,
     ),
     "14 no reorder": (_ebook(("Thriller", "Mystery"), "Mystery"), KEEP, KEEP),
@@ -132,6 +147,9 @@ REPLACED = {
     "6 an unknown name": ("Horror",),
     "7 a name for two genres": ("Horror",),
     "9 a full field": ("Horror",),
+    # Replace has nothing to put in place of the names, so it leaves them.
+    "11 no usable source": KEEP,
+    "13 no source genre at all": KEEP,
     "14 no reorder": ("Mystery",),
 }
 
@@ -205,3 +223,106 @@ def test_a_present_genre_in_other_letter_case_is_kept(option: str) -> None:
     the stored spelling, and Replace writes the source's spelling."""
     written = _written(_ebook(("fantasy",), "Fantasy Fiction"), option)
     assert written == (KEEP if option == "add" else ("Fantasy",))
+
+
+def _with_lookup(kind: ProviderQueryKind, status: ProviderStatus) -> MetadataReport:
+    """A book holding Fantasy Fiction, no source genre, and one more lookup."""
+    return genre_report(
+        current=("Fantasy Fiction",),
+        state=TargetFieldState.VALUE,
+        genres=(),
+        extra=(
+            ProviderObservation(
+                "second", status, query_kind=kind, authority="open_library"
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    (
+        (ProviderQueryKind.WORK, "provider_failure_work"),
+        (ProviderQueryKind.ISBN, "provider_failure_isbn"),
+    ),
+)
+def test_a_tidy_with_no_source_waits_while_a_lookup_failed(
+    kind: ProviderQueryKind, reason: str
+) -> None:
+    """The source that did not answer may still give a genre."""
+    assert _written(_with_lookup(kind, ProviderStatus.UNAVAILABLE), "add") == reason
+    assert _written(_with_lookup(kind, ProviderStatus.NO_MATCH), "add") == ("Fantasy",)
+
+
+@pytest.mark.parametrize(
+    "status", sorted(FAILED_LOOKUP_STATUSES, key=lambda status: status.value)
+)
+def test_every_failed_lookup_holds_a_tidy_with_no_source(
+    status: ProviderStatus,
+) -> None:
+    report = _with_lookup(ProviderQueryKind.WORK, status)
+    assert _written(report, "add") == "provider_failure_work"
+    tidy = sourceless_genre_tidy(report, evaluate_report(report), "add", LIST)
+    assert tidy is not None and tidy.waits_for is ProviderQueryKind.WORK
+
+
+def test_a_tidy_with_no_source_leaves_sources_that_disagree_to_the_owner() -> None:
+    """Two sources sharing no genre offer two lists, so there is a source."""
+    report = sourced_genre_report(
+        ("hardcover", "hardcover", ("Fantasy Fiction",), ()),
+        ("catalogue", "open_library", ("Mystery",), ()),
+        current=("Horror Fiction",),
+    )
+    assert _written(report, "add") == "ambiguous_evidence"
+    assert (
+        sourceless_genre_tidy(
+            report, evaluate_report(report, genre_list=LIST), "add", LIST
+        )
+        is None
+    )
+
+
+def test_a_recording_nobody_accepted_is_never_tidied() -> None:
+    report = audiobook_genre_report(
+        ("Audiobook", "Horror Fiction"), (), recording_runtime="100.000"
+    )
+    assert sourceless_genre_tidy(report, evaluate_report(report), "add", LIST) is None
+
+
+def test_a_failed_lookup_is_no_reason_where_tidy_changes_nothing() -> None:
+    report = genre_report(
+        current=("Fantasy",),
+        state=TargetFieldState.VALUE,
+        genres=(),
+        extra=(
+            ProviderObservation(
+                "second",
+                ProviderStatus.UNAVAILABLE,
+                query_kind=ProviderQueryKind.WORK,
+                authority="open_library",
+            ),
+        ),
+    )
+    assert _written(report, "add") == KEEP
+
+
+def test_a_tidy_with_no_source_is_named_by_its_set_and_its_names() -> None:
+    """Another book's names, set or option never derive the same candidate."""
+    first, other = _ebook(("Fantasy Fiction",)), _ebook(("Romantasy",))
+    sets = {report: evaluate_report(report) for report in (first, other)}
+    tidy = sourceless_genre_tidy(first, sets[first], "add", LIST)
+    assert tidy is not None and tidy.genres == ("Fantasy",)
+    assert tidy == sourceless_genre_tidy(first, sets[first], "add", LIST)
+    beside = sourceless_genre_tidy(other, sets[other], "add", LIST)
+    assert beside is not None and beside.candidate_id != tidy.candidate_id
+    assert sourceless_genre_tidy(first, sets[other], "add", LIST) is None
+    for option in ("fill_empty", "replace"):
+        assert sourceless_genre_tidy(first, sets[first], option, LIST) is None
+
+
+def test_an_audiobook_with_no_source_genre_is_tidied() -> None:
+    assert _written(
+        audiobook_genre_report(("Audiobook", "Horror Fiction"), ()), "add"
+    ) == ("Horror",)
+    # Only format words are as good as empty, and nothing fills them.
+    assert _written(audiobook_genre_report(("Audiobook",), ()), "add") == KEEP

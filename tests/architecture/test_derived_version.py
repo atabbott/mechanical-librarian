@@ -280,6 +280,8 @@ PINNED: dict[int, tuple[str, int]] = {
     # A Hardcover genre is read from its readers' votes, which the report keeps
     # (#1347; metadata-report-v96, fixed-conservative-v70).
     80: ("4c4ffbef313dd20fe98a8594691a8ca6848c9035895e12c74cea18e45e9bc56a", 1347),
+    # Tidy and add also acts where no source offers the book a genre (#1347).
+    81: ("c8c2d88ec11684f999559b0249677b58c13336b7fef8af83b998d20790338fee", 1347),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -122,7 +122,7 @@ const upgradeNoticeCopy = {
   genresAddTidiesBrief:
     'Add missing values for genres is now Tidy and add, which also renames and removes genres.',
   genresAddTidies:
-    'Add missing values for genres is now Tidy and add. When a source gives a genre, it now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in ',
+    'Add missing values for genres is now Tidy and add. It now also renames genres as your genre list names them and removes names the list leaves out. To keep the genres you have, choose Fill only in ',
   genresAddTidiesPolicy: 'Policy',
   restorePointDelete: 'Delete it in Settings',
   restorePointWhen: ' once you are satisfied.',

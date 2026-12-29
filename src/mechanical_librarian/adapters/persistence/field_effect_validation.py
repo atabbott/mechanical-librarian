@@ -102,6 +102,7 @@ from mechanical_librarian.domain.rich_metadata_preview import (
     project_audiobook_automatic_decision_value,
     project_f20_automatic_decision_value,
     select_isbn_representation,
+    sourceless_genre_tidy,
     unaccepted_recording_genre_fill,
 )
 from mechanical_librarian.domain.rich_metadata_qualification import (
@@ -581,6 +582,21 @@ def _automatic_decision_value(
             and not source.combination_ids
         ):
             selected = union.to_data()
+    if selected is None and decision.destination == "genres":
+        # Tidy and add with no source beside it cites nothing: it is derived
+        # again from this set, the names the book holds and the set's list.
+        tidy = sourceless_genre_tidy(
+            report, proposal_set, decision.policy_option.split(":", 1)[0], genre_list
+        )
+        if (
+            decision.policy_category == "genres"
+            and tidy is not None
+            and tidy.waits_for is None
+            and tidy.candidate_id == decision.candidate_id
+            and not source.citation_ids
+            and not source.combination_ids
+        ):
+            selected = {"value": {"kind": "list", "value": list(tidy.genres)}}
     if selected is None:
         raise FieldEffectError("authority_binding")
     if audiobook_title_candidate_bundle(

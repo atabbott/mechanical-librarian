@@ -140,6 +140,49 @@ def test_a_tidy_decision_binds_its_tidied_value(tmp_path: Path) -> None:
         assert refused.value.code == "authority_binding"
 
 
+def test_a_tidy_decision_with_no_source_binds_cites_nothing_and_is_written(
+    tmp_path: Path,
+) -> None:
+    """No source offers the book a genre: Tidy and add still renames the names
+    it holds. The decision cites nothing, opens on the case, binds only the
+    candidate this set and these names derive, and survives a reopen."""
+    report = genre_report(
+        current=("Zorblax", "Fantasy Fiction", "Fiction"),
+        state=TargetFieldState.VALUE,
+        genres=(),
+    )
+    tidied = {"kind": "list", "value": ["Zorblax", "Fantasy"]}
+    path = tmp_path / "sourceless.sqlite"
+    with closing(open_repository(path)) as repository:
+        case_id, proposal = publish_genre_case(
+            repository, report, options={"genres": "add"}
+        )
+        assert not next(
+            result.alternatives
+            for result in proposal.results
+            if result.destination.value == "genres"
+        )
+        decision = _decision(repository, case_id)
+        field = _genres(repository, case_id)
+        assert field["automatic_decision"]["selected_value"] == tidied
+        assert field["proposed_values"] == []
+        authority = repository.field_effect_authority_source(decision)
+        assert authority["decision_value"] == tidied
+        assert repository.field_effect_plan_row(decision)["sources"] == []
+        for changes in (
+            {"candidate_id": "alternative_" + "0" * 64},
+            {"policy_option": "replace"},
+        ):
+            with pytest.raises(FieldEffectError) as refused:
+                repository.field_effect_authority_source(_forged(decision, **changes))
+            assert refused.value.code == "authority_binding"
+    with closing(open_repository(path, create=False)) as repository:
+        assert (
+            _genres(repository, case_id)["automatic_decision"]["selected_value"]
+            == tidied
+        )
+
+
 def test_activity_shows_the_value_tidy_writes(tmp_path: Path) -> None:
     """Activity's New value for a Tidy and add decision is the value it
     writes, the held genres renamed with the source's added, not the

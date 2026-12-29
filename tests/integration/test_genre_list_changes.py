@@ -1073,6 +1073,39 @@ def test_a_held_only_change_prepares_a_new_tidy_decision_that_writes(
             repository.field_effect_authority_source(older)
 
 
+def test_a_held_only_change_restates_a_tidy_with_no_source_and_writes_it(
+    tmp_path: Path,
+) -> None:
+    """With no source beside it, a Tidy and add decision still stands on the
+    list its set was read with: a change to a held name refuses it, the work
+    prepared again gets a new one, and that one is written and read back."""
+    report = genre_report(
+        current=("Zzqx Shelf", "Fantasy Fiction"),
+        state=TargetFieldState.VALUE,
+        genres=(),
+    )
+    path = tmp_path / "sourceless.sqlite"
+    with closing(open_repository(path)) as repository:
+        case_id, _ = publish_genre_case(repository, report, options={"genres": "add"})
+        older = _genres_decision(repository, case_id)
+        assert repository.field_effect_authority_source(older)["decision_value"] == {
+            "kind": "list",
+            "value": ["Zzqx Shelf", "Fantasy"],
+        }
+        _map_held(repository)
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            repository.field_effect_authority_source(older)
+        newer_case = _prepared_again(repository, report, 200)
+        assert newer_case != case_id
+        newer = _genres_decision(repository, newer_case)
+        assert newer.candidate_id != older.candidate_id
+        _, service, target, operation = _plan(repository, tmp_path, newer)
+        assert service.apply(operation.plan.plan_id).state == "verified"
+        assert target.read(operation.plan).value == ["Horror", "Fantasy"]
+    with closing(open_repository(path, create=False)) as repository:
+        repository.get_review_case(newer_case)
+
+
 def test_a_tidy_write_verified_before_a_held_only_change_still_reads_back(
     tmp_path: Path,
 ) -> None:

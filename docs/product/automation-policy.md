@@ -608,12 +608,13 @@ those of the book's most voted genre. Two sources that share a genre are offered
 list's order. Two that share none are offered side by side.
 
 Automatic reads the same list. Fill only fills empty genres, and an
-audiobook's genres of only format words. When a source gives a genre, Tidy
-and add renames genres through the list, removes names it leaves out, keeps
-unknown names and adds the sources' genres. Replace puts the sources' genres
-in place. A field is never emptied, and when two sources share no genre
-Automatic leaves them to you. Tags copy one complete, ordered list from a
-source tied to this work, with nothing added or renamed. Filling empty
+audiobook's genres of only format words. Tidy and add renames genres through
+the list, removes names it leaves out, keeps unknown names and adds the
+sources' genres when a source gives any. With none, it waits while a lookup of
+the book failed, and reaches only books that have a review. Replace puts the
+sources' genres in place. A field is never emptied, and when two sources share
+no genre Automatic leaves them to you. Tags copy one complete, ordered list
+from a source tied to this work, with nothing added or renamed. Filling empty
 genres needs a record that proves the list is about this book ([Empty
 fields](#empty-fields)). Changing genres already set, or filling an
 audiobook's list of only format words, needs only no contradiction, and

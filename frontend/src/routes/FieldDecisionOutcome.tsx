@@ -19,7 +19,7 @@ import {
   offeredAnotherValue,
   ownerContext,
   selectedAutomaticLanguageForm,
-  sourceNamedAutomaticGenres,
+  automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { clearedSentence, destinationLabel, isolated } from '../labels'
 import { ChoiceEvidencePanel, DescriptionText } from './FieldDecisionChoices'
@@ -305,7 +305,7 @@ export function RecordedOutcome({
   const answer = recordedAnswer(field, pin !== undefined)
   const closed = closedCoverReason(field)
   // The evidence belongs to the cards, which offer another reading of it.
-  const evidenceToggle = sourceNamedAutomaticGenres(field) ? null : (
+  const evidenceToggle = automaticGenresOnNoCard(field) ? null : (
     <button
       type="button"
       className="choice-evidence-toggle"

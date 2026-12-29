@@ -350,6 +350,28 @@ def failed_lookup_kind(
     return kinds[0] if kinds else None
 
 
+def any_failed_lookup_kind(report: MetadataReport) -> ProviderQueryKind | None:
+    """The first kind of lookup of this book that failed, whatever it returned.
+
+    A provider with no lanes counts by its own status, as in
+    `failed_lookup_kind`; otherwise each of its lanes does. A value no source
+    stands behind waits while one did not answer (#1347).
+    """
+    kinds = sorted(
+        {
+            kind
+            for provider in report.providers
+            for kind, status in (
+                [(lane.kind, lane.status) for lane in provider.lanes]
+                or [(provider.query_kind, provider.status)]
+            )
+            if status in FAILED_LOOKUP_STATUSES
+        },
+        key=lambda kind: (kind not in _PROVIDER_FAILURE_KINDS, kind.value),
+    )
+    return kinds[0] if kinds else None
+
+
 def item_language_values(report: MetadataReport) -> tuple[str, ...]:
     """The languages the book's own files state.
 
@@ -968,6 +990,7 @@ __all__ = [
     "FAILED_LOOKUP_STATUSES",
     "REFUSAL_PRECEDENCE",
     "ProvenRecordField",
+    "any_failed_lookup_kind",
     "book_titles",
     "decorated_isbn_proof",
     "failed_lookup_kind",
