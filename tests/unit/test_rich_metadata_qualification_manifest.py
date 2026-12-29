@@ -172,10 +172,12 @@ def test_record_family_and_references_are_coherent(tmp_path, mutation):
 def test_retained_measurement_context_matches_immutable_base():
     provenance = json.loads((ROOT / records.PROVENANCE).read_bytes())
     # Independently captured from the base F46-v20 / F20-v51 records; no archive lookup.
+    # The limitations moved once: Tidy and add now reaches the genre operations
+    # they called unreachable (ADR-0087 Amendment 2, #1347).
     expected = {
         "current_measurement": "5bc75d52d821e9f91607d0a567382162677bee954a8b4185891874260883a760",
         "measurement_artifacts": "131f350ce18f5d4dc1df46f6364278af148027a95c0db63c5b6b8cd51f698151",
-        "limitations": "a5ff8bf309e9f8c5881c3804a4018336f23093a90a707942eb1e1d4186d04669",
+        "limitations": "e995cfe7cba30e57dca9e50dde51f2a609eb7ad52a9fd5f6c7749f11ca7cb7b6",
         "current_ebook_measurement": "68257847af41acebfa3fbc20bbe61bdc4ae9e2a8df4a6f2aeea1cd4214258efc",
     }
     for key, digest in expected.items():
