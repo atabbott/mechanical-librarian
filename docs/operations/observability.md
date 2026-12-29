@@ -126,10 +126,12 @@ trying. Provider recovery phases are in
 
 ## Preparation stopped
 
-If a claimed preparation stage cannot record its own failure, preparation shows
-**Preparation stopped**. Restart the service: refreshing the browser, Scan and
-Resume cannot clear it. Ready books stay browsable and the last durable progress
-is kept. Status and support bundles carry `preparation_restart_required` with
+If a claimed preparation stage cannot record its own failure, and the database
+was not merely busy, preparation shows **Preparation stopped** and logs
+`preparation_stopped`. `/health/owner` answers `needs_owner`; `/health/ready`
+still answers `ready`, because the pages work. Restart the service: refreshing
+the browser, Scan and Resume cannot clear it. Ready books stay browsable and the
+last durable progress is kept. Status and support bundles carry `preparation_restart_required` with
 the runtime scope, a `prep-` reference, the stage, the primary code and the
 attempt, and `settlement_code: persistence` when that applies. The work may not
 have a durable terminal row. A clean restart resumes from the last checkpoint
@@ -139,8 +141,11 @@ A claim that loses SQLite's write lock to a long reader commits nothing and
 retries on the lane's next one-second wake instead of stopping. A claimed stage
 whose target-connection check loses the write lock the same way changes nothing
 either: the lane keeps its claim, waits briefly and checks again until the lock
-clears, instead of failing the work as `unknown`. Each retry of either kind logs
-`preparation_claim_contended` (below). Many in a row mean another connection is
+clears, instead of failing the work as `unknown`. The same holds when a lane
+opens the database for its next job, starts a scan, saves a finished listing,
+or records that a scan or a book failed or that Audiobookshelf stopped
+answering. Each retry of any of these logs `preparation_claim_contended`
+(below). Many in a row mean another connection is
 holding the database past the five-second busy timeout; status meanwhile shows
 preparation active with unchanged counts. Any other claim failure reports
 **Preparation stopped**, and any other connection-check failure fails the work
@@ -148,7 +153,8 @@ as before.
 
 A scheduled scan request that loses the write lock the same way leaves every
 scan as it was: the scheduler asks for it again on its next pass, about a second
-later, and each retry logs `preparation_scan_request_contended`. This covers
+later, and each retry logs `preparation_scan_request_contended`. Reading the
+scans' status first is tried again the same way. This covers
 only a plain busy database whose attempt was fully rolled back. Any other
 failure of a scheduled scan request reports **Preparation stopped**. An owner's
 **Scan now** behaves as before.
@@ -183,12 +189,13 @@ exception text, credential or path; a traceback can.
 | --- | --- |
 | `preparation_unknown_failure` | An unclassified preparation exception is observed (WARNING). |
 | `preparation_storage_failure` | Extraction could not open or read the catalogue, or could not publish its report (WARNING). `store` is `catalogue` or `reports`; `code` is `transient` when the book is tried again at least 10 seconds later (three tries in all, then it fails as `transient`) or `persistence` when it fails; `sqlite_error_code` is the SQLite error code or null; `attempt` and `recovery_attempt` are the claim's. `reference` matches the work's preparation reference if this attempt ends it. |
-| `preparation_claim_contended` | A preparation claim, or a claimed stage's target-connection check, lost the write lock and will retry (WARNING, `code: contention`). |
-| `preparation_scan_request_contended` | A scheduled scan request lost the write lock, changed nothing and will be asked for again on the scheduler's next pass (WARNING, `code: contention`). |
-| `preparation_start_contended` | A start step (recovering unfinished work or taking in added libraries) lost the write lock and will retry before anything is claimed (WARNING, `code: contention`). |
-| `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
+| `preparation_stopped` | Preparation stopped until a restart (WARNING). `code` is why and `stage` is where; `settlement_code` is `persistence` when a claimed stage could not record its outcome, else null; `sqlite_error_code` is the SQLite error code or null. `attempt` and `reference` are those of the **Preparation stopped** incident. A lane writes at most one. |
+| `preparation_claim_contended` | A preparation lane met a held database while opening it, claiming work, checking a claimed stage's target connection, or starting, saving or settling claimed work, changed nothing and will retry (WARNING, `code: contention`). |
+| `preparation_scan_request_contended` | A scheduled scan request, or the status read before it, met a held database, changed nothing and will be tried again on the scheduler's next pass (WARNING, `code: contention`). |
+| `preparation_start_contended` | A start step (opening the database, recovering unfinished work or taking in added libraries) met a held database, changed nothing and will retry before anything is claimed (WARNING, `code: contention`). |
+| `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason and `sqlite_error_code` the SQLite error code or null. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
 | `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
-| `field_application_pass_failed` | A write worker pass failed with an error it does not expect, such as a busy or failing database (WARNING, `code: unexpected`, with the exception type in `error`). Logged once until a pass completes or the failure's type changes; the next pass tries again. |
+| `field_application_pass_failed` | A write worker pass failed with an error it does not expect, such as a busy or failing database (WARNING, `code: unexpected`, with the exception type in `error` and the SQLite error code or null in `sqlite_error_code`). Logged once until a pass completes or the failure's type changes; the next pass tries again. |
 | `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, a capability check clearing, or a field's write hold lifting), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed; while no write permission is given, only after something a waiting decision depends on changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |
 | `activity_projector` | The background Activity projector stopped. `code` is `stopped`, `released` or `admission_closed` (info), or `unexpected` (WARNING, with the exception type in `error`). Shutdown adds `join_timeout` (WARNING) if the projector's current step outlasts the join bound; closing still waits for that step. |
 | `provider_recovery_schedule` | The review library cannot read the recovery schedule, so it withdraws the retry promise (WARNING, `code: unavailable`). |

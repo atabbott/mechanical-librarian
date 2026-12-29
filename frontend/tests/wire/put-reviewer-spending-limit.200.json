@@ -1,0 +1,33 @@
+{
+  "body": {
+    "estimates": [],
+    "left": 30000000000,
+    "limit": 30,
+    "month": "2026-12",
+    "reached": null,
+    "read": null,
+    "revision": 1,
+    "taste": {
+      "build": null,
+      "suggestions_held": false
+    },
+    "unconfirmed": {
+      "amount": 0,
+      "questions": 0
+    },
+    "unpriced_questions": 0,
+    "unpriced_tasks": [],
+    "used": 0,
+    "waiting": {
+      "answer": null,
+      "at_limit": true,
+      "cover_observation": 0,
+      "description_rewrite": 1,
+      "estimate": null,
+      "fits": false
+    }
+  },
+  "method": "PUT",
+  "path": "/api/v1/reviewer-spending/limit",
+  "status": 200
+}

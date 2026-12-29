@@ -101,6 +101,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     _revoke_connection,
     _unwind_outer,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_report import (
@@ -112,6 +113,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineClaimContention,
     ReviewPipelineError,
+    ReviewPipelineSettlementContention,
 )
 from mechanical_librarian.domain.audio_inspection import MAX_AUDIO_TRACKS
 from mechanical_librarian.domain.audiobook_corroboration import recording_unmatched
@@ -507,15 +509,32 @@ _FAILED_ANSWER_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _OWNER_DECIDED_COVER_SQL
 )
-# Whether a failed answer was refused for credit or a spending limit (#2279).
+# Whether a failed answer was refused for credit or a spending limit
+# (#2279), or by the pause of a service that left its charges unconfirmed
+# (ADR-0120 decision 10).
 _CREDIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') "
-    "IN ('quota_exhausted','spend_limit_reached')"
+    "IN ('quota_exhausted','spend_limit_reached','unconfirmed_charges')"
 )
 # Whether a failed answer was refused unsent at the cover comparisons' daily
 # limit (#2773).
 _DAILY_LIMIT_FAILURE_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure.code') IS 'daily_limit'"
+)
+# Whether a failed answer was left out at the monthly limit or held for its
+# read's end (ADR-0120): it is never due by its pace, and counts toward none.
+_SPENDING_FAILURE_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code') "
+    "IN ('spending_held','spending_limit')"
+)
+# Whether a question was refused for not fitting the monthly limit in the UTC
+# month of `:now` under the live limit revision (ADR-0120): no failed answer
+# is due until a release, a new month or another limit.
+_SPENDING_CAPPED_SQL = (
+    "EXISTS (SELECT 1 FROM reviewer_spending_state state "
+    "WHERE state.reached_month=strftime('%Y-%m',:now,'unixepoch') "
+    "AND state.reached_revision=coalesce((SELECT revision "
+    "FROM reviewer_spending_limit WHERE singleton=1),0))"
 )
 # Whether the cover comparisons' daily limit refused a question on the UTC day
 # of `:now` (#2773): no failed answer is asked again that day.
@@ -570,6 +589,7 @@ _FAILED_ANSWER_RUN_SQL = (
     "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _CREDIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND NOT " + _DAILY_LIMIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
+    "AND NOT " + _SPENDING_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND json_extract(earlier.document,'$.reviewer_engine') "
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
@@ -598,8 +618,10 @@ _CHECKED_ANSWER_SQL = "consideration.consideration_id IS :check"
 # refused for credit, was refused at the daily limit on an earlier UTC day,
 # or is due by its pace. A failure that recorded no revision is due by its
 # pace alone, so it cannot be asked again at every discovery. While the cover
-# comparisons' daily limit refuses questions today (#2773), no failed answer
-# is due. While the ready reviewer's service is paused (#2279), no failed
+# comparisons' daily limit refuses questions today (#2773), or the monthly
+# limit refused one this month under its live revision (ADR-0120), no failed
+# answer is due; one left out at the monthly limit or held is never due by its
+# pace, only by a release or the owner's Scan now or Retry (`cover_reask`). While the ready reviewer's service is paused (#2279), no failed
 # answer is due but its check (`:check`), once the pause lets one question
 # through. With no live reference or no ready reviewer that half is false,
 # and so it is when the live access revision, read in the same statement, is
@@ -611,6 +633,8 @@ _FAILED_ANSWER_DUE_SQL = (
     + _FAILED_ANSWER_SQL
     + " AND NOT "
     + _COVER_CAPPED_SQL
+    + " AND NOT "
+    + _SPENDING_CAPPED_SQL
     + " AND CASE WHEN "
     + _ANSWER_HOLD_SQL
     + " IS NOT NULL THEN ("
@@ -626,6 +650,8 @@ _FAILED_ANSWER_DUE_SQL = (
     + _ATTEMPT_AT_SQL
     + "<:now/86400*86400) OR (NOT "
     + _DAILY_LIMIT_FAILURE_SQL
+    + " AND NOT "
+    + _SPENDING_FAILURE_SQL
     + " AND "
     + _FAILED_ANSWER_PACE_SQL
     + ")) END)"
@@ -721,14 +747,20 @@ def _proposal_actionable(
 # whose projection failed is left out until discovery retries it (#2198).
 _PAUSED_ANSWERS_SQL = (
     "SELECT consideration.consideration_id,w.proposal_set_id,"
-    "consideration.occurred_at,w.connection_name,w.library_name "
+    "consideration.occurred_at,"
+    "json_extract(consideration.document,'$.reviewer_failure.code'),"
+    "w.connection_name,w.library_name "
     + _CURRENT_COVER_WORK_SQL
     + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
     + "OR (w.stage='projection' AND w.state IN ('queued','running'))) "
     "AND (w.state!='failed' OR w.failed_retry_at<=:now) AND "
     + _FAILED_ANSWER_SQL
-    + " ORDER BY consideration.occurred_at,consideration.consideration_id"
+    # Held by the monthly limit, it spends no paused service's check
+    # (ADR-0120 decision 17).
+    + " AND json_extract(consideration.document,'$.reviewer_failure.code') "
+    "NOT IN ('spending_limit','spending_held')"
+    " ORDER BY consideration.occurred_at,consideration.consideration_id"
 )
 
 
@@ -739,8 +771,8 @@ _PAUSED_ANSWERS_SQL = (
 # attempts since the check fell due at `:due` count, each by its first
 # comparison, so a later copy of an earlier one does not (#2835). No row for
 # an answer that is no such check: one given at another access revision than
-# `:ready`, refused for credit or at the daily limit, or whose attempt came
-# before the check fell due. A check that was sent moved `:due` past its
+# `:ready`, refused for credit, at the daily or monthly limit or held, or
+# whose attempt came before the check fell due. A check that was sent moved `:due` past its
 # answer (`claim_hold`).
 _UNSENT_CHECK_SQL = (
     "SELECT ("
@@ -759,6 +791,8 @@ _UNSENT_CHECK_SQL = (
     + _CREDIT_FAILURE_SQL
     + " AND NOT "
     + _DAILY_LIMIT_FAILURE_SQL
+    + " AND NOT "
+    + _SPENDING_FAILURE_SQL
     + " AND "
     + _ATTEMPT_AT_SQL
     + ">=:due"
@@ -774,15 +808,22 @@ def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, ob
 
 def _library_check(
     connection: sqlite3.Connection,
-    answers: list[tuple[str, str | None, int]],
+    answers: list[tuple[str, str | None, int, str]],
     ready: int,
     due: int,
+    held_at: int | None = None,
 ) -> tuple[str, int] | None:
     """The check among one library's failed ``answers``, oldest first, and
     when it is asked: the latest one that failed before it was sent since the
     check fell ``due``, by its own pace (`_UNSENT_CHECK_SQL`), or else the
-    oldest, once due."""
-    for consideration_id, proposal_set_id, occurred_at in reversed(answers):
+    oldest, once due. A pause for unconfirmed charges, ``held_at``, asks one
+    it refused while one waits, or else one attempted since it began: not one
+    of the questions whose cost went unconfirmed (ADR-0120 decision 10)."""
+    if held_at is not None:
+        refused = [answer for answer in answers if answer[3] == "unconfirmed_charges"]
+        since = [answer for answer in answers if answer[2] >= held_at]
+        answers = refused or since or answers
+    for consideration_id, proposal_set_id, occurred_at, _code in reversed(answers):
         if occurred_at < due:
             break
         unsent = connection.execute(
@@ -791,7 +832,7 @@ def _library_check(
         ).fetchone()
         if unsent is not None and _proposal_actionable(connection, proposal_set_id):
             return consideration_id, int(unsent[0])
-    for consideration_id, proposal_set_id, _occurred_at in answers:
+    for consideration_id, proposal_set_id, _occurred_at, _code in answers:
         if _proposal_actionable(connection, proposal_set_id):
             return consideration_id, due
     return None
@@ -822,7 +863,7 @@ def paused_service_next_check(
         return None
     ready, engine = ready_reviewer
     hold = connection.execute(
-        "SELECT next_check_at FROM reviewer_service_holds "
+        "SELECT next_check_at,held_at FROM reviewer_service_holds "
         "WHERE engine=? AND access_revision=?",
         (engine, ready),
     ).fetchone()
@@ -830,17 +871,21 @@ def paused_service_next_check(
         return None
     # In the order of each library's oldest answer, which `min` keeps
     # between checks due together.
-    answers: dict[tuple[str, str], list[tuple[str, str | None, int]]] = {}
-    for consideration_id, proposal_set_id, occurred_at, *library in connection.execute(
-        _PAUSED_ANSWERS_SQL, {"now": now}
-    ).fetchall():
+    answers: dict[tuple[str, str], list[tuple[str, str | None, int, str]]] = {}
+    for (
+        consideration_id,
+        proposal_set_id,
+        occurred_at,
+        code,
+        *library,
+    ) in connection.execute(_PAUSED_ANSWERS_SQL, {"now": now}).fetchall():
         pair = (str(library[0]), str(library[1]))
         if libraries is None or pair in libraries:
             answers.setdefault(pair, []).append(
-                (str(consideration_id), proposal_set_id, int(occurred_at))
+                (str(consideration_id), proposal_set_id, int(occurred_at), str(code))
             )
     checks = (
-        _library_check(connection, each, ready, int(hold[0]))
+        _library_check(connection, each, ready, int(hold[0]), hold[1])
         for each in answers.values()
     )
     return min(
@@ -871,17 +916,21 @@ def _requeue_cover_comparisons(
     trigger: PreparationTrigger | None,
     *,
     ask_failed: bool = False,
+    limit: int = -1,
 ) -> int:
     """Project again each work `_COVER_COMPARISON_WORK_SQL` finds under
     ``condition`` whose ProposalSet has anything actionable (a kept case asks
-    no advice), in the caller's transaction; returns how many. With
-    ``ask_failed`` the projection asks a failed answer again whatever its
-    pace (`cover_answer_due`)."""
+    no advice), at most ``limit`` of them, in the caller's transaction;
+    returns how many. With ``ask_failed`` the projection asks a failed
+    answer again whatever its pace (`cover_answer_due`)."""
     rows = [
         (work_id, scan_id)
         for work_id, scan_id, proposal_set_id in connection.execute(
-            _COVER_COMPARISON_WORK_SQL + "AND " + condition + " ORDER BY w.work_id",
-            parameters,
+            _COVER_COMPARISON_WORK_SQL
+            + "AND "
+            + condition
+            + " ORDER BY w.work_id LIMIT :limit",
+            {**parameters, "limit": limit},
         ).fetchall()
         if _proposal_actionable(connection, proposal_set_id)
     ]
@@ -938,13 +987,94 @@ def make_failed_cover_answers_due(
     be read afresh after a cover write is not projected now: each is marked,
     so the projection it reaches asks, a running one's next projection if it
     has already passed its comparison."""
-    condition = (
+    _ask_failed_again(
+        connection,
         "w.connection_name=:connection AND w.library_name=:library AND "
-        + _FAILED_ANSWER_SQL
+        + _FAILED_ANSWER_SQL,
+        {"connection": connection_name, "library": library},
+        updated_at,
     )
-    parameters: dict[str, object] = {"connection": connection_name, "library": library}
+
+
+# A current cover left out at the monthly limit or held for its read's end
+# that the owner has not decided: a member of the group asking first weighs
+# (ADR-0120 S9).
+_SPENDING_MEMBER_SQL = _FAILED_ANSWER_SQL + " AND " + _SPENDING_FAILURE_SQL
+# A member refused at the limit since the last release without a press,
+# `:released`: it does not go out that way again (decision 15).
+_SPENDING_EXCLUDED_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code')"
+    "='spending_limit' AND consideration.occurred_at>=:released"
+)
+
+
+# The most covers one release asks again: each projection reads its whole
+# ProposalSet, so a larger group goes out a batch at a read, and the rest is
+# weighed again at the read's end (ADR-0120 S9).
+SPENDING_COVER_BATCH = 200
+
+
+def release_spending_covers(
+    connection: sqlite3.Connection, updated_at: int, released_at: int | None
+) -> None:
+    """Ask again the first `SPENDING_COVER_BATCH` covers of the group,
+    whatever their pace, as Scan now does; but, after a release without a
+    press at ``released_at``, none refused at the limit since then (ADR-0120
+    S9)."""
+    _ask_failed_again(
+        connection,
+        _SPENDING_MEMBER_SQL
+        + ("" if released_at is None else " AND NOT (" + _SPENDING_EXCLUDED_SQL + ")"),
+        {"released": released_at},
+        updated_at,
+        limit=SPENDING_COVER_BATCH,
+    )
+
+
+def spending_cover_members(
+    connection: sqlite3.Connection, released_at: int | None
+) -> tuple[int, int, int]:
+    """The group's covers whose work a release reaches: how many were held,
+    how many left out at the limit, and how many of those a release without
+    a press leaves out (ADR-0120 S9). One read, at each idle wake."""
+    held, limited, excluded = connection.execute(
+        "SELECT COALESCE(SUM(code='spending_held'),0),"
+        "COALESCE(SUM(code='spending_limit'),0),COALESCE(SUM(excluded),0) FROM ("
+        "SELECT DISTINCT w.work_id,"
+        "json_extract(consideration.document,'$.reviewer_failure.code') code,"
+        "COALESCE("
+        + _SPENDING_EXCLUDED_SQL
+        + ",0) excluded "
+        + _CURRENT_COVER_WORK_SQL
+        + "WHERE "
+        + _COVER_COMPARISON_WORK_CONDITION_SQL
+        + "AND "
+        + _SPENDING_MEMBER_SQL
+        + ")",
+        {"released": released_at},
+    ).fetchone()
+    return int(held), int(limited), int(excluded)
+
+
+def _ask_failed_again(
+    connection: sqlite3.Connection,
+    condition: str,
+    parameters: dict[str, object],
+    updated_at: int,
+    *,
+    limit: int = -1,
+) -> None:
+    """Project again each work under ``condition``, at most ``limit``, asking
+    its failed cover answer whatever its pace, and mark each queued, running
+    or waiting to be read afresh, so the projection it reaches asks."""
     _requeue_cover_comparisons(
-        connection, condition, parameters, updated_at, None, ask_failed=True
+        connection,
+        condition,
+        parameters,
+        updated_at,
+        None,
+        ask_failed=True,
+        limit=limit,
     )
     connection.execute(
         "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id IN "
@@ -2220,6 +2350,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             elif isinstance(
                 error, (sqlite3.Error, ReviewCaseValueError, ProposalValueError)
             ):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "review preparation discovery failed"
                 ) from error
@@ -3711,6 +3843,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 elif isinstance(error, MetadataReportError):
                     raise
                 elif isinstance(error, sqlite3.Error):
+                    if released_plain_busy(error, transaction):
+                        raise ReviewPipelineSettlementContention() from error
                     raise MetadataReportError(
                         "review preparation persistence failed"
                     ) from error
@@ -3840,6 +3974,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "review preparation persistence failed"
                 ) from error

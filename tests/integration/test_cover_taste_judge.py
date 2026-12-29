@@ -532,3 +532,218 @@ def test_a_lab_judge_records_its_engine_and_pinned_model(tmp_path: Path) -> None
         }
     finally:
         library.repository.close()
+
+
+@dataclass
+class _PricedJudgeLab(_JudgeLab):
+    """A lab whose question has a known worst case and cost, so a monthly
+    limit weighs it rather than refusing it unpriced."""
+
+    def run_taste_judge(
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        charge: QuestionCharge,
+        sent: Callable[[], object] | None = None,
+    ) -> TasteJudgeReply:
+        def ask() -> TasteJudgeReply:
+            self.requests.append(request)
+            return TasteJudgeReply(_answer(request), True)
+
+        return charged(charge, ask, worst_case=1_000_000, cost=500_000)
+
+
+def test_a_suggestion_held_by_the_monthly_limit_stays_held_when_claimed_again(
+    tmp_path: Path,
+) -> None:
+    """A cadence judgement the monthly limit held is deferred, and its next
+    claim is no Try again: it is held again, never sent exempt (ADR-0120
+    S11). Only the owner's Try again goes out past the hold."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    labs: list[_PricedJudgeLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _PricedJudgeLab:
+        labs.append(_PricedJudgeLab(key, model, engine=engine))
+        return labs[-1]
+
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast("Any", lab_factory),
+        clock=lambda: clock[0],
+    )
+    try:
+        access.configure_lab(
+            "openai",
+            access.read().revision,
+            "synthetic-lab-key",
+            "gpt_luna",
+            "cover_taste_judge",
+        )
+        _first_version(library, "Calm colour.")
+        store = library.repository.cover_taste_judge_store()
+        service = CoverTasteJudgeService(
+            lambda: store,
+            access,
+            library.artifacts.read_preview_digest,
+            daily_limit=50,
+            clock=lambda: clock[0],
+        )
+        access.set_monthly_limit(1000, 0)
+        access.answer_spending("without")
+        # Past each outage pause, so every held judgement is claimed again.
+        for step in range(6):
+            clock[0] = NOW + step * 20_000
+            while service.wake(clock[0]):
+                pass
+        assert sum(len(lab.requests) for lab in labs) == 0
+        assert library.repository._connection.execute(
+            "SELECT DISTINCT state,trigger FROM cover_taste_judgements"
+        ).fetchall() == [("requested", "cadence")]
+    finally:
+        library.repository.close()
+
+
+def test_the_press_sends_held_suggestions_at_the_next_wake_when_nothing_else_waits(
+    tmp_path: Path,
+) -> None:
+    """S-only: with only cover suggestions waiting, the owner's press sends
+    them, up to the limit, at the next wake rather than after the hold's
+    pause; without the press they stay held."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    labs: list[_PricedJudgeLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _PricedJudgeLab:
+        labs.append(_PricedJudgeLab(key, model, engine=engine))
+        return labs[-1]
+
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast("Any", lab_factory),
+        clock=lambda: clock[0],
+    )
+    try:
+        access.configure_lab(
+            "openai",
+            access.read().revision,
+            "synthetic-lab-key",
+            "gpt_luna",
+            "cover_taste_judge",
+        )
+        _first_version(library, "Calm colour.")
+        store = library.repository.cover_taste_judge_store()
+        service = CoverTasteJudgeService(
+            lambda: store,
+            access,
+            library.artifacts.read_preview_digest,
+            daily_limit=50,
+            clock=lambda: clock[0],
+        )
+        view = access.set_monthly_limit(1000, 0)
+        access.answer_spending("without")
+        while service.wake(clock[0]):
+            pass
+        clock[0] += 1
+        assert not service.wake(clock[0])
+        assert sum(len(lab.requests) for lab in labs) == 0
+        assert access.spending().taste.suggestions_held
+        pressed = access.ask_until_the_limit(view.revision)
+        assert pressed.waiting is None
+        clock[0] += 1
+        while service.wake(clock[0]):
+            pass
+        assert sum(len(lab.requests) for lab in labs) == 3
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()
+
+
+def _held_suggestions(tmp_path: Path) -> tuple[Any, list[int], Any, Any, Any]:
+    """Three suggestions held by the owner's 'without', with a $1,000 limit:
+    the library, the clock, the access, the judge and its store."""
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    clock = [NOW]
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", lambda *_args: None),
+        lab_factory=cast(
+            "Any",
+            lambda engine, key, model: _PricedJudgeLab(key, model, engine=engine),
+        ),
+        clock=lambda: clock[0],
+    )
+    access.configure_lab(
+        "openai",
+        access.read().revision,
+        "synthetic-lab-key",
+        "gpt_luna",
+        "cover_taste_judge",
+    )
+    _first_version(library, "Calm colour.")
+    store = library.repository.cover_taste_judge_store()
+    service = CoverTasteJudgeService(
+        lambda: store,
+        access,
+        library.artifacts.read_preview_digest,
+        daily_limit=50,
+        clock=lambda: clock[0],
+    )
+    access.set_monthly_limit(1000, 0)
+    access.answer_spending("without")
+    while service.wake(clock[0]):
+        pass
+    assert access.spending().taste.suggestions_held
+    return library, clock, access, service, store
+
+
+def test_the_press_says_at_once_that_suggestions_no_longer_wait(tmp_path: Path) -> None:
+    """S-only: the press's own answer, and every read after it, no longer say
+    cover suggestions wait, before the judge's next wake."""
+    library, _clock, access, _service, _store = _held_suggestions(tmp_path)
+    try:
+        pressed = access.ask_until_the_limit(access.spending().revision)
+        assert not pressed.taste.suggestions_held
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()
+
+
+def test_suggestions_are_not_said_to_wait_once_their_model_is_off(
+    tmp_path: Path,
+) -> None:
+    """With no suggestions model nothing can wait for the limit: the view
+    says none wait at once."""
+    library, _clock, access, _service, _store = _held_suggestions(tmp_path)
+    try:
+        access.select_none(
+            expected_revision=access.read().revision, task="cover_taste_judge"
+        )
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()
+
+
+def test_the_judge_clears_held_suggestions_when_nothing_is_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the owner decided every held field, the judge finds nothing due
+    and the view no longer says suggestions wait."""
+    library, clock, access, service, store = _held_suggestions(tmp_path)
+    try:
+        monkeypatch.setattr(store, "due", lambda *_args: ())
+        monkeypatch.setattr(store, "due_one", lambda *_args: None)
+        clock[0] += 1_000
+        assert not service.wake(clock[0])
+        assert not access.spending().taste.suggestions_held
+    finally:
+        library.repository.close()

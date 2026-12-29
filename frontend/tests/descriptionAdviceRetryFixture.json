@@ -153,6 +153,83 @@
     "state": "interrupted",
     "visible_text": null
   },
+  "left_out": {
+    "application_outcome": null,
+    "attempt_id": "description_attempt_00000000000000000000000000000006",
+    "binding": {
+      "access_revision": 2,
+      "policy_generation": 2,
+      "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
+      "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
+      "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
+      "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
+    },
+    "candidate": null,
+    "current": true,
+    "engine": "openrouter",
+    "failure": "spending_limit",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
+    "selected_advice": {
+      "binding": {
+        "access_revision": 2,
+        "policy_generation": 2,
+        "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
+        "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
+      },
+      "candidate": {
+        "access_revision": 2,
+        "advised": true,
+        "attempt_id": "description_attempt_00000000000000000000000000000001",
+        "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
+        "created_at": 10,
+        "engine": "openrouter",
+        "instruction_digest": "38c05070219e08b5776176c7012fe4bdd0f6b8ab9c6a7bbea39f4af9fe621161",
+        "model": "openai/gpt-5.6-sol",
+        "output": {
+          "description": "Authored synthetic description.",
+          "disposition": "ready"
+        },
+        "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
+        "provenance": "authored_content",
+        "request_digest": "d2a08262aea5ef742106c594827d4682c198e74081b663edb5185079e43e02f5",
+        "request_identity": "ad3a38cfc4f3997ba9e483b285f51540e2f3c4cb9d42ad2f26088906ccf94ed5",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
+      },
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
+    },
+    "selection": {
+      "application": "guarded",
+      "binding": {
+        "access_revision": 2,
+        "policy_generation": 2,
+        "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
+        "proposal_set_id": "proposal_set_99e10c8198bdcf4e73b3afc9ded92db34eb4422f921bda04d2c71ece58fe686c",
+        "report_id": "report_de2bd9d53c3ef037f3a004078d3e43b3418b2c8297230d4e00a085ce4c41f57f",
+        "review_case_id": "review_case_2e5cc427132bbda4022232293b4963a69cd6a107831a62c90147c9408a52f07f",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
+      },
+      "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
+      "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
+      "destination": "description",
+      "idempotency_digest": "86ca27f626fb3de0efc698107841c242a328f3dc88d4a35293f8ce20524abf9b",
+      "occurred_at": 1000,
+      "origin": "human",
+      "outcome": "accept",
+      "qualification_manifest_sha256": "859446dbc2647c4984c03f248fef9e324697302c9bbe35cdecfae23b62a17e60",
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
+    },
+    "state": "failed",
+    "visible_text": null
+  },
   "limited": {
     "application_outcome": null,
     "attempt_id": "description_attempt_00000000000000000000000000000005",

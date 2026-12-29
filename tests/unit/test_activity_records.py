@@ -1584,13 +1584,35 @@ def _bounded_records() -> list[tuple[dict[str, object], MetadataReport | None]]:
             "It was left out at the daily limit. "
             "It is asked for again when the limit resets.",
         ),
+        (
+            "spending_limit",
+            "It was left out at the monthly limit. "
+            "It waits until it fits a new month or a higher limit.",
+        ),
+        (
+            "spending_held",
+            "It waits until the new questions fit what is left of your monthly limit.",
+        ),
+        (
+            "unconfirmed_charges",
+            "Request it again from Description in Library. "
+            "It waits until the service is asked again.",
+        ),
     ),
-    ids=("unavailable", "daily_limit"),
+    ids=(
+        "unavailable",
+        "daily_limit",
+        "spending_limit",
+        "spending_held",
+        "unconfirmed_charges",
+    ),
 )
 def test_a_failed_description_says_whether_it_is_asked_again_by_itself(
     failure: str, retry: str
 ) -> None:
-    """One refused at its daily limit is asked again by itself (#2798)."""
+    """One refused at its daily limit is asked again by itself (#2798); one
+    left out at or held by the monthly limit waits for it (ADR-0120); one
+    held by a service paused for charges it did not confirm waits for it."""
     event = _project(
         _event(
             destination="description",

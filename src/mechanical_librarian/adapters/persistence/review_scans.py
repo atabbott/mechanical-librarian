@@ -51,6 +51,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    plain_busy_cause,
     released_plain_busy,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -59,7 +60,9 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPipelineGuardContention,
+    ReviewPipelineReadContention,
     ReviewPipelineScanRequestContention,
+    ReviewPipelineSettlementContention,
     ReviewPipelineStartContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
@@ -226,6 +229,19 @@ def request_source_scans(
                 "UPDATE review_preparation_scans SET source_added=1 WHERE scan_id=?",
                 (scan_id,),
             )
+
+
+def _coded_failure(message: str, failure: Exception) -> MetadataReportError:
+    """A refusal that keeps the failure's SQLite code and nothing else of it.
+
+    A start that fails can print its whole exception chain, so the failure
+    itself stays off it; the code is what the stop's log line reads (#2963).
+    """
+    refused = MetadataReportError(message)
+    code = getattr(failure, "sqlite_errorcode", None)
+    if type(code) is int:
+        refused.sqlite_errorcode = code  # type: ignore[attr-defined]
+    return refused
 
 
 class SQLiteReviewScanRepository(ConnectionScoped):
@@ -718,6 +734,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             transaction.rollback()
             if isinstance(error, MetadataReportError):
                 raise
+            if released_plain_busy(error, transaction):
+                raise ReviewPipelineReadContention() from error
             raise MetadataReportError(
                 "review preparation persistence failed"
             ) from error
@@ -812,7 +830,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             # Nothing was taken in, so the start tries again (#2466).
             raise ReviewPipelineStartContention() from failure
         if isinstance(failure, Exception):
-            raise MetadataReportError("review preparation persistence failed") from None
+            raise _coded_failure(
+                "review preparation persistence failed", failure
+            ) from None
         if failure is not None:
             raise failure from None
 
@@ -1224,7 +1244,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             if released_plain_busy(sqlite_failure, transaction):
                 # Nothing was reset, so the start tries again (#2466).
                 raise ReviewPipelineStartContention() from sqlite_failure
-            raise MetadataReportError("review preparation recovery failed") from None
+            raise _coded_failure(
+                "review preparation recovery failed", sqlite_failure
+            ) from None
 
     @local_operation
     def target_connection_conditions(self) -> tuple[TargetConnectionCondition, ...]:
@@ -1327,6 +1349,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             return row[0] is None
         except sqlite3.Error as error:
+            if plain_busy_cause(error) and not self._connection.in_transaction:
+                raise ReviewPipelineReadContention() from error
             raise MetadataReportError(
                 "target connection condition is unavailable"
             ) from error
@@ -1379,6 +1403,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "target connection condition is unavailable"
                 ) from error
@@ -1448,6 +1474,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, MetadataReportError):
                 raise
             elif isinstance(error, sqlite3.Error):
+                if released_plain_busy(error, transaction):
+                    raise ReviewPipelineSettlementContention() from error
                 raise MetadataReportError(
                     "target connection condition is unavailable"
                 ) from error

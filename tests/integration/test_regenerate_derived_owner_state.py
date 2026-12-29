@@ -507,7 +507,8 @@ _WRITTEN_BY_THE_RUN = frozenset(
 
 
 def _spend(path: Path) -> None:
-    """One question settled into its month and one still open (ADR-0120)."""
+    """One question settled into its month and one still open, and a
+    monthly limit (ADR-0120, #2278)."""
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,
     )
@@ -530,6 +531,7 @@ def _spend(path: Path) -> None:
             assert isinstance(opened, OpenedQuestion)
             if cost is not None:
                 store.settle_question(opened.charge_id, cost)
+        store.set_spending_limit(30, 0, 1_769_903_999)
     finally:
         repository.close()
 
@@ -560,6 +562,7 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
     for table in (
         "reviewer_open_charges",
         "reviewer_spending",
+        "reviewer_spending_limit",
         "field_effect_consents",
         "field_effects",
         "field_effect_events",

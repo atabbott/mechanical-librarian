@@ -579,7 +579,8 @@ Activity is always in the masthead, with no badge. While a change waits for
 you, the page never says no action is needed. Pausing writes and removing a library's write
 permission are in a section you open. An upgrade's notice here and in
 Attention says what it kept, asked again and set aside, and names any field
-the new version also writes, until dismissed.
+the new version also writes, until dismissed. Questions the monthly limit
+holds offer Ask until the limit.
 
 ### Write permission
 
@@ -597,8 +598,7 @@ fields, the policy or the backup check changed since, it grants nothing and
 says so. Permission belongs to the Audiobookshelf library ID it was given for.
 A different ID in Settings lapses it until you give permission again, and a
 new server address for the same ID keeps it. Library and Activity state a
-lapse, and neither says no action is needed while no library has permission
-([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
+lapse ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
 Waiting for permission leaves out an automatic field choice decided under
 rules that a newer version of Mechanical Librarian has since changed.
@@ -659,7 +659,9 @@ buttons to move, remove or add one, up to eight.
 Reviewer key checks and tests apply at once, outside Save settings. Services
 holds one key each; Remove first names the tasks it turns off. Tasks
 gives each one model: off, a lab family with its prices, or an OpenRouter
-model with its picker and cost per 1,000 works. Replacing a key keeps every
+model with its picker; under a monthly limit, its estimate
+([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
+Replacing a key keeps every
 choice ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
 A service paused for credit offers Check again.
 

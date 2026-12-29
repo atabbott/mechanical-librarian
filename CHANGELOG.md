@@ -37,6 +37,9 @@ brackets are GitHub issues.
   too. Collections, numbers that are not whole and conflicting numbers still
   ask you. With Book matching set wider than "Confirmed matches only", records
   with the book's title and author count too (#1746, #1748).
+- A database held by another connection for more than five seconds no longer
+  stops preparation until a restart: the step waits and is tried again. When
+  preparation does stop, the log now says why and at which stage (#2963).
 - **Derived regeneration required.** With Book matching set wider than
   "Confirmed matches only", Automatic fills an empty description or empty
   genres from a record with the book's title and author. A short note such as
@@ -425,12 +428,15 @@ brackets are GitHub issues.
   database, which was not always the cause. It now says that writes keep
   failing, lists the disk and the database as things to check, and names the
   container log line that holds the error (#2752).
-- **Ledger migration.** The app records what each reviewer question costs, as
-  one total for each month, task, service and model: the tokens a lab reports
-  at its listed prices, or the cost OpenRouter reports. A question whose reply
-  says no cost, or that a stop cut off, counts at the most it could cost.
-  OpenAI requests name the standard tier, and OpenRouter requests carry a
-  price ceiling. Nothing is limited yet (#2278).
+- **Ledger migration.** Settings → Reviewer takes a monthly limit in US
+  dollars, off until set. Each reviewer question is counted before it is sent,
+  at the cost the service reports, its listed prices or the most it could cost,
+  and each model shows what its questions for your works would cost (#2278).
+- **Derived regeneration required.** With a limit, books are prepared without
+  new reviewer questions once the next does not fit, until the month ends or
+  you raise the limit. Questions a scan finds wait for its end and go out if
+  they fit, or Activity offers Ask until the limit. A service that does not
+  confirm what 3 questions in a row cost is paused (#2278).
 - A write limited each author, narrator, genre, tag or series name to 1,024
   bytes, which a name of about 342 Chinese or Japanese characters passes. If
   you accepted such a value, no write went out for any book. Every name of up

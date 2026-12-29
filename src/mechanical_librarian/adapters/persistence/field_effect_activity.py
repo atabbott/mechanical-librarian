@@ -5692,6 +5692,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "unavailable",
                     "invalid_output",
                     "daily_limit",
+                    "spending_limit",
+                    "spending_held",
+                    "unconfirmed_charges",
                     "interrupted",
                 }
                 or row.destination != "description"

@@ -47,6 +47,7 @@ class _Client:
         request: AdmittedTasteJudgeRequest,
         *,
         sent: Callable[[], object] | None = None,
+        owner: bool = False,
     ) -> TasteJudgeReply:
         charge = LedgerCharge(
             self.library.repository.reviewer_access_store(),
@@ -105,7 +106,13 @@ class _Access:
     def current_taste_build_model(self) -> str | None:
         return None
 
-    def open_taste_judge(self):
+    def suggestions_cleared(self, due: int) -> bool:
+        return True
+
+    def no_suggestions_due(self) -> None:
+        return None
+
+    def open_taste_judge(self, *, cleared: bool = False):
         return "openrouter", "example/vision", b"profile", self.client
 
     def counting(self, _task: str) -> Callable[[], None]:
