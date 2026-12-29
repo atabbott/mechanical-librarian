@@ -268,6 +268,41 @@ collection refuses too. A number that is not whole stays with the owner. For
 this rule only, AI labels checked against public sources and one test on
 unseen books replace the owner labels of Decision 6 and ADR-0092.
 
+## Amendment: a series the book's own title names (#3000)
+
+- Status: proposed (2026-12-29)
+
+This turns on the first relaxation of Decision 4, more narrowly. A series
+name inside a title is not a repeated label when it is part of the book's own
+title, as "Tide Cycle" is in "Tide Cycle and the Glass Harbour". The gate then
+lets that series fill an empty field beside the title. All of these must hold:
+
+- the current title is kept, set to Ignore or masked, as for the same-name
+  rule of #1099;
+- the name stands in the title's own name, before any bracket, colon, comma
+  or dash, with at least one other word of the title's own;
+- it is not the name with a volume number or a closing word such as "Series"
+  or "Novel" ("Tide Cycle 2", "Tide Cycle Trilogy", "a Tide Cycle Novel");
+- the record that gives the series writes the name in its own title the same
+  way.
+
+A subtitle or series number repeated in the title, a new title and a filled
+series field are refused as before. What may then be written is unchanged:
+Automatic still needs a record proven to be this book, and an ebook offered
+several series is still the owner's.
+
+Decision 5 said that a relaxation is never built as a formed combination. This
+one is, as the same-name rule already is, because it lifts one clause for one
+field and every other field keeps its own rule. For this rule only, a replay
+over a full library copy, with every series it fills checked by AI against
+public sources, replaces the owner labels of Decision 6 and ADR-0092.
+
+A series still held back because the current title states its name says so
+(`series_repeats_title`), where it used to say that the sources disagree.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v72`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Alternatives considered
 
 ### Admit the lowest-identifier alternative

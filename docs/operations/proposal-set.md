@@ -378,7 +378,11 @@ A named incomplete or unpositioned membership, a real competing alternative, or
 a failed ISBN, WORK or ASIN lookup that could have contributed keeps the field
 abstained, and the reason names the failed kind. A series may share its name
 with a preserved title (kept, held or set to Ignore) when it fills an empty
-series.
+series. The name may also be part of that title, as in "Tide Cycle and the Glass
+Harbour", when the record that gives the series writes it so too. A label does
+not count: a name in brackets, after a colon, comma or dash, with a volume
+number, or before a word such as "Novel" (#3000,
+[ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md)).
 
 ### Covers
 

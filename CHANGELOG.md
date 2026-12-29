@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A series whose name is part of the book's
+  own title, such as "Tide Cycle" for "Tide Cycle and the Glass Harbour", can
+  now fill an empty series field. It used to be held back as a repeat of the
+  title. A series still held for that reason now says so, and no longer that
+  the sources disagree (#3000).
 - **Derived regeneration required.** An ebook's title is kept without asking
   when your file and two sources agree on it, one of them found by the book's
   own ISBN, and only one source gives another title. A title is also no longer
