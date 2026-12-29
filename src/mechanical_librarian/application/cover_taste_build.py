@@ -428,10 +428,12 @@ class CoverTasteBuildService:
         picks: tuple[TasteCheckPick, ...],
         owner: bool,
     ) -> TasteBuildFailure | None:
-        """Why the check of a new profile could not be asked today, read
-        before the profile is paid for: the judge's day is stopped or has no
-        room for its questions, its limit allows fewer than the check needs,
-        or its service is paused or out of reach."""
+        """Why the check of a new profile on `picks` could not be asked today,
+        read before the profile is paid for: the judge's day is stopped or has
+        no room for its questions, its limit allows fewer than the check
+        needs, or its service is paused or out of reach."""
+        if not picks:
+            return None
         questions = min(len(picks), self._judge_daily_limit)
         if questions < min(len(picks), TASTE_CHECK_ANSWERS):
             return "ceiling"
