@@ -67,6 +67,15 @@ _SERIES_WORDS: Final = frozenset(
     "трилогия τριλογια".split()
 )
 _SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
+# What parts a title's own name from a label, a subtitle or a series beside it.
+_TITLE_PARTS: Final = re.compile(r"[:;,()\[\]{}|/]|\s[-\u2013\u2014]\s")
+_POSSESSIVE: Final = re.compile(r"['\u2019]s\b", re.IGNORECASE)
+# Words that only say what a book is when they close a title after a series
+# name: "The Glass Harbour a Tide Cycle Novel".
+_BOOK_WORDS: Final = frozenset(
+    "adventure book books mystery novel novella novels saga stories story tale "
+    "tales thriller".split()
+)
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -161,6 +170,33 @@ def tail_numbers_a_volume(tail: str) -> bool:
         return False
     volume, rest = found
     return re.fullmatch(r"\w+", volume) is None or re.match(r" \w", rest) is None
+
+
+def series_name_in_own_title(title: str, name: str) -> bool:
+    """Whether a title's own name holds a series name as part of it (#3000).
+
+    "Tide Cycle and the Glass Harbour" does. A label does not: the name in
+    brackets or after a colon, comma or dash, the name alone, the name with a
+    volume number, or the name before a closing word such as "Novel".
+    """
+    # "Harbour's End" holds "Harbour".
+    title, name = (_POSSESSIVE.sub("", text) for text in (title, name))
+    own = next(
+        (part for part in _TITLE_PARTS.split(_comparable(title)) if _loose(part)), ""
+    )
+    words, inner = _loose(own).split(), _loose(name).split()
+    if not inner or leaves_only_the_series(title, name, (name,)):
+        return False
+    for index in range(len(words) - len(inner) + 1):
+        if words[index : index + len(inner)] != inner:
+            continue
+        before, after = words[:index], words[index + len(inner) :]
+        return (
+            set(before + after) - _SERIES_WORDS != set()
+            and _volume_first(" ".join(after)) is None
+            and not (before and after and set(after) <= _BOOK_WORDS | _SERIES_WORDS)
+        )
+    return False
 
 
 def _is_first(volume: str) -> bool:
@@ -271,4 +307,8 @@ def named_within(name: str, text: str) -> bool:
     return re.search(start + re.escape(inner) + end, _loose(text)) is not None
 
 
-__all__ = ["leaves_only_the_series", "tail_numbers_a_volume"]
+__all__ = [
+    "leaves_only_the_series",
+    "series_name_in_own_title",
+    "tail_numbers_a_volume",
+]

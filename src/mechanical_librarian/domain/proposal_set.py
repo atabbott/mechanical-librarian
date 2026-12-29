@@ -43,6 +43,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.dropped_volume import (
     leaves_only_the_series,
+    series_name_in_own_title,
     tail_numbers_a_volume,
 )
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
@@ -10257,7 +10258,14 @@ def _bibliographic_combinations(
         # unresolved title with a preserving alternative otherwise raises.
         and results[TargetDestination.TITLE].outcome is ProposalOutcome.KEEP
     )
+    record_titles: dict[str, set[str]] = {}
+    for observation in observations.get(TargetDestination.TITLE, ()):
+        if type(observation.value.value) is str:
+            record_titles.setdefault(observation.representation, set()).add(
+                observation.value.value
+            )
     for representation, represented in sorted(members.items()):
+        own_titles = frozenset(record_titles.get(representation, ()))
         component_destinations = represented.keys() & {
             TargetDestination.SUBTITLE,
             TargetDestination.SERIES,
@@ -10288,6 +10296,7 @@ def _bibliographic_combinations(
                 targets,
                 results,
                 title_kept,
+                own_titles,
             )
         elif generic_title_preservation:
             _retain_safe_combination(
@@ -10297,6 +10306,7 @@ def _bibliographic_combinations(
                 targets,
                 results,
                 title_kept,
+                own_titles,
             )
 
         component_members: dict[TargetDestination, set[str]] = {
@@ -10331,6 +10341,7 @@ def _bibliographic_combinations(
                     targets,
                     results,
                     title_kept,
+                    own_titles,
                 )
 
     if len(combinations) > MAX_BIBLIOGRAPHIC_COMBINATIONS:
@@ -10396,8 +10407,11 @@ def _retain_safe_combination(
     targets: dict[TargetDestination, TargetField],
     results: dict[TargetDestination, ProposalResult],
     title_kept: bool,
+    record_titles: frozenset[str],
 ) -> None:
-    if _duplicates_bibliographic_component(selections, targets, results, title_kept):
+    if _duplicates_bibliographic_component(
+        selections, targets, results, title_kept, record_titles
+    ):
         return
     key = tuple(
         (
@@ -10420,7 +10434,15 @@ def _duplicates_bibliographic_component(
     targets: dict[TargetDestination, TargetField],
     results: dict[TargetDestination, ProposalResult],
     title_kept: bool,
+    record_titles: frozenset[str] = frozenset(),
 ) -> bool:
+    """Whether the title already states the subtitle, series name or number
+    beside it.
+
+    A series that fills an empty field may stand beside a kept title that is
+    its name (#1099), or that holds the name as part of the book's own title,
+    as the record that gives the series writes it too (`record_titles`, #3000).
+    """
     alternatives = {
         result.destination: {
             alternative.alternative_id: alternative
@@ -10476,7 +10498,12 @@ def _duplicates_bibliographic_component(
                                 TargetFieldState.NULL,
                                 TargetFieldState.EMPTY,
                             }
-                            and bibliographic_tokens(value.name) == title_tokens
+                            and (
+                                bibliographic_tokens(value.name) == title_tokens
+                                or _series_named_in_title(
+                                    title_value, value.name, record_titles
+                                )
+                            )
                         )
                         else (value.name,)
                     ),
@@ -10502,6 +10529,14 @@ def _duplicates_bibliographic_component(
         ):
             return True
     return False
+
+
+def _series_named_in_title(
+    title: str, name: str, record_titles: frozenset[str]
+) -> bool:
+    return series_name_in_own_title(title, name) and any(
+        series_name_in_own_title(stated, name) for stated in record_titles
+    )
 
 
 def _selected_bibliographic_value(
