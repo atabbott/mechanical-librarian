@@ -279,6 +279,7 @@ def decorated_isbn_proof(
     naming a part, excerpt, sample, preview, volume, collection or a count of
     novels or stories; a series label that is not one the record states, where
     it states any, or gives another position; a record any other lookup found.
+    Where nothing is written differently, main's proof decides alone.
     """
     context = report_work_identity_context(report)
     claims = provider_candidate_identity_title_claims(candidate)
@@ -303,16 +304,20 @@ def decorated_isbn_proof(
         return False
     title, authors = context
     record_title, _, record_authors = claims
-    return (
-        not omnibus_against_volume(title, record_title)
-        and not omnibus_against_volume(record_title, title)
-        and (
-            bool(creator_sequence_methods(record_authors, authors))
-            or creators_agree(authors, record_authors)
-            or people_written_alike(authors, record_authors, names_one_person)
-        )
-        and _labels_leave_title(title, record_title, candidate)
-    )
+    if omnibus_against_volume(title, record_title) or omnibus_against_volume(
+        record_title, title
+    ):
+        return False
+    if creator_sequence_methods(record_authors, authors):
+        # Nothing is written differently, so main's proof alone decides.
+        if _closed_title_equal(title, record_title):
+            return False
+    elif not (
+        creators_agree(authors, record_authors)
+        or people_written_alike(authors, record_authors, names_one_person)
+    ):
+        return False
+    return _labels_leave_title(title, record_title, candidate)
 
 
 def _labels_leave_title(
@@ -355,7 +360,9 @@ def _labels_leave_title(
         left = {
             clean
             for value in left
-            for clean in _without_one_label(value, candidate, keep_text=keep_text)
+            for clean in _without_one_label(
+                value, candidate, stacked=True, keep_text=keep_text
+            )
         }
         if found(left):
             return True
@@ -374,12 +381,18 @@ def _series_key(name: str) -> str:
 
 
 def _without_one_label(
-    title: str, candidate: ProviderCandidate, *, keep_text: bool = False
+    title: str,
+    candidate: ProviderCandidate,
+    *,
+    stacked: bool = False,
+    keep_text: bool = False,
 ) -> Iterable[str]:
     """The title less each one label it may lose and still name the book.
 
     The labels are ADR-0067's: a bracket, the text after the last colon, an
-    ISBN, a source tag, a year, or a series and number in front. With
+    ISBN, a source tag, a year, or a series and number in front. On a title
+    with more than one (`stacked`), colon text never gives the record's series
+    another position; alone, the series field weighs that number itself. With
     `keep_text`, colon text comes off only when it says no more than "A Novel".
     """
     matches = direct_work_title_election_matches(title, ())
@@ -400,7 +413,7 @@ def _without_one_label(
         and not any(match.family in _COMES_OFF_FIRST for match in matches)
         and not _names_no_one_book(tail)
         and not decoration_names_volume(tail)
-        and not _states_another_position(tail, candidate)
+        and not (stacked and _states_another_position(tail, candidate))
         and (not keep_text or title_key(tail) in GENERIC_SUBTITLES)
     ):
         yield head

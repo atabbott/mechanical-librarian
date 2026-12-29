@@ -324,10 +324,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
             id="unattested-parenthesized-series",
         ),
         pytest.param(
-            {"target_title": "Synthetic work (Reading Order) (Reading Order)"},
-            id="stacked-decoration",
-        ),
-        pytest.param(
             {"target_title": "Synthetic work (2)"}, id="bare-position-not-series-name"
         ),
         pytest.param({"target_author": "Author, T."}, id="initial-is-not-full-name"),
@@ -358,14 +354,6 @@ def test_isbn_series_accepts_source_attested_identity_formatting(
             },
             id="duplicate-complete-target-author-set",
         ),
-        pytest.param(
-            {
-                "target_title": "Synthetic work (Reading Order)",
-                "target_author": ("Author, Target", "Second Author"),
-                "provider_author": ("Target Author", "Second Author"),
-            },
-            id="comma-inversion-does-not-expand-to-multiple-authors",
-        ),
     ),
 )
 def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
@@ -381,6 +369,30 @@ def test_isbn_series_identity_formatting_does_not_admit_unrelated_work(
         ),
         None,
     )
+
+
+@pytest.mark.parametrize(
+    "identity_fields",
+    (
+        {"target_title": "Synthetic work (Reading Order) (Reading Order)"},
+        {
+            "target_title": "Synthetic work (Reading Order)",
+            "target_author": ("Author, Target", "Second Author"),
+            "provider_author": ("Target Author", "Second Author"),
+        },
+    ),
+    ids=("stacked-decoration", "comma-inversion-beside-a-second-author"),
+)
+def test_an_empty_series_reads_labels_and_names_written_another_way(
+    identity_fields,
+) -> None:
+    """The series identity rule refuses both; #2998's own-ISBN proof does not."""
+    report = _isbn_series_report(**identity_fields)
+    provider = report.providers[0]
+    assert not provider_candidate_represents_target_series_work(
+        report, provider, provider.candidates[0]
+    )
+    assert _automatic_series_preview(report, "source_order").outcome == "projected"
 
 
 # #1311 names the decisive refusal for these cases; each still abstains. A

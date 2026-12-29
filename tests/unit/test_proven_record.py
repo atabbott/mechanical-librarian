@@ -1217,7 +1217,6 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
     "title",
     (
         "Real Tigers: A: B: C: D: E",
-        "Real Tigers: Slough House Book 4",
         "Real Tigers: Slough House Book 4 (Slough House)",
         "Real Tigers: A Novel (Slough House Book 4)",
         "Slough House 04 - Real Tigers",
@@ -1237,7 +1236,7 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House No. 4 (Slough House)",
         "Real Tigers: Slough House Band 4 (Slough House)",
         "Real Tigers: The Slough House, Bk 4 (Slough House)",
-        "Real Tigers: A Slough House Novel #4",
+        "Real Tigers: A Slough House Novel #4 (Slough House)",
         "Real Tigers: Slough House Boxset (Slough House)",
         "Real Tigers: Slough House Bundle (Slough House)",
         "Real Tigers: 3 Short Stories (Slough House)",
@@ -1245,25 +1244,24 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Sneak Peek (Slough House)",
         "Real Tigers: Three Full-Length Novels (Slough House)",
         "Real Tigers: Two O'Neill Novels (Slough House)",
-        "Real Tigers: Slough House #4, A Novel",
+        "Real Tigers: Slough House #4, A Novel (Slough House)",
         "Real Tigers: Slough House #4 - A Novel (Slough House)",
         "Real Tigers: Slough House 4th (Slough House)",
-        "Real Tigers: Slough House 4 & 3",
+        "Real Tigers: Slough House 4 & 3 (Slough House)",
         "Real Tigers: A Novel (Other Series)\u200e",
         "Real Tigers: A Novel (Other Series) ISBN 080442957X",
-        "Real Tigers: Slough House Vol.4",
+        "Real Tigers: Slough House Vol.4 (Slough House)",
         "Real Tigers: Slough House Bk4 (Slough House)",
         "Real Tigers: Slough House 3 & 4 (Slough House)",
-        "Real Tigers: Slough House 3, 4",
-        "Real Tigers: Slough House 3 and 4",
+        "Real Tigers: Slough House 3, 4 (Slough House)",
+        "Real Tigers: Slough House 3 and 4 (Slough House)",
         "Real Tigers: Slough House #3 & #4 (Slough House)",
-        "Real Tigers: Slough House 3rd & 4th",
-        "Real Tigers: Slough House 3 to 4",
-        "Real Tigers: Slough House 3; 4",
+        "Real Tigers: Slough House 3rd & 4th (Slough House)",
+        "Real Tigers: Slough House 3 to 4 (Slough House)",
+        "Real Tigers: Slough House 3; 4 (Slough House)",
     ),
     ids=(
         "more_labels_than_four",
-        "colon_at_another_position",
         "colon_and_bracket_at_another_position",
         "bracket_at_another_position",
         "prefix_at_another_position",
@@ -1461,10 +1459,28 @@ def test_a_number_that_is_not_the_position_never_refuses_a_label(
 def test_a_label_in_a_numbered_named_series_at_another_position_refuses() -> None:
     report = _ebook(
         _candidate("catalogue", series=("87th Precinct", "4")),
-        title="Real Tigers: 87th Precinct Book 5",
+        title="Real Tigers: 87th Precinct Book 5 (87th Precinct)",
     )
 
     assert not _decorated_proof(report)
+
+
+def test_one_colon_label_at_another_position_leaves_only_the_series_to_the_owner() -> (
+    None
+):
+    """The title's number is weighed against the record's by the series field."""
+    fields = _preview(
+        _ebook(_candidate("catalogue"), title="Real Tigers: Slough House Book 4")
+    )
+
+    assert fields["series"][:2] == ("abstain", "series_conflicting_membership")
+    assert fields["description_fill"][0] == "projected"
+
+
+def test_a_record_written_exactly_as_the_book_keeps_mains_proof() -> None:
+    """Main's proof also asks that the lookup found one work, so nothing here
+    may excuse a record whose title and author already agree."""
+    assert not _decorated_proof(_ebook(_candidate("catalogue")))
 
 
 def test_a_series_label_proves_beside_a_record_that_states_none() -> None:
