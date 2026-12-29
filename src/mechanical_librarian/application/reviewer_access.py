@@ -22,6 +22,7 @@ from typing import (
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
+from mechanical_librarian.application.cover_taste_check import TASTE_CHECK_PICKS
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
@@ -1064,6 +1065,27 @@ def _waiting(
     return waiting
 
 
+def _profile_estimate(
+    group: SpendingGroup, document: ReviewerAccessDocument
+) -> int | None:
+    """One taste profile with its check on the owner's picks, which the
+    profile's own model answers while no suggestion model is chosen."""
+    if document.cover_taste_judge is None:
+        document = document.model_copy(
+            update={
+                "cover_taste_judge": document.cover_taste_build,
+                "judge_metadata": document.taste_metadata,
+            }
+        )
+    build, check = (
+        waiting.per_question
+        for waiting in _waiting(
+            group, document, {"cover_taste_build": 1, "cover_taste_judge": 1}
+        )
+    )
+    return None if build is None or check is None else build + TASTE_CHECK_PICKS * check
+
+
 def _weigh(
     group: SpendingGroup, document: ReviewerAccessDocument
 ) -> SpendingRelease | None:
@@ -1578,11 +1600,14 @@ class ReviewerAccessOperations:
         return model, profile, question
 
     def open_taste_judge(
-        self, *, cleared: bool = False
+        self, *, cleared: bool = False, check: bool = False, owner: bool = False
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         """One question for one taste judgement, with the engine it runs on;
-        not held when the application ``cleared`` it (ADR-0120 S11)."""
-        return self._open_taste("cover_taste_judge", exempt=cleared)
+        not held when the application ``cleared`` it (ADR-0120 S11). A
+        ``check`` of a new profile runs on the profile's own model while no
+        suggestion model is chosen, so no profile goes unchecked, and is let
+        through a pause for the ``owner``'s Try again as its build is."""
+        return self._open_taste("cover_taste_judge", owner, exempt=cleared, check=check)
 
     def _open_taste(
         self,
@@ -1590,15 +1615,19 @@ class ReviewerAccessOperations:
         early: bool = False,
         *,
         exempt: bool,
+        check: bool = False,
     ) -> tuple[ReviewerEngine, str, bytes, TasteQuestion]:
         document, keys = self._keys()
-        lab = _lab(getattr(document, task))
+        chosen = getattr(document, task)
+        if chosen is None and check:
+            chosen = document.cover_taste_build
+        lab = _lab(chosen)
         if lab is not None:
             engine: ReviewerEngine = lab.engine
             model = family_entry(lab.family).model
             profile = lab_profile(lab.engine, model, task)
         else:
-            selection = _openrouter(getattr(document, task))
+            selection = _openrouter(chosen)
             if selection is None:
                 raise ReviewerAccessApplicationError("not_configured")
             engine, model = "openrouter", selection.model
@@ -2552,7 +2581,7 @@ class ReviewerAccessOperations:
                 _estimate_row(task, service, model, prices, group)
                 for service, model, prices in chosen
             )
-        build = _waiting(group, document, {"cover_taste_build": 1})[0].per_question
+        build = _profile_estimate(group, document)
         return (
             waiting,
             rows,

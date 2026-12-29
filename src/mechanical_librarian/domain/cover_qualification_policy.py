@@ -34,11 +34,14 @@ REPLACEMENT_TARGET_STATES: Final = {
     MEASURED_REPLACEMENT_IDENTITY: "confirmed",
     UNCONFIRMED_REPLACEMENT_IDENTITY: "unknown",
 }
-# The shadow identity of a switch the taste profile chose (#1372 PR 5, K1).
+# The identity of a switch the taste profile chose (#1372 PR 5, K1).
 # One record covers a confirmed or an unconfirmed current cover; the decision
 # binds the state it saw and the write checks it again. Taste never fills.
 TASTE_REPLACEMENT_IDENTITY: Final = "cover_order:fixed_source_order:taste_replacement"
-TASTE_REPLACEMENT_QUALIFICATION_SHA256: str | None = None
+# docs/reference/cover-taste-replacement-qualification-manifest-v1.json (#1418).
+TASTE_REPLACEMENT_QUALIFICATION_SHA256: str | None = (
+    "eb4336a4f22f4dbd6698ee042bc9b2dcbe81714d8dd71ddbb4a2eee8f14de660"
+)
 TASTE_REPLACEMENT_TARGET_STATES: Final = frozenset({"confirmed", "unknown"})
 # Every identity that parses only under its own record.
 RECORDED_IDENTITIES: Final = frozenset(

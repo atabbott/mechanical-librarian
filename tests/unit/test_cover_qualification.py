@@ -12,6 +12,12 @@ from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.cover_taste_judge import (
     recording_decides,
 )
+from mechanical_librarian.application.cover_taste_contract import (
+    TASTE_INSTRUCTION_SHA256,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TASTE_JUDGE_INSTRUCTION_SHA256,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     F46_IDENTITIES_BY_DESTINATION,
     F46_PASSING_AUTOMATIC_OPTIONS,
@@ -391,6 +397,10 @@ def test_a_larger_copy_of_the_same_picture_is_a_sharper_copy(tmp_path):
         assert state.decisions[0].candidate_reference == stage["choice"]
 
 
+TASTE_MANIFEST = (
+    Path(__file__).parents[2]
+    / "docs/reference/cover-taste-replacement-qualification-manifest-v1.json"
+)
 REPLACEMENT_MANIFEST = (
     Path(__file__).parents[2]
     / "docs/reference/cover-replacement-qualification-manifest-v1.json"
@@ -625,23 +635,32 @@ def test_an_unconfirmed_switch_is_admitted_only_under_its_own_record(tmp_path):
         assert state.snapshots[0].pre_value is not None
 
 
-def test_the_taste_identity_has_no_record_and_never_fills() -> None:
-    """#1372 PR 5 K1: one taste identity, unqualified until #1418."""
+def test_the_taste_identity_has_its_own_record_and_never_fills() -> None:
+    """#1372 PR 5 K1: one taste identity, whose record names what was tested."""
     from mechanical_librarian.domain import cover_qualification_policy as policy
 
     assert policy.TASTE_REPLACEMENT_IDENTITY == (
         "cover_order:fixed_source_order:taste_replacement"
     )
-    assert policy.taste_replacement_record() is None
-    assert policy.replacement_record(policy.TASTE_REPLACEMENT_IDENTITY) is None
     assert policy.TASTE_REPLACEMENT_TARGET_STATES == {"confirmed", "unknown"}
     # A separate set, so the one-state-per-identity map keeps its readers.
     assert policy.TASTE_REPLACEMENT_IDENTITY not in policy.REPLACEMENT_TARGET_STATES
     assert policy.TASTE_REPLACEMENT_IDENTITY in policy.RECORDED_IDENTITIES
+    payload = TASTE_MANIFEST.read_bytes()
+    record = hashlib.sha256(payload).hexdigest()
+    assert policy.replacement_record(policy.TASTE_REPLACEMENT_IDENTITY) == record
+    manifest = json.loads(payload)
+    assert manifest["identities"] == [policy.TASTE_REPLACEMENT_IDENTITY]
+    assert manifest["excludes"] == {"current_cover": "confirmed", "medium": "audiobook"}
+    # A changed instruction has not been tested, so it needs a new record.
+    assert manifest["instructions"] == {
+        "build": TASTE_INSTRUCTION_SHA256,
+        "judge": TASTE_JUDGE_INSTRUCTION_SHA256,
+    }
     root = Path(__file__).parents[2]
-    for path in (
-        path
+    assert [
+        path.name
         for folder in ("docs/reference", "src")
         for path in (root / folder).rglob("*.json")
-    ):
-        assert policy.TASTE_REPLACEMENT_IDENTITY not in path.read_text(encoding="utf-8")
+        if policy.TASTE_REPLACEMENT_IDENTITY in path.read_text(encoding="utf-8")
+    ] == [TASTE_MANIFEST.name]

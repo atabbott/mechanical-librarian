@@ -101,6 +101,17 @@ cover choices already recorded and writes only its own append-only profile
 versions; only the taste judge reads a profile, so the builder cannot make an
 observation, decision or write.
 
+Before a new profile is kept, the taste judge reads its new rules alone on up
+to 12 of the owner's picks: the chosen cover beside one of another art they
+passed over. The profile need not agree with every pick. It is refused, and
+the build ends `unavailable`, when at least 6 picks are decided and two thirds
+of those go against the owner, or when fewer than 8 answers (or all, of fewer
+picks) can be read. The version in use stays. These questions count against
+the judge's daily limit, are not held for a monthly limit, and run on the
+builder's model while no suggestion model is chosen. While that limit has no
+room for them, or their service is paused, no profile is asked for; the
+owner's Try again goes through a pause.
+
 - **Inputs.** Up to 50 recorded choices, each with up to 4 previews and at
   most 100 images per request. A choice whose preview bytes are missing is
   dropped, never sent partly; when fewer than 25 choices are left, nothing is
@@ -154,10 +165,12 @@ The taste judge (#1372) compares one work's covers with the active profile
 version on its own engine, chosen separately as the suggestion model. It
 writes only its own append-only verdicts. A `choose` verdict is shown to the
 owner as a suggestion with its rules' texts; choosing it is the owner's
-ordinary decision, and Attention never counts it. Once switching by taste is
-qualified and the owner sets Switching to Automatic, a verdict can also become
-an automatic decision, under its own qualification identity and the gates in
-[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5).
+ordinary decision, and Attention never counts it. Once the owner
+sets Switching to Automatic, a verdict can also become an automatic decision,
+under its own qualification identity, the gates in
+[ADR-0095](decisions/0095-learned-cover-taste-profile.md#note-automatic-switching-1372-pr-5)
+and the two exceptions of
+[ADR-0093](decisions/0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418).
 The judge itself writes nothing more, and Activity names only the profile
 version behind a switch.
 
