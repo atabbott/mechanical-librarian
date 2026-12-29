@@ -272,29 +272,29 @@ unseen books replace the owner labels of Decision 6 and ADR-0092.
 
 - Status: proposed (2026-12-29)
 
-A series name inside a title is not a repeated label when it is part of the
-book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass Harbour". This
-is the first relaxation of Decision 4, more narrowly: that series may fill an
-empty field beside the title when all of these hold:
+A series may fill an empty field beside a title that names it when the name is
+part of the book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass
+Harbour". All of these must hold:
 
 - the current title is kept, set to Ignore or masked, as for #1099;
-- the name and another word stand in the title's own name, before any bracket,
-  quotation mark, colon, comma, dash or full stop, or only a leading article
-  sets the title and the name apart ("The Tidewalker");
+- the name and another word stand in the title before any bracket, quotation
+  mark, colon, comma, dash or full stop, or only a leading "the", "a" or "an"
+  sets the title and the name apart;
 - the title is not the name with a volume number, or with only words for a kind
   of book, the whole series or a set of it ("Tide Cycle 2", "a Tide Cycle
-  Novel", "The Complete Tide Cycle");
-- the record that gives the series writes the name in its title the same way;
+  Novel", "The Complete Tide Cycle"), and the name is not cut short with "...";
+- the record that gives the series names it in its own title too;
 - no other series can be taken, so a series that was filled stays filled.
 
 A subtitle or number repeated in the title, a new title and a filled series
-field are refused as before. Automatic still needs a record proven to be this
-book. The kept title beside the series no longer asks.
+field are refused as before. The kept title beside the series no longer asks.
 
-The words are fixed lists, so a label outside them that no mark sets apart reads
-as part of the title. "Mystery", "Adventure" and "Thriller" count as the
-title's own when the title opens with the name ("The Harbour Mystery"). A
-straight single quote reads as an apostrophe.
+This is the first relaxation of Decision 4, more narrowly. Automatic still needs
+a record proven to be this book. The words are fixed lists, so a label outside
+them that no mark sets apart reads as part of the title. "Mystery",
+"Adventure" and "Thriller" count as the title's own when the title opens with
+the name ("The Harbour Mystery"). A straight single quote reads as an
+apostrophe.
 
 Decision 5 said that a relaxation is never built as a formed combination. This
 one is, as the same-name rule already is, because it lifts one clause for one
