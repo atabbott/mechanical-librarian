@@ -33,6 +33,9 @@ _TITLE = "Tide Cycle and the Glass Harbour"
         ("Dr. Tide Cycle Returns", "Tide Cycle"),
         ("Mrs. Harbour Returns", "Harbour"),
         ("The Complete Guide to Tide Cycle", "Tide Cycle"),
+        # A series named after its first book, but for the article.
+        ("The Tidewalker", "Tidewalker"),
+        ("Tidewalker", "The Tidewalker"),
     ),
 )
 def test_a_name_inside_the_books_own_title_is_part_of_it(title, name) -> None:

@@ -272,32 +272,29 @@ unseen books replace the owner labels of Decision 6 and ADR-0092.
 
 - Status: proposed (2026-12-29)
 
-This turns on the first relaxation of Decision 4, more narrowly. A series
-name inside a title is not a repeated label when it is part of the book's own
-title, as "Tide Cycle" is in "Tide Cycle and the Glass Harbour". The gate then
-lets that series fill an empty field beside the title. All of these must hold:
+A series name inside a title is not a repeated label when it is part of the
+book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass Harbour". This
+is the first relaxation of Decision 4, more narrowly: that series may fill an
+empty field beside the title when all of these hold:
 
-- the current title is kept, set to Ignore or masked, as for the same-name
-  rule of #1099;
-- the name stands in the title's own name, before any bracket, quotation mark,
-  colon, comma, dash or full stop, with at least one other word of the title's
-  own;
-- the title is not the name with a volume number, a word that only says what
-  the book is, or a word for the whole series or a set of it ("Tide Cycle 2",
-  "a Tide Cycle Novel", "The Complete Tide Cycle");
-- the record that gives the series writes the name in its own title the same
-  way;
+- the current title is kept, set to Ignore or masked, as for #1099;
+- the name and another word stand in the title's own name, before any bracket,
+  quotation mark, colon, comma, dash or full stop, or only a leading article
+  sets the title and the name apart ("The Tidewalker");
+- the title is not the name with a volume number, or with only words for a kind
+  of book, the whole series or a set of it ("Tide Cycle 2", "a Tide Cycle
+  Novel", "The Complete Tide Cycle");
+- the record that gives the series writes the name in its title the same way;
 - no other series can be taken, so a series that was filled stays filled.
 
-These words are fixed lists, and "Mystery", "Adventure" and "Thriller" count as
-the title's own when the title opens with the name ("The Harbour Mystery"). A
-straight single quote reads as an apostrophe. A label with no mark before it
-and a word outside them reads as part of the title. A subtitle or series number
-repeated in the title, a new title and a filled series field are refused as
-before. The kept title beside the series is then settled too, and no longer
-asks. What may then be written is unchanged: Automatic still needs a record
-proven to be this book, and an ebook offered several series is still the
-owner's.
+A subtitle or number repeated in the title, a new title and a filled series
+field are refused as before. Automatic still needs a record proven to be this
+book. The kept title beside the series no longer asks.
+
+The words are fixed lists, so a label outside them that no mark sets apart reads
+as part of the title. "Mystery", "Adventure" and "Thriller" count as the
+title's own when the title opens with the name ("The Harbour Mystery"). A
+straight single quote reads as an apostrophe.
 
 Decision 5 said that a relaxation is never built as a formed combination. This
 one is, as the same-name rule already is, because it lifts one clause for one
@@ -305,7 +302,7 @@ field and every other field keeps its own rule. For this rule only, a replay
 over a full library copy, with every series it fills checked by AI against
 public sources, replaces the owner labels of Decision 6 and ADR-0092.
 
-A series still held back while the current title states its name says so
+One series still held back while the current title states its name says so
 (`series_repeats_title`), where it used to say that the sources disagree.
 
 **Versions.** The proposal policy moves to `fixed-conservative-v72`.

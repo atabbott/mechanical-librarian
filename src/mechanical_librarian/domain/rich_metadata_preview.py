@@ -1773,12 +1773,9 @@ def _title_holds_the_one_series(
         or type(title) is not str
     ):
         return False
-    words = bibliographic_tokens(title)
-    return any(
-        contains_exact_component(words, bibliographic_tokens(series.name))
-        for series in cast(
-            "tuple[TargetSeries, ...]", result.alternatives[0].value.value
-        )
+    offered = cast("tuple[TargetSeries, ...]", result.alternatives[0].value.value)
+    return len(offered) == 1 and contains_exact_component(
+        bibliographic_tokens(title), bibliographic_tokens(offered[0].name)
     )
 
 

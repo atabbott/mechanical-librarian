@@ -93,6 +93,7 @@ _SET_WORDS: Final = frozenset(
     "lo los und y completa completo coffret gesamtausgabe integral integrale "
     "integrales komplett komplette krimi novela novelle roman sammelband".split()
 )
+_ARTICLES: Final = frozenset({"a", "an", "the"})
 _SEASON_WORDS: Final = frozenset({"episode", "saison", "season", "staffel"})
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
@@ -190,6 +191,15 @@ def tail_numbers_a_volume(tail: str) -> bool:
     return re.fullmatch(r"\w+", volume) is None or re.match(r" \w", rest) is None
 
 
+def _article_apart(title: str, name: str) -> bool:
+    """Whether only "the", "a" or "an" before one of them sets a title and a
+    series name apart: a series named after its first book, "The Tidewalker"."""
+    shorter, longer = sorted(
+        (_comparable(text).split() for text in (title, name)), key=len
+    )
+    return bool(shorter) and longer[1:] == shorter and longer[0] in _ARTICLES
+
+
 def series_name_in_own_title(title: str, name: str) -> bool:
     """Whether a title's own name holds a series name as part of it (#3000).
 
@@ -201,6 +211,8 @@ def series_name_in_own_title(title: str, name: str) -> bool:
     """
     if name.rstrip().endswith(("...", "\u2026")):
         return False
+    if _article_apart(title, name):
+        return True
     title, name = (_POSSESSIVE.sub("", text) for text in (title, name))
     own = next(
         (part for part in _TITLE_PARTS.split(_comparable(title)) if _loose(part)), ""
