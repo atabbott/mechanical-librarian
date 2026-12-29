@@ -422,10 +422,6 @@ PR 4b a `choose` verdict is a suggestion the owner sees.
 
 ## Note: automatic switching (#1372 PR 5)
 
-The qualification is recorded since 2026-12-29:
-[ADR-0093's #1418 amendment](0093-measured-cover-rules-and-current-cover-protection.md#amendment-automatic-makes-the-checked-replacements-1418)
-says which switches it covers.
-
 A new profile is first tried on up to 12 of the owner's picks. One that goes
 against at least two thirds of those it decides is not used.
 
