@@ -292,9 +292,9 @@ lets that series fill an empty field beside the title. All of these must hold:
 These words are fixed lists: a label with no mark before it and a word outside
 them reads as part of the title. A subtitle or series number repeated in the
 title, a new title and a filled series field are refused as before. The kept
-title beside the series is then settled too, and no longer asks. What may then be written is unchanged:
-Automatic still needs a record proven to be this book, and an ebook offered
-several series is still the owner's.
+title beside the series is then settled too, and no longer asks. What may then
+be written is unchanged: Automatic still needs a record proven to be this book,
+and an ebook offered several series is still the owner's.
 
 Decision 5 said that a relaxation is never built as a formed combination. This
 one is, as the same-name rule already is, because it lifts one clause for one
