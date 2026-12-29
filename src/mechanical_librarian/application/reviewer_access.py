@@ -2832,8 +2832,8 @@ class ReviewerAccessOperations:
 
 def resuming_after_reviewer_limits(
     access: ReviewerAccessOperations,
-    wake: Callable[[int, Callable[[], object]], bool],
-) -> Callable[[int, Callable[[], object]], bool]:
+    wake: Callable[[int, Callable[[], object], bool], bool],
+) -> Callable[[int, Callable[[], object], bool], bool]:
     """Preparation's background wake, first asking once more the
     descriptions a passed day's limit left without advice (#2773), then
     where a read begins or ends and the questions the monthly limit held or
@@ -2841,7 +2841,7 @@ def resuming_after_reviewer_limits(
     resume is retried at the next wake when it fails, and never holds up
     the work after it."""
 
-    def resuming(now: int, changed: Callable[[], object] = lambda: None) -> bool:
+    def resuming(now: int, changed: Callable[[], object], preparing: bool) -> bool:
         try:
             if access.resume_after_daily_limits():
                 changed()
@@ -2852,7 +2852,7 @@ def resuming_after_reviewer_limits(
                 changed()
         except Exception:  # noqa: BLE001 - retried at the next wake
             pass
-        return wake(now, changed)
+        return wake(now, changed, preparing)
 
     return resuming
 

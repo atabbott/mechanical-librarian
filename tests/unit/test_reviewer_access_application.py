@@ -2591,9 +2591,11 @@ def test_the_background_wake_resumes_limited_descriptions_first(
         _ask(operations, "description")
     woken: list[int] = []
     changed: list[str] = []
+    told: list[bool] = []
 
-    def wake(at: int, _changed: Callable[[], object]) -> bool:
+    def wake(at: int, _changed: Callable[[], object], preparing: bool) -> bool:
         woken.append(at)
+        told.append(preparing)
         return False
 
     resuming = resuming_after_reviewer_limits(operations, wake)
@@ -2605,13 +2607,15 @@ def test_the_background_wake_resumes_limited_descriptions_first(
 
     now[0] = 4 * _DAY
     store.resume_limited_descriptions = fault
-    assert resuming(7, lambda: changed.append("library")) is False
+    assert resuming(7, lambda: changed.append("library"), False) is False
     assert (woken, changed) == ([7], [])
     store.resume_limited_descriptions = real
-    assert resuming(8, lambda: changed.append("library")) is False
+    assert resuming(8, lambda: changed.append("library"), False) is False
     assert (woken, changed) == ([7, 8], ["library"])
-    assert resuming(9, lambda: changed.append("library")) is False
+    assert resuming(9, lambda: changed.append("library"), True) is False
     assert (woken, changed) == ([7, 8, 9], ["library"])
+    # Whether books are waiting reaches the work after it (#2979).
+    assert told == [False, False, True]
 
 
 # --- The monthly limit (ADR-0120, #2278) --------------------------------------

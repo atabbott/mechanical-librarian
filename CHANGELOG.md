@@ -504,6 +504,13 @@ brackets are GitHub issues.
 - Scan now and Resume could fail after a change in Settings while a library's
   finished books were being worked through again, as after a policy save
   (#2939).
+- A taste profile starts within a minute or two of your 25th pick while a
+  library is being prepared. It waited for every book, for hours after an
+  upgrade that reads them all again, under "Writing your taste profile"
+  (#2979).
+- Covers you had already chosen no longer count as new choices when their books
+  are read again, so an upgrade does not pay for another taste profile made
+  from the same choices (#2979).
 
 ## 0.39.0 — Owner trust (in progress)
 
