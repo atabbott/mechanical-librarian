@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from mechanical_librarian.application.cover_taste_build import CoverTasteBuildSe
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
+    TasteChargeUnknownError,
 )
 from mechanical_librarian.application.cover_taste_inputs import assemble_taste_inputs
 from mechanical_librarian.application.cover_taste_judge_contract import (
@@ -778,6 +780,70 @@ def test_a_profile_nobody_could_check_is_not_kept(
         state = built.service.read()
         assert cast("dict[str, Any]", state["build"])["failure"] == failure
         assert state["versions"] == []
+        assert _judge_questions(built) == asked
+
+
+def test_a_lost_check_answer_ends_the_build_though_its_first_write_fails(
+    tmp_path,
+) -> None:
+    """The database is busy as the build is ended: the end is written once
+    more, so no build is left running, and its day stops (#1418)."""
+
+    def lost(_request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+        raise TasteChargeUnknownError
+
+    with _built(tmp_path, check=lost) as built:
+        store = built.repository.cover_taste_store()
+        fail = store.fail
+        refusals = [sqlite3.OperationalError("database is locked")]
+
+        def busy_once(*args: Any, **options: Any) -> None:
+            if refusals:
+                raise refusals.pop()
+            fail(*args, **options)
+
+        store.fail = busy_once  # type: ignore[method-assign]
+        built.service._repository = lambda: store
+        with pytest.raises(sqlite3.OperationalError):
+            built.service.wake(NOW)
+        assert refusals == []
+        assert _build_failure(built) == "unknown_charge"
+        assert built.service.read()["versions"] == []
+        assert built.repository._connection.execute(
+            "SELECT state FROM cover_taste_builds"
+        ).fetchall() == [("failed",)]
+        assert built.repository._connection.execute(
+            "SELECT stopped FROM reviewer_task_requests WHERE task='cover_taste_build'"
+        ).fetchone() == ("unknown_charge",)
+
+
+def test_a_rebuild_with_no_rule_beside_the_owners_keeps_theirs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There is no new rule to ask the judge about, so the merge with the
+    owner's rules decides, and the build is not paid for in vain (#1418)."""
+    with _built(tmp_path) as built:
+        built.service.wake(NOW)
+        _owner_edits(built)
+        record_owner_cover_decisions(tmp_path, built.repository, 10, start=25)
+        asked = _judge_questions(built)
+        sections: dict[str, list[str]] = {
+            name: [] for name in ("drawn_to", "avoid", "trade_offs", "keep_or_switch")
+        }
+        monkeypatch.setattr(
+            _TasteOpenRouter,
+            "_answer",
+            lambda _client, _request: TasteBuildReply({"sections": sections}, True),
+        )
+        built.service.wake(NOW + 120)
+        version, _at, document = cast(
+            "list[tuple[int, int, dict[str, Any]]]", built.service.read()["versions"]
+        )[0]
+        assert version == 5
+        assert [rule["text"] for rule in document["rules"]] == [
+            OWNER_TEXT,
+            "Keeps sharp art.",
+        ]
         assert _judge_questions(built) == asked
 
 

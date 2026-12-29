@@ -386,7 +386,14 @@ class CoverTasteBuildService:
                 repository.fail(build_id, self._clock(), failure, stop_day=stop_day)
                 return
             try:
-                agrees = self._checked(admitted, picks, owner) == "agrees"
+                # No rule of its own beside the owner's: the merge decides.
+                agrees = (
+                    not admitted.rules
+                    or self._checked(admitted, picks, owner) == "agrees"
+                )
+            except TasteChargeUnknownError:
+                # Ended here, so a write refused once is tried once more below.
+                failure, stop_day, agrees = "unknown_charge", True, False
             except ReviewerAccessApplicationError as error:
                 # A question was refused unsent, so the rest would be too.
                 agrees = False
@@ -411,8 +418,6 @@ class CoverTasteBuildService:
         except TasteContractError:
             # The sealed inputs failed admission before anything was claimed.
             _end(repository, build_id, self._clock(), "unavailable")
-        except TasteChargeUnknownError:
-            _end(repository, build_id, self._clock(), "unknown_charge", stop_day=True)
         except Exception:
             # A failed write or an unexpected fault never leaves the build
             # `requested` (rerun every wake) or `running` (shown as writing
