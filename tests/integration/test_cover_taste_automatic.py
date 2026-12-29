@@ -34,6 +34,7 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _cover_automatic_decision_value,
+    cover_pre_value,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
@@ -489,6 +490,26 @@ def test_a_held_film_or_tv_cover_mints_nothing(
     assert asked and all(asked)
 
 
+def test_a_switch_the_qualification_did_not_check_mints_nothing(
+    tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The taste path asks the same check as the rules: with an answer of no,
+    as for an audiobook's confirmed cover, the verdict stays a suggestion."""
+    asked: list[dict[str, object]] = []
+
+    def unchecked(**facts: object) -> bool:
+        asked.append(facts)
+        return False
+
+    monkeypatch.setattr(cover_considerations, "replacement_checked", unchecked)
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        asked.clear()
+        assert not _wake(library)
+        assert _taste_selections(library) == []
+        assert [facts["audiobook"] for facts in asked] == [False]
+
+
 def test_a_fault_is_cured_with_the_judges_art(tmp_path: Path, record: None) -> None:
     """Branch b: a stage `replace` mints the art the judge chose, which need
     not be the stage's own recommendation, with the stage's fault."""
@@ -775,6 +796,31 @@ def test_a_written_switch_stays_and_is_not_judged_again(
         assert library.repository.cover_taste_judge_store().due(2, 64) == ()
 
 
+def test_a_cover_set_in_audiobookshelf_after_a_switch_is_only_suggested_another(
+    tmp_path: Path, record: None
+) -> None:
+    """Automatic wrote a cover for the book, so the old one, put back by hand
+    in Audiobookshelf, stays and a new verdict is only suggested (ADR-0085,
+    Amendment 7)."""
+    with _switching(tmp_path, ("keep",)) as library:
+        _automatic(library)
+        assert _wake(library)
+        application, operation, target = _plan(library, tmp_path)
+        target.seed(operation.plan)
+        assert application.apply(operation.plan.plan_id).state == "verified"
+        switched = _taste_selections(library)
+        # The later reading shows the cover the switch replaced.
+        _successor_case(library, "keep")
+        assert (
+            cover_pre_value(_current_report(library, "keep"))
+            == operation.plan.pre_value
+        )
+        _stored_choose(library, "keep", NOW + 20)
+        assert _wakes(library, NOW + 21) == 0
+        assert _taste_selections(library) == switched
+        assert _detail_suggestion(library, "keep") is not None
+
+
 def test_suggest_only_retires_unwritten_switches(tmp_path: Path, record: None) -> None:
     """Back to Suggest only, each unwritten switch is revoked (K6, L3)."""
     with _switching(tmp_path) as library:
@@ -879,15 +925,17 @@ def test_a_taste_switch_is_refused_at_write(
 
 
 @pytest.mark.parametrize(
-    "tamper", ("candidate", "verdict", "target_state", "reason", "tie_in")
+    "tamper",
+    ("candidate", "verdict", "target_state", "reason", "tie_in", "unchecked"),
 )
 def test_the_write_binding_reads_the_verdict_row(
     tmp_path: Path, record: None, monkeypatch: pytest.MonkeyPatch, tamper: str
 ) -> None:
     """The binding reads the stored verdict, never the decision's copy: a
     candidate or verdict the row does not name, a target state outside the
-    identity's two, a changed reason and a film or TV cover that should wait are
-    each refused (K1, K6, #1418)."""
+    identity's two, a changed reason, a film or TV cover that should wait and a
+    kind of switch the qualification did not check are each refused (K1, K6,
+    #1418)."""
     with _switching(tmp_path, ("wrong_shape",), protection="protected") as library:
         _automatic(library)
         assert _wake(library)
@@ -930,6 +978,10 @@ def test_the_write_binding_reads_the_verdict_row(
                 return True
 
             monkeypatch.setattr(field_effect_validation, "avoidable_tie_in", held)
+        if tamper == "unchecked":
+            monkeypatch.setattr(
+                field_effect_validation, "replacement_checked", lambda **_: False
+            )
         if tamper == "candidate":
             # Another selectable candidate, bound in every member but the
             # verdict, which names this decision's own.

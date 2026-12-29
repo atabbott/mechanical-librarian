@@ -1,6 +1,6 @@
 {
   "body": {
-    "automatic_available": false,
+    "automatic_available": true,
     "build": null,
     "chosen": 25,
     "configured": true,
