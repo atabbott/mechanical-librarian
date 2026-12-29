@@ -579,7 +579,7 @@ class CoverTasteBackground:
         if self._switching.retire(now):
             changed()
             return True
-        if self._build.wake(now, changed):
+        if self._build.wake(now, changed, preparing):
             return True
         if self._switching.admit(now):
             changed()

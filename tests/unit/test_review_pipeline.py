@@ -14795,7 +14795,9 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         def __init__(self, name: str, ran: bool) -> None:
             self.name, self.ran = name, ran
 
-        def wake(self, now: int, _changed: object = None) -> bool:
+        def wake(
+            self, now: int, _changed: object = None, _preparing: bool = False
+        ) -> bool:
             calls.append(f"{self.name}@{now}")
             return self.ran
 

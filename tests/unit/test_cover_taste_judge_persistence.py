@@ -543,8 +543,10 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
         def __init__(self, name: str, ran: bool) -> None:
             self.name, self.ran = name, ran
 
-        def wake(self, _now: int, _changed: object = None) -> bool:
-            calls.append(self.name)
+        def wake(
+            self, _now: int, _changed: object = None, preparing: bool = False
+        ) -> bool:
+            calls.append(f"{self.name} preparing" if preparing else self.name)
             return self.ran
 
     class _Switching:
@@ -579,9 +581,14 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
     assert wake(False, False, False) == ["retire", "build", "admit", "judge"]
     # While books are waiting, everything but a paid comparison runs (#2979).
     assert wake(True, True, True, True) == ["retire", "changed"]
-    assert wake(False, True, True, True) == ["retire", "build"]
-    assert wake(False, False, True, True) == ["retire", "build", "admit", "changed"]
-    assert wake(False, False, False, True) == ["retire", "build", "admit"]
+    assert wake(False, True, True, True) == ["retire", "build preparing"]
+    assert wake(False, False, True, True) == [
+        "retire",
+        "build preparing",
+        "admit",
+        "changed",
+    ]
+    assert wake(False, False, False, True) == ["retire", "build preparing", "admit"]
 
 
 def test_switching_retires_and_admits_as_separate_steps(

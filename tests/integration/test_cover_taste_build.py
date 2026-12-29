@@ -19,7 +19,7 @@ import pytest
 
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
-from mechanical_librarian.adapters.persistence.cover_taste import _ELIGIBLE, _USABLE
+from mechanical_librarian.adapters.persistence.cover_taste import _ELIGIBLE
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -473,10 +473,7 @@ def _taste_reading(path: Path, watermark: int) -> tuple[object, ...]:
                 (TASTE_MIN_ARTS,),
             )
         ]
-        new = repository._connection.execute(
-            f"SELECT count(*) {_USABLE} AND selection.rowid>?",
-            (TASTE_MIN_ARTS, watermark),
-        ).fetchone()[0]
+        new = store._usable(watermark)
         return (
             made,
             store.eligible_count(),
@@ -605,6 +602,57 @@ def test_a_build_waits_for_choices_it_can_use_after_a_regeneration(
         repository.close()
 
 
+def _succeed(store: Any, build_id: str) -> object:
+    """End a claimed build with a one-rule profile."""
+    return store.succeed(
+        build_id,
+        NOW,
+        TasteProfile.from_output(
+            {
+                "sections": {
+                    "drawn_to": ["Calm colour."],
+                    "avoid": [],
+                    "trade_offs": [],
+                    "keep_or_switch": [],
+                }
+            }
+        ),
+        {
+            "corrections": 0,
+            "dropped": 0,
+            "eligible": 25,
+            "images": 50,
+            "included": 25,
+            "input_sha256": "0" * 64,
+            "truncated": False,
+        },
+        failure="invalid_output",
+    )
+
+
+def test_only_a_first_profile_is_scheduled_while_books_are_waiting(
+    tmp_path,
+) -> None:
+    """#2979: the owner is told a first profile is being written, so it does
+    not wait for the books; a later one waits until all are read."""
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        store = repository.cover_taste_store()
+        record_owner_cover_decisions(tmp_path, repository, 24, keep=True)
+        assert not store.schedule(NOW, True, 8, True)
+        record_owner_cover_decisions(tmp_path, repository, 1, start=24, keep=True)
+        assert store.schedule(NOW, True, 8, True)
+        build_id = store.pending()
+        assert build_id is not None
+        assert store.claim(build_id, NOW, MODEL, 8) is None
+        assert _succeed(store, build_id) == 1
+        record_owner_cover_decisions(tmp_path, repository, 10, start=25, keep=True)
+        assert not store.schedule(NOW, True, 8, True)
+        assert store.schedule(NOW, True, 8)
+    finally:
+        repository.close()
+
+
 def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
     """A store with a profile keeps it after a regeneration, shows no
     failure, and rebuilds once it has 25 new choices a build can use."""
@@ -612,33 +660,7 @@ def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
     def succeed(store: Any) -> None:
         build_id = store.pending()
         assert store.claim(build_id, NOW, MODEL, 8) is None
-        assert (
-            store.succeed(
-                build_id,
-                NOW,
-                TasteProfile.from_output(
-                    {
-                        "sections": {
-                            "drawn_to": ["Calm colour."],
-                            "avoid": [],
-                            "trade_offs": [],
-                            "keep_or_switch": [],
-                        }
-                    }
-                ),
-                {
-                    "corrections": 0,
-                    "dropped": 0,
-                    "eligible": 25,
-                    "images": 50,
-                    "included": 25,
-                    "input_sha256": "0" * 64,
-                    "truncated": False,
-                },
-                failure="invalid_output",
-            )
-            == 1
-        )
+        assert _succeed(store, build_id) == 1
 
     _path, regenerated = _decide_then_regenerate(tmp_path, 26, succeed)
     repository = open_repository(regenerated, create=False, cross_thread=True)

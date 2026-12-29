@@ -57,7 +57,9 @@ _SCHEDULE_SECONDS = 60
 
 
 class CoverTasteRepository(Protocol):
-    def schedule(self, now: int, configured: bool, daily_limit: int) -> bool: ...
+    def schedule(
+        self, now: int, configured: bool, daily_limit: int, preparing: bool = False
+    ) -> bool: ...
 
     def request_retry(
         self, build_id: str, now: int, daily_limit: int
@@ -239,8 +241,14 @@ class CoverTasteBuildService:
         """Save one owner edit as a new version at once; raises `TasteEditError`."""
         self._repository().edit(version, action, number, section, text, self._clock())
 
-    def wake(self, now: int, changed: Callable[[], object] = lambda: None) -> bool:
-        """Schedule and run due builds; only the preparation runner calls it.
+    def wake(
+        self,
+        now: int,
+        changed: Callable[[], object] = lambda: None,
+        preparing: bool = False,
+    ) -> bool:
+        """Schedule and run due builds; only the preparation runner calls it,
+        and says while books are waiting that it is `preparing`.
 
         `changed` tells an open Covers → Taste profile to read again. It is
         called before a build runs, so the view shows it in flight and polls,
@@ -260,6 +268,7 @@ class CoverTasteBuildService:
                 now,
                 self._access.current_taste_build_model() is not None,
                 self._daily_limit,
+                preparing,
             )
         build_id = repository.pending()
         if scheduled or build_id is not None:
