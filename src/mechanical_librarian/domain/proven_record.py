@@ -45,6 +45,7 @@ from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_MARKETPLACE_LANGUAGES,
     ClaimKind,
     ClaimScope,
+    ComparisonMethod,
     FieldState,
     MetadataReport,
     ProviderCandidate,
@@ -202,11 +203,11 @@ _COMES_OFF_FIRST: Final = frozenset(
     }
 )
 # The first number a label gives in digits ("2nd" and "Vol.2" too, never a
-# year), and a second one listed beside it ("1 & 2").
+# year), and a second one listed beside it ("1 & 2", "3-4").
 _LABEL_NUMBER: Final = re.compile(
     r"(?<!\d)(?<!\d\.)([0-9]{1,3}(?:\.[0-9]{1,2})?)(?:st|nd|rd|th)?(?!\w)"
-    r"(?:\s*(?:[&+,;]|(?:and|to)\b)\s*#?\s*([0-9]{1,3})(?:st|nd|rd|th)?(?!\w)"
-    r"(?!\s+ed))?",
+    r"(?:\s*(?:[&+,;/\-\u2010-\u2015\u2212]|(?:and|to)\b)\s*#?\s*"
+    r"([0-9]{1,3})(?:st|nd|rd|th)?(?!\w)(?!\s+ed))?",
     re.IGNORECASE,
 )
 
@@ -311,10 +312,19 @@ def decorated_isbn_proof(
         record_title, title
     ):
         return False
-    in_order = bool(creator_sequence_methods(record_authors, authors))
+    methods = creator_sequence_methods(record_authors, authors)
+    in_order = bool(methods)
     same_title = _closed_title_equal(title, record_title)
-    if in_order and same_title:
-        # Nothing is written differently, so main's proof alone decides.
+    if (
+        in_order
+        and same_title
+        and not (
+            candidate.work_identity == "unresolved"
+            and ComparisonMethod.CONSERVATIVE_COMMA_INVERSION in methods
+        )
+    ):
+        # Nothing is written differently, so main's proof alone decides. It
+        # reads "Family, Given" only on a record whose source names its work.
         return False
     agree = in_order or creators_agree(authors, record_authors)
     if not agree and not people_written_alike(
@@ -323,10 +333,15 @@ def decorated_isbn_proof(
         return False
     if (same_title or title_key(title) == title_key(record_title) or not agree) and any(
         member.work_identity != candidate.work_identity
+        or (
+            member.work_identity == "unresolved"
+            and member.edition_identity != candidate.identity
+        )
         for lane in lanes
         for member in lane.candidates
     ):
-        # The ISBN names more than one work, so a looser name picks none.
+        # The ISBN names more than one work, or records no work joins, so a
+        # looser name picks none.
         return False
     return _labels_leave_title(title, record_title, candidate)
 

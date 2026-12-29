@@ -1259,6 +1259,10 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House 3rd & 4th (Slough House)",
         "Real Tigers: Slough House 3 to 4 (Slough House)",
         "Real Tigers: Slough House 3; 4 (Slough House)",
+        "Real Tigers: Slough House 3-4 Edition [retail]",
+        "Real Tigers: Slough House 3 - 4 (Slough House)",
+        "Real Tigers: Slough House 3\u20134 (Slough House)",
+        "Real Tigers: Slough House 3/4 (Slough House)",
     ),
     ids=(
         "more_labels_than_four",
@@ -1304,6 +1308,10 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "list_ordinals",
         "list_to",
         "list_semicolon",
+        "range_hyphen",
+        "range_spaced_hyphen",
+        "range_en_dash",
+        "range_slash",
     ),
 )
 def test_a_label_that_names_another_book_never_proves(title: str) -> None:
@@ -1437,6 +1445,8 @@ def test_a_numbered_label_proves_beside_a_record_that_gives_no_number(
         (("87th Precinct", "4"), " (87th Precinct Series Book 4)"),
         (("Area 51", "2"), ": Area 51 #2"),
         (_SERIES, ": Slough House 3, 2nd Edition"),
+        (_SERIES, ": Slough House 3 Edition [retail]"),
+        (_SERIES, ": Slough House 3 - A Novel [retail]"),
         (("The 100 Kingdoms", "3"), ": The 100 Kingdoms Book 3 (100 Kingdoms)"),
     ),
     ids=(
@@ -1445,6 +1455,8 @@ def test_a_numbered_label_proves_beside_a_record_that_gives_no_number(
         "ordinal_name_in_brackets",
         "name_ends_in_a_number",
         "second_edition",
+        "position_then_edition",
+        "position_then_dash",
         "name_with_the",
     ),
 )
@@ -1526,6 +1538,23 @@ def test_a_title_written_another_way_needs_a_lookup_that_found_one_work(
 
     assert _decorated_proof(_ebook(first, title=title))
     assert not _decorated_proof(_ebook(first, title=title, same_isbn=(second,)))
+
+
+def test_a_turned_author_name_proves_where_the_lookup_found_that_work_alone() -> None:
+    """Some sources give no record a work, so main's one-work lane never
+    proves them, and its strict proof does not read "Family, Given"."""
+    record = replace(_candidate("catalogue"), work_identity="unresolved")
+    other = replace(_candidate("catalogue", "edition-2"), work_identity="unresolved")
+    turned = _ebook(record, authors=("Herron, Mick",))
+
+    assert _decorated_proof(turned)
+    assert _preview(turned)["series"][0] == "projected"
+    for second in (other, replace(other, work_identity="catalogue-work-2")):
+        assert not _decorated_proof(
+            _ebook(record, authors=("Herron, Mick",), same_isbn=(second,))
+        )
+    middle = _ebook(record, authors=("Mick James Herron",), same_isbn=(other,))
+    assert not _decorated_proof(middle)
 
 
 def test_a_series_label_proves_beside_a_record_that_states_none() -> None:

@@ -153,7 +153,9 @@ def names_one_person(left: str, right: str) -> bool:
 
     Wider than `names_written_alike`, which decides what may be written: it
     also reads initials run together ("AB Reed", "A. B. Reed") and one or two
-    middle names only one side gives ("Anna Reed", "Anna May Reed").
+    middle names only one side gives ("Anna Reed", "Anna May Reed"). A middle
+    name counts only where each side is one person's name; two credits that
+    differ only in their initials' form still name the same people.
     """
     if names_written_alike(left, right):
         return True

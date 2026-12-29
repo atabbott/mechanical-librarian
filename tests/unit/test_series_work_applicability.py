@@ -595,7 +595,11 @@ def test_series_identity_recovery_requires_complete_bound_isbn_lane(option, faul
         report, provider, source
     )
     assert _preview_field(report, "series", option).outcome == "projected"
-    assert _automatic_series_preview(report, option).outcome == "abstain"
+    # A source that names no work still proves the book when its record is the
+    # only one the book's own ISBN found (#2998).
+    assert _automatic_series_preview(report, option).outcome == (
+        "projected" if fault == "unresolved-work" else "abstain"
+    )
 
 
 @pytest.mark.parametrize(
