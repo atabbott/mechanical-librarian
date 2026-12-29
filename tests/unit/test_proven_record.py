@@ -1483,6 +1483,33 @@ def test_a_record_written_exactly_as_the_book_keeps_mains_proof() -> None:
     assert not _decorated_proof(_ebook(_candidate("catalogue")))
 
 
+@pytest.mark.parametrize(
+    ("title", "author", "proves"),
+    (
+        ("Real Tigers", "Mick James Herron", False),
+        ("Real Tigers: A Novel", "Mick James Herron", False),
+        ("Real Tigers", "Mick Herr\u00f3n", False),
+        ("Real Tigers: A Novel", "Mick Herron", True),
+    ),
+    ids=("middle_name", "label_and_middle_name", "accent", "label_as_before"),
+)
+@pytest.mark.parametrize("other", ("Mick Herron", "Tom Black"), ids=("same", "another"))
+def test_a_name_written_another_way_needs_a_lookup_that_found_one_work(
+    title: str, author: str, proves: bool, other: str
+) -> None:
+    """An ISBN that names two works leaves them to the owner (ADR-0070)."""
+    second = replace(
+        _candidate("catalogue", "edition-2", author=other),
+        work_identity="catalogue-work-2",
+    )
+    report = _ebook(
+        _candidate("catalogue", author=author), title=title, same_isbn=(second,)
+    )
+
+    assert len(report.providers[0].lanes[0].candidates) == 2
+    assert _decorated_proof(report) is proves
+
+
 def test_a_series_label_proves_beside_a_record_that_states_none() -> None:
     report = _ebook(
         _candidate("catalogue", series=None),

@@ -277,29 +277,32 @@ def decorated_isbn_proof(
     word order or a middle name written differently (`names_one_person`). None
     of these proves it: an omnibus or box set against one volume; a label
     naming a part, excerpt, sample, preview, volume, collection or a count of
-    novels or stories; a series label that is not one the record states, where
-    it states any, or gives another position; a record any other lookup found.
-    Where nothing is written differently, main's proof decides alone.
+    novels or stories; a series label in brackets or in front that is not one
+    the record states, where it states any, or gives another position; a
+    record any other lookup found. Where nothing is written differently,
+    main's proof decides alone, and where only the authors are, or they agree
+    only by `names_one_person`, the lookup must have found one work.
     """
     context = report_work_identity_context(report)
     claims = provider_candidate_identity_title_claims(candidate)
+    lanes = tuple(
+        lane
+        for lane in provider.lanes
+        if lane.kind is ProviderQueryKind.ISBN
+        and lane.status is ProviderStatus.CANDIDATES
+        and any(
+            member.edition_identity == candidate.identity
+            and member.work_identity == candidate.work_identity
+            for member in lane.candidates
+        )
+        and _own_isbn_lane(report, lane, candidate)
+    )
     if (
         report.audio is not None
         or context is None
         or claims is None
         or candidate not in provider.candidates
-        or not _linked_by_identifier(report, provider, candidate)
-        and not any(
-            lane.kind is ProviderQueryKind.ISBN
-            and lane.status is ProviderStatus.CANDIDATES
-            and any(
-                member.edition_identity == candidate.identity
-                and member.work_identity == candidate.work_identity
-                for member in lane.candidates
-            )
-            and _own_isbn_lane(report, lane, candidate)
-            for lane in provider.lanes
-        )
+        or not (lanes or _linked_by_identifier(report, provider, candidate))
     ):
         return False
     title, authors = context
@@ -308,14 +311,22 @@ def decorated_isbn_proof(
         record_title, title
     ):
         return False
-    if creator_sequence_methods(record_authors, authors):
+    in_order = bool(creator_sequence_methods(record_authors, authors))
+    same_title = _closed_title_equal(title, record_title)
+    if in_order and same_title:
         # Nothing is written differently, so main's proof alone decides.
-        if _closed_title_equal(title, record_title):
-            return False
-    elif not (
-        creators_agree(authors, record_authors)
-        or people_written_alike(authors, record_authors, names_one_person)
+        return False
+    agree = in_order or creators_agree(authors, record_authors)
+    if not agree and not people_written_alike(
+        authors, record_authors, names_one_person
     ):
+        return False
+    if (same_title or not agree) and any(
+        member.work_identity != candidate.work_identity
+        for lane in lanes
+        for member in lane.candidates
+    ):
+        # The ISBN names more than one work, so a looser name picks none.
         return False
     return _labels_leave_title(title, record_title, candidate)
 

@@ -227,8 +227,10 @@ def _ebook(
     populated: bool = False,
     failed_lookup: bool = False,
     empty: TargetFieldState = TargetFieldState.MISSING,
+    same_isbn: tuple[ProviderCandidate, ...] = (),
 ) -> MetadataReport:
-    """An ebook whose ISBN lane proves `proven`; each other record has no lane."""
+    """An ebook whose ISBN lane proves `proven` and also returned `same_isbn`;
+    each other record has no lane."""
     held = TargetFieldState.VALUE if populated else empty
     fields = _fields(
         title,
@@ -261,7 +263,11 @@ def _ebook(
     if proven is not None:
         observation = provider_observation(
             "catalogue",
-            (ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (proven,)),),
+            (
+                ProviderLaneResult(
+                    lane, ProviderStatus.CANDIDATES, (proven, *same_isbn)
+                ),
+            ),
             authority="hardcover",
         )
         if failed_lookup:

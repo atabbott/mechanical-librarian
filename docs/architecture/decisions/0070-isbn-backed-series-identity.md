@@ -163,14 +163,17 @@ and item 5's list of several series keeps the strict proof.
 Amended 2026-12-29 (#2998), for the same own-ISBN ebook record. The book's
 title may carry up to four labels around the record's title, not one. Each is
 a label the paragraph above allows, or a series and number in front ("Tide
-Cycle 02 - "). A series label names a series the record states, compared
-without a leading "The" or a closing "Series" or "Trilogy"; beside a record
-that states no series, any series label is allowed unless it names a volume,
-part or collection. The authors are the same people when each name on one side
-matches one on the other and only capitals, accents, "Surname, Forename", the
-spacing or full stops of initials, or one or two middle names differ. A record
-whose title and authors already agree keeps the proof it had. Every label is
-read for what the paragraph above refuses, and these refuse too:
+Cycle 02 - "). A series in brackets or in front names a series the record
+states, compared without a leading "The" or a closing "Series" or "Trilogy",
+and gives its position where both state one; beside a record that states no
+series, any series is allowed unless it names a volume, part or collection.
+The authors are the same people when each name on one side matches one on the
+other and only capitals, accents, "Surname, Forename", the spacing or full
+stops of initials, or one or two middle names differ. A record whose title and
+authors already agree keeps the proof it had. Where the title agrees and only
+the authors are written another way, or a middle name or joined initials
+differ, the lookup must also have found one work only. Every label is read for
+what the paragraph above refuses, and these refuse too:
 
 - a boxset, bundle, sneak peek or free chapter;
 - an author only one side names, or two people written as one name;
