@@ -665,7 +665,7 @@ before merge. ADR-0092 decision 5's #2250 exception covers this evidence.
 
 ### One source that disagrees, and a title with no rival (#2999)
 
-- Status: proposed (2026-12-29)
+- Status: accepted (accepted by the owner on 2026-12-29)
 
 The first two rules keep an ebook's current title and never write or offer
 one. They leave out audiobooks, whose titles never go through ADR-0075's
