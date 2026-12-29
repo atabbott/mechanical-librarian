@@ -8078,7 +8078,10 @@ def test_recording_guards_never_read_an_ebook_projection(
         shadow_outcome, "title_strip_series_label", lambda *_args: "Saga, Book 1"
     )
     title = next(value for value in project().outcomes if value.destination == "title")
-    assert (title.policy_destination, title.disposition) == ("ask", "manual")
+    assert (title.policy_destination, title.disposition) == (
+        "automatic",
+        "abstention",
+    )
 
 
 @pytest.mark.parametrize("subtitle", ("fill_empty", "corroborated_split"))

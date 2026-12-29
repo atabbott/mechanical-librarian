@@ -279,6 +279,7 @@ _REASON_CODES = _RICH_REASON_CODES | frozenset(
         "isbn_title_material_conflict",
         "no_eligible_action",
         "target_only_preservation",
+        "title_drops_series",
         "unique_supported_candidate",
         "unique_supported_preservation",
         "unsupported_destination",
@@ -983,8 +984,10 @@ def _decision_policy_route(
     report: MetadataReport,
     proposal: ProposalSet,
     media_kind: str,
-) -> tuple[str | None, str | None, str]:
-    """The governing policy category, option and destination for a decision."""
+) -> tuple[str | None, str | None, str, bool]:
+    """The governing policy category, option and destination for a decision, and
+    whether its new title is withheld so as not to lose the book's series."""
+    drops_series = False
     category: str | None = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
     policy_option: str | None
     if decision.proposal_id in routed.independent_title:
@@ -1043,7 +1046,7 @@ def _decision_policy_route(
             series_preserved=routing.series_preserved,
         )
     ):
-        policy_destination = "ask"
+        drops_series = True
     if media_kind == "audiobook":
         category = _POLICY_CATEGORY_BY_DESTINATION.get(decision.destination)
         policy_option = None if category is None else options[category]
@@ -1083,16 +1086,16 @@ def _decision_policy_route(
             series_preserved=routing.series_preserved,
         ):
             identity = None
+            drops_series = decision.destination == "title"
         if identity is not None:
             category, policy_option = identity.split(":", 1)
-        else:
-            identity = None
-        policy_destination = _audiobook_destination(
-            identity if admitted_audiobook_identity(report) else None,
-            policy_destination,
-        )
+        admitted = admitted_audiobook_identity(report)
+        if not (drops_series and admitted):
+            policy_destination = _audiobook_destination(
+                identity if admitted else None, policy_destination
+            )
     policy_destination = _kindle_destination(report, policy_destination)
-    return category, policy_option, policy_destination
+    return category, policy_option, policy_destination, drops_series
 
 
 def _title_without_authority(
@@ -1129,14 +1132,15 @@ def _decision_field_outcome(
     category: str | None,
     policy_option: str | None,
     policy_destination: str,
-    withheld: bool = False,
+    withheld: str | None = None,
 ) -> ShadowFieldOutcome:
     """The disposition and identity of one decision's outcome.
 
-    A withheld decision abstains, naming no candidate.
+    A decision withheld for a reason abstains, naming no candidate, so
+    Attention asks for the field.
     """
     candidate_id = None if withheld else decision.candidate_id
-    reason_code = "no_eligible_action" if withheld else decision.reason_code
+    reason_code = withheld or decision.reason_code
     if policy_destination == "ignore":
         disposition = "ignore"
     elif policy_destination == "ask":
@@ -1420,16 +1424,18 @@ class ShadowOutcomeSet:
         for decision in decisions.decisions:
             if decision.destination in routing.rich_destinations:
                 continue
-            category, policy_option, policy_destination = _decision_policy_route(
-                decision,
-                routed=routed,
-                routing=routing,
-                destinations=destinations,
-                options=options,
-                current_values=current_values,
-                report=report,
-                proposal=proposal,
-                media_kind=media_kind,
+            category, policy_option, policy_destination, drops_series = (
+                _decision_policy_route(
+                    decision,
+                    routed=routed,
+                    routing=routing,
+                    destinations=destinations,
+                    options=options,
+                    current_values=current_values,
+                    report=report,
+                    proposal=proposal,
+                    media_kind=media_kind,
+                )
             )
             field_outcome = _decision_field_outcome(
                 decision,
@@ -1437,12 +1443,16 @@ class ShadowOutcomeSet:
                 category=category,
                 policy_option=policy_option,
                 policy_destination=policy_destination,
-                withheld=_title_without_authority(
+                withheld="title_drops_series"
+                if drops_series
+                else "no_eligible_action"
+                if _title_without_authority(
                     decision,
                     category=category,
                     policy_destination=policy_destination,
                     media_kind=media_kind,
-                ),
+                )
+                else None,
             )
             if decision.destination == "subtitle":
                 # A subtitle stands alone unless a split carries it, and a split

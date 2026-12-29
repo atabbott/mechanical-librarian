@@ -28,11 +28,12 @@ brackets are GitHub issues.
     as `en-GB` by its name, replaces a language that two sources confirmed for
     the recording contradict, and settles titles that differ only in how they
     are written. One unusable description no longer stops the others.
-  - On ebooks, Automatic no longer writes marketing copy as a subtitle, and
-    asks before a new title drops a series name the book keeps nowhere else.
-    It fills over a placeholder or cut-off description. "Replace a promotional
-    subtitle" now works, and "Prefer ISBN-13" writes an ISBN-10 as its ISBN-13
-    when a source states it.
+  - On ebooks, Automatic no longer writes marketing copy as a subtitle, and asks
+    before a new title drops a series name the book keeps nowhere else.
+    Attention lists such a title on audiobooks too, where it was held back
+    without asking. It fills over a placeholder or cut-off description. "Replace
+    a promotional subtitle" now works, and "Prefer ISBN-13" writes an ISBN-10 as
+    its ISBN-13 when a source states it.
 - A title, subtitle or series you answered is asked again only when its own
   choices or its own value in Audiobookshelf changed, no longer when another of
   the three was offered something new. A changed Book matching setting still

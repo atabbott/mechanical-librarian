@@ -43,6 +43,7 @@ AUTOMATIC_REFUSAL_TEXT: Final[Mapping[str, str]] = MappingProxyType(
         "candidate_strips_marks": "The proposed value drops accents or other marks from the one you already have, so it is never written for you.",
         "candidate_changes_script": "The proposed title uses none of the writing systems in the title you already have, so it is never written for you.",
         "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
+        "title_drops_series": "The proposed title leaves out a series name that this book keeps nowhere else, so it is left to you.",
         "insufficient_support": "Not enough sources agree to choose a value for you.",
         "target_only_preservation": "No source confirms the current value, so changing it is left to you.",
         "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",

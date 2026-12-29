@@ -8,17 +8,22 @@ bundle, which suspended automatic titles for every book (#2635).
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal, cast
 
 import pytest
 
-from mechanical_librarian.application.review_web import BrowseReviewLibrary
+from mechanical_librarian.application.review_web import (
+    BrowseReviewLibrary,
+    InspectCurrentReviewCase,
+)
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticSafetyState,
 )
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -38,7 +43,9 @@ from tests.support.audiobook_reports import (
     audio_local_claims,
     audiobook_candidate,
     recorded_dispatch,
+    synthetic_audiobook_bibliographic_report,
 )
+from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_values import OwnerStore
 from tests.support.proposal_evidence import (
     _claim,
@@ -293,4 +300,43 @@ def test_a_recording_title_without_recording_support_asks(tmp_path: Path) -> Non
     store = _automatic_store(tmp_path, report)
     store.publish(report)
     assert _asks_for_the_title(store)
+    store.close()
+
+
+@pytest.mark.parametrize("medium", ["ebook", "audiobook"])
+@pytest.mark.parametrize("held", [False, True], ids=["series_lost", "series_held"])
+def test_a_title_that_would_lose_the_series_asks_on_both_media(
+    tmp_path: Path, medium: str, held: bool
+) -> None:
+    """The title is neither written nor dropped in silence: Attention lists it
+    and the work's page says why (#2992)."""
+    report = (
+        isbn_title_report(
+            current="Example Title (Saga Book 2)",
+            titles=("Example Title",),
+            target_series=(TargetSeries("Saga", "2"),) if held else (),
+        )
+        if medium == "ebook"
+        else synthetic_audiobook_bibliographic_report(
+            title="Saltmarsh: Saltmarsh Chronicles, Book 1",
+            source_title="Saltmarsh",
+            source_subtitle=None if held else "Saltmarsh Chronicles, Book 1",
+            source_series=("Saltmarsh Chronicles", "1") if held else None,
+            target_series=("Saltmarsh Chronicles", "1") if held else None,
+        )
+    )
+    store = _automatic_store(tmp_path, report)
+    store.publish(report)
+    if held:
+        decision = _settled(store)
+        assert decision is not None
+        assert decision.outcome == "candidate"
+    else:
+        assert _asks_for_the_title(store)
+        detail = InspectCurrentReviewCase(store.repository).run(
+            store.case.review_case_id
+        )
+        title = next(f for f in detail["fields"] if f["destination"] == "title")
+        assert title["needs_attention"] is True
+        assert AUTOMATIC_REFUSAL_TEXT["title_drops_series"] in json.dumps(title)
     store.close()
