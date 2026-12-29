@@ -77,7 +77,7 @@ status line that says who accepted it and when.
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted; amended by 0088; amendment accepted 2026-12-24 | Admit audiobook evidence vocabularies and corroboration rules |
 | [0065](0065-language-equivalence-classes.md) | accepted; amended for display names, automatic respelling, tag case, own names, the two-source fill and the two-source replacement; #2992 amendment accepted 2026-12-29 | Group language codes by base and script |
 | [0066](0066-multi-file-audiobook-composition.md) | accepted; amendment accepted 2026-12-25 | Compose multi-file audiobooks into one evidence set |
-| [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24; #2992 amendment accepted 2026-12-29 | Elect decoration-equivalent titles; admit one author-prefix compound |
+| [0067](0067-decoration-equivalence-and-compound-admission.md) | accepted; amended for bracketed identifiers; amended by 0070 and 0096; amendment accepted 2026-12-24; #2992 and #2999 amendments accepted 2026-12-29 | Elect decoration-equivalent titles; admit one author-prefix compound |
 | [0068](0068-latin-combining-mark-work-identity.md) | accepted | Admit Latin combining-mark work identity |
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted; amended by 0089; amendment accepted 2026-12-24 | Form audiobook review cases and caseless terminals |
 | [0070](0070-isbn-backed-series-identity.md) | accepted; amendment 1 accepted 2026-12-25 | Format source-attested ISBN identity only for automatic series fill |
@@ -107,7 +107,7 @@ status line that says who accepted it and when.
 | [0094](0094-unconfirmed-current-covers-take-part.md) | accepted; amended by 0093 | Let an unconfirmed current cover take part in cover election |
 | [0095](0095-learned-cover-taste-profile.md) | accepted 2026-12-07; amended by 0093 and 0108; amendment accepted 2026-12-24 | Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers |
 | [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07; amendment accepted 2026-12-24; amended for #2899; #2992 amendment accepted 2026-12-29 | Let the owner choose how strictly title and creator agreement establishes work identity |
-| [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted; #2252 amendment accepted 2026-12-24; agreed series amendment accepted 2026-12-27 | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
+| [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted; #2252 amendment accepted 2026-12-24; agreed series amendment accepted 2026-12-27; #3000 amendment accepted 2026-12-29 | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
