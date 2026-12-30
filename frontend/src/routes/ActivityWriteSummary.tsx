@@ -17,19 +17,23 @@ export function ActivityWriteSummary({
   review?: () => void
 }) {
   const state = consent.state
-  const pausedReady = state === 'enabled' && data.paused && data.enabled_libraries.length > 0
+  const pausedReady =
+    (state === 'enabled' || state === 'complete') &&
+    data.paused &&
+    data.enabled_libraries.length > 0
+  const offHeading = writesOff === 'Writes are off.' ? 'Writes off' : writesOff.replace(/\.$/u, '')
   const heading =
     state === 'off'
-      ? writesOff
+      ? offHeading
       : state === 'enabling'
         ? 'Turning writes on…'
         : state === 'applying'
-          ? 'Writing prepared changes.'
+          ? 'Writing prepared changes'
           : pausedReady
-            ? 'Writes are paused.'
+            ? 'Writes paused'
             : writing
-              ? 'Writes are on.'
-              : writesOff
+              ? 'Writes on'
+              : offHeading
   const copy =
     state === 'off'
       ? `${writing ? 'Nothing else' : 'Nothing'} is written until you give permission.`
@@ -37,7 +41,7 @@ export function ActivityWriteSummary({
         ? 'Confirming permission…'
         : state === 'applying'
           ? `Writing ${data.waiting.applying.toLocaleString('en-US')} ${data.waiting.applying === 1 ? 'change' : 'changes'}. ${data.waiting.scheduled.toLocaleString('en-US')} more ${data.waiting.scheduled === 1 ? 'is' : 'are'} ready.`
-          : pausedReady
+          : pausedReady && data.waiting.scheduled > 0
             ? `${data.waiting.scheduled.toLocaleString('en-US')} prepared ${data.waiting.scheduled === 1 ? 'change waits' : 'changes wait'} until you resume writes.`
             : state === 'enabled'
               ? 'Mechanical Librarian is starting to write the prepared changes.'

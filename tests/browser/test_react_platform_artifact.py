@@ -4575,7 +4575,7 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                 has_text=re.compile(r"works?$")
             ).wait_for()
             expect(page.locator(".cm-library-handoff h2")).to_have_text(
-                "20 works are in Library. Writes are off."
+                "20 works are in Library. Writes are off"
             )
             page.evaluate(_TWO_FRAMES)
 

@@ -95,6 +95,7 @@ export const writesOffSentence = (
   data: Pick<ActivityPermissionReadinessView, 'capabilities' | 'configured_libraries'>,
   holding: readonly string[],
   libraryName: (name: string) => string,
+  paused = false,
 ) => {
   const destinations = (library: string) =>
     data.capabilities.find((item) => item.library === library)?.destinations ?? []
@@ -109,10 +110,11 @@ export const writesOffSentence = (
       : 'Writes are off.'
   // Every library writes; a field still waiting on permission is said by the
   // line under this sentence, not by calling writes off (#1765).
-  if (!others.length) return `Writes are on for ${listPhrase(on.map(libraryName))}.`
+  if (!others.length)
+    return `Writes are ${paused ? 'paused' : 'on'} for ${listPhrase(on.map(libraryName))}.`
   const waiting = others.filter((library) => !held.includes(library))
   return [
-    `Writes are on for ${listPhrase(on.map(libraryName))}`,
+    `Writes are ${paused ? 'paused' : 'on'} for ${listPhrase(on.map(libraryName))}`,
     ...(waiting.length
       ? [
           `${listPhrase(waiting.map(libraryName))} ${waiting.length === 1 ? 'needs' : 'need'} permission`,

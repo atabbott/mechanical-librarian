@@ -1993,7 +1993,7 @@ describe('Activity route', () => {
     }
     renderRoute('/activity#activity-library-progress', http)
 
-    expect(await screen.findByText('Writes paused')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Writes paused' })).toBeVisible()
     expect(screen.getByText('Nothing is checked or written until you resume writes.')).toBeVisible()
     expect(
       screen.queryByText('The current value is checked again before anything is written.'),
@@ -2812,7 +2812,7 @@ describe('Activity route', () => {
       getActivityConsent: vi.fn(async () => consentOf(initial)),
     })
 
-    const card = await screen.findByRole('region', { name: 'Writes are off.' })
+    const card = await screen.findByRole('region', { name: 'Writes off' })
     expect(card).toBeVisible()
     const list = screen.getByText('Waiting for permission').closest('dl')
     if (!list) throw new Error('the waiting reasons are missing')
@@ -2930,7 +2930,7 @@ describe('Activity route', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
     const heading = await screen.findByRole('heading', {
-      name: 'Writes are off.',
+      name: 'Writes off',
     })
     const card = heading.closest('section')
     if (!card) throw new Error('the write card is missing')
@@ -3036,10 +3036,10 @@ describe('Activity route', () => {
 
     // The offer and the status panel read the same consent state, so the page
     // cannot claim calm directly above the count that refutes it (#639).
-    expect(await screen.findByText('Writes are off.')).toBeVisible()
+    expect(await screen.findByText('Writes off')).toBeVisible()
     // No library writes yet, so nothing at all is written (#1765).
     expect(
-      within(screen.getByRole('region', { name: 'Writes are off.' })).getByText(
+      within(screen.getByRole('region', { name: 'Writes off' })).getByText(
         /Nothing is written until you give permission\./u,
       ),
     ).toBeVisible()
@@ -3058,7 +3058,7 @@ describe('Activity route', () => {
     await user.click(
       within(
         screen.getByRole('region', {
-          name: 'Writes are off.',
+          name: 'Writes off',
         }),
       ).getByRole('button', { name: 'Review write permissions' }),
     )
@@ -3073,7 +3073,7 @@ describe('Activity route', () => {
     await user.click(
       within(
         screen.getByRole('region', {
-          name: 'Writes are off.',
+          name: 'Writes off',
         }),
       ).getByRole('button', { name: 'Review write permissions' }),
     )
@@ -3191,7 +3191,7 @@ describe('Activity route', () => {
     const reason =
       'Write permission for fiction lapsed because it was given under a policy that is no longer active.'
     if (lapsed.length) {
-      const card = await screen.findByRole('region', { name: 'Writes are off.' })
+      const card = await screen.findByRole('region', { name: 'Writes off' })
       expect(card).toHaveTextContent(reason)
       expect(within(card).getByText(reason)).toBeVisible()
       expect(screen.getAllByText(reason, { exact: false })).toHaveLength(1)
@@ -4684,7 +4684,7 @@ it('keeps history usable during checking and discards a late result after close 
     .mockResolvedValue(permissionReadiness(permissionHistory, false))
   renderRoute('/activity', http)
   const summary = await screen.findByRole('region', {
-    name: 'Writes are off.',
+    name: 'Writes off',
   })
   const trigger = within(summary).getByRole('button', { name: 'Review write permissions' })
   await user.click(trigger)
@@ -5082,7 +5082,7 @@ it('states the requirement beside Confirm and the scope only over included desti
   expect(confirm.previousElementSibling).toHaveTextContent(
     'Choose the libraries to include, then confirm.',
   )
-  expect(screen.getByText('Checking the backup and write permissions…')).toBeVisible()
+  expect(await screen.findByText('Checking the backup and write permissions…')).toBeVisible()
   expect(screen.queryByText(scope)).toBeNull()
   await waitFor(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce())
   await act(async () => finish(permissionReadiness(permissionHistory)))
@@ -6011,6 +6011,33 @@ describe('owner language in Activity (#1286)', () => {
       },
     })
 
+  it('names retained permission without claiming writes are on while mixed libraries are paused', async () => {
+    const user = userEvent.setup()
+    const view = { ...libraries(['fiction']), paused: true }
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getSettings: vi.fn(async () => settingsNamed()),
+      getActivity: vi.fn(async () => view),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(view)),
+    }
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Writes are paused for Fiction Shelf. History Room needs permission',
+      }),
+    ).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Review write permissions' }))
+    const fields = await screen.findByRole('list', { name: 'Fiction Shelf fields' })
+    expect(within(fields).getByText('Permission granted · 1 prepared')).toBeVisible()
+    const library = fields.closest<HTMLElement>('.activity-consent-library')
+    if (!library) throw new Error('the fields belong to a permission library')
+    expect(within(library).getByText('1 prepared · Permission granted')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Hide fields for Fiction Shelf' }))
+    expect(within(library).getByText('Permission granted: Title')).toBeVisible()
+    expect(library).not.toHaveTextContent('Writes on')
+    expect(http.activityCommand).not.toHaveBeenCalled()
+  })
+
   it('names libraries by their Settings name in consent, review and revoke', async () => {
     const user = userEvent.setup()
     const view = libraries(['fiction'])
@@ -6024,7 +6051,7 @@ describe('owner language in Activity (#1286)', () => {
 
     // Partial consent says which library holds permission and which waits.
     expect(
-      await screen.findByText('Writes are on for Fiction Shelf. History Room needs permission.', {
+      await screen.findByText('Writes are on for Fiction Shelf. History Room needs permission', {
         exact: false,
       }),
     ).toBeVisible()
@@ -6088,7 +6115,7 @@ describe('owner language in Activity (#1286)', () => {
     }
     renderRoute('/activity', http)
     const heading = await screen.findByText(
-      'Writes are on for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held.',
+      'Writes are on for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held',
       { exact: false },
     )
     expect(heading).not.toHaveTextContent(/Research Shelf needs/u)
@@ -6727,7 +6754,7 @@ describe('owner language in Activity (#1286)', () => {
       })),
     })
     await waitFor(() => expect(queryClient.getQueryData(['review-preparation'])).toBeDefined())
-    expect(await screen.findByRole('region', { name: 'Writes are off.' })).toBeVisible()
+    expect(await screen.findByRole('region', { name: 'Writes off' })).toBeVisible()
     expect(document.querySelector('.cm-activity-status h2')).toBeNull()
     expect(screen.queryByText(/daily limit/iu)).toBeNull()
   })
@@ -7091,6 +7118,18 @@ describe('Activity while writes are paused', () => {
       },
     })
 
+  it('keeps an empty permitted queue paused without claiming writes are on', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(0))
+    renderRoute('/activity', http)
+    const summary = await screen.findByRole('region', { name: 'Writes paused' })
+    expect(within(summary).getByRole('heading', { name: 'Writes paused' })).toBeVisible()
+    expect(summary).not.toHaveTextContent('0 prepared changes wait')
+    expect(summary).not.toHaveTextContent('Writes on')
+    expect(screen.getAllByRole('heading', { name: 'Writes are paused' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Resume writes' })).toBeEnabled()
+  })
+
   it('the pill does not say writes are on while writes are paused (#2260)', async () => {
     const http = createHttp()
     vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(1))
@@ -7113,9 +7152,9 @@ describe('Activity while writes are paused', () => {
       const http = createHttp()
       vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(scheduled))
       renderRoute('/activity', http)
-      const card = await screen.findByRole('region', { name: 'Writes are paused.' })
+      const card = await screen.findByRole('region', { name: 'Writes paused' })
       expect(within(card).getByText(line)).toBeVisible()
-      expect(card).not.toHaveTextContent('Writes are on.')
+      expect(card).not.toHaveTextContent('Writes on')
       expect(card).not.toHaveTextContent(
         'Mechanical Librarian is starting to write the prepared changes.',
       )
@@ -7129,7 +7168,7 @@ describe('Activity while writes are paused', () => {
     const http = createHttp()
     vi.mocked(http.getActivity).mockResolvedValue({ ...pausedWithPlanned(1), paused: false })
     renderRoute('/activity', http)
-    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    const card = await screen.findByRole('region', { name: 'Writes on' })
     expect(
       within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
     ).toBeVisible()
@@ -7207,10 +7246,10 @@ describe('Activity while writes are paused', () => {
       const http = createHttp()
       vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(paused, false))
       renderRoute('/activity', http)
-      const card = await screen.findByRole('region', { name: 'Writes are off.' })
+      const card = await screen.findByRole('region', { name: 'Writes off' })
       expect(within(card).getByRole('button', { name: 'Review write permissions' })).toBeEnabled()
       expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
-      expect(screen.queryByText('Writes are on.')).toBeNull()
+      expect(screen.queryByText('Writes on')).toBeNull()
       expect(screen.queryByText(/starting to write/u)).toBeNull()
       expect(screen.queryByRole('button', { name: 'Writes on' })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Writes paused' })).toBeNull()
@@ -7221,7 +7260,7 @@ describe('Activity while writes are paused', () => {
     const http = createHttp()
     vi.mocked(http.getActivity).mockResolvedValue(lapsedWithPlanned(false, true))
     renderRoute('/activity', http)
-    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    const card = await screen.findByRole('region', { name: 'Writes on' })
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent('Writes on')
     expect(
       within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),

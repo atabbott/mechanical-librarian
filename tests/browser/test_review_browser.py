@@ -1151,9 +1151,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # that is what the panel says. It used to claim "No
                 # intervention needed" directly above its own
                 # `3 Waiting for permission`, which is the claim #639 forbids.
-                page.get_by_role(
-                    "heading", name="Writes are off.", exact=True
-                ).wait_for()
+                page.get_by_role("heading", name="Writes off", exact=True).wait_for()
                 expect(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
@@ -1166,9 +1164,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     "Backup checked.",
                     exact=True,
                 ).wait_for()
-                page.get_by_role(
-                    "heading", name="Writes are off.", exact=True
-                ).wait_for()
+                page.get_by_role("heading", name="Writes off", exact=True).wait_for()
                 expect(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
@@ -2022,7 +2018,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         expect(rail.locator(".attention-work-identity strong")).to_have_text(
             "Synthetic Journey"
         )
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
@@ -2037,7 +2033,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         )
         expect(rail.get_by_role("button", name="Clear search")).to_be_visible()
         expect(badge).to_have_text("1 work")
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         search.fill("zzz-no-match")
         expect(status).to_have_text("Found 0 of 1 work needing you")
         expect(badge).to_have_text("1 work")
@@ -2046,7 +2042,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
         expect(rail.locator("header p")).to_have_text("1 work needs you")
         expect(badge).to_have_text("1 work")
-        expect(handoff).to_have_text("3 works are in Library. Writes are off.")
+        expect(handoff).to_have_text("3 works are in Library. Writes are off")
         summary = [query for query in queries if "lens=all" in query]
         assert summary, queries
         assert all("q=" not in query for query in summary), queries
@@ -14992,7 +14988,7 @@ def test_an_activation_keeps_each_library_write_permission():
         apps[0].state.review_application._field_application.begin_drain()
         _schedule_accepted_title(stored["repository"], Path(stored["path"]).parent)
         page.goto(f"{origin}/library")
-        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on.")
+        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on")
         page.get_by_role("link", name="Activity", exact=True).click()
         page.locator(".cm-activity-calm").get_by_text("Writes on").wait_for()
         for phrase in ("Writes are off", "lapsed"):
@@ -15016,7 +15012,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         expect(notice).not_to_contain_text("papers")
         if lapsed == ("papers",):
             # Writes are on only for the library that kept permission.
-            expect(notice).to_contain_text("Writes are on for Reading Room.")
+            expect(notice).to_contain_text("Writes are on for Reading Room")
             expect(
                 notice.get_by_role("link", name="Review write permissions", exact=True)
             ).to_be_visible()

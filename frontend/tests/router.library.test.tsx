@@ -14876,76 +14876,82 @@ describe('Library route', () => {
     expect(http.getLibrary).toHaveBeenCalledTimes(3)
   })
 
-  it('names which library holds permission when only some do, and says readiness once (#1286)', async () => {
-    const view = activity({
-      configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
-        connection: 'primary',
-        library: name,
-        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
-      })),
-      // Research shelf is held for an unexpected write: it cannot be given
-      // permission, so it is never said to need it (#1286 X12).
-      capabilities: ['fiction', 'history', 'research'].map((name) => ({
-        connection: 'primary',
-        library: name,
-        state: name === 'research' ? ('not_ready' as const) : ('allowed' as const),
-        destinations: [
-          {
-            consented: name === 'fiction',
-            destination: 'title' as const,
-            prepared: 1,
-            state:
-              name === 'research' ? ('unexpected_effect_behavior' as const) : ('allowed' as const),
-          },
-        ],
-      })),
-      waiting: {
-        applying: 0,
-        awaiting_permission: 1,
-        awaiting_preparation: 0,
-        held_for_recovery: 0,
-        retrying: 0,
-        scheduled: 0,
-      },
-    })
-    const named = settingsView()
-    const [shelf] = named.document.libraries
-    if (!shelf) throw new Error('the settings fixture configures a library')
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getSettings: vi.fn(async () => ({
-        ...named,
-        document: {
-          ...named.document,
-          libraries: ['fiction', 'history', 'research'].map((name) => ({
-            ...shelf,
-            name,
-            display_name:
-              name === 'fiction'
-                ? 'Fiction Shelf'
-                : name === 'history'
-                  ? 'History Room'
-                  : 'Research Shelf',
-          })),
+  it.each([false, true])(
+    'names mixed permission and held scope while paused: %s (#1286)',
+    async (paused) => {
+      const view = activity({
+        paused,
+        configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
+          connection: 'primary',
+          library: name,
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        })),
+        // Research shelf is held for an unexpected write: it cannot be given
+        // permission, so it is never said to need it (#1286 X12).
+        capabilities: ['fiction', 'history', 'research'].map((name) => ({
+          connection: 'primary',
+          library: name,
+          state: name === 'research' ? ('not_ready' as const) : ('allowed' as const),
+          destinations: [
+            {
+              consented: name === 'fiction',
+              destination: 'title' as const,
+              prepared: 1,
+              state:
+                name === 'research'
+                  ? ('unexpected_effect_behavior' as const)
+                  : ('allowed' as const),
+            },
+          ],
+        })),
+        waiting: {
+          applying: 0,
+          awaiting_permission: 1,
+          awaiting_preparation: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 0,
         },
-      })),
-      getActivityConsent: vi.fn(async () => consentOf(view)),
-      getLibrary: vi.fn(async () => ({ ...library, counts: { ...library.counts, all: 5 } })),
-    }
-    renderRoute('/library?lens=all', http)
+      })
+      const named = settingsView()
+      const [shelf] = named.document.libraries
+      if (!shelf) throw new Error('the settings fixture configures a library')
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getSettings: vi.fn(async () => ({
+          ...named,
+          document: {
+            ...named.document,
+            libraries: ['fiction', 'history', 'research'].map((name) => ({
+              ...shelf,
+              name,
+              display_name:
+                name === 'fiction'
+                  ? 'Fiction Shelf'
+                  : name === 'history'
+                    ? 'History Room'
+                    : 'Research Shelf',
+            })),
+          },
+        })),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => ({ ...library, counts: { ...library.counts, all: 5 } })),
+      }
+      renderRoute('/library?lens=all', http)
 
-    const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are on for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held.',
-    })
-    const notice = heading.closest('section')
-    if (!notice) throw new Error('the handoff notice is a section')
-    // What writes wait on is said once, in one sentence.
-    // Beside a library that already writes, the line says nothing else is.
-    expect(notice).toHaveTextContent('Nothing else is written until you give permission.')
-    expect(notice).not.toHaveTextContent('Review current write permissions')
-    expect(notice).not.toHaveTextContent('Readiness is checked when you open the review.')
-    expect(within(notice).getAllByText(/until you give permission/u)).toHaveLength(1)
-  })
+      const heading = await screen.findByRole('heading', {
+        name: `5 works are in Library. Writes are ${paused ? 'paused' : 'on'} for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held`,
+      })
+      const notice = heading.closest('section')
+      if (!notice) throw new Error('the handoff notice is a section')
+      // What writes wait on is said once, in one sentence.
+      // Beside a library that already writes, the line says nothing else is.
+      expect(notice).toHaveTextContent('Nothing else is written until you give permission.')
+      expect(notice).not.toHaveTextContent('Review current write permissions')
+      expect(notice).not.toHaveTextContent('Readiness is checked when you open the review.')
+      expect(within(notice).getAllByText(/until you give permission/u)).toHaveLength(1)
+    },
+  )
 
   it('offers the completion handoff inside Library with one action for every eligible destination', async () => {
     const user = userEvent.setup()
@@ -15022,7 +15028,7 @@ describe('Library route', () => {
     // One compact notice inside the existing Library flow: what is in Library,
     // what the write state is, and the single action that changes it (#641, #639).
     expect(
-      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off' }),
     ).toBeVisible()
     // The notice reads the narrow consent read, never Activity history (#1236).
     expect(http.getActivity).not.toHaveBeenCalled()
@@ -15058,7 +15064,7 @@ describe('Library route', () => {
     cleanup()
     renderRoute('/library?lens=all&preview=case-1', http)
     expect(
-      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '12 works are in Library. Writes are off' }),
     ).toBeVisible()
     const selectedNotices = document.querySelectorAll('.cm-library-handoff')
     const selectedControls = document.querySelector('header[aria-label="Library controls"]')
@@ -15118,7 +15124,7 @@ describe('Library route', () => {
     const updates = createLiveStream()
     renderRoute('/library?lens=all', http, updates)
     expect(
-      await screen.findByRole('heading', { name: '1 work is in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '1 work is in Library. Writes are off' }),
     ).toBeVisible()
 
     // While live, the `activity` frame is what brings the notice up to date.
@@ -15128,7 +15134,7 @@ describe('Library route', () => {
     })
     expect(
       await screen.findByRole('heading', {
-        name: '1 work is in Library. Writes are on.',
+        name: '1 work is in Library. Writes are on',
       }),
     ).toBeVisible()
     expect(http.getActivityConsent).toHaveBeenCalledTimes(2)
@@ -18672,7 +18678,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     }
     renderRoute('/library?lens=all&attention=open', http)
     expect(
-      await screen.findByRole('heading', { name: 'Counting works in Library… Writes are off.' }),
+      await screen.findByRole('heading', { name: 'Counting works in Library… Writes are off' }),
     ).toBeVisible()
     expect(badge()).toHaveTextContent(/^…$/u)
     expect(worksStatus()).toHaveTextContent(/^Loading count…$/u)
@@ -18680,7 +18686,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(document.body.textContent).not.toMatch(/\b0 works?\b/u)
     await act(async () => release?.(counted(2, 5)))
     expect(
-      await screen.findByRole('heading', { name: '5 works are in Library. Writes are off.' }),
+      await screen.findByRole('heading', { name: '5 works are in Library. Writes are off' }),
     ).toBeVisible()
     expect(badge()).toHaveTextContent(/^2 works$/u)
   })
@@ -18693,7 +18699,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       getLibrary: vi.fn(async () => Promise.reject(new Error('synthetic library failure'))),
     }
     renderRoute('/library?lens=all', http)
-    expect(await screen.findByRole('heading', { name: 'Writes are off.' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Writes are off' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Attention' })).toBeVisible()
     expect(badge()).toBeNull()
     expect(worksStatus()).toHaveTextContent(/^Count unavailable$/u)
@@ -18736,7 +18742,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     renderRoute('/library?lens=all', http)
 
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are off.',
+      name: '5 works are in Library. Writes are off',
     })
     await waitFor(() =>
       expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
@@ -18746,55 +18752,64 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
   })
 
-  it('states a lapse beside a library that kept its permission (#1370)', async () => {
-    const view = activity({
-      configured_libraries: ['fiction', 'history'].map((library) => ({
-        connection: 'primary',
-        library,
-        prepared: null,
-      })),
-      capabilities: ['fiction', 'history'].map((library) => ({
-        connection: 'primary',
-        library,
-        state: 'allowed',
-        destinations: [
-          {
-            consented: library === 'fiction',
-            destination: 'title' as const,
-            prepared: 0,
-            state: 'allowed',
-          },
-        ],
-      })),
-      lapsed_consents: [{ connection: 'primary', library: 'history', reason: 'policy_changed' }],
-    })
-    const http: ReviewHttp = {
-      ...createHttp(),
-      getActivityConsent: vi.fn(async () => consentOf(view)),
-      getLibrary: vi.fn(async () => counted(0, 5)),
-    }
-    renderRoute('/library?lens=all', http)
+  it.each([false, true])(
+    'states a lapse beside kept permission with an empty queue (paused: %s, #1370)',
+    async (paused) => {
+      const view = activity({
+        paused,
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        configured_libraries: ['fiction', 'history'].map((library) => ({
+          connection: 'primary',
+          library,
+          prepared: null,
+        })),
+        capabilities: ['fiction', 'history'].map((library) => ({
+          connection: 'primary',
+          library,
+          state: 'allowed',
+          destinations: [
+            {
+              consented: library === 'fiction',
+              destination: 'title' as const,
+              prepared: 0,
+              state: 'allowed',
+            },
+          ],
+        })),
+        lapsed_consents: [{ connection: 'primary', library: 'history', reason: 'policy_changed' }],
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
 
-    // Writes are enabled only for the library that kept permission (#1370).
-    const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are on for fiction.',
-    })
-    expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
-      'Write permission for history lapsed because it was given under a policy that is no longer active.',
-    )
-    expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
-  })
+      // Writes are enabled only for the library that kept permission (#1370).
+      const heading = await screen.findByRole('heading', {
+        name: `5 works are in Library. Writes are ${paused ? 'paused' : 'on'} for fiction`,
+      })
+      expect(heading.closest('.cm-library-handoff')).not.toHaveTextContent(
+        '0 prepared changes wait',
+      )
+      expect(heading).not.toHaveTextContent(paused ? 'Writes are on' : 'Writes are paused')
+      expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
+        'Write permission for history lapsed because it was given under a policy that is no longer active.',
+      )
+      expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
+    },
+  )
 
   it.each([
     [
       true,
-      '5 works are in Library. Writes are paused.',
+      '5 works are in Library. Writes are paused',
       '2 prepared changes wait until you resume writes.',
       'Writes paused',
     ],
     [
       false,
-      '5 works are in Library. Writes are on.',
+      '5 works are in Library. Writes are on',
       '2 prepared changes are ready to write.',
       'Writes on',
     ],
@@ -18886,7 +18901,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       if (held) {
         // A library that still holds permission writes them (control).
         const heading = await screen.findByRole('heading', {
-          name: '5 works are in Library. Writes are on for fiction.',
+          name: '5 works are in Library. Writes are on for fiction',
         })
         const notice = heading.closest<HTMLElement>('.cm-library-handoff')
         if (!notice) throw new Error('the heading renders inside the notice')
@@ -18894,7 +18909,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
         return
       }
       const heading = await screen.findByRole('heading', {
-        name: '5 works are in Library. Writes are off.',
+        name: '5 works are in Library. Writes are off',
       })
       const notice = heading.closest<HTMLElement>('.cm-library-handoff')
       if (!notice) throw new Error('the heading renders inside the notice')
@@ -18947,7 +18962,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     // Permission kept for a library whose every destination is suspended
     // writes nothing, so the lapse beside it does not read as writes enabled.
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are off. Writes to fiction are held.',
+      name: '5 works are in Library. Writes are off. Writes to fiction are held',
     })
     const notice = heading.closest('.cm-library-handoff')
     expect(notice).not.toHaveTextContent('Writes are on')
@@ -19265,7 +19280,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       getActivityConsent: vi.fn(async () => consentOf(view)),
     }
     renderRoute('/library?lens=all', http)
-    await screen.findByRole('heading', { name: '1 work is in Library. Writes are off.' })
+    await screen.findByRole('heading', { name: '1 work is in Library. Writes are off' })
     const header = document.querySelector('header[aria-label="Library controls"]')
     const toggle = screen.getByRole('button', { name: 'Attention 1 work' })
     const children = () => [...(header?.children ?? [])].map((child) => child.className)

@@ -787,6 +787,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     permission ? { ...data, ...permission } : data,
     enabled.map((item) => item.library),
     names.name,
+    data.paused,
   )
   // A library that already writes makes the off line say "Nothing else", as
   // Library's write notice does.
@@ -917,6 +918,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       </>
       {view === 'permissions' ? (
         <ActivityWritePermissions
+          paused={data.paused}
           discarded={Boolean(discarded)}
           requested={permissionRequest !== null}
           permissions={permissions}

@@ -17,9 +17,11 @@ import type { PermissionCheck } from './ActivityPermissionCheck'
 
 // A library whose every destination already holds permission has writes
 // enabled; it is not still waiting for consent (#1286).
-const capabilityLabel = (state: CapabilityState, consented: boolean) =>
+const capabilityLabel = (state: CapabilityState, consented: boolean, paused: boolean) =>
   consented
-    ? 'Writes on'
+    ? paused
+      ? 'Permission granted'
+      : 'Writes on'
     : {
         allowed: 'Ready',
         partially_allowed: 'Some fields are ready',
@@ -28,6 +30,7 @@ const capabilityLabel = (state: CapabilityState, consented: boolean) =>
       }[state]
 
 export const ActivityWritePermissions = ({
+  paused,
   discarded,
   requested,
   permissions,
@@ -49,6 +52,7 @@ export const ActivityWritePermissions = ({
   cancel,
   confirm,
 }: {
+  paused: boolean
   /** Whether the last draft was discarded because its consent basis changed. */
   discarded: boolean
   /** Whether a check has been requested since the review opened or the library changed. */
@@ -148,7 +152,7 @@ export const ActivityWritePermissions = ({
                   ? 'Backup not confirmed'
                   : libraryWritesHeld(destinations)
                     ? 'Writes held'
-                    : capabilityLabel(state, consented)}
+                    : capabilityLabel(state, consented, paused)}
               </small>
             </label>
             <div className="activity-permission-summary">
@@ -192,7 +196,7 @@ export const ActivityWritePermissions = ({
                     <span>{destinationLabel(entry.destination)}</span>
                     <small>
                       {writesEnabled(entry)
-                        ? `Writes on · ${entry.prepared.toLocaleString('en-US')} prepared`
+                        ? `${paused ? 'Permission granted' : 'Writes on'} · ${entry.prepared.toLocaleString('en-US')} prepared`
                         : entry.state === 'allowed'
                           ? `Included · ${entry.prepared.toLocaleString('en-US')} prepared`
                           : `${entry.consented ? 'Writes held' : 'Excluded'}: ${destinationReason(entry.state, lapsed)}`}
@@ -255,7 +259,7 @@ export const ActivityWritePermissions = ({
                     )
                     return fields.length
                       ? [
-                          `${label}: ${fields.map((entry) => destinationLabel(entry.destination)).join(', ')}`,
+                          `${label === 'Writes on' && paused ? 'Permission granted' : label}: ${fields.map((entry) => destinationLabel(entry.destination)).join(', ')}`,
                         ]
                       : []
                   }),

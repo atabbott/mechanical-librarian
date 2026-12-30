@@ -264,19 +264,16 @@ export const BackgroundActivity = ({
     setPreviousRequest(sourceRequest)
     if (sourceRequest) setOpen(true)
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!sourceRequest) return
     opener.current = sourceRequest.opener
-    const frame = requestAnimationFrame(() => {
-      const heading = document.getElementById('source-lookups-heading')
-      heading?.focus({ preventScroll: true })
-      const panel = popover.current
-      if (heading && panel) {
-        panel.scrollTop +=
-          heading.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16
-      }
-    })
-    return () => cancelAnimationFrame(frame)
+    const heading = document.getElementById('source-lookups-heading')
+    heading?.focus({ preventScroll: true })
+    const panel = popover.current
+    if (heading && panel) {
+      panel.scrollTop +=
+        heading.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16
+    }
   }, [sourceRequest])
   const shown = useRef(false)
   const throttling = data?.provider_throttling ?? null

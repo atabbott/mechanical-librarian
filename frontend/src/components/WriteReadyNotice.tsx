@@ -77,12 +77,15 @@ export const WriteReadyNotice = () => {
   // Writes are off only for the libraries still waiting on permission; beside
   // one that holds it, the heading says which is which, and a held one is
   // named as held (#1286).
-  const offFor = writesOffSentence(data, holding, names.name)
+  const offFor = writesOffSentence(data, holding, names.name, data.paused)
   const preparing = Boolean(preparation?.active)
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Activity offers Resume writes only beside a library holding permission,
   // as its write card says (#2260).
-  const pausedReady = consent.state === 'enabled' && data.paused && holding.length > 0
+  const pausedReady =
+    (consent.state === 'enabled' || consent.state === 'complete') &&
+    data.paused &&
+    holding.length > 0
   const inLibrary =
     works !== undefined
       ? `${String(works)} ${works === 1 ? 'work is' : 'works are'} in Library. `
@@ -97,7 +100,7 @@ export const WriteReadyNotice = () => {
         : consent.state === 'applying'
           ? 'Writing prepared changes.'
           : pausedReady
-            ? `${inLibrary}Writes are paused.`
+            ? `${inLibrary}Writes are paused${enabledFor}.`
             : `${inLibrary}Writes are on${enabledFor}.`
   const copy =
     consent.state === 'off'
@@ -118,7 +121,7 @@ export const WriteReadyNotice = () => {
       aria-live="polite"
     >
       <div>
-        <h2 id="library-handoff-title">{heading}</h2>
+        <h2 id="library-handoff-title">{heading.replace(/\.$/u, '')}</h2>
         <p>{copy}</p>
       </div>
       <div className="cm-library-handoff-action">
