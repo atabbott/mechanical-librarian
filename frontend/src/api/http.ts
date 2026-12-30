@@ -1513,6 +1513,7 @@ export type ActivityTransitionView = ResponseSchema<'_ActivityTransition'>
 export type ActivityTransitionsView = ResponseSchema<'_ActivityTransitions'>
 export interface ActivitySearch {
   q?: string
+  result?: 'stopped'
   eventType: 'all' | ActivityEventType
   rangeDays: 7 | 30 | 90
   page: number
@@ -2833,6 +2834,7 @@ export class ReviewApiClient implements ReviewHttp {
     if (search) {
       if (search.q) p.set('q', search.q)
       p.set('event_type', search.eventType)
+      if (search.result) p.set('result', search.result)
       p.set('range_days', String(search.rangeDays))
       p.set('page', String(search.page))
       p.set('page_size', String(search.pageSize))

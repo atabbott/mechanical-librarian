@@ -86,7 +86,6 @@ export function ActivityStatusCopy({
   recoveryCount,
   dormantRecovery,
   ownerAction,
-  filtered,
   throttled,
   throttleRemedy,
   reviewerPause,
@@ -103,8 +102,6 @@ export function ActivityStatusCopy({
   dormantRecovery: number
   /** Changes stopped until the owner acts on their ledger entry (#1430). */
   ownerAction: number
-  /** A search or event-type filter can hide that entry as the range can (#1542). */
-  filtered: boolean
   throttled: boolean
   throttleRemedy: boolean
   /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
@@ -175,8 +172,8 @@ export function ActivityStatusCopy({
               ? 'Affected works are held until they can be checked again.'
               : ownerAction
                 ? ownerAction === 1
-                  ? `Its entry in Events, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
-                  : `Each one’s entry in Events, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                  ? 'This change won’t retry on its own. Open Details to see what to do.'
+                  : 'These changes won’t retry on their own. Open Details to see what to do.'
                 : throttled
                   ? throttleRemedy
                     ? 'A source needs its API key added or checked. Its lookups wait until then.'

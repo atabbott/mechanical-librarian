@@ -1384,12 +1384,12 @@ describe('Activity route', () => {
     [
       1,
       'A stopped change needs you',
-      'Its entry in Events, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, widen the range.',
+      'This change won’t retry on its own. Open Details to see what to do.',
     ],
     [
       2,
       '2 stopped changes need you',
-      'Each one’s entry in Events, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, widen the range.',
+      'These changes won’t retry on their own. Open Details to see what to do.',
     ],
   ])(
     'never reads calm while %i changes wait on the owner',
@@ -1594,18 +1594,43 @@ describe('Activity route', () => {
   })
 
   it.each([
-    ['no filter', '/activity', 'widen the range.'],
-    ['a search', '/activity?q=title', 'widen the range or clear filters.'],
-    ['an event type', '/activity?eventType=safety', 'widen the range or clear filters.'],
-  ])('says how to find a stopped change hidden by %s (#1542)', async (_name, path, ending) => {
+    ['no filter', '/activity'],
+    ['a search', '/activity?q=title'],
+    ['an event type', '/activity?eventType=review&rangeDays=7&page=5'],
+  ])('opens stopped changes beyond %s and clears the filter (#1542)', async (_name, path) => {
+    const user = userEvent.setup()
     const http: ReviewHttp = {
       ...createHttp(),
-      getActivity: vi.fn(async () => activity({ owner_action_required: 1 })),
+      getActivity: vi.fn(async (search?: ActivitySearch) =>
+        activity({
+          owner_action_required: 1,
+          events: search?.result === 'stopped' ? stoppedWrite('retry_stopped').events : [],
+        }),
+      ),
     }
     renderRoute(path, http)
-
-    const detail = await screen.findByText(/^Its entry in Events, marked Closed/u)
-    expect(detail.textContent.endsWith(`If it is not listed, ${ending}`)).toBe(true)
+    const link = await screen.findByRole('link', { name: 'View stopped changes' })
+    const events = screen.getByRole('heading', { name: 'Events' })
+    expect(link.compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.click(link)
+    expect(await screen.findByText('Stopped Work')).toBeVisible()
+    expect(screen.getByText('Stopped changes · Last 90 days')).toBeVisible()
+    expect(vi.mocked(http.getActivity).mock.calls.at(-1)?.[0]).toEqual({
+      eventType: 'all',
+      rangeDays: 90,
+      page: 1,
+      pageSize: 25,
+      result: 'stopped',
+    })
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Events' })).toHaveFocus())
+    await user.click(screen.getByRole('button', { name: 'Clear filter' }))
+    await waitFor(() => expect(screen.queryByText('Stopped Work')).toBeNull())
+    expect(vi.mocked(http.getActivity).mock.calls.at(-1)?.[0]).toEqual({
+      eventType: 'all',
+      rangeDays: 90,
+      page: 1,
+      pageSize: 25,
+    })
   })
 
   it('stays calm when nothing waits on the owner', async () => {

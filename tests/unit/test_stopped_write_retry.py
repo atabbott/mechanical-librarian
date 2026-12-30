@@ -450,10 +450,21 @@ def test_after_its_last_round_a_write_waits_for_the_owner(
 def test_try_again_gives_one_more_send_and_keeps_the_count(
     effects: _EffectEnvironment,
 ) -> None:
+    def waiting(since: int = 0) -> object:
+        return effects.repository.field_effect_activity_page(
+            stopped_in=(("primary", "books"),),
+            search=None,
+            event_type="all",
+            occurred_after=since,
+            page=1,
+            page_size=25,
+        )["total"]
+
     operation = _plan(effects, destination="publisher", suffix="a")
     plan_id = operation.plan.plan_id
     _current_case(effects, operation)
     _stop_rounds(effects, operation, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS - 1)
+    assert waiting() == 0
     with pytest.raises(FieldEffectError, match="not_retryable"):
         effects.repository.retry_stopped_field_effect(plan_id, effects.clock())
     effects.clock.value += 2 * 86_400
@@ -464,7 +475,10 @@ def test_try_again_gives_one_more_send_and_keeps_the_count(
     assert _word(effects) == "needs_owner"
 
     sent = _sent(effects)
+    assert waiting() == 1
+    assert waiting(effects.clock() + 1) == 0
     retried = effects.service.retry_stopped(plan_id)
+    assert waiting() == 0
     assert (retried.state, retried.failure, retried.attempt) == ("retryable", None, 2)
     assert (_word(effects), _owner_count(effects)) == ("ok", 0)
     effects.target.fail_next = True
@@ -475,10 +489,12 @@ def test_try_again_gives_one_more_send_and_keeps_the_count(
     )
     # The count was not reset: one more stop waits for the owner at once.
     assert (_word(effects), _owner_count(effects)) == ("needs_owner", 1)
+    assert waiting() == 1
     retried = effects.service.retry_stopped(plan_id)
     effects.clock.value += 1
     assert effects.service.apply(plan_id).state == "verified"
     assert len(sent) == 2
+    assert waiting() == 0
     assert (_word(effects), _owner_count(effects)) == ("ok", 0)
     with pytest.raises(FieldEffectError, match="not_retryable"):
         effects.repository.retry_stopped_field_effect(plan_id, effects.clock())

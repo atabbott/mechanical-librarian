@@ -954,14 +954,23 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     assert settings_box["x"] + settings_box["width"] <= (
                         navigation_box["x"] + navigation_box["width"]
                     )
+                    # A connection that needs the owner's attention comes
+                    # first even on a narrow phone. The history still fits
+                    # its window once the owner reaches it.
                     assert (
                         heading_box["y"]
+                        < notice_box["y"]
                         < ledger_heading_box["y"]
                         < controls_box["y"]
                         < first_row_box["y"]
-                        < notice_box["y"]
                     ), state
-                    assert first_row_box["y"] < 844, state
+                    assert notice_box["y"] >= 0, state
+                    assert notice_box["y"] + notice_box["height"] <= 844, state
+                    ledger_heading.evaluate(
+                        "node => node.scrollIntoView({block: 'start'})"
+                    )
+                    first_row_box = first_row.bounding_box()
+                    assert first_row_box is not None
                     assert (
                         min(first_row_box["y"] + first_row_box["height"], 844)
                         - max(first_row_box["y"], 0)
@@ -6808,10 +6817,9 @@ def test_library_handoff_arrives_with_the_works() -> None:
 
 
 def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
-    """The Activity card follows the status box above the Ledger on a wide
-    screen and, on a phone where the Ledger comes first, follows the Ledger
-    and the status box in full; a finished run's line sits in its box beside
-    its button, never in it, and no width scrolls sideways (#1335)."""
+    """Status and the Library progress card precede Events at all widths.
+    A finished run's line sits in its box beside its button, never in it,
+    and no width scrolls sideways (#1335)."""
 
     def progress(page: Page, state: str) -> None:
         def fulfill(route: Route) -> None:
@@ -6872,14 +6880,11 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
             status = page.locator(".cm-activity-status").bounding_box()
             assert mine is not None and ledger_box is not None and status is not None
             assert mine["y"] >= status["y"] + status["height"] - 1, (width, mine)
-            if width > 760:
-                assert mine["y"] + mine["height"] <= ledger_box["y"] + 1, (width, mine)
-            else:
-                # The phone puts the Ledger first; the card follows it.
-                assert mine["y"] >= ledger_box["y"] + ledger_box["height"] - 1, (
-                    width,
-                    mine,
-                )
+            assert mine["y"] + mine["height"] <= ledger_box["y"] + 1, (width, mine)
+            assert ledger.evaluate(
+                """events => !!(document.querySelector('.activity-library-progress')
+                    .compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING)"""
+            )
             _fits_its_container(page, ".activity-library-progress", width)
             no_sideways_scroll(page, width)
             page.close()

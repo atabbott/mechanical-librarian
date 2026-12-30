@@ -346,6 +346,7 @@ class ContinuousFieldEffectRepository(Protocol):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -2001,6 +2002,7 @@ class ContinuousGuardedApplication:
         self,
         *,
         search: str | None = None,
+        result: Literal["stopped"] | None = None,
         event_type: str = "all",
         range_days: int = 30,
         page: int = 1,
@@ -2014,6 +2016,7 @@ class ContinuousGuardedApplication:
             )
             or event_type
             not in {"all", "review", "policy", "metadata", "safety", "unknown"}
+            or result not in (None, "stopped")
             or range_days not in {7, 30, 90}
             or type(page) is not int
             or not 1 <= page <= 1_000_000
@@ -2024,6 +2027,7 @@ class ContinuousGuardedApplication:
             return self._activity_snapshot(
                 lambda: self._activity_projection(
                     normalized_search=normalized_search,
+                    result=result,
                     event_type=event_type,
                     range_days=range_days,
                     page=page,
@@ -2412,6 +2416,7 @@ class ContinuousGuardedApplication:
         self,
         *,
         normalized_search: str | None,
+        result: Literal["stopped"] | None,
         event_type: str,
         range_days: int,
         page: int,
@@ -2422,6 +2427,7 @@ class ContinuousGuardedApplication:
         data = self._repository.field_effect_activity_summary(self._libraries)
         page_projection = self._repository.field_effect_activity_page(
             search=normalized_search,
+            stopped_in=self._libraries if result == "stopped" else None,
             event_type=event_type,
             occurred_after=max(0, self._clock() - range_days * 86_400),
             page=page,

@@ -6700,6 +6700,7 @@ def _register_activity_routes(
     )
     def activity_status(
         q: str | None = Query(default=None),
+        result: Literal["stopped"] | None = Query(default=None),
         event_type: Literal[
             "all", "review", "policy", "metadata", "safety", "unknown"
         ] = Query(default="all"),
@@ -6724,6 +6725,7 @@ def _register_activity_routes(
             _field_effect_call(
                 lambda: application.activity(
                     search=q,
+                    result=result,
                     event_type=event_type,
                     range_days=range_days,
                     page=page,

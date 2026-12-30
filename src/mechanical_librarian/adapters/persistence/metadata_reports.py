@@ -1405,6 +1405,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -1412,6 +1413,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_page(
             search=search,
+            stopped_in=stopped_in,
             event_type=event_type,
             occurred_after=occurred_after,
             page=page,

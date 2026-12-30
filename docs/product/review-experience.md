@@ -575,7 +575,10 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity is always in the masthead, with no badge. While a change waits for
+Activity puts current status and write permissions before Events at every
+width. View stopped changes opens Events on changes still waiting for you
+from the last 90 days. Older changes can still count toward the total.
+Clear filter returns to all event types. While a change waits for
 you, the page never says no action is needed. Pausing writes and removing a library's write
 permission are in a section you open. An upgrade's notice here and in
 Attention says what it kept, asked again and set aside, and names any field
