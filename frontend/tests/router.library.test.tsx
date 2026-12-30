@@ -3993,7 +3993,15 @@ describe('Library route', () => {
     if (fails) {
       const failed = answer
       answer = held()
-      await act(async () => failed.reject(new Error('offline')))
+      failed.reject(new Error('offline'))
+      // The page has shown the failure, with no read under way, before the retry.
+      await waitFor(() =>
+        expect(queryClient.getQueryState(['library', 'all', 'Added Book', null])).toMatchObject({
+          status: 'error',
+          fetchStatus: 'idle',
+        }),
+      )
+      await act(() => new Promise<void>((done) => setTimeout(done, 20)))
       expect(router.state.location.search).toEqual(search)
       await act(async () => void queryClient.refetchQueries({ queryKey: ['library', 'all'] }))
     }
