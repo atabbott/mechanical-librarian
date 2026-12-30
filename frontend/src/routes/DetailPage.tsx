@@ -17,7 +17,7 @@ import type {
   HistoryView,
   TargetDestination,
 } from '../api/http'
-import { BuildMismatchError, CLEARED_TEXT, displayValue, isClear } from '../api/http'
+import { ApiError, BuildMismatchError, CLEARED_TEXT, displayValue, isClear } from '../api/http'
 import { humanReasons, keptFromSentence } from '../fieldReasons'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { railOffers } from '../reviewChoiceCounts'
@@ -457,6 +457,7 @@ function DiagnosticRead({
   loading,
   read,
   more,
+  shown,
   complete,
 }: {
   label: 'Evidence' | 'History'
@@ -464,6 +465,7 @@ function DiagnosticRead({
   loading: boolean
   read: () => Promise<unknown>
   more?: boolean
+  shown: boolean
   complete?: string
 }) {
   const area = useRef<HTMLDivElement>(null)
@@ -486,7 +488,9 @@ function DiagnosticRead({
       ) : error ? (
         <div className="diagnostic-read-failure">
           <span role="alert">
-            {more ? 'Could not load more evidence.' : `${label} could not be loaded.`}
+            {more
+              ? 'Could not load more evidence.'
+              : `${label} could not be ${shown ? 'refreshed' : 'loaded'}.`}
           </span>
           <button type="button" aria-disabled={loading || undefined} onClick={request}>
             Try again
@@ -556,6 +560,12 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
         fieldObservations.length > 0 || withheldReason !== null,
     )
   const missingLineageCount = evidence.data?.pages[0]?.missingLineageCount ?? 0
+  // A page's place is refused once the evidence under it changed, so only
+  // reading the pages again can go on from there.
+  const refusedPage =
+    evidence.isFetchNextPageError &&
+    evidence.error instanceof ApiError &&
+    evidence.error.status === 400
   const nextPage = evidence.hasNextPage && !evidence.isRefetchError
   if (!data.current)
     return (
@@ -671,8 +681,9 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
             label="Evidence"
             error={evidence.error}
             loading={evidence.isFetching}
+            shown={evidence.data !== undefined}
             more={nextPage}
-            read={() => (nextPage ? evidence.fetchNextPage() : evidence.refetch())}
+            read={() => (nextPage && !refusedPage ? evidence.fetchNextPage() : evidence.refetch())}
             complete={evidence.data && evidenceFields.length ? 'All evidence is shown.' : ''}
           />
           {sourceLedger.length ? (
@@ -725,6 +736,7 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
             label="History"
             error={history.error}
             loading={history.isFetching}
+            shown={history.data !== undefined}
             read={() => history.refetch()}
           />
         </section>

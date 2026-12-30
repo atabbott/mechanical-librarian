@@ -25,7 +25,7 @@ import {
   fileHealthLabels,
   isFileHealthKind,
 } from '../labels'
-import { useLibraryName } from '../libraryNames'
+import { useLibraryName, useSettingsRead } from '../libraryNames'
 import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { boundedSearchName, workCount } from '../libraryWork'
@@ -72,8 +72,11 @@ function Finding({ label, reason, recovery }: { label: string; reason: string; r
 // The browser address is optional. A catalogue id belongs in the encoded
 // link only. Empty and dot segments cannot name an item on a browser path.
 function LocateBook({ work }: { work: FileHealthWork }) {
+  const { http } = useReviewContext()
   const { item } = work.address
   const supported = item.trim() !== '' && item !== '.' && item !== '..'
+  // Until Settings is read, whether an address is missing is not known.
+  const settingsRead = useSettingsRead(http, supported).data !== undefined
   const page = useAudiobookshelfPage(supported ? work.address : undefined)
   const unreadable = work.excluded?.reason === 'title_unreadable'
   const term = unreadable || work.title === 'Preparation unavailable' ? work.authors[0] : work.title
@@ -101,7 +104,9 @@ function LocateBook({ work }: { work: FileHealthWork }) {
               </>
             ) : null}
           </p>
-          {supported ? (
+          {!supported ? (
+            <p>No direct link is available for this item.</p>
+          ) : settingsRead ? (
             <p>
               Check the Browser address in{' '}
               <Link to="/settings" search={{ group: 'connection' }}>
@@ -109,9 +114,7 @@ function LocateBook({ work }: { work: FileHealthWork }) {
               </Link>{' '}
               to open this item directly.
             </p>
-          ) : (
-            <p>No direct link is available for this item.</p>
-          )}
+          ) : null}
         </>
       )}
     </div>

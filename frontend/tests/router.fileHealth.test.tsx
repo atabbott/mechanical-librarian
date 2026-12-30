@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { ReviewApiClient } from '../src/api/http'
+import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { FileHealthKind, FileHealthView, FileHealthWork, ReviewHttp } from '../src/api/http'
 import { excludedGuidance, fileHealthLabels } from '../src/labels'
 import { invalidationKeys } from '../src/liveInvalidation'
@@ -209,6 +209,7 @@ describe('Library → File health route (#1343)', () => {
         },
       ],
     }))
+    http.getSettings = vi.fn(async () => settingsView())
     renderRoute(entry, http)
     await user.click(await screen.findByRole('button', { name: 'Locate book, Untitled' }))
     const handoff = screen.getByText(/In Audiobookshelf, open/)
@@ -216,10 +217,21 @@ describe('Library → File health route (#1343)', () => {
     expect(handoff).toHaveTextContent('Check for EPUB files.')
     expect(document.body).not.toHaveTextContent('hidden-item-1')
     expect(screen.queryByRole('link', { name: 'Open in Audiobookshelf' })).toBeNull()
-    expect(within(await works('All')).getByRole('link', { name: 'Settings' })).toHaveAttribute(
-      'href',
-      expect.stringContaining('group=connection'),
-    )
+    expect(
+      await within(await works('All')).findByRole('link', { name: 'Settings' }),
+    ).toHaveAttribute('href', expect.stringContaining('group=connection'))
+  })
+
+  it('does not say an address is missing while Settings cannot be read', async () => {
+    const user = userEvent.setup()
+    const http = fileHealthHttp(paged(1))
+    http.getSettings = vi.fn(async () => {
+      throw new ApiError(503, 'unavailable')
+    })
+    renderRoute(entry, http)
+    await user.click(await screen.findByRole('button', { name: 'Locate book, Work 1' }))
+    expect(screen.getByText(/In Audiobookshelf, open/)).toBeVisible()
+    expect(screen.queryByText(/Check the Browser address/)).toBeNull()
   })
 
   it('lists each kind with its works, and each work with what was found and what to do', async () => {

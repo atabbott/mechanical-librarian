@@ -439,6 +439,41 @@ describe('Library review ownership', () => {
     ])
   })
 
+  it('reads the evidence again when the next page is refused', async () => {
+    const user = userEvent.setup()
+    const page = (observation: string, nextCursor?: string) => ({
+      items: [
+        {
+          destinations: ['title' as const],
+          language: null,
+          observation,
+          role: 'local_presence' as const,
+          source: 'This library',
+        },
+      ],
+      ...(nextCursor ? { nextCursor } : {}),
+      missingLineageCount: 0,
+      sourceLedger: [],
+    })
+    const getEvidence = vi
+      .fn<ReviewHttp['getEvidence']>()
+      .mockResolvedValueOnce(page('Title: First title', 'old-place'))
+      .mockRejectedValueOnce(new ApiError(400, 'request'))
+      .mockResolvedValueOnce(page('Title: First title', 'new-place'))
+      .mockResolvedValueOnce(page('Title: Second title'))
+    renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
+    await user.click(await screen.findByRole('button', { name: 'Load more evidence' }))
+    await user.click(await screen.findByRole('button', { name: 'Try again' }))
+    await user.click(await screen.findByRole('button', { name: 'Load more evidence' }))
+    expect(await screen.findByText('Second title')).toBeVisible()
+    expect(getEvidence.mock.calls.map(([, cursor]) => cursor)).toEqual([
+      undefined,
+      'old-place',
+      undefined,
+      'new-place',
+    ])
+  })
+
   it('renders semantic evidence, limitations, provider outcomes, and pagination', async () => {
     const getEvidence = vi.fn<ReviewHttp['getEvidence']>(async (_id, cursor) =>
       cursor

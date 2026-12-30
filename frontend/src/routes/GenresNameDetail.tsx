@@ -190,18 +190,20 @@ function NameWorks({
   library,
   total,
   list,
+  reading,
   refresh,
 }: {
   name: OpenName
   library: string
   total: number
   list: readonly GenreWork[]
+  reading: boolean
   refresh: () => void
 }) {
   const { http } = useReviewContext()
   const [expanded, setExpanded] = useState(false)
   const more = useInfiniteQuery({
-    queryKey: ['genres', 'works', library, name.token, 'more', total],
+    queryKey: ['genres', 'works', library, name.token, 'more'],
     initialPageParam: 2,
     queryFn: (context) =>
       http.getGenreWorks(
@@ -216,11 +218,20 @@ function NameWorks({
     gcTime: 0,
   })
   const extra = more.data?.pages.flatMap((page) => page.works) ?? []
-  const shown = expanded ? [...list, ...extra] : list
+  const every = expanded && total > list.length ? [...list, ...extra] : list
+  const shown = every.filter(
+    (work, at) => every.findIndex((other) => other.work_id === work.work_id) === at,
+  )
+  // A write to a work that holds the name reads both lists again, and they
+  // answer apart, so they are compared only once neither is being read.
   const changed =
-    expanded &&
+    every !== list &&
+    !reading &&
+    !more.isFetching &&
     ((more.data?.pages.some((page) => page.total !== total || !page.works.length) ?? false) ||
-      new Set(shown.map((work) => work.work_id)).size !== shown.length)
+      shown.length !== every.length)
+  // A reread of what is shown keeps the button's words.
+  const loading = more.isFetching && (!more.data || more.isFetchingNextPage || more.isError)
   const remaining = total - shown.length
   const links = useRef<HTMLOListElement>(null)
   const action = useRef<HTMLButtonElement>(null)
@@ -270,8 +281,8 @@ function NameWorks({
             onClick={() => {
               if (more.isFetching) return
               if (changed) {
-                setExpanded(false)
                 refresh()
+                void more.refetch()
               } else if (!expanded) {
                 next.current = list.length
                 setExpanded(true)
@@ -284,7 +295,7 @@ function NameWorks({
           >
             {changed
               ? 'Reload works'
-              : more.isFetching
+              : loading
                 ? 'Loading works…'
                 : expanded && more.isError
                   ? 'Try again'
@@ -1000,11 +1011,12 @@ export function NameDetail({
       />
       {held.data ? (
         <NameWorks
-          key={`${held.data.library}:${String(holding)}`}
+          key={held.data.library}
           name={name}
           library={held.data.library}
           total={holding}
           list={held.data.works}
+          reading={held.isFetching}
           refresh={() => void held.refetch()}
         />
       ) : null}

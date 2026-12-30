@@ -2286,8 +2286,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
 .source-lookups-outcome[role='alert'] { color:var(--danger); }
 
 /* Library progress (#1335): Activity's card, after the status box and above
-   the Ledger (on a phone, where the Ledger comes first, after both), and the
-   line in a finished run's box at the top of Works. */
+   Events at every width, and the line in a finished run's box at the top of Works. */
 .cm-activity-route > .activity-library-progress { min-width:0; margin:0 0 1rem; padding:1rem 1.15rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
 .activity-library-progress h2 { margin:0 0 .5rem; font:700 1.45rem/1.2 Georgia,'Times New Roman',serif; letter-spacing:-.015em; }
 .activity-library-progress h3 { margin:1rem 0 .35rem; color:var(--soft); font-size:.8rem; font-weight:700; }
