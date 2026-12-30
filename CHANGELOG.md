@@ -577,6 +577,13 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- Settings, Policy and field drafts stay in the tab as you browse (#3022).
+- Correct a title starting with its current text (#3022).
+- On phones, a completed run leaves more room for books (#3022).
+- Policy has a section picker and a discard action (#3022).
+- Settings keeps later edits and save results on return, asks before leaving
+  a key save, and protects acknowledged saves from older reads (#3018).
+- When a work is replaced, Library clears its old drafts on your return (#3022).
 - **Derived regeneration required.** Audiobookshelf keeps the capitals it
   already has for an author, so a write that changed only capitals was never
   confirmed. Your names entry now records an author the work already has in

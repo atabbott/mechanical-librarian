@@ -1,3 +1,4 @@
+import { useWorkDrafts } from '../sessionDraft'
 import { useLayoutEffect, useRef } from 'react'
 import type { ComponentPropsWithRef, RefObject, SyntheticEvent } from 'react'
 import { Link, createLink } from '@tanstack/react-router'
@@ -309,9 +310,16 @@ const LibraryWorkRow = ({
   lens: LibraryLens
   selectedWorkRow: boolean
   retained: boolean
-  select: (work: LibraryWorkView) => Promise<void>
+  select: (work: LibraryWorkView, field?: string) => Promise<void>
   workIntent: (work: LibraryWorkView) => void
 }) => {
+  const draftFields = useWorkDrafts(work.reviewCaseId)
+  const pendingDraft =
+    draftFields.length === 1 && draftFields[0] === 'title'
+      ? 'Title draft'
+      : draftFields.length
+        ? 'Unsaved draft'
+        : null
   const needsAttention = work.attentionCount > 0
   // A published report is not a failure. The row for a work
   // that stopped before producing one has nothing to open and
@@ -388,6 +396,7 @@ const LibraryWorkRow = ({
           >
             {status}
           </StatusPill>
+          {pendingDraft ? <StatusPill tone="notice">{pendingDraft}</StatusPill> : null}
           {pinned ? <StatusPill>{pinned}</StatusPill> : null}
           {work.link ? (
             <StatusPill id={linkId} tone={linkTone(work.link.state)}>
@@ -442,11 +451,11 @@ const LibraryWorkRow = ({
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
             aria-disabled={retained || undefined}
-            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pinned ? `. ${pinned}` : ''}`}
+            aria-label={`${work.title}. ${authorLine(work)}. ${origin}. ${status}${pendingDraft ? `. ${pendingDraft}` : ''}${pinned ? `. ${pinned}` : ''}`}
             aria-describedby={
               [preparationId, summaryId, flagsId, linkId].filter(Boolean).join(' ') || undefined
             }
-            onClick={() => void select(work)}
+            onClick={() => void select(work, draftFields[0])}
             onPointerEnter={() => workIntent(work)}
             onFocus={() => workIntent(work)}
           >
@@ -598,7 +607,7 @@ export const LibraryWorks = ({
   queryText: string
   runSearch: (value: string) => void
   submitSearch: (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => void
-  select: (work: LibraryWorkView) => Promise<void>
+  select: (work: LibraryWorkView, field?: string) => Promise<void>
   movePage: (cursor: string | undefined) => void
   lensIntent: (lens: LibrarySearch['lens']) => void
   workIntent: (work: LibraryWorkView) => void

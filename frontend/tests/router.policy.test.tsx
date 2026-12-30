@@ -22,6 +22,7 @@ import type {
   PreviewPostureView,
 } from '../src/api/http'
 import { normalizePolicySearch } from '../src/router'
+import { rebasePolicyDraft } from '../src/policyDraft'
 import {
   createHttp,
   createLiveStream,
@@ -99,6 +100,72 @@ const rowValues = (row: Element): Record<string, (string | null)[]> =>
   )
 
 describe('Policy route', () => {
+  it('keeps pending edits between visits and restores focus when keeping or discarding a draft', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const commands = vi.spyOn(http, 'policyCommand')
+    renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(title).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Policy' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(link)
+    const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+    expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByText('Draft has unreviewed changes.')).toBeInTheDocument()
+    const discard = () => screen.getByRole('button', { name: 'Discard changes' })
+    await user.click(discard())
+    const keep = screen.getByRole('button', { name: 'Keep editing' })
+    expect(keep).toHaveFocus()
+    expect(screen.getByText('Discard 1 draft change?')).toBeVisible()
+    await user.click(keep)
+    await waitFor(() => expect(discard()).toHaveFocus())
+    await user.click(discard())
+    await user.click(discard())
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(within(restored).getByRole('button', { name: 'Ask me' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(link).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+    expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('selects a chapter from the compact picker and names the edits behind it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderRoute('/policy?section=curation')
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('combobox', { name: 'Policy section' }))
+    expect(screen.getByRole('option', { name: 'Curation · 1 changed' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Identity' }))
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(router.state.location.search).toMatchObject({ section: 'identity' })
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
+  })
+
+  it('retains distinct edits and takes both parts of a conflicting field from the newer policy', () => {
+    const base = { name: 'Default', options: {}, destinations: {} }
+    const draft = {
+      name: 'Custom policy',
+      options: { title_layout: 'title_and_subtitle' },
+      destinations: { tags: 'ignore' },
+    }
+    const active = { name: 'Updated', options: {}, destinations: { title_layout: 'ignore' } }
+    expect(rebasePolicyDraft(base, draft, active)).toEqual({
+      name: 'Custom policy',
+      options: {},
+      destinations: { title_layout: 'ignore', tags: 'ignore' },
+    })
+    expect(rebasePolicyDraft(base, { ...draft, destinations: {} }, active)).toEqual(active)
+  })
+
   // #1756: a state read the client cannot decode names the page and says in
   // plain words what happened; the status and code are Technical detail.
   it('names Policy and explains an unreadable state read in plain words', async () => {
@@ -4580,3 +4647,96 @@ describe('Policy safety lines say what is true', () => {
     },
   )
 })
+
+it.each(['success', 'returned', 'newer', 'refused', 'uncertain'] as const)(
+  'reconciles the Policy draft after an off-route %s activation',
+  async (outcome) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let active = await http.getPolicyState()
+    let reviewed: PolicyDraft | undefined
+    http.getPolicyState = vi.fn(async () => active)
+    http.policyCommand = async <T,>(path: string) =>
+      ({ policy_id: path === 'drafts' ? 'policy-draft' : 'policy-valid' }) as T
+    http.previewPolicy = vi.fn<ReviewHttp['previewPolicy']>(
+      async (draft): Promise<PolicyPreviewView> => {
+        reviewed = draft
+        return {
+          active_policy_id: 'policy-1',
+          policy_id: 'policy-draft',
+          schema_version: 'metadata-policy-preview-v1',
+          active_generation: 1,
+          libraries: [],
+          rich_qualification: [],
+        }
+      },
+    )
+    let finish!: () => void
+    http.activatePolicy = vi.fn<ReviewHttp['activatePolicy']>(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      if (outcome === 'refused') throw new ApiError(422, 'policy_validation')
+      if (outcome === 'uncertain') throw new AmbiguousMutationError()
+      if (!reviewed) throw new Error('No reviewed policy')
+      active = { ...active, policy_id: 'policy-draft', profile: reviewed }
+      return {
+        schema_version: 'metadata-policy-activation-v2',
+        policy_id: 'policy-draft',
+        transition: null,
+      }
+    })
+    const { queryClient } = renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
+    await user.click(await screen.findByRole('button', { name: 'Review activation' }))
+    await user.click(screen.getByRole('button', { name: 'Activate policy' }))
+    await waitFor(() => expect(http.activatePolicy).toHaveBeenCalledOnce())
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await screen.findByRole('heading', { name: 'Library', level: 1 })
+    if (outcome === 'newer') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const newerTitle = await screen.findByRole('region', { name: 'Title and subtitle' })
+      await user.click(within(newerTitle).getByRole('button', { name: 'Ask me' }))
+      const authors = screen.getByRole('region', { name: 'Authors and narrators' })
+      await user.click(within(authors).getByRole('button', { name: 'Ignore' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+    }
+    if (outcome === 'returned') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      await screen.findByRole('region', { name: 'Title and subtitle' })
+    }
+    await act(async () => finish())
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    const link = screen.getByRole('link', { name: 'Policy' })
+    if (outcome === 'success' || outcome === 'returned')
+      await waitFor(() => expect(link).not.toHaveAccessibleDescription())
+    else expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    if (outcome === 'returned') {
+      expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+      expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).not.toHaveAccessibleDescription()
+    }
+    if (outcome === 'newer') {
+      await user.click(link)
+      const authors = await screen.findByRole('region', { name: 'Authors and narrators' })
+      expect(within(authors).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).toHaveAccessibleDescription(
+        'Unsaved draft in this tab',
+      )
+    }
+  },
+)

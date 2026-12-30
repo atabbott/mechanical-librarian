@@ -65,6 +65,8 @@ h2 { margin-bottom:.35rem; }
 .shell-status > * { min-width:0; }
 .masthead nav a { display:inline-flex; min-height:44px; align-items:center; padding:.65rem .8rem; border-radius:999px; color:var(--soft); font-size:.75rem; font-weight:700; text-decoration:none; white-space:nowrap; }
 .masthead nav a[aria-current='page'] { color:var(--accent-strong); background:var(--accent-soft); }
+.masthead nav a[aria-describedby='unsaved-draft'] { position:relative; }
+:is(.masthead nav a, .field-filmstrip button)[aria-describedby='unsaved-draft']::after { content:''; position:absolute; inset-block-start:.25rem; inset-inline-end:.2rem; width:.42rem; height:.42rem; border-radius:50%; background:var(--notice); }
 :is(.shell-status, .shell-actions) button { min-height:44px; padding:.45rem .7rem; background:transparent; white-space:nowrap; }
 .shell-status button { padding-block:0; line-height:1.25; white-space:normal; }
 :is(.shell-status, .shell-actions) .icon-button { position:relative; display:inline-flex; width:44px; min-width:44px; height:44px; min-height:44px; align-items:center; justify-content:center; padding:0; color:var(--ink); }
@@ -85,7 +87,7 @@ h2 { margin-bottom:.35rem; }
   .shell-actions { grid-area:actions; }
   :is(.shell-status, .shell-actions) button { max-width:100%; white-space:normal; }
   /* Four equal links in one row; enlarged text drops to fewer columns rather than splitting a word. */
-  .masthead nav { grid-area:nav; min-width:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,4.25rem),1fr)); width:100%; overflow:visible; }
+  .masthead nav { grid-area:nav; min-width:0; display:grid; column-gap:.25rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,4.25rem),1fr)); width:100%; overflow:visible; }
   .masthead nav a { min-width:44px; justify-content:center; padding:.4rem .55rem; text-align:center; white-space:normal; overflow-wrap:normal; }
   /* The reconnect line wraps inside the slot; the status icon keeps its place at its end. */
   .shell-status { grid-area:status; display:flex; justify-content:flex-end; gap:.35rem; min-width:0; }
@@ -362,6 +364,8 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
 .cm-policy-sidebar > header strong { overflow-wrap:anywhere; font:700 1.08rem/1.25 Georgia,serif; }
 .cm-policy-sidebar > header small { color:var(--notice); }
 .cm-policy-sidebar nav { display:grid; padding:.45rem; }
+.cm-policy-compact-sections { display:none; }
+.cm-policy-discard { display:flex; grid-column:1 / -1; flex-wrap:wrap; align-items:center; gap:.6rem; }
 .cm-policy-chapter-legend { margin:.1rem .65rem .55rem; color:var(--soft); font-size:.75rem; font-weight:700; }
 .cm-policy-sidebar nav button { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:.6rem; min-height:68px; padding:.55rem .6rem; border-color:transparent; background:transparent; text-align:left; }
 .cm-policy-sidebar nav button:hover:not(:disabled) { background:color-mix(in srgb,var(--accent-soft) 42%,transparent); }
@@ -645,6 +649,11 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
   .settings-change-review { max-height:min(30vh,14rem); }
 }
 @media (max-width:760px) {
+  .cm-policy-sidebar > nav, .cm-policy-sidebar > .cm-policy-chapter-legend { display:none; }
+  .cm-policy-compact-sections { display:block; padding:.35rem 1rem .75rem; }
+  .cm-policy-compact-sections .cm-dropdown { width:100%; }
+  .cm-policy-discard { align-items:stretch; }
+  .cm-policy-discard strong { flex-basis:100%; }
   main { padding:1rem 1rem 4rem; }
   .library-header, .page-heading, .detail-layout, .activity-layout, .activity-ledger-layout, .comparison { grid-template-columns:minmax(0,1fr); }
   .diagnostic-back-to-work { justify-self:start; }
@@ -669,7 +678,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
   .cm-policy-route .cm-page-heading { margin-bottom:.75rem; padding-bottom:.75rem; }
   .cm-policy-route .cm-page-heading h1 { font-size:1.65rem; }
   .cm-policy-editor { border-radius:.8rem; box-shadow:none; }
-  .cm-policy-sidebar > header { padding:.8rem .9rem; }
+  .cm-policy-sidebar > header { min-height:0; padding:.75rem 1rem .35rem; }
   .cm-policy-sidebar > header strong { font-size:1rem; }
   .cm-policy-sidebar > header small { max-width:16ch; }
   .cm-policy-sidebar nav { grid-template-columns:repeat(auto-fit,minmax(min(100%,9.5rem),1fr)); padding:.45rem; }
@@ -724,21 +733,15 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
    text it takes the arrangement a narrower window would give it, and no step
    or action runs past the editor's edge. */
 .cm-policy-editor { container:policy-editor / inline-size; }
-@container policy-editor (max-width:38rem) {
-  .cm-finish-tray { grid-template-columns:minmax(0,1fr) auto; }
-  .cm-finish-tray > ol { grid-column:1; grid-row:2; }
-  .cm-finish-actions { grid-column:2; grid-row:1 / span 2; }
-}
-/* From 761px the tray sits beside the rail, which is at most 270px wide. Its three columns need 300px
-   and about 37rem more, so the editor needs that and the rail; enlarged text can take it from a wide
-   window's editor too. A phone keeps its own arrangement (#1490, #1960). */
+/* Reserve the width of the rail and the longest action row (discard, back,
+   review). At larger text sizes even a wide window may need stacked actions. */
 @media (min-width:761px) {
-  @container policy-editor (max-width:calc(580px + 37rem)) {
+  @container policy-editor (max-width:calc(580px + 47rem)) {
     .cm-finish-tray { grid-template-columns:minmax(0,1fr) auto; }
     .cm-finish-tray > ol { grid-column:1; grid-row:2; }
     .cm-finish-actions { grid-column:2; grid-row:1 / span 2; }
   }
-  @container policy-editor (max-width:calc(27rem + 270px)) {
+  @container policy-editor (max-width:calc(38rem + 270px)) {
     .cm-finish-tray { grid-template-columns:minmax(0,1fr); }
     .cm-finish-tray > ol { grid-column:1; grid-row:auto; flex-wrap:wrap; justify-content:space-between; gap:.35rem; }
     .cm-finish-tray > ol > li small { white-space:normal; }
@@ -746,7 +749,7 @@ html[data-masthead='static'] .cm-policy-sidebar { position:relative; top:auto; m
     .cm-finish-actions button { min-width:0; white-space:normal; overflow-wrap:normal; }
   }
 }
-@container policy-editor (max-width:27rem) {
+@container policy-editor (max-width:38rem) {
   .cm-finish-tray { grid-template-columns:minmax(0,1fr); }
   .cm-finish-tray > ol { grid-column:1; grid-row:auto; flex-wrap:wrap; justify-content:space-between; gap:.35rem; }
   .cm-finish-tray > ol > li small { white-space:normal; }
@@ -971,9 +974,15 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .owner-controls p { max-width:66ch; margin:0; overflow-wrap:break-word; line-height:1.5; }
 .owner-recorded { padding:.75rem; border:1px solid var(--accent); background:color-mix(in srgb,var(--accent) 15%,var(--surface)); }
 .owner-note, .owner-count { color:var(--soft); }
+.owner-draft { margin:0; color:var(--soft); font-size:.83rem; font-weight:600; }
+.owner-draft.is-changed { color:var(--notice); }
+.field-drafts { display:flex; flex-wrap:wrap; gap:.3rem .75rem; }
+.field-drafts button { min-height:44px; padding:.25rem 0; border:0; color:var(--accent-strong); background:none; font-weight:650; text-decoration:underline; }
 .owner-notice { color:var(--danger); font-weight:650; }
 .owner-trigger, .owner-actions button, .owner-suggestions button { justify-self:start; max-width:100%; min-height:44px; padding:.55rem .8rem; border:1px solid var(--line-strong); border-radius:.5rem; background:var(--surface); color:var(--ink); font-weight:650; text-align:left; overflow-wrap:break-word; }
 .owner-actions button[type='submit'] { color:var(--accent-strong); }
+.owner-actions button.owner-current { margin-inline-end:auto; padding-inline:0; border:0; color:var(--accent-strong); text-decoration:underline; }
+.owner-actions:has(.owner-current) button[type='submit']:not([aria-disabled='true']) { background:var(--accent-strong); border-color:var(--accent-strong); color:var(--surface); }
 .owner-trigger[aria-disabled='true'], .owner-actions button[aria-disabled='true'] { cursor:not-allowed; color:color-mix(in srgb,var(--ink) 70%,var(--surface)); border-color:color-mix(in srgb,var(--line-strong) 70%,var(--surface)); }
 .owner-actions button[type='submit'][aria-disabled='true'] { color:color-mix(in srgb,var(--accent-strong) 70%,var(--surface)); }
 .owner-entry { display:grid; gap:.5rem; min-width:0; padding:.9rem; border:1px solid var(--line); border-radius:.7rem; background:var(--surface); }
@@ -2304,6 +2313,28 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
 .preparation-summary-box:has(> .preparation-summary-progress) > .preparation-summary { border:0; border-bottom:1px solid var(--line-strong); border-radius:calc(.65rem - 1px) calc(.65rem - 1px) 0 0; }
 .preparation-summary-progress { margin:0; padding:.65rem .72rem .75rem; font-size:.875rem; line-height:1.5; overflow-wrap:anywhere; }
 .preparation-summary-progress > a, .preparation-summary-progress > button { display:block; width:fit-content; margin-top:.4rem; }
+.handoff-short { display:none; }
+/* On a phone keep the first book close to the lenses. The write state, both
+   Activity destinations and the distinction between this run and Library
+   remain available. Holds and failures keep their full explanation. */
+@media (max-width:760px) {
+  .variant-m-workspace .library-header { gap:.5rem; padding-bottom:.6rem; margin-bottom:.6rem; }
+  .library-header .cm-library-handoff.is-routine { padding:.55rem .65rem 0; gap:.1rem; }
+  .cm-library-handoff.is-routine .handoff-short { display:inline; }
+  .cm-library-handoff.is-routine :is(p, .handoff-long) { display:none; }
+  .cm-library-handoff.is-routine .cm-library-handoff-action { flex-direction:row; justify-content:space-between; gap:0 .5rem; }
+  .cm-library-handoff.is-routine .cm-library-handoff-action > a { display:inline-flex; min-height:44px; padding:0; border:0; color:var(--accent-strong); align-items:center; background:none; }
+  .cm-library-handoff.is-routine .cm-library-handoff-action > a:hover { background:var(--surface); }
+  .variant-m-workspace .library-workspace:not(.covers-frame) .library-works { padding:.75rem; }
+  .library-works .preparation-summary-box { margin-bottom:.65rem; }
+  .preparation-summary-box > .state-completed_clean { min-height:44px; padding:.45rem .6rem; gap:.45rem; }
+  .preparation-summary.state-completed_clean > span:last-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .45rem; }
+  .state-completed_clean + .preparation-summary-progress { padding:.35rem .6rem; font-size:.82rem; }
+  .state-completed_clean + .preparation-summary-progress > a { display:inline-block; margin:0 0 0 .35rem; }
+  .library-works-heading { flex-direction:row; flex-wrap:wrap; align-items:baseline; gap:.25rem .6rem; }
+  .library-works .lenses { margin-block:.15rem; }
+  .library-works .library-search { margin-top:.25rem; }
+}
 @media (max-width:760px) {
   .activity-library-progress h2 { font-size:1.25rem; }
   .cm-activity-route > .activity-library-progress { padding:.9rem; }
