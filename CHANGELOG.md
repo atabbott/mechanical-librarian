@@ -868,6 +868,9 @@ brackets are GitHub issues.
   its evidence now fails on its own and the run carries on, as an audiobook
   already does, instead of stopping the run. A provider that refused access
   while such an ebook or audiobook was prepared still stops it (#2129).
+- Evidence keeps the pages you have read when the next page fails. Retry
+  Evidence or History in place. History says when the reviewer did not
+  assess a cover’s visual quality (#3026).
 - A work's Recorded evidence reads a performance as Unabridged, Abridged,
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row

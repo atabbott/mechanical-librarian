@@ -401,6 +401,44 @@ describe('Library review ownership', () => {
     expect(document.querySelectorAll('.evidence-values strong')).toHaveLength(1)
   })
 
+  it('keeps the evidence and retries only the failed page with keyboard focus', async () => {
+    const user = userEvent.setup()
+    const getEvidence = vi
+      .fn<ReviewHttp['getEvidence']>()
+      .mockResolvedValueOnce({
+        items: [
+          {
+            destinations: ['title'],
+            language: null,
+            observation: 'Title: First title',
+            role: 'local_presence',
+            source: 'This library',
+          },
+        ],
+        nextCursor: 'next-page',
+        missingLineageCount: 0,
+        sourceLedger: [],
+      })
+      .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      .mockResolvedValueOnce({ items: [], missingLineageCount: 0, sourceLedger: [] })
+    renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
+    const more = await screen.findByRole('button', { name: 'Load more evidence' })
+    more.focus()
+    await user.keyboard('{Enter}')
+    await screen.findByRole('alert')
+    expect(screen.getByText('First title')).toBeVisible()
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    await waitFor(() => expect(retry).toHaveFocus())
+    await user.keyboard('{Enter}')
+    const complete = await screen.findByText('All evidence is shown.')
+    await waitFor(() => expect(complete).toHaveFocus())
+    expect(getEvidence.mock.calls.map(([, cursor]) => cursor)).toEqual([
+      undefined,
+      'next-page',
+      'next-page',
+    ])
+  })
+
   it('renders semantic evidence, limitations, provider outcomes, and pagination', async () => {
     const getEvidence = vi.fn<ReviewHttp['getEvidence']>(async (_id, cursor) =>
       cursor
@@ -501,20 +539,20 @@ describe('Library review ownership', () => {
   })
 
   it.each(['evidence', 'history'])(
-    'asks for a reload after any other %s read failure',
+    'retries a failed %s in place and moves focus to its content',
     async (subview) => {
-      const fail = async (): Promise<never> => {
-        throw new ApiError(503, 'unavailable')
-      }
-      renderRoute(`/review/case-1?field=title&subview=${subview}`, {
-        ...createHttp(),
-        getEvidence: vi.fn<ReviewHttp['getEvidence']>(fail),
-        getHistory: vi.fn<ReviewHttp['getHistory']>(fail),
-      })
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        /could not be loaded\. Reload the page to try again\./u,
-      )
+      const user = userEvent.setup()
+      const http = createHttp()
+      const failed = subview === 'evidence' ? http.getEvidence : http.getHistory
+      vi.mocked(failed).mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      renderRoute(`/review/case-1?field=title&subview=${subview}`, http)
+      expect(await screen.findByRole('alert')).toHaveTextContent(/could not be loaded\./u)
       expect(screen.queryByText(/was not loaded/u)).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(document.querySelector('.diagnostic-sheet')).toHaveFocus())
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(failed).toHaveBeenCalledTimes(2)
+      expect(subview === 'evidence' ? http.getHistory : http.getEvidence).not.toHaveBeenCalled()
     },
   )
 
@@ -695,6 +733,15 @@ describe('Library review ownership', () => {
           supersedesAutomatic: false,
         },
         {
+          category: 'cover',
+          occurredAt: 1786000000,
+          candidateCount: 1,
+          outcome: 'no_action',
+          policyReasons: ['current_cover_kept'],
+          reviewerStatus: 'unavailable',
+          supersedesAutomatic: false,
+        },
+        {
           automaticOutcome: 'candidate',
           category: 'cover',
           occurredAt: 1786000000,
@@ -790,6 +837,8 @@ describe('Library review ownership', () => {
     expect(screen.getByText('You chose a proposed cover.', { exact: false })).toBeVisible()
     expect(screen.getByText('The policy recommended a cover.')).toBeVisible()
     expect(screen.getByText('Confirmed covers are ranked in a fixed order')).toBeVisible()
+    expect(screen.getByText(/The reviewer did not assess its visual quality/u)).toBeVisible()
+    expect(screen.queryByText('The current cover has no fault')).toBeNull()
     const preview = screen.getByRole('list', { name: 'Preview outcomes' })
     expect(preview).toHaveTextContent('Needs you7')
     expect(preview).toHaveTextContent('Not supported1')
