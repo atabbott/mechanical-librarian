@@ -46,6 +46,7 @@ import {
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { useReviewerConditions } from '../reviewerConditions'
+import { runWorks } from '../providerThrottling'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWriteSummary } from './ActivityWriteSummary'
@@ -222,6 +223,14 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
+  // A paused or held run keeps its active libraries, but nothing is running.
+  const running =
+    preparation?.active === true &&
+    !preparation.recovery_required &&
+    !preparation.paused &&
+    preparation.presentation?.state !== 'blocked' &&
+    !connection
+  const preparing = runWorks(preparation)
   const ledger = data.ledger
   const rows = ledgerRows(data.events)
   const eventsElement = useRef<HTMLDivElement | null>(null)
@@ -366,7 +375,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     consentBasis(data, draft.check.policyId) !== draft.check.basis
   )
     discardChangedDraft()
+  const discardedRef = useRef(discarded)
   useEffect(() => {
+    discardedRef.current = discarded
     if (!discarded) return
     // Focus that was in the panel, or fell when its controls unmounted, goes to
     // the one control that can start the next check.
@@ -421,21 +432,38 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     openView('activity-consent')
   }
   const closedReview = useRef(false)
+  const entered = useRef(false)
+  useEffect(
+    () => () => {
+      entered.current = false
+    },
+    [],
+  )
   useEffect(() => {
     if (view !== 'permissions') return
     const frame = requestAnimationFrame(() => {
       setConsentOpen(true)
-      if (!openingPermissionCheck.current)
+      // A cleared selection says why and asks for the next check; starting one
+      // here would leave its result behind that sentence.
+      if (!openingPermissionCheck.current && !discardedRef.current)
         setPermissionRequest((current) => current ?? ++nextPermissionRequest.current)
     })
     return () => cancelAnimationFrame(frame)
   }, [view])
   useEffect(() => {
+    const arriving = !entered.current
+    entered.current = true
     if (closedReview.current) {
       closedReview.current = false
       return
     }
-    if (view === 'events' && !router.state.location.hash) return
+    // Back to Events carries no hash. Only focus the closed view dropped moves.
+    if (
+      view === 'events' &&
+      !router.state.location.hash &&
+      (arriving || document.activeElement !== document.body)
+    )
+      return
     const target =
       view === 'permissions'
         ? 'activity-consent'
@@ -568,7 +596,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         await invalidateForegroundQueries(queryClient, { queryKey: ['activity'] })
         return
       }
-      discardPermissions()
+      if (command.path === 'activity/consent') discardPermissions()
       if (
         error instanceof AmbiguousMutationError ||
         error instanceof BuildMismatchError ||
@@ -618,6 +646,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         target.closest('details:not([open]), [hidden]'))
     )
       return
+    // Switching views closes Write controls; a failure inside them still shows.
+    target.closest('details')?.setAttribute('open', '')
     target.focus({ preventScroll: true })
     target.scrollIntoView({ block: 'center' })
   }, [mutation.isError, mutation.isSuccess, mutation.variables?.path, status])
@@ -759,8 +789,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabling = mutation.isPending && mutation.variables.path === 'activity/consent'
   // Library states the same offer compactly, from this same reading, so the two
   // routes into the decision can never disagree about it (#639).
-  // A lapse is stated by Settings name; the live card waits for that read so
-  // it is announced once (#1370).
+  // A lapse is stated by Settings name; the summary announces nothing until
+  // that read settles, so it is announced once (#1370).
   // Every library is named as Settings names it: in the ledger, the consent
   // card, permission review and the authority controls alike (#1286).
   const names = useLibraryName(
@@ -900,6 +930,26 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       <PreparationNotice routeIdentity={routeIdentity} />
       {view === 'progress' ? (
         <>
+          {/* The connection notice above says this itself. */}
+          {preparation?.recovery_required && !connection ? (
+            <section className="connection-notice" aria-labelledby="activity-preparation-stopped">
+              <div>
+                <strong id="activity-preparation-stopped">Preparation stopped</strong>
+                <span>
+                  Restart Mechanical Librarian to resume preparation. Prepared works can still be
+                  reviewed.
+                </span>
+              </div>
+            </section>
+          ) : null}
+          {running ? (
+            <p className="activity-preparing">
+              <strong>Preparing libraries</strong>
+              {preparing.total > 0
+                ? ` · ${preparing.checked.toLocaleString('en-US')} of ${preparing.total.toLocaleString('en-US')} works checked`
+                : ''}
+            </p>
+          ) : null}
           <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
         </>
       ) : null}
@@ -909,6 +959,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           consent={consent}
           writesOff={writesOff}
           writing={writing}
+          named={names.ready}
           {...(view !== 'permissions' && needsConsent ? { review: openConsentReview } : {})}
         />
         <div className="activity-progress-cues">
@@ -921,7 +972,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               onProgress={() => openView('activity-library-progress')}
               {...(preparation?.recovery_required
                 ? { preparationState: 'stopped' as const }
-                : preparation?.active
+                : running
                   ? { preparationState: 'active' as const }
                   : {})}
             />

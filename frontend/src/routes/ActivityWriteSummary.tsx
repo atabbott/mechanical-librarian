@@ -8,12 +8,15 @@ export function ActivityWriteSummary({
   consent,
   writesOff,
   writing,
+  named,
   review,
 }: {
   data: ActivityView
   consent: ReturnType<typeof readWriteConsent>
   writesOff: string
   writing: boolean
+  /** Whether libraries can be said by their Settings names yet. */
+  named: boolean
   review?: () => void
 }) {
   const state = consent.state
@@ -48,7 +51,7 @@ export function ActivityWriteSummary({
               : ''
   return (
     <section className="activity-write-summary" aria-labelledby="write-consent-title">
-      <div aria-live="polite" aria-atomic="true">
+      <div aria-live={named ? 'polite' : 'off'} aria-atomic="true">
         <h2 id="write-consent-title">{heading}</h2>
         {consent.lapsed && consent.actionable && state === 'off' ? <p>{consent.lapsed}</p> : null}
         <p>
@@ -57,7 +60,7 @@ export function ActivityWriteSummary({
             ? ` ${data.waiting.awaiting_permission.toLocaleString('en-US')} waiting for permission.`
             : ''}
         </p>
-        {consent.blocked ? <p>{consent.blocked}</p> : null}
+        {consent.blocked && consent.actionable && state === 'off' ? <p>{consent.blocked}</p> : null}
       </div>
       {review ? (
         <button
