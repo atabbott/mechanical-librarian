@@ -349,6 +349,10 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         )
         column.get_by_role("button", name="Clear selection").click()
         expect(page.get_by_role("checkbox", checked=True)).to_have_count(0)
+        column.get_by_role("button", name="View details").click()
+        notes = page.get_by_role("group", name="Comparison details")
+        expect(notes).to_be_focused()
+        expect(notes.get_by_text("1,287 Audiobookshelf items")).to_be_in_viewport()
     finally:
         context.close()
 

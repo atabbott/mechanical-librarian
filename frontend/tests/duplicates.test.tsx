@@ -420,6 +420,7 @@ describe('Library → Duplicates (#1342)', () => {
     await user.click(within(panel).getByRole('button', { name: 'View details' }))
     const notes = screen.getByRole('group', { name: 'Comparison details' })
     expect(notes).toHaveFocus()
+    expect(vi.mocked(notes.scrollIntoView).mock.contexts).toContain(notes)
     expect(within(notes).getByText(/^1 file could not be read/u)).toBeVisible()
   })
 

@@ -127,7 +127,11 @@ function Coverage({ read }: { read: DuplicatesRead }) {
       <button
         type="button"
         aria-controls="dup-details"
-        onClick={() => document.getElementById('dup-details')?.focus()}
+        onClick={() => {
+          const details = document.getElementById('dup-details')
+          details?.focus({ preventScroll: true })
+          details?.scrollIntoView({ block: 'start' })
+        }}
       >
         View details
       </button>
