@@ -681,6 +681,7 @@ export function FieldDecisionCanvas({
       {selected.ownerControl && !controller.reloadRequired ? (
         <OwnerControls
           key={ownerKey}
+          ownerKey={ownerKey}
           field={selected}
           disabled={controller.recording || controller.reloadRequired || controller.checking}
           progress={selectedProgress}

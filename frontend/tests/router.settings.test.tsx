@@ -210,6 +210,222 @@ describe('settings API field validation vocabulary', () => {
 })
 
 describe('owner settings route', () => {
+  it('returns to a Browser address draft after visiting Library, without saving it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings', http)
+    const address = await screen.findByRole('textbox', { name: 'Browser address' })
+    await user.type(address, 'https://books.invalid')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(address).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Settings' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(link)
+    expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      'https://books.invalid',
+    )
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    expect(link).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue('')
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('moves focus through key replacement and clear, including cancellation', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings', http)
+    const button = (verb: string) =>
+      screen.getByRole('button', { name: verb + ' Audiobookshelf access key' })
+    await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' })
+    await user.click(button('Replace'))
+    expect(screen.getByLabelText('Replacement Audiobookshelf access key')).toHaveFocus()
+    await user.click(button('Cancel replacement'))
+    expect(button('Replace')).toHaveFocus()
+    await user.click(button('Clear'))
+    expect(button('Confirm clear')).toHaveFocus()
+    await user.click(button('Keep'))
+    expect(button('Clear')).toHaveFocus()
+    await user.click(button('Clear'))
+    await user.click(button('Confirm clear'))
+    expect(button('Keep configured')).toHaveFocus()
+    await user.click(button('Keep configured'))
+    expect(button('Clear')).toHaveFocus()
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('explains that a draft survives a failed read, then restores it on retry', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const { queryClient } = renderRoute('/settings', http)
+    const address = await screen.findByRole('textbox', { name: 'Browser address' })
+    await user.type(address, 'https://books.invalid')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(address).not.toBeInTheDocument())
+    queryClient.removeQueries({ queryKey: ['settings'] })
+    vi.mocked(http.getSettings).mockRejectedValue(new ApiError(503, 'settings_unavailable'))
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByText('Your changes are still in this tab.')).toBeVisible()
+    vi.mocked(http.getSettings).mockResolvedValue(view())
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      'https://books.invalid',
+    )
+    expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'keeps edits made after Save, including the submitted field (return before acknowledgement: %s)',
+    async (returnFirst) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      http.getSettings = vi.fn(async () => view())
+      let finish: (() => void) | undefined
+      const requests: SettingsWrite[] = []
+      http.writeSettings = vi.fn(async (write: SettingsWrite) => {
+        requests.push(write)
+        if (requests.length === 1)
+          await new Promise<void>((resolve) => {
+            finish = resolve
+          })
+        return { ...view(), document: savedDocument(write.document) }
+      })
+      renderRoute('/settings', http)
+      const first = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.clear(first)
+      await user.type(first, 'https://first.example.invalid')
+      const save = screen.getByRole('button', { name: 'Save settings' })
+      act(() => {
+        save.click()
+        save.click()
+      })
+      await screen.findByText('Saving settings…')
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.document.connections[0]?.endpoint).toBe('https://first.example.invalid')
+      if (returnFirst) {
+        await user.click(screen.getByRole('link', { name: 'Library' }))
+        await waitFor(() => expect(first).not.toBeInTheDocument())
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+      }
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+      expect(
+        screen.getByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      ).toBeDisabled()
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://books.invalid',
+      )
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://later.example.invalid')
+      expect(endpoint).toHaveValue('https://later.example.invalid')
+      finish?.()
+      await screen.findByText('Earlier changes saved. Your later edits are still in this tab.')
+      expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+      expect(endpoint).toHaveFocus()
+      expect(endpoint).toHaveValue('https://later.example.invalid')
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://books.invalid',
+      )
+      expect(
+        screen.getByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      ).toBeEnabled()
+      expect(screen.getByText('2 unsaved changes')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      await screen.findByText('Settings saved and in use.')
+      expect(requests).toHaveLength(2)
+      expect(requests[1]?.expected_revision).toBe(4)
+      expect(requests[1]?.document.connections[0]?.endpoint).toBe('https://later.example.invalid')
+      expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    },
+  )
+
+  it('clears a draft when its save completes after leaving Settings', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    let resolveSave: ((value: SettingsView) => void) | undefined
+    http.writeSettings = vi.fn(
+      () =>
+        new Promise<SettingsView>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    renderRoute('/settings', http)
+    const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+    await user.type(endpoint, '/edited')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await screen.findByText('Saving settings…')
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(endpoint).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Settings' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    const saved = {
+      ...document,
+      revision: 4,
+      connections: document.connections.map((connection) => ({
+        ...connection,
+        endpoint: 'https://library.invalid/edited',
+      })),
+    }
+    resolveSave?.({ ...view(), document: saved })
+    await waitFor(() => expect(link).not.toHaveAccessibleDescription())
+    await user.click(link)
+    expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+      'https://library.invalid/edited',
+    )
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+    expect(http.writeSettings).toHaveBeenCalledOnce()
+  })
+
+  it('asks before leaving with a pending replacement, never restoring the key', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    const leave = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      renderRoute('/settings', http)
+      await user.click(
+        await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      )
+      const replacement = screen.getByLabelText('Replacement Audiobookshelf access key')
+      await user.type(replacement, 'example-key')
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await waitFor(() => expect(leave).toHaveBeenCalledTimes(1))
+      expect(replacement).toHaveValue('example-key')
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await waitFor(() => expect(replacement).not.toBeInTheDocument())
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      await user.click(
+        await screen.findByRole('button', { name: 'Replace Audiobookshelf access key' }),
+      )
+      expect(screen.getByLabelText('Replacement Audiobookshelf access key')).toHaveValue('')
+      expect(http.writeSettings).not.toHaveBeenCalled()
+    } finally {
+      leave.mockRestore()
+    }
+  })
+
+  it('keeps an unreadable response out of the message and returns focus after retry', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(502, 'invalid_settings'))
+      .mockResolvedValueOnce(view())
+    renderRoute('/settings', http)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The server sent an answer this page could not read. Try again.',
+    )
+    expect(screen.queryByText('Your changes are still in this tab.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    const heading = await screen.findByRole('heading', { name: 'Settings', level: 1 })
+    await waitFor(() => expect(heading.closest('.settings-route')).toHaveFocus())
+    expect(http.getSettings).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps absent supported providers configurable from an empty document', async () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => ({
@@ -874,7 +1090,9 @@ describe('owner settings route', () => {
         throw new ApiError(409, 'settings_revision_stale')
       })
       renderRoute('/settings', http)
-      expect(await screen.findByRole('alert')).toHaveTextContent('If trying again does not help')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'The server could not answer. Try again in a moment.',
+      )
       await user.click(screen.getByRole('button', { name: 'Try again' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
       await user.clear(screen.getByDisplayValue('https://library.invalid'))
@@ -2244,9 +2462,9 @@ describe('owner settings route', () => {
     expect(kept).toHaveValue('https://other.invalid')
     await user.clear(kept)
     await user.type(kept, 'https://library.invalid')
-    expect(nav.getByRole('button', { name: /Audiobookshelf/ })).toHaveAccessibleDescription(
-      '0 changed fields',
-    )
+    const connection = nav.getByRole('button', { name: /Audiobookshelf/ })
+    expect(connection).not.toHaveAccessibleDescription()
+    expect(connection.querySelector('.cm-change-count')).toBeNull()
     expect(kept.closest('.settings-field-row')).not.toHaveClass('is-changed')
     expect(screen.getByText('1 unsaved change')).toBeVisible()
     await user.click(nav.getByRole('button', { name: /Appearance/ }))
@@ -2373,6 +2591,7 @@ describe('owner settings route', () => {
 
     expect(segment('Motion', 'Follow system')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('All unsaved settings changes were discarded.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Appearance' })).toHaveFocus())
     expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
     await user.click(screen.getByRole('button', { name: /Audiobookshelf/ }))
     expect(screen.getByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(

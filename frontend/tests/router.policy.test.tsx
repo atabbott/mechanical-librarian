@@ -22,6 +22,7 @@ import type {
   PreviewPostureView,
 } from '../src/api/http'
 import { normalizePolicySearch } from '../src/router'
+import { rebasePolicyDraft } from '../src/policyDraft'
 import {
   createHttp,
   createLiveStream,
@@ -99,6 +100,72 @@ const rowValues = (row: Element): Record<string, (string | null)[]> =>
   )
 
 describe('Policy route', () => {
+  it('keeps pending edits between visits and restores focus when keeping or discarding a draft', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const commands = vi.spyOn(http, 'policyCommand')
+    renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await waitFor(() => expect(title).not.toBeInTheDocument())
+    const link = screen.getByRole('link', { name: 'Policy' })
+    expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(link)
+    const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+    expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByText('Draft has unreviewed changes.')).toBeInTheDocument()
+    const discard = () => screen.getByRole('button', { name: 'Discard changes' })
+    await user.click(discard())
+    const keep = screen.getByRole('button', { name: 'Keep editing' })
+    expect(keep).toHaveFocus()
+    expect(screen.getByText('Discard 1 draft change?')).toBeVisible()
+    await user.click(keep)
+    await waitFor(() => expect(discard()).toHaveFocus())
+    await user.click(discard())
+    await user.click(discard())
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(within(restored).getByRole('button', { name: 'Ask me' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(link).not.toHaveAccessibleDescription()
+    expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+    expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('selects a chapter from the compact picker and names the edits behind it', async () => {
+    const user = userEvent.setup()
+    const { router } = renderRoute('/policy?section=curation')
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('combobox', { name: 'Policy section' }))
+    expect(screen.getByRole('option', { name: 'Curation · 1 changed' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Identity' }))
+    await waitFor(() => expect(document.getElementById('policy-identity')).toHaveFocus())
+    expect(router.state.location.search).toMatchObject({ section: 'identity' })
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
+  })
+
+  it('retains distinct edits and takes both parts of a conflicting field from the newer policy', () => {
+    const base = { name: 'Default', options: {}, destinations: {} }
+    const draft = {
+      name: 'Custom policy',
+      options: { title_layout: 'title_and_subtitle' },
+      destinations: { tags: 'ignore' },
+    }
+    const active = { name: 'Updated', options: {}, destinations: { title_layout: 'ignore' } }
+    expect(rebasePolicyDraft(base, draft, active)).toEqual({
+      name: 'Custom policy',
+      options: {},
+      destinations: { title_layout: 'ignore', tags: 'ignore' },
+    })
+    expect(rebasePolicyDraft(base, { ...draft, destinations: {} }, active)).toEqual(active)
+  })
+
   // #1756: a state read the client cannot decode names the page and says in
   // plain words what happened; the status and code are Technical detail.
   it('names Policy and explains an unreadable state read in plain words', async () => {

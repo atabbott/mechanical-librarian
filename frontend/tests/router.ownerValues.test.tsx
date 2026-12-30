@@ -148,10 +148,78 @@ const sent = (http: ReturnType<typeof owner>): DecisionCommand[] =>
   http.recordDecision.mock.calls.map(([, command]) => command)
 
 describe('owner-entered values', () => {
-  it('V1 offers Enter a value in place of the no-choice copy', async () => {
+  it('keeps a title edit across fields and routes until it is explicitly discarded', async () => {
+    const user = userEvent.setup()
+    const http = owner(() => [
+      contextTitle,
+      { ...contextTitle, destination: 'subtitle', ownerControl: null },
+    ])
+    const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    const input = within(panel).getByRole('textbox')
+    expect(input).toHaveValue('THE SILENT ORCHARD (Disc 2)')
+    await user.clear(input)
+    await user.click(within(panel).getByRole('button', { name: 'Use current title' }))
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('THE SILENT ORCHARD (Disc 2)')
+    await user.type(input, ' revised')
+    const rail = screen.getByRole('navigation', { name: 'Review fields' })
+    await user.click(within(rail).getByRole('button', { name: /^Subtitle/u }))
+    const back = await within(rail).findByRole('button', { name: /^Title/u })
+    expect(back).toHaveAccessibleDescription('Unsaved draft in this tab')
+    expect(screen.queryByRole('textbox', { name: 'Your value for Title' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Resume title draft' }))
+    const value = () => screen.findByRole('textbox', { name: 'Your value for Title' })
+    expect(await value()).toHaveValue('THE SILENT ORCHARD (Disc 2) revised')
+    await act(() =>
+      router.navigate({
+        to: '/activity',
+        search: { eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 },
+      }),
+    )
+    const libraryLink = screen.getByRole('link', { name: 'Library' })
+    expect(libraryLink).toHaveAccessibleDescription('Unsaved draft in this tab')
+    await user.click(libraryLink)
+    await user.click(await screen.findByRole('button', { name: /Title draft/u }))
+    expect(await value()).toHaveValue('THE SILENT ORCHARD (Disc 2) revised')
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(libraryLink).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText('Title draft')).toBeNull()
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('does not restore an edit over a newer recorded value', async () => {
+    const user = userEvent.setup()
+    let field = contextTitle
+    const http = owner(() => [field])
+    const { router, queryClient } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+    )
+    const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    await user.clear(within(panel).getByRole('textbox'))
+    await user.type(within(panel).getByRole('textbox'), 'Older text')
+    await act(() => router.navigate({ to: '/library', search: { lens: 'all' } }))
+    field = enteredTitle
+    await act(() => queryClient.invalidateQueries())
+    await act(() =>
+      router.navigate({
+        to: '/library',
+        search: { lens: 'all', preview: 'case-1', field: 'title' },
+      }),
+    )
+    expect(await screen.findByText('You entered “The Silent Orchard”.')).toBeVisible()
+    expect(screen.queryByDisplayValue('Older text')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
+    expect(http.recordDecision).not.toHaveBeenCalled()
+  })
+
+  it('V1 offers Edit current title in place of the no-choice copy', async () => {
     const http = owner(() => [contextTitle])
     const panel = await open(http)
-    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toBeVisible()
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toBeVisible()
     expect(
       screen.queryByText('No source offered a different value.', { selector: '.decision-context' }),
     ).toBeNull()
@@ -164,7 +232,7 @@ describe('owner-entered values', () => {
         selector: '.decision-context',
       }),
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Enter a value' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit current title' })).toBeNull()
   })
 
   it('asks again over the current value where an answer was lost and nothing is offered (#3013)', async () => {
@@ -198,7 +266,7 @@ describe('owner-entered values', () => {
     expect(current).toHaveTextContent('THE SILENT ORCHARD (Disc 2)')
     expect(screen.queryByRole('radiogroup')).toBeNull()
     // Two ways to answer it: a typed value, or a pin on the current one.
-    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toBeVisible()
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toBeVisible()
     await user.click(within(current).getByRole('button', { name: 'Pin this value' }))
     await waitFor(() => expect(sent(http).map(({ outcome }) => outcome)).toEqual(['pin']))
   })
@@ -216,7 +284,7 @@ describe('owner-entered values', () => {
       },
     )
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
     expect(input).toHaveFocus()
     const count = panel.querySelector('.owner-count')
@@ -224,6 +292,7 @@ describe('owner-entered values', () => {
     expect(count).toHaveAttribute('aria-live', 'polite')
     expect(count).toHaveTextContent('')
     const record = within(panel).getByRole('button', { name: 'Record this value' })
+    await user.clear(input)
     await user.click(record)
     expect(within(panel).getByRole('alert')).toHaveTextContent('Enter a title.')
     expect(http.recordDecision).not.toHaveBeenCalled()
@@ -284,7 +353,8 @@ describe('owner-entered values', () => {
     await queryClient.query(detailQuery(http, 'case-2'))
     const press = async () => {
       if (row.press === 'Record this value') {
-        await user.click(await screen.findByRole('button', { name: 'Enter a value' }))
+        await user.click(await screen.findByRole('button', { name: 'Edit current title' }))
+        await user.clear(screen.getByRole('textbox', { name: 'Your value for Title' }))
         await user.type(
           screen.getByRole('textbox', { name: 'Your value for Title' }),
           'The Silent Orchard',
@@ -310,7 +380,7 @@ describe('owner-entered values', () => {
     const user = userEvent.setup()
     const http = owner(() => [contextTitle])
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
     expect(input).toHaveValue('The Silent Orchard')
@@ -323,13 +393,14 @@ describe('owner-entered values', () => {
     let fields: readonly Field[] = [contextTitle]
     const http = owner(() => fields)
     const panel = await open(http)
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
     fields = [enteredTitle]
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     const recorded = await screen.findByText('You entered “The Silent Orchard”.')
     await waitFor(() => expect(recorded).toHaveFocus())
     expect(screen.getByText('Your value is recorded.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
   })
 
   it('V4 submits a genre subset as raw values in union order', async () => {
@@ -532,7 +603,7 @@ describe('owner-entered values', () => {
       const { queryClient } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
       const panel = await screen.findByRole('region', { name: 'Your value for Title' })
       if (command === 'record') {
-        await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+        await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
         await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
       }
       fields = [command === 'withdraw' ? contextTitle : enteredTitle]
@@ -587,7 +658,7 @@ describe('owner-entered values', () => {
       const panel = await open(http)
       listed = false
       if (outcome === 'entered') {
-        await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+        await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
         await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
         fields = [enteredTitle]
         await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
@@ -640,7 +711,7 @@ describe('choosing the previous value again', () => {
     const http = owner(() => [written])
     const panel = await open(http)
     expect(within(panel).queryByRole('button', { name: /Restore/u })).toBeNull()
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.click(
       within(panel).getByRole('button', {
         name: 'Use previous value “THE SILENT ORCHARD (Disc 2)”',
@@ -790,20 +861,24 @@ describe('owner review fixes', () => {
     }
     const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     await user.type(within(panel).getByRole('textbox'), 'A Fresh Orchard')
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+      'Unsaved draft in this tab',
+    )
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'))
     const moved = await screen.findByRole('region', { name: 'Your value for Title' })
     expect(
       await within(moved).findByText('Not recorded. The work changed. Review it again.'),
     ).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAttribute('aria-describedby')
     await waitFor(() => expect(heading()).toHaveFocus())
     expect(router.state.location.search.field).toBe('title')
     expect(screen.queryByText(/Selected work could not be loaded/u)).toBeNull()
     expect(screen.getByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
     // Acting on the replacement case clears the notice; a fresh input is valid.
-    await user.click(within(moved).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(moved).getByRole('button', { name: 'Edit current title' }))
     expect(within(moved).getByRole('textbox')).not.toHaveAttribute('aria-invalid')
     expect(within(moved).queryByText(/the work changed/u)).toBeNull()
   })
@@ -824,7 +899,7 @@ describe('owner review fixes', () => {
     }
     const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     stale = true
     await act(async () => {
       updates.announce({ sequence: 80, subject: null, topic: 'library' })
@@ -836,7 +911,7 @@ describe('owner review fixes', () => {
     await waitFor(() => expect(heading()).toHaveFocus())
     expect(screen.queryByText(/Selected work could not be loaded/u)).toBeNull()
     expect(screen.queryByText(/not in the current list of works/u)).toBeNull()
-    await user.click(within(moved).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(moved).getByRole('button', { name: 'Edit current title' }))
     expect(within(moved).queryByText('The work changed. Review it again.')).toBeNull()
   })
 
@@ -902,7 +977,7 @@ describe('owner review fixes', () => {
       }
       const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
       const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-      await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
       const observer = new MutationObserver((records) => {
         for (const record of records)
           for (const node of record.addedNodes) frames.push(node.textContent ?? '')
@@ -971,8 +1046,9 @@ describe('owner review fixes', () => {
     }
     renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
+    await user.clear(input)
     await user.type(input, 'Half typed')
     stale = true
     await act(async () => {
@@ -1010,7 +1086,7 @@ describe('owner review fixes', () => {
     }
     renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     const panel = await screen.findByRole('region', { name: 'Your value for Title' })
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     stale = true
     await act(async () => {
       updates.announce({ sequence: 81, subject: null, topic: 'library' })
@@ -1075,14 +1151,15 @@ describe('owner review fixes', () => {
   it('S2 ties a refusal to the input it is about', async () => {
     const user = userEvent.setup()
     const panel = await open(owner(() => [contextTitle]))
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
     const input = within(panel).getByRole('textbox', { name: 'Your value for Title' })
+    await user.clear(input)
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(input).toHaveAccessibleDescription(/Enter a title\./u)
     expect(within(panel).getAllByRole('alert')).toHaveLength(1)
     await user.keyboard('{Escape}')
-    expect(within(panel).getByRole('button', { name: 'Enter a value' })).toHaveFocus()
+    expect(within(panel).getByRole('button', { name: 'Edit current title' })).toHaveFocus()
   })
 
   it('S4 announces an owner command once, in its own words', async () => {

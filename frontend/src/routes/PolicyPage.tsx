@@ -56,6 +56,8 @@ import {
 } from '../policyFields'
 import type { FieldDefinition } from '../policyFields'
 import { policyGroups, policyImpactTotals, policyPreviewRows } from '../policyImpact'
+import { useDraftIndicator, useSessionDraft } from '../sessionDraft'
+import { rebasePolicyDraft } from '../policyDraft'
 
 // Focus moves to a chapter a frame late, once it is laid out. A control the
 // owner reached in that gap keeps focus, as it does when a route opens.
@@ -108,11 +110,18 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   const search = policyRoute.useSearch()
   const navigate = useNavigate({ from: '/policy' })
   const activeChapter = search.section
-  const [draft, setDraft] = useState<PolicyDraft>(() => ({
+  const activePolicy: PolicyDraft = {
     name: data.state.profile.name,
     options: { ...data.state.profile.options },
     destinations: { ...data.state.profile.destinations },
+  }
+  const [{ base, draft }, setSession] = useSessionDraft('policy', () => ({
+    base: activePolicy,
+    draft: activePolicy,
   }))
+  const draftDisplay = derivePolicyDraftDisplay(data.state, draft, fieldDefaults)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const discardTrigger = useRef<HTMLButtonElement>(null)
   const [snapshotId, setSnapshotId] = useState<string>()
   const [previewActivePolicyId, setPreviewActivePolicyId] = useState<string>()
   const [preview, setPreview] = useState<PolicyPreviewView>()
@@ -120,7 +129,12 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   const [status, setStatus] = useState<{
     tone: 'neutral' | 'success' | 'error' | 'warning'
     message: string
-  }>({ tone: 'neutral', message: 'Draft matches the active policy.' })
+  }>({
+    tone: 'neutral',
+    message: draftDisplay.changed
+      ? 'Draft has unreviewed changes.'
+      : 'Draft matches the active policy.',
+  })
   // The completion acknowledgement belongs to the activation this page
   // performed. Anything the owner still has to act on -- work in flight, or a
   // failure to retry -- is shown whoever is looking.
@@ -181,9 +195,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   // one, so an edited draft has to say it is custom or it activates under the
   // seeded built-in name. An exact revert takes the active name back.
   const editDraft = (edited: PolicyDraft) => {
+    setConfirmDiscard(false)
     const active = { ...edited, name: data.state.profile.name }
     const changed = derivePolicyDraftDisplay(data.state, active, fieldDefaults).changed
-    setDraft(changed ? { ...edited, name: 'Custom policy' } : active)
+    setSession({ base, draft: changed ? { ...edited, name: 'Custom policy' } : base })
     setSnapshotId(undefined)
     setPreviewActivePolicyId(undefined)
     setPreview(undefined)
@@ -360,7 +375,47 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
   }
   const automaticAllowed = posture.posture === 'preview' || posture.posture === 'automatic'
   const qualification = policyAutomaticQualification(data.state)
-  const draftDisplay = derivePolicyDraftDisplay(data.state, draft, fieldDefaults)
+  // Rebase only when settings change. The activation stays bound to the
+  // preview's own id and generation, even for an identical new profile.
+  if (
+    stage !== 'validating' &&
+    !command.isPending &&
+    derivePolicyDraftDisplay(data.state, base, fieldDefaults).changed
+  ) {
+    const rebased = rebasePolicyDraft(base, draft, activePolicy)
+    setSession({ base: activePolicy, draft: rebased })
+    setConfirmDiscard(false)
+    if (stage !== 'activated') {
+      setSnapshotId(undefined)
+      setPreviewActivePolicyId(undefined)
+      setPreview(undefined)
+      setStage('editing')
+      setStatus(
+        base === draft
+          ? { tone: 'neutral', message: 'Draft matches the active policy.' }
+          : {
+              tone: 'warning',
+              message:
+                'The active policy changed. Fields changed elsewhere now show the active settings. Check your draft before validating again.',
+            },
+      )
+    }
+  }
+  useDraftIndicator('policy', draftDisplay.changed && stage !== 'activated')
+  const keepDraft = () => {
+    setConfirmDiscard(false)
+    requestAnimationFrame(() => discardTrigger.current?.focus())
+  }
+  const discardDraft = () => {
+    setSession({ base: activePolicy, draft: activePolicy })
+    setSnapshotId(undefined)
+    setPreviewActivePolicyId(undefined)
+    setPreview(undefined)
+    setStage('editing')
+    setConfirmDiscard(false)
+    setStatus({ tone: 'success', message: 'Policy draft changes discarded.' })
+    requestAnimationFrame(() => document.getElementById(`policy-${activeChapter}`)?.focus())
+  }
   const fieldChanged = (field: FieldDefinition) => {
     const fallback = fieldDefaults[field.key]
     const activeOption = data.state.profile.options[field.key] ?? fallback?.option ?? ''
@@ -376,8 +431,10 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     label: 'Identity',
   }
   const visibleFields = fields.filter((field) => field.chapter === activeChapter)
+  const chapterChanges = (key: PolicySection) =>
+    changedFields.filter((field) => field.chapter === key).length
   const changedChapterLabels = chapters
-    .filter((chapter) => changedFields.some((field) => field.chapter === chapter.key))
+    .filter((chapter) => chapterChanges(chapter.key))
     .map((chapter) => chapter.label)
   // A library's changed rules are previewed only where one of its sampled
   // comparisons evaluated that field. Any other changed rule was not previewed
@@ -670,7 +727,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           : stage === 'validating'
             ? ''
             : draftDisplay.changed
-              ? `Changes in ${changedChapterLabels.join(', ')}.`
+              ? `Changes in ${changedChapterLabels.join(', ')}. Draft kept in this tab.`
               : 'Change any field to create a new draft.'
 
   return (
@@ -686,10 +743,26 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             <strong>{data.state.profile.name}</strong>
             <small>Active policy</small>
           </header>
+          <div className="cm-policy-compact-sections">
+            <Dropdown
+              ariaLabel="Policy section"
+              value={activeChapter}
+              options={chapters.map((chapter) => {
+                const changes = chapterChanges(chapter.key)
+                return {
+                  value: chapter.key,
+                  label: `${chapter.label}${changes ? ` · ${String(changes)} changed` : ''}`,
+                }
+              })}
+              onChange={(value) => {
+                const chapter = chapters.find((chapter) => chapter.key === value)
+                if (chapter) void openChapter(chapter.key)
+              }}
+            />
+          </div>
           <nav aria-label="Policy chapters">
             {chapters.map((chapter) => {
-              const chapterFields = fields.filter((field) => field.chapter === chapter.key)
-              const changes = chapterFields.filter(fieldChanged).length
+              const changes = chapterChanges(chapter.key)
               const labelId = `policy-${chapter.key}-label`
               return (
                 <button
@@ -1130,54 +1203,91 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
             </ol>
           }
           actions={
-            <>
-              {stage === 'preview' ? (
-                <button disabled={command.isPending} onClick={() => setStage('editing')}>
-                  Back to editing
+            confirmDiscard ? (
+              <div
+                className="cm-policy-discard"
+                role="group"
+                aria-label="Discard policy draft"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    keepDraft()
+                  }
+                }}
+              >
+                <strong>
+                  Discard {changedFields.length} draft{' '}
+                  {changedFields.length === 1 ? 'change' : 'changes'}?
+                </strong>
+                <button type="button" autoFocus onClick={keepDraft}>
+                  Keep editing
                 </button>
-              ) : null}
-              {stage === 'activation' ? (
-                <button disabled={command.isPending} onClick={() => setStage('preview')}>
-                  Back to preview
-                </button>
-              ) : null}
-              {/* One button through validation, so focus stays on it while it runs. */}
-              {stage === 'editing' || stage === 'validating' ? (
-                <Button
-                  variant="primary"
-                  disabled={stage === 'editing' && !draftDisplay.changed}
-                  aria-disabled={command.isPending || stage === 'validating' || undefined}
-                  onClick={() => {
-                    if (stage === 'editing' && !command.isPending) void validateAndPreview()
-                  }}
-                >
-                  {stage === 'validating' ? 'Validating…' : 'Validate and preview'}
+                <Button type="button" variant="danger" onClick={discardDraft}>
+                  Discard changes
                 </Button>
-              ) : null}
-              {stage === 'preview' ? (
-                <Button
-                  variant="primary"
-                  disabled={command.isPending || !snapshotId || !preview || !previewActivePolicyId}
-                  onClick={() => setStage('activation')}
-                >
-                  Review activation
-                </Button>
-              ) : null}
-              {stage === 'activation' ? (
-                <Button
-                  variant="primary"
-                  disabled={command.isPending}
-                  onClick={() => void activate()}
-                >
-                  {command.isPending ? 'Activating…' : 'Activate policy'}
-                </Button>
-              ) : null}
-              {stage === 'activated' ? (
-                <Button variant="primary" onClick={() => setStage('editing')}>
-                  Continue editing
-                </Button>
-              ) : null}
-            </>
+              </div>
+            ) : (
+              <>
+                {draftDisplay.changed && stage !== 'activated' ? (
+                  <button
+                    type="button"
+                    ref={discardTrigger}
+                    disabled={command.isPending || stage === 'validating'}
+                    onClick={() => setConfirmDiscard(true)}
+                  >
+                    Discard changes
+                  </button>
+                ) : null}
+                {stage === 'preview' ? (
+                  <button disabled={command.isPending} onClick={() => setStage('editing')}>
+                    Back to editing
+                  </button>
+                ) : null}
+                {stage === 'activation' ? (
+                  <button disabled={command.isPending} onClick={() => setStage('preview')}>
+                    Back to preview
+                  </button>
+                ) : null}
+                {/* One button through validation, so focus stays on it while it runs. */}
+                {stage === 'editing' || stage === 'validating' ? (
+                  <Button
+                    variant="primary"
+                    disabled={stage === 'editing' && !draftDisplay.changed}
+                    aria-disabled={command.isPending || stage === 'validating' || undefined}
+                    onClick={() => {
+                      if (stage === 'editing' && !command.isPending) void validateAndPreview()
+                    }}
+                  >
+                    {stage === 'validating' ? 'Validating…' : 'Validate and preview'}
+                  </Button>
+                ) : null}
+                {stage === 'preview' ? (
+                  <Button
+                    variant="primary"
+                    disabled={
+                      command.isPending || !snapshotId || !preview || !previewActivePolicyId
+                    }
+                    onClick={() => setStage('activation')}
+                  >
+                    Review activation
+                  </Button>
+                ) : null}
+                {stage === 'activation' ? (
+                  <Button
+                    variant="primary"
+                    disabled={command.isPending}
+                    onClick={() => void activate()}
+                  >
+                    {command.isPending ? 'Activating…' : 'Activate policy'}
+                  </Button>
+                ) : null}
+                {stage === 'activated' ? (
+                  <Button variant="primary" onClick={() => setStage('editing')}>
+                    Continue editing
+                  </Button>
+                ) : null}
+              </>
+            )
           }
         >
           {stage === 'validating' ? (
