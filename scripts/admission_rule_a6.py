@@ -528,8 +528,9 @@ def table_for(version: str) -> Table | None:
     Automatic reads genres (#1347, #2983), v46 changes only rules outside
     these clauses (#2992), v47 refuses a chosen description only (#3015), and
     the checkout's v48 refuses only an empty series that two proven records
-    dispute and an ASIN of another book than the linked one (#3014, #2936), so
-    all eight keep the v40 table.
+    dispute and an ASIN of another book than the linked one, and counts no
+    source of such a book as corroboration (#3014, #2936), so all eight keep
+    the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:

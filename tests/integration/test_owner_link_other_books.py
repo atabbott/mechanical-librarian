@@ -65,47 +65,49 @@ def _book(
     }
 
 
-def _hardcover(found: tuple[str, tuple[str, ...]]) -> ProviderBinding:
-    """Hardcover holding `found` under the file's ISBN alone."""
+def _hardcover(*held: tuple[str, str, tuple[str, ...], str]) -> ProviderBinding:
+    """Hardcover holding each of these books under its ISBN alone, with one
+    genre: (ISBN, title, authors, genre)."""
     english = {"id": 1, "language": "English", "code2": "en", "code3": "eng"}
-    row = {
-        "id": 901,
-        "book_id": 77,
-        "isbn_13": FILE_ISBN,
-        "title": found[0],
-        "language": english,
+    rows = {
+        isbn: {
+            "id": 900 + identity,
+            "book_id": identity,
+            "isbn_13": isbn,
+            "title": title,
+            "language": english,
+        }
+        for identity, (isbn, title, _, _) in enumerate(held, 1)
     }
-    book = {
-        "id": 77,
-        "title": found[0],
-        "contributions": [
-            {
-                "id": index,
-                "contribution": "Author",
-                "author": {"id": index, "name": name},
-            }
-            for index, name in enumerate(found[1], 1)
-        ],
-        "taggings": [
-            {
-                "id": 1,
-                "tag": {
-                    "id": 1,
-                    "tag": "Fantasy",
-                    "tag_category": {"id": 1, "category": "Genre"},
-                },
-            }
-        ],
+    books = {
+        isbn: _book(identity, title, authors, "Author")
+        | {
+            "taggings": [
+                {
+                    "id": identity,
+                    "tag": {
+                        "id": identity,
+                        "tag": genre,
+                        "tag_category": {"id": 1, "category": "Genre"},
+                    },
+                }
+            ]
+        }
+        for identity, (isbn, title, authors, genre) in enumerate(held, 1)
     }
 
     def answer(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        asked = body["operationName"] == "MetadataEvidenceByIsbn"
-        known = asked and FILE_ISBN in json.dumps(body["variables"])
+        asked = [
+            isbn
+            for isbn in rows
+            if body["operationName"] == "MetadataEvidenceByIsbn"
+            and isbn in json.dumps(body["variables"])
+        ]
         return prep._json(
-            hardcover_answer(request, [row], [book])
-            if known
-            else hardcover_answer(request, [], [])
+            hardcover_answer(
+                request, [rows[isbn] for isbn in asked], [books[isbn] for isbn in asked]
+            )
         )
 
     return ProviderBinding(
@@ -135,10 +137,12 @@ def _ebook(
     tmp_path: Path,
     found: tuple[str, tuple[str, ...]],
     linked_authors: tuple[str, ...] | None = (LINKED_AUTHOR,),
+    linked_genre: str | None = None,
 ) -> MetadataReport:
     """An ebook linked to an edition Open Library holds, whose own ISBN finds
     `found` at Hardcover and Google Books. Google Books also holds the linked
-    edition by `linked_authors`, which no source names when None."""
+    edition by `linked_authors`, which no source names when None, and
+    Hardcover does with `linked_genre`."""
     path = prep._store(tmp_path)
     prep._link(path, "ebooks", "ebook", EDITION_LINK)
     linked = (
@@ -147,7 +151,14 @@ def _ebook(
     report = prep._prepare_ebook(
         path,
         (
-            _hardcover(found),
+            _hardcover(
+                (FILE_ISBN, *found, "Fantasy"),
+                *(
+                    ((prep.ISBN, LINKED_TITLE, (LINKED_AUTHOR,), linked_genre),)
+                    if linked_genre is not None
+                    else ()
+                ),
+            ),
             google_volumes((FILE_ISBN, *found), *linked, silent=prep.ISBN),
             _linked_edition(),
         ),
@@ -211,12 +222,55 @@ def test_an_empty_field_is_not_filled_from_another_book(
     assert (destination in decided) is (result == "fills")
 
 
+def test_another_books_genres_are_not_joined_to_the_linked_books(
+    tmp_path: Path,
+) -> None:
+    """The two would combine into one list, which Automatic would write."""
+    report = _ebook(tmp_path, (_OTHER[0], (_OTHER[1],)), linked_genre="Horror")
+    _, _, field = automatic_outcome(tmp_path / "case", report, "genres", "genres")
+    assert sorted(value["value"] for value in field["proposed_values"]) == [
+        ["Fantasy"],
+        ["Horror"],
+    ]
+    assert field["automatic_decision"]["selected_value"] == {
+        "kind": "list",
+        "value": ["Horror"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("found", "other"),
+    [
+        pytest.param(f"The {LINKED_TITLE}", False, id="article"),
+        pytest.param(f"{LINKED_TITLE}, The", False, id="closing-article"),
+        pytest.param(f"Harbour Saga 1: {LINKED_TITLE}", False, id="series-in-front"),
+        pytest.param(f"{LINKED_TITLE} (Harbour Saga)", False, id="series-behind"),
+        pytest.param(f"{LINKED_TITLE}: A Novel", False, id="subtitle"),
+        pytest.param(f"{LINKED_TITLE} (Book 2)", True, id="volume"),
+        pytest.param(f"More {LINKED_TITLE}", True, id="another-title"),
+    ],
+)
+def test_a_title_written_differently_is_the_same_book(
+    tmp_path: Path, found: str, other: bool
+) -> None:
+    report = _ebook(tmp_path, (found, (LINKED_AUTHOR,)))
+    assert {
+        names_another_book_than_the_link(report, provider, candidate)
+        for provider in report.providers
+        for candidate in provider.candidates
+        if any(claim.value == FILE_ISBN for claim in candidate.claims)
+    } == {other}
+
+
 @pytest.mark.parametrize(
     ("found", "other", "strictly_other"),
     [
         pytest.param(("Lena May Marsh",), False, False, id="same"),
         pytest.param(("Lena Marsh",), False, True, id="without-the-middle-name"),
         pytest.param(("Lena Beth Marsh",), True, True, id="another-middle-name"),
+        pytest.param(("L. Marsh",), False, True, id="initial"),
+        pytest.param(("Dr. Lena May Marsh Jr.",), False, True, id="forms-of-address"),
+        pytest.param(("Leo Marsh",), True, True, id="family-name-alone"),
         pytest.param(("Lena May Marsh", "Ola Finch"), False, True, id="longer-list"),
         pytest.param(("Ola Finch",), True, True, id="someone-else"),
     ],

@@ -794,13 +794,16 @@ _VARIANT = re.compile(
 # colon or a spaced dash, or in closing words that only an edition uses.
 _LABEL_DIVIDER = re.compile(r":|—|\s[-–]\s")
 _CLOSING_EDITION_WORDS = re.compile(
-    r"\b(?:abridged|adapted|translated)(?:\s+and\s+\w+)?\s+(?:by|for|from|into)\b.*"
+    r"\b(?:abridged|adapted|translated)(?:\s+and(?:\s+\w+)?)?\s+"
+    r"(?:by|for|from|into|with)\b.*"
     r"|\b(?:abridged|adapted|translated|variant)\s+(?:edition|text|version)\W*\Z"
     r"|\b(?:contemporary|literal|modern|new|prose|revised|verse)\s+(?:english\s+)?"
     r"(?:abridge?ment|adaptation|translation)\W*\Z"
+    r"|,\s*(?![^,]*(?:&|\b(?:and|or)\b))[^,]*\w\s+(?:abridge?ment|adaptation|translation)\W*\Z"
     r"|\b(?:abridge?ment|abridged|adapted|translated)\W*\Z",
     re.IGNORECASE | re.DOTALL,
 )
+_OPENING_EDITION_WORDS = re.compile(r"\W*(?:the|an)\s+abridged\s+\w", re.IGNORECASE)
 _LEADING_ARTICLE = re.compile(r"\W*(?:(?:an?|the)\b\W*)?", re.IGNORECASE)
 _TYPOGRAPHIC_TRANSLATION = str.maketrans(
     {"‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-"}
@@ -1658,6 +1661,8 @@ def edition_label_holds(
         labels = [_bracketed_text(folded)]
         if (divider := _LABEL_DIVIDER.search(folded)) is not None:
             labels.append(folded[divider.end() :])
+        if (opening := _OPENING_EDITION_WORDS.match(folded)) is not None:
+            labels.append(opening.group())
         article = _LEADING_ARTICLE.match(folded)
         named = 0 if article is None else article.end()
         labels.extend(

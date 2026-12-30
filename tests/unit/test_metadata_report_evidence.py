@@ -963,6 +963,7 @@ def test_rejected_cover_state_round_trips_in_serialized_report() -> None:
     (
         ("title", "The Example: An Abridgement"),
         ("subtitle", "An Abridgment"),
+        ("title", "The Abridged Example"),
         ("title", "The Example, Abridged"),
         ("subtitle", "An Adapted Translation"),
     ),

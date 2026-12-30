@@ -135,6 +135,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_lanes,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_has_work_identity_veto,
+    provider_candidate_identity_title_claims,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
     provider_candidate_set_work_identity_admission,
@@ -178,7 +179,7 @@ from mechanical_librarian.domain.written_form import (
     DecorationFamily,
     TitleDecoration,
     edition_named,
-    names_one_person,
+    names_may_be_one_person,
     names_written_alike,
     people_written_alike,
     reads_as_series,
@@ -7583,9 +7584,9 @@ def names_another_book_than_the_link(
     linked it (ADR-0104), so the records that number finds decide nothing
     beside the link. A linked record that names no authors is compared by its
     title alone, and another volume of the series is another book (#2936).
-    Authors whose names are only written differently (`names_one_person`), or
-    who are listed in part, name the same book unless `strict`, which proving a
-    recording is.
+    Unless `strict`, which proving a recording is, a title or a name that is
+    only written differently, and a partial list of the authors, name the same
+    book.
     """
     link = report.owner_link
     if (
@@ -7598,12 +7599,17 @@ def names_another_book_than_the_link(
         return False
     authors = tuple(_level_work_claims(candidate, ClaimKind.CREATOR))
     anchor = link.anchor
-    if (
-        anchor is not None
-        and not strict
-        and people_written_alike(authors, anchor[1], names_one_person)
-    ):
-        anchor = (anchor[0], authors)
+    series = _claimed_series_names(report)
+    if anchor is not None and not strict:
+        stated = provider_candidate_identity_title_claims(candidate)
+        anchor = (
+            stated[0]
+            if stated is not None and _titles_read_alike(stated[0], anchor[0], series)
+            else anchor[0],
+            authors
+            if people_written_alike(authors, anchor[1], names_may_be_one_person)
+            else anchor[1],
+        )
     if (
         anchor is not None
         and provider_candidate_work_identity_contradiction(
@@ -7619,7 +7625,6 @@ def names_another_book_than_the_link(
     linked = _linked_work_titles(report)
     if not titles or not linked:
         return False
-    series = _claimed_series_names(report)
     # Titles are compared as searches ask for them, whoever wrote the book, so
     # only a title that no search for the linked one would ask is another's.
     names_authors = link.anchor is not None and bool(authors)
@@ -7628,8 +7633,45 @@ def names_another_book_than_the_link(
         or leaves_only_the_series(other, title, series)
         or not names_authors
         and not _asked_titles(title) & _asked_titles(other)
+        and (strict or not _titles_read_alike(title, other, series))
         for title in titles
         for other in linked
+    )
+
+
+# "Harbour Saga 1: The Glass Tide" and "Glass Tide, The".
+_NUMBERED_PREFIX = re.compile(r"[^:]*\d\s*:\s*(?P<title>[^:]+)")
+_CLOSING_ARTICLE = re.compile(r"(?P<title>.+), (?P<article>the|an?)", re.IGNORECASE)
+
+
+def _titles_read_alike(left: str, right: str, series: tuple[str, ...]) -> bool:
+    """Whether two titles by one author are one title written differently.
+
+    One may lack the other's leading article or carry one label about its
+    series, unless that label names an edition or tells one volume from
+    another.
+    """
+    keys = frozenset(series_name_equivalence_key(name) for name in series)
+
+    def forms(title: str) -> Iterator[str]:
+        yield title
+        if (closing := _CLOSING_ARTICLE.fullmatch(title)) is not None:
+            yield f"{closing['article']} {closing['title']}"
+        if (numbered := _NUMBERED_PREFIX.fullmatch(title)) is not None:
+            yield numbered["title"]
+        for decoration in _closed_decorations(
+            title, lambda name: series_name_equivalence_key(name) in keys
+        ):
+            if not edition_named(decoration.removed) and not leaves_only_the_series(
+                title, decoration.clean_title, series
+            ):
+                yield decoration.clean_title
+
+    return any(
+        title_article_key(one) == title_article_key(other)
+        and len({title_leading_article(one), title_leading_article(other)} - {None}) < 2
+        for one in forms(left)
+        for other in forms(right)
     )
 
 

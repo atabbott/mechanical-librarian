@@ -999,6 +999,8 @@ def test_complete_ordered_authors_and_variant_veto_remain_identity_floor() -> No
         "The Translation",
         "Variant",
         "Translation: A Novel",
+        "Language, Meaning, and Translation",
+        "Tide, Memory and Adaptation",
     ),
 )
 def test_a_name_that_holds_a_variant_word_is_no_variant(title: str) -> None:
@@ -1034,6 +1036,10 @@ def test_a_name_that_holds_a_variant_word_is_no_variant(title: str) -> None:
         "The Glass Harbour Translated by Bea Example",
         "The Glass Harbour / translated and edited by Bea Example",
         "The Glass Harbour Adapted for Young Readers",
+        "The Glass Harbour, Example Translation",
+        "The Glass Harbour, translated with an introduction by Bea Example",
+        "The Glass Harbour, translated and with a note",
+        "The Abridged Glass Harbour",
         "Translation Harbour (Abridged)",
     ),
 )

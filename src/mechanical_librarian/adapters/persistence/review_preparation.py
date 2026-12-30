@@ -451,8 +451,9 @@ def _propose_unfilled_again(
     target and the library's policy say what a level could fill, and the
     proposal stage reads the stored report. A work none of whose fields a
     level could fill is marked as checked, so the next save leaves it alone. A
-    work whose report predates a verified write is read again anyway, and at
-    the ``identifier`` level nothing is filled beyond the proposal it has.
+    work whose report predates a verified write is left for its next read,
+    because that report no longer says what the book holds, and at the
+    ``identifier`` level nothing is filled beyond the proposal it has.
     """
     level = target_level(connection)
     if level is WorkIdentityLevel.IDENTIFIER:

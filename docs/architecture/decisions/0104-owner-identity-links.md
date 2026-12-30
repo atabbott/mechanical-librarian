@@ -397,12 +397,15 @@ change. The versions are `fixed-conservative-v69`,
 
 While a link stands, a record names another book when its title or authors
 contradict the linked record's. Another volume of the same series is another
-book. When either record names no authors, their titles alone are compared. The
-authors are the same when their names are only written differently ("J. R.
-Reed" and "J.R. Reed", or a middle name one record leaves out) or when one
-record lists some of the other's, except where a recording has to be proven. A
-record of the edition the owner linked, found by that edition's ISBN, never
-names another book.
+book. When either record names no authors, their titles alone are compared.
+
+A title or a name that is only written differently does not make another book:
+a missing "The", a series label beside the title, initials for a name, a middle
+name one record leaves out, or "Dr." and "Jr.". Nor does an author list that
+holds only some of the other's names. A bare volume number does, as in "The
+Glass Harbour (Book 1)". Where a recording has to be proven, the stricter
+comparison stays. A record of the edition the owner linked, found by that
+edition's ISBN, never names another book.
 
 - **It supports no field.** Automatic writes no value that only such records
   give, and they do not count as sources for a value the linked book also has.

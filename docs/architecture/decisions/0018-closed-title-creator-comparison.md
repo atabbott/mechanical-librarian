@@ -431,14 +431,18 @@ the edition, not where it is part of the book's name ("Translation Harbour",
 - inside brackets: "The Glass Harbour (Abridged)";
 - after the title's first colon, em dash or spaced dash: "The Glass Harbour: A
   New Translation";
-- anywhere in a subtitle; or
+- anywhere in a subtitle;
+- in front, as "The Abridged" or "An Abridged" before a name; or
 - in closing words that follow a name and that only an edition uses:
-  - `abridged`, `adapted` or `translated` followed by "by", "for", "from" or
-    "into";
+  - `abridged`, `adapted` or `translated` followed by "by", "for", "from",
+    "into" or "with", also as "abridged and edited by";
   - one of those words or `variant` before "edition", "text" or "version";
   - "new", "modern", "contemporary", "literal", "prose", "verse" or "revised",
     with or without "English", before `translation`, `adaptation` or an
-    abridgement; or
+    abridgement;
+  - after a comma, one or more words before `translation`, `adaptation` or an
+    abridgement, unless "and" or "or" joins them: "The Glass Harbour, Example
+    Translation"; or
   - `abridged`, `abridgement`, `abridgment`, `adapted` or `translated` as the
     last word.
 
