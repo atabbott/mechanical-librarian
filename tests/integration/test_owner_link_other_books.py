@@ -66,8 +66,8 @@ def _book(
 
 
 def _hardcover(*held: tuple[str, str, tuple[str, ...], str]) -> ProviderBinding:
-    """Hardcover holding each of these books under its ISBN alone, with one
-    genre: (ISBN, title, authors, genre)."""
+    """Hardcover holding each of these books under its ISBN alone:
+    (ISBN, title, authors, genres joined by commas)."""
     english = {"id": 1, "language": "English", "code2": "en", "code3": "eng"}
     rows = {
         isbn: {
@@ -84,16 +84,17 @@ def _hardcover(*held: tuple[str, str, tuple[str, ...], str]) -> ProviderBinding:
         | {
             "taggings": [
                 {
-                    "id": identity,
+                    "id": 10 * identity + place,
                     "tag": {
-                        "id": identity,
+                        "id": 10 * identity + place,
                         "tag": genre,
                         "tag_category": {"id": 1, "category": "Genre"},
                     },
                 }
+                for place, genre in enumerate(genres.split(", "))
             ]
         }
-        for identity, (isbn, title, authors, genre) in enumerate(held, 1)
+        for identity, (isbn, title, authors, genres) in enumerate(held, 1)
     }
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -138,6 +139,7 @@ def _ebook(
     found: tuple[str, tuple[str, ...]],
     linked_authors: tuple[str, ...] | None = (LINKED_AUTHOR,),
     linked_genre: str | None = None,
+    found_genres: str = "Fantasy",
 ) -> MetadataReport:
     """An ebook linked to an edition Open Library holds, whose own ISBN finds
     `found` at Hardcover and Google Books. Google Books also holds the linked
@@ -152,7 +154,7 @@ def _ebook(
         path,
         (
             _hardcover(
-                (FILE_ISBN, *found, "Fantasy"),
+                (FILE_ISBN, *found, found_genres),
                 *(
                     ((prep.ISBN, LINKED_TITLE, (LINKED_AUTHOR,), linked_genre),)
                     if linked_genre is not None
@@ -225,11 +227,17 @@ def test_an_empty_field_is_not_filled_from_another_book(
 def test_another_books_genres_are_not_joined_to_the_linked_books(
     tmp_path: Path,
 ) -> None:
-    """The two would combine into one list, which Automatic would write."""
-    report = _ebook(tmp_path, (_OTHER[0], (_OTHER[1],)), linked_genre="Horror")
+    """The two share a genre, so they would combine into one list, which
+    Automatic would write."""
+    report = _ebook(
+        tmp_path,
+        (_OTHER[0], (_OTHER[1],)),
+        linked_genre="Horror",
+        found_genres="Fantasy, Horror",
+    )
     _, _, field = automatic_outcome(tmp_path / "case", report, "genres", "genres")
     assert sorted(value["value"] for value in field["proposed_values"]) == [
-        ["Fantasy"],
+        ["Fantasy", "Horror"],
         ["Horror"],
     ]
     assert field["automatic_decision"]["selected_value"] == {
@@ -247,6 +255,7 @@ def test_another_books_genres_are_not_joined_to_the_linked_books(
         pytest.param(f"{LINKED_TITLE} (Harbour Saga)", False, id="series-behind"),
         pytest.param(f"{LINKED_TITLE}: A Novel", False, id="subtitle"),
         pytest.param(f"{LINKED_TITLE} (Book 2)", True, id="volume"),
+        pytest.param(f"Volume 2: {LINKED_TITLE}", True, id="volume-in-front"),
         pytest.param(f"More {LINKED_TITLE}", True, id="another-title"),
     ],
 )

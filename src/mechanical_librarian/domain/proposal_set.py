@@ -42,7 +42,9 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
 )
 from mechanical_librarian.domain.dropped_volume import (
+    label_numbers,
     leaves_only_the_series,
+    only_numbers_a_volume,
     series_name_in_own_title,
     tail_numbers_a_volume,
 )
@@ -7640,38 +7642,46 @@ def names_another_book_than_the_link(
 
 
 # "Harbour Saga 1: The Glass Tide" and "Glass Tide, The".
-_NUMBERED_PREFIX = re.compile(r"[^:]*\d\s*:\s*(?P<title>[^:]+)")
+_NUMBERED_PREFIX = re.compile(r"(?P<label>[^:]*\d)\s*:\s*(?P<title>[^:]+)")
 _CLOSING_ARTICLE = re.compile(r"(?P<title>.+), (?P<article>the|an?)", re.IGNORECASE)
 
 
 def _titles_read_alike(left: str, right: str, series: tuple[str, ...]) -> bool:
     """Whether two titles by one author are one title written differently.
 
-    One may lack the other's leading article or carry one label about its
-    series, unless that label names an edition or tells one volume from
-    another.
+    One may lack the other's leading article or a label about the series. A
+    label counts for another book where it names an edition, where only a
+    volume number stands beside the title or the series' own name, and where
+    the two titles' labels hold different numbers.
     """
     keys = frozenset(series_name_equivalence_key(name) for name in series)
 
-    def forms(title: str) -> Iterator[str]:
-        yield title
+    def forms(title: str) -> Iterator[tuple[str, tuple[str, ...]]]:
+        yield title, ()
         if (closing := _CLOSING_ARTICLE.fullmatch(title)) is not None:
-            yield f"{closing['article']} {closing['title']}"
+            yield f"{closing['article']} {closing['title']}", ()
+        labels = [
+            (decoration.removed, decoration.clean_title)
+            for decoration in _closed_decorations(
+                title, lambda name: series_name_equivalence_key(name) in keys
+            )
+        ]
         if (numbered := _NUMBERED_PREFIX.fullmatch(title)) is not None:
-            yield numbered["title"]
-        for decoration in _closed_decorations(
-            title, lambda name: series_name_equivalence_key(name) in keys
-        ):
-            if not edition_named(decoration.removed) and not leaves_only_the_series(
-                title, decoration.clean_title, series
+            labels.append((numbered["label"], numbered["title"]))
+        for label, rest in labels:
+            if not (
+                edition_named(label)
+                or only_numbers_a_volume(label)
+                or leaves_only_the_series(title, rest, series)
             ):
-                yield decoration.clean_title
+                yield rest, label_numbers(label)
 
     return any(
         title_article_key(one) == title_article_key(other)
         and len({title_leading_article(one), title_leading_article(other)} - {None}) < 2
-        for one in forms(left)
-        for other in forms(right)
+        and (not numbers or not others or numbers == others)
+        for one, numbers in forms(left)
+        for other, others in forms(right)
     )
 
 

@@ -11,6 +11,7 @@ from mechanical_librarian.domain.metadata_report import TargetSeries
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalResult,
+    _titles_read_alike,
     evaluate_report,
 )
 from mechanical_librarian.domain.rich_metadata_preview import (
@@ -1271,3 +1272,32 @@ def test_a_settled_audiobook_title_never_fills_another_works_cover(
         assert bool(chosen) is written
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "alike"),
+    (
+        ("Glass Tide, The", "The Glass Tide", True),
+        ("Glass Tide", "The Glass Tide", True),
+        ("A Glass Tide", "The Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 02: Glass Tide", True),
+        ("The Glass Tide (Harbour Saga, #2)", "The Glass Tide (Harbour Saga)", True),
+        ("The Glass Tide (Harbour Saga, #2)", "Harbour Saga 1: Glass Tide", False),
+        ("Harbour Saga 2: The Glass Tide", "Harbour Saga 1: The Glass Tide", False),
+        ("The Glass Tide (Book 2)", "The Glass Tide", False),
+        ("Book 2: The Glass Tide", "The Glass Tide", False),
+        ("Volume 2: The Glass Tide", "Volume 1: The Glass Tide", False),
+        ("2: The Glass Tide", "The Glass Tide", False),
+        ("1984: A Novel", "A Novel", False),
+        ("Harbour Saga 2: Harbour Saga", "Harbour Saga", False),
+        ("The Glass Tide (Abridged)", "The Glass Tide", False),
+        ("The Glass Tide Returns", "The Glass Tide", False),
+    ),
+)
+def test_a_series_label_or_article_is_another_way_to_write_a_title(
+    left: str, right: str, alike: bool
+) -> None:
+    assert _titles_read_alike(left, right, ("Harbour Saga",)) is alike
+    assert _titles_read_alike(right, left, ("Harbour Saga",)) is alike

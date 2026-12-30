@@ -400,12 +400,14 @@ contradict the linked record's. Another volume of the same series is another
 book. When either record names no authors, their titles alone are compared.
 
 A title or a name that is only written differently does not make another book:
-a missing "The", a series label beside the title, initials for a name, a middle
-name one record leaves out, or "Dr." and "Jr.". Nor does an author list that
-holds only some of the other's names. A bare volume number does, as in "The
-Glass Harbour (Book 1)". Where a recording has to be proven, the stricter
-comparison stays. A record of the edition the owner linked, found by that
-edition's ISBN, never names another book.
+a missing "The", a series label beside the title, as in "The Glass Harbour
+(Harbour Saga, Book 1)", initials for a name, a middle name one record leaves
+out, or "Dr." and "Jr.". Nor does an author list that holds only some of the
+other's names. A volume number on its own does, as in "The Glass Harbour (Book
+1)" and "Volume 1: The Glass Harbour", and so do two different numbers in the
+same series. Where a recording has to be proven, the stricter comparison stays.
+A record of the edition the owner linked, found by that edition's ISBN, never
+names another book.
 
 - **It supports no field.** Automatic writes no value that only such records
   give, and they do not count as sources for a value the linked book also has.

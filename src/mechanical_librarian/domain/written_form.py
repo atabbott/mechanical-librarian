@@ -188,11 +188,15 @@ def names_may_be_one_person(left: str, right: str) -> bool:
 
     Wider than `names_one_person`: a form of address or "Jr." is ignored, and
     an initial stands for any name it begins ("L. Marsh", "Lena Marsh"). The
-    family names must be equal. It proves nothing on its own; it only keeps a
-    record from being called another book's (#2936).
+    family names must be equal, and "Jr." is never "Sr.". It proves nothing on
+    its own; it only keeps a record from being called another book's (#2936).
     """
     if names_one_person(left, right):
         return True
+    if {"jr", "sr"} <= {
+        part.strip(".,") for name in (left, right) for part in name_key(name).split()
+    }:
+        return False
     short, long = sorted(
         (
             [

@@ -235,6 +235,21 @@ def series_name_in_own_title(title: str, name: str) -> bool:
     return False
 
 
+def label_numbers(label: str) -> tuple[str, ...]:
+    """Every number a series label holds: "Harbour Saga, #02" gives "2"."""
+    return tuple(
+        number.lstrip("0") or "0" for number in _NUMBER.findall(_comparable(label))
+    )
+
+
+def only_numbers_a_volume(label: str) -> bool:
+    """Whether a label names no series: "Book 2", "#2" and "1984", but not
+    "Harbour Saga 2" or "Book 2 of the Harbour Saga"."""
+    label = _comparable(label)
+    found = _volume_first(label)
+    return re.search(r"[^\W\d_]", label) is None or (found is not None and not found[1])
+
+
 def _is_first(volume: str) -> bool:
     number = _NUMBER.search(volume)
     return number is not None and number[0].lstrip("0") in _FIRST
