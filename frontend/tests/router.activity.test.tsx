@@ -4654,6 +4654,49 @@ it('checks again once Activity shows the first prepared change (#2995)', async (
   expect(screen.getByRole('checkbox')).not.toBeChecked()
 })
 
+it('reads Activity again as preparation moves while a checked library has no change (#2995)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const http = createHttp()
+    const updates = createLiveStream()
+    const empty = {
+      ...permissionHistory,
+      configured_libraries: permissionHistory.configured_libraries.map((item) => ({
+        ...item,
+        prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+      })),
+    }
+    vi.mocked(http.getActivity).mockResolvedValue(empty)
+    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(permissionReadiness(empty))
+    renderRoute('/activity', http, updates)
+    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+    await screen.findByText('Backup checked.')
+    expect(screen.getByRole('checkbox')).toBeDisabled()
+    const move = async () => {
+      act(() => {
+        updates.announce({ sequence: 1, subject: null, topic: 'preparation' })
+        updates.announce({ sequence: 2, subject: null, topic: 'library' })
+      })
+      await act(() => vi.advanceTimersByTimeAsync(5_000))
+    }
+    const reads = vi.mocked(http.getActivity).mock.calls.length
+    vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
+      permissionReadiness(permissionHistory),
+    )
+    await move()
+    await waitFor(() => expect(screen.getByRole('checkbox')).toBeEnabled())
+    expect(http.getActivity).toHaveBeenCalledTimes(reads + 1)
+    // Every checked library has a change now, so preparation reads nothing more.
+    await move()
+    expect(http.getActivity).toHaveBeenCalledTimes(reads + 1)
+    expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('write-permission readiness on an earlier build (#1742)', () => {
   const reloadName = 'Reload'
   const staleLead = (lead: string) => {

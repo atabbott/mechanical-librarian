@@ -673,8 +673,16 @@ export function FieldDecisionCanvas({
       )}
       {/* What went wrong with a choice is said right under the choices, where
           the owner pressed, never at the foot below the source values. */}
-      {choiceStatus.offerChanged ? <p role="status">{choiceStatus.text}</p> : null}
-      {cardNotice ? <p role="status">{cardNotice}</p> : null}
+      {choiceStatus.offerChanged ? (
+        <p className="choice-status" role="status">
+          {choiceStatus.text}
+        </p>
+      ) : null}
+      {cardNotice ? (
+        <p className="choice-status" role="status">
+          {cardNotice}
+        </p>
+      ) : null}
       {choiceFailure ? recovery : null}
       {choiceFailure ? (
         <p ref={failureLine} tabIndex={-1} className="decision-failure" role="alert">

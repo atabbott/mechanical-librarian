@@ -465,7 +465,11 @@ export default function LibraryPage({
   useEffect(() => {
     if (!shownCaseId || headingFocus.current !== shownCaseId) return
     headingFocus.current = null
-    requestAnimationFrame(focusFieldHeading)
+    // On a phone the cards and what is said under them sit below the first
+    // screen, so the field is brought to the top (#2949).
+    requestAnimationFrame(() =>
+      focusFieldHeading()?.scrollIntoView({ block: compactWidth() ? 'start' : 'nearest' }),
+    )
   }, [shownCaseId])
   // An owner write settles after its decision recorded. The case topic is not
   // published then, so while one is in flight each Activity frame re-reads the
@@ -621,6 +625,7 @@ export default function LibraryPage({
           if (tabbed) headingFocus.current = successor
           await navigate({
             replace: true,
+            resetScroll: !tabbed,
             search: (current) =>
               current.preview === predecessor
                 ? {

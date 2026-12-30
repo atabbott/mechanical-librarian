@@ -1,4 +1,4 @@
-import { invalidateForegroundQueries } from '../queryWork'
+import { invalidateBackgroundQueries, invalidateForegroundQueries } from '../queryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useMutation } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
@@ -71,7 +71,7 @@ class ConsentBasisStale extends Error {}
 const locationIdentity = (location: { href: string; state: { __TSR_key?: string } }) =>
   `${location.href}\u0000${location.state.__TSR_key ?? ''}`
 export default function ActivityPage({ initial }: { initial: ActivityView }) {
-  const { http, queryClient } = useReviewContext()
+  const { http, queryClient, updates } = useReviewContext()
   const router = useRouter()
   const navigate = useNavigate({ from: activityRoute.fullPath })
   const search = activityRoute.useSearch()
@@ -410,6 +410,28 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [query.isFetching])
+  // Preparing a change announces no activity, so while a checked library has
+  // none, preparation's own updates have Activity read again, at most once in
+  // five seconds (#2995).
+  const awaitingFirstChange =
+    consentOpen &&
+    permission?.configured_libraries.some((item) => preparedChanges(item) === 0) === true
+  useEffect(() => {
+    if (!updates || !awaitingFirstChange) return
+    let timer: number | null = null
+    const stop = updates.subscribe((update) => {
+      if (update.topic !== 'preparation' && update.topic !== 'library') return
+      timer ??= window.setTimeout(() => {
+        timer = null
+        if (document.visibilityState !== 'hidden')
+          void invalidateBackgroundQueries(queryClient, { queryKey: ['activity'] })
+      }, 5_000)
+    })
+    return () => {
+      stop()
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [awaitingFirstChange, queryClient, updates])
   // A library with nothing prepared when it was checked can't be ticked. Once
   // Activity shows its first prepared change, the check runs again by itself,
   // once for each library until the owner presses it (#2995).

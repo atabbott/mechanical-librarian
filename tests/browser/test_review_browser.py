@@ -12431,10 +12431,11 @@ def test_the_previous_title_chosen_after_the_library_changed_is_refused():
 
 
 @pytest.mark.parametrize("press", ("card", "keep_current", "number_key"))
-def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press):
+@pytest.mark.parametrize("width", (1440, 390))
+def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press, width):
     """The page hears no update, so its card answers a replaced case. The
     owner stays on the field of the case that replaced it and reads that
-    nothing was recorded; a card there then records (#2949)."""
+    nothing was recorded, on a phone too; a card there then records (#2949)."""
     said = "Not recorded. The work changed. Review it again."
     with _owner_page(
         genre_fixture=("Fantasy",),
@@ -12442,6 +12443,7 @@ def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press):
         owner_write=True,
         owner_library_change=True,
     ) as (page, origin, case_id):
+        page.set_viewport_size({"width": width, "height": 844})
         page.route("**/api/v1/updates**", lambda route: route.abort())
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         cards = page.locator(".decision-canvas").get_by_role("radio")
@@ -12466,8 +12468,8 @@ def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press):
         assert "field=genres" in page.url
         notice = page.locator(".decision-canvas").get_by_text(said, exact=True)
         expect(notice).to_have_count(1)
-        expect(notice).to_be_visible()
         expect(page.locator(".decision-canvas > header h3")).to_be_focused()
+        expect(notice).to_be_in_viewport(ratio=1)
         expect(cards.and_(page.locator('[aria-checked="true"]'))).to_have_count(0)
         assert answer() == 200
         expect(page.get_by_text(said, exact=True)).to_have_count(0)
