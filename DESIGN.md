@@ -559,8 +559,8 @@ At 760px and below, Policy uses a labelled section picker above the content.
 Policy uses a chapter-indexed notebook with restrained form controls and a
 sticky impact tray so validation, preview, and activation remain one continuous
 decision. The tray sits under the chapters only, so the chapter index keeps the
-window's whole height and its last controls are never behind the tray. Activity uses a denser ruled ledger: state and owner authority appear
-before filterable event rows, and expanded evidence stays attached to its
+window's whole height and its last controls are never behind the tray. Activity's
+Events view uses a denser ruled ledger, with expanded evidence attached to its
 event. At compact widths both surfaces preserve document order rather than
 compressing their desktop columns. A Policy field says what Automatic does on
 ebooks and on audiobooks ("Not offered." for one that has nothing), unless

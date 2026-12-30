@@ -530,6 +530,37 @@ describe('Retry now outcome (#1494 acceptance 6)', () => {
     expect(screen.getByRole('button', { expanded: false })).toHaveFocus()
   })
 
+  it.each(['Escape', 'Close'] as const)(
+    'keeps stable focus after %s clears the final library retry outcome',
+    async (closing) => {
+      const user = userEvent.setup()
+      let current = preparation([entry()])
+      const http = {
+        ...createHttp(),
+        getPreparation: vi.fn(async () => current),
+        retryProviderRecovery: vi.fn(async () => settingsView()),
+      }
+      const { queryClient } = renderActivity(http)
+      const popover = await openPopover(user)
+      await user.click(within(popover).getByRole('button', { name: 'Retry now' }))
+      await waitFor(() =>
+        expect(within(popover).getByRole('status')).toHaveTextContent('retrying now'),
+      )
+      current = preparation([], { libraries: [] }, 5, 'available', google)
+      await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+      await waitFor(() =>
+        expect(within(popover).getByRole('status')).toHaveTextContent(
+          'Retried. Every waiting lookup got an answer.',
+        ),
+      )
+      if (closing === 'Escape') await user.keyboard('{Escape}')
+      else await user.click(within(popover).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('region', { name: 'Background activity' })).toBeNull()
+      expect(screen.queryByRole('button', { expanded: false })).toBeNull()
+      expect(document.getElementById('main-content')).toHaveFocus()
+    },
+  )
+
   it('says a refusal where Retry now was pressed', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {

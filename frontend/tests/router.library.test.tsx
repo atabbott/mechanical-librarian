@@ -17774,6 +17774,31 @@ describe('library provider throttling notice (#1282)', () => {
     })
   }
 
+  it.each(['focused', 'elsewhere', 'never focused'] as const)(
+    'hands off a cleared source cue only when it held focus: %s',
+    async (placement) => {
+      let current = throttled([entry()])
+      const http = { ...createHttp(), getPreparation: vi.fn(async () => current) }
+      const { queryClient } = renderRoute('/library?lens=all', http)
+      const cue = await screen.findByRole('button', { name: /View source details/ })
+      const elsewhere = screen.getByRole('link', { name: 'Activity' })
+      if (placement !== 'never focused') cue.focus()
+      if (placement !== 'focused') elsewhere.focus()
+      current = throttled([entry({ deferred: 215 })])
+      await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+      await waitFor(() => expect(cue).toHaveTextContent('215 lookups delayed'))
+      expect(placement === 'focused' ? cue : elsewhere).toHaveFocus()
+      current = throttled([])
+      await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull(),
+      )
+      if (placement === 'focused')
+        expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus()
+      else expect(elsewhere).toHaveFocus()
+    },
+  )
+
   it('offers Retry now only while some library has lookups waiting (#2111)', async () => {
     freezeNoon()
     const keyless = entry({ remedy: 'add_api_key', deferred: 0 })

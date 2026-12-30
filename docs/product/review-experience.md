@@ -601,8 +601,9 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity is always in the masthead, with no badge. It opens Events beside Write
-permissions and Progress. Switching keeps the event filters. Each view keeps write status, urgent conditions and Write
+Activity is always in the masthead, with no badge. It opens Events beside
+Write permissions and Progress. Switching keeps
+the event filters. Each view keeps write status, urgent conditions and Write
 controls, which hold pause and revocation. Progress holds preparation, upgrades,
 library counts and recovery. View stopped changes clears filters and shows
 changes waiting for you from the last 90 days; older ones can still count.

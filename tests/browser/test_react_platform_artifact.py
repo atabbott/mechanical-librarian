@@ -474,7 +474,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         (390, 844, "compact"),
                     ):
                         page.set_viewport_size({"width": width, "height": height})
-                        if name == "activity-labels":
+                        if name == "activity-progress":
                             expect(
                                 page.get_by_role("region", name="Source retries")
                                 .get_by_text("Waiting to retry", exact=True)
@@ -892,6 +892,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     recovery.get_by_role("button", name="Retry", exact=False).count()
                     == 0
                 )
+                capture_visual_proof("activity-progress")
                 page.get_by_role("button", name="Events", exact=True).click()
                 activity_ledger = page.locator(".cm-activity-ledger")
                 prior_viewport = page.viewport_size
@@ -904,6 +905,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     assert page.viewport_size == {"width": 320, "height": 844}
                     page.evaluate("() => window.scrollTo(0, 0)")
                     heading = page.locator(".cm-page-heading")
+                    # Compact reading order stays in document order: title,
+                    # view switch, then current status, without overlap.
+                    header_boxes = heading.locator(":scope > *").evaluate_all(
+                        "nodes => nodes.map(node => { const b = node.getBoundingClientRect(); return {top: b.top, bottom: b.bottom}; })"
+                    )
+                    assert len(header_boxes) == 3
+                    assert header_boxes[0]["bottom"] <= header_boxes[1]["top"]
+                    assert header_boxes[1]["bottom"] <= header_boxes[2]["top"]
                     ledger_heading = ledger.locator(".cm-activity-ledger-heading")
                     controls = ledger.locator(".cm-activity-tools")
                     filters = controls.locator(".cm-activity-filters")
@@ -3464,6 +3473,29 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
             page.keyboard.press("Escape")
             expect(cue).to_be_focused()
             assert page.evaluate("() => document.documentElement.scrollWidth") <= width
+        # A short viewport makes the masthead static. Opening the still-visible
+        # Library cue must bring its popover heading back from above the viewport.
+        page.set_viewport_size({"width": 390, "height": 400})
+        expect(page.locator("html")).to_have_attribute("data-masthead", "static")
+        cue.evaluate(
+            "node => scrollTo(0, scrollY + node.getBoundingClientRect().top - 80)"
+        )
+        assert (
+            page.locator(".masthead").evaluate(
+                "node => node.getBoundingClientRect().bottom"
+            )
+            < 0
+        )
+        expect(cue).to_be_in_viewport()
+        cue.click()
+        heading = page.get_by_role("heading", name="Source lookups", exact=True)
+        expect(heading).to_be_focused()
+        expect(heading).to_be_in_viewport(ratio=1)
+        assert heading.evaluate(
+            "node => { const b = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); }"
+        )
+        page.keyboard.press("Escape")
+        expect(cue).to_be_focused()
         page.set_viewport_size({"width": 1440, "height": 900})
         page.goto("https://react-platform.invalid/settings?group=providers")
         notice = page.get_by_role("region", name="Source lookups waiting to retry")
