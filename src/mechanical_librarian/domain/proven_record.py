@@ -203,11 +203,12 @@ _COMES_OFF_FIRST: Final = frozenset(
     }
 )
 # The first number a label gives in digits ("2nd" and "Vol.2" too, never a
-# year), and a second one listed beside it ("1 & 2", "3-4").
+# year), and a second one listed beside it ("1 & 2", "3-4"), unless that one
+# counts an edition ("3, 2nd Edition").
 _LABEL_NUMBER: Final = re.compile(
     r"(?<!\d)(?<!\d\.)([0-9]{1,3}(?:\.[0-9]{1,2})?)(?:st|nd|rd|th)?(?!\w)"
     r"(?:\s*(?:[&+,;/\-\u2010-\u2015\u2212]|(?:and|to)\b)\s*#?\s*"
-    r"([0-9]{1,3})(?:st|nd|rd|th)?(?!\w)(?!\s+ed))?",
+    r"([0-9]{1,3})(?:(?:st|nd|rd|th)(?!\s+ed))?(?!\w))?",
     re.IGNORECASE,
 )
 

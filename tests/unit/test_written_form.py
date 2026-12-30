@@ -154,6 +154,9 @@ def test_names_one_person_reads_middle_names_and_joined_initials(left, right) ->
         ("Анна и Том Рид", "Анна Рид"),
         ("Anna Reed Tom Reed", "Anna Reed"),
         ("Anna Reed-Tom Reed", "Anna Reed"),
+        # Capitals after the comma may be a degree or a suffix.
+        ("Reed, MD", "M. D. Reed"),
+        ("Reed, AB", "A. B. Reed"),
     ),
     ids=(
         "two_people",
@@ -175,6 +178,8 @@ def test_names_one_person_reads_middle_names_and_joined_initials(left, right) ->
         "cyrillic_and",
         "two_names",
         "two_names_hyphen",
+        "degree_after_comma",
+        "capitals_after_comma",
     ),
 )
 def test_names_one_person_keeps_other_people_apart(left, right) -> None:

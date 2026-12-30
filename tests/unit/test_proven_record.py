@@ -1264,6 +1264,9 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "Real Tigers: Slough House 3 - 4 (Slough House)",
         "Real Tigers: Slough House 3\u20134 (Slough House)",
         "Real Tigers: Slough House 3/4 (Slough House)",
+        "Real Tigers: Slough House 3/4 Edition [retail]",
+        "Real Tigers: Slough House 3 & 4 Edition [retail]",
+        "Real Tigers: Slough House 3rd, 4th (Slough House)",
     ),
     ids=(
         "more_labels_than_four",
@@ -1313,6 +1316,9 @@ def test_labels_around_the_records_title_never_stop_its_own_isbn_record(
         "range_spaced_hyphen",
         "range_en_dash",
         "range_slash",
+        "range_slash_edition",
+        "list_edition",
+        "list_ordinals_comma",
     ),
 )
 def test_a_label_that_names_another_book_never_proves(title: str) -> None:

@@ -21,12 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
-- **Derived regeneration required.** A record found by an ebook's own ISBN now
-  fills its empty series, description or genres when only the writing differs:
-  several labels on the title, such as "The Glass Harbour: A Novel (Tide Cycle
-  Book 2)", a series and number in front of it, or an author's initials, accents
-  or middle name. A title that gives the record's series another number still
-  asks (#2998).
+- **Derived regeneration required.** A record found by an ebook's own ISBN can
+  now fill its empty series, description or genres when only the writing
+  differs: several labels on the title, such as "The Glass Harbour: A Novel
+  (Tide Cycle Book 2)", a series and number in front of it, or an author's
+  initials, accents or middle name. Your policy and the other checks still
+  apply, and a title that gives the record's series another number still asks
+  (#2998).
 - **Derived regeneration required.** An answer of yours that is still waiting to
   be written is no longer dropped when the book is read again and the field has
   nothing left to choose, for example after an upgrade. It is written once
