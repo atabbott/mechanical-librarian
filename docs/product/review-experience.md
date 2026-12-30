@@ -544,7 +544,11 @@ internal identifiers.
 - History lists your choices and automatic outcomes for the case with their
   times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
-  cover choice shows the cover chosen or kept.
+  cover choice shows the cover chosen or kept. When the reviewer was
+  unavailable, the automatic checks describe only what they checked.
+
+If more evidence fails to load, the pages already shown stay in place.
+Try again requests the missing page. History also offers its own retry.
 
 Back to work returns to that work and field in Library. There, History is under
 More; Activity holds it across works.

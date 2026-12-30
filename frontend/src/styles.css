@@ -1476,7 +1476,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .diagnostic-limitations { padding:.7rem .85rem; border:1px solid var(--notice); color:color-mix(in srgb,var(--notice) 78%,var(--ink)); background:var(--notice-soft); }
 .diagnostic-limitations li { overflow-wrap:anywhere; }
 .diagnostic-limitation { max-width:100%; padding:.8rem .9rem; border:1px solid var(--notice); color:color-mix(in srgb,var(--notice) 78%,var(--ink)); background:var(--notice-soft); line-height:1.5; overflow-wrap:anywhere; }
-.diagnostic-read-failure { padding:.8rem .9rem; border:1px solid var(--danger); color:var(--danger); background:var(--danger-soft); line-height:1.5; }
+.diagnostic-read-failure { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; padding:.8rem .9rem; border:1px solid var(--danger); color:var(--danger); background:var(--danger-soft); line-height:1.5; }
 .diagnostic-complete { color:var(--soft); font-size:.75rem; }
 .diagnostic-load-more { min-height:44px; margin-top:.8rem; padding:.55rem .8rem; color:var(--accent-strong); background:var(--surface-strong); }
 .diagnostic-route .diagnostic-list { max-width:72ch; }
