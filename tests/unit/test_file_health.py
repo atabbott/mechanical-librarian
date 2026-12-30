@@ -412,8 +412,21 @@ def test_the_works_are_paged_in_title_order(library: FileHealthLibrary) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("%_", ["pdf"]),
+        ("raübér", ["pdf"]),
+        ("Rauber", ["pdf"]),
+        ("family", ["pdf"]),
+        ("EMBER TIDE PROTOCOL", ["numbered"]),
+        ("Corin Halloway", ["numbered"]),
+        ("missing", []),
+    ],
+    ids=("symbols", "accents", "plain", "library", "title", "author", "nothing"),
+)
 def test_search_matches_the_listed_values_and_leaves_the_counts_alone(
-    library: FileHealthLibrary,
+    library: FileHealthLibrary, query: str, expected: list[str]
 ) -> None:
     library.publish(numbered_audiobook_report(library="audiobooks", item="numbered"))
     library.scan(
@@ -425,20 +438,19 @@ def test_search_matches_the_listed_values_and_leaves_the_counts_alone(
         ("primary", "audiobooks"): "Spoken words",
     }
     everything = _listed(library, labels=labels)
-    report = next(item for item in everything["items"] if item["item"] == "numbered")
-    for query, expected in (
-        ("%_", ["pdf"]),
-        ("raübér", ["pdf"]),
-        ("Rauber", ["pdf"]),
-        ("family", ["pdf"]),
-        (report["title"].upper(), ["numbered"]),
-        (report["authors"][0], ["numbered"]),
-        ("missing", []),
-    ):
-        found = _listed(library, labels=labels, search=query)
-        assert _items(found) == expected
-        assert found["total"] == len(expected)
-        assert (found["works"], found["counts"]) == (3, everything["counts"])
+    found = _listed(library, labels=labels, search=query)
+    assert _items(found) == expected
+    assert found["total"] == len(expected)
+    assert (found["works"], found["counts"]) == (3, everything["counts"])
+
+
+def test_search_reads_within_the_chosen_finding_and_library(
+    library: FileHealthLibrary,
+) -> None:
+    library.scan(
+        catalogued("ebooks", "pdf", "100%_true Räuber", ebook_file("pdf")),
+        catalogued("audiobooks", "flac", "Elsewhere", audio_files(2, "flac")),
+    )
     assert _items(
         _listed(library, "format_not_prepared", search="Ada Example", selected="ebooks")
     ) == ["pdf"]

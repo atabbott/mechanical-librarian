@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -571,6 +571,29 @@ describe('Library review ownership', () => {
     expect(await screen.findByText(`${lead} was not loaded.`)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Reload' })).toBeVisible()
     expect(screen.queryByText(/could not be loaded/u)).toBeNull()
+  })
+
+  it.each([
+    ['evidence', 'a newer build', new BuildMismatchError(), 'Evidence was not refreshed.'],
+    ['history', 'a newer build', new BuildMismatchError(), 'History was not refreshed.'],
+    ['evidence', 'a failure', new ApiError(503, 'unavailable'), 'Evidence could not be refreshed.'],
+    ['history', 'a failure', new ApiError(503, 'unavailable'), 'History could not be refreshed.'],
+  ])('keeps the %s shown when %s stops its refresh', async (subview, _cause, error, words) => {
+    const http = createHttp()
+    const read = subview === 'evidence' ? http.getEvidence : http.getHistory
+    const { queryClient } = renderRoute(`/review/case-1?field=title&subview=${subview}`, http)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByText(/^Loading/u)).toBeNull())
+    const content = () =>
+      [...document.querySelectorAll('.diagnostic-sheet > :not(h2, .diagnostic-read)')].map(
+        (part) => part.textContent,
+      )
+    const before = content()
+    expect(before.join('')).not.toBe('')
+    vi.mocked(read).mockRejectedValueOnce(error)
+    await act(() => queryClient.invalidateQueries({ queryKey: ['review-case', 'case-1', subview] }))
+    expect(await screen.findByText(words)).toBeVisible()
+    expect(content()).toEqual(before)
   })
 
   it.each(['evidence', 'history'])(

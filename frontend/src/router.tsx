@@ -301,7 +301,7 @@ export const normalizeActivitySearch = (search: Record<string, unknown>): Activi
     (search.eventType !== undefined && eventType === 'all' && search.eventType !== 'all')
   const stopped = search.result === 'stopped' && !unrecognised
   return {
-    eventType: stopped ? 'all' : eventType,
+    eventType: stopped || unrecognised ? 'all' : eventType,
     ...(stopped ? { result: 'stopped' as const } : {}),
     rangeDays,
     pageSize,

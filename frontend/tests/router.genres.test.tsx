@@ -604,6 +604,34 @@ describe('Library → Genres route (#1347)', () => {
     expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
   })
 
+  it('keeps the open links when the works behind them cannot be read again', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    const { queryClient } = renderRoute(open(`name:${token('Weird West')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Show 4 more works' }))
+    expect(await screen.findByRole('link', { name: 'Work 8' })).toBeVisible()
+    const read = http.getGenreWorks.getMockImplementation()
+    if (!read) throw new Error('the fixture answers')
+    let refused = true
+    http.getGenreWorks.mockImplementation(async (at) => {
+      if (at.page && refused) throw new ApiError(503, 'unavailable')
+      const page = await read(at)
+      return { ...page, total: 8, works: page.works.slice(0, 4) }
+    })
+    const keys = invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })
+    await act(() =>
+      Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
+    )
+    expect(await screen.findByText('Could not load more works.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+    refused = false
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText('Could not load more works.')).toBeNull())
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+  })
+
   it('offers to read the works again when a page no longer follows the first', async () => {
     const user = userEvent.setup()
     const http = genresHttp()

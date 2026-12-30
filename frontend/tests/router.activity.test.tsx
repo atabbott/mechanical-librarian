@@ -5784,6 +5784,11 @@ describe('Activity checks rows and filter notice (#1281)', () => {
 
   it.each([
     ['an unknown filter', { eventType: 'owner_choice' }, 'unrecognised'],
+    [
+      'an unknown result beside a known filter',
+      { result: 'invalid', eventType: 'review' },
+      'unrecognised',
+    ],
     ['a kept flag', { eventType: 'all', filter: 'unrecognised' }, 'unrecognised'],
     ['a known filter', { eventType: 'policy' }, undefined],
     ['all', { eventType: 'all' }, undefined],

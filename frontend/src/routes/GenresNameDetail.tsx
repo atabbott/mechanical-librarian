@@ -223,11 +223,13 @@ function NameWorks({
     (work, at) => every.findIndex((other) => other.work_id === work.work_id) === at,
   )
   // A write to a work that holds the name reads both lists again, and they
-  // answer apart, so they are compared only once neither is being read.
+  // answer apart, so they are compared only once neither is being read. A
+  // failed read keeps the earlier links beside Try again.
   const changed =
     every !== list &&
     !reading &&
     !more.isFetching &&
+    !more.isError &&
     ((more.data?.pages.some((page) => page.total !== total || !page.works.length) ?? false) ||
       shown.length !== every.length)
   // A reread of what is shown keeps the button's words.

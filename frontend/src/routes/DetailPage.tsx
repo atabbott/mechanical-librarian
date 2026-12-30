@@ -483,7 +483,11 @@ function DiagnosticRead({
     <div ref={area} tabIndex={-1} className="diagnostic-read">
       {error instanceof BuildMismatchError ? (
         <StaleBuildRead
-          lead={more ? 'More evidence was not loaded.' : `${label} was not loaded.`}
+          lead={
+            more
+              ? 'More evidence was not loaded.'
+              : `${label} was not ${shown ? 'refreshed' : 'loaded'}.`
+          }
         />
       ) : error ? (
         <div className="diagnostic-read-failure">
