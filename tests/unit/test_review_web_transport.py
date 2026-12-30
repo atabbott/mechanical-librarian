@@ -2944,13 +2944,19 @@ def test_file_health_is_read_only_signed_in_and_closed(
     }
     paged = web.client.get(route, params={"kind": "format_not_prepared", "page": "2"})
     assert (paged.status_code, paged.json()["page"]) == (200, 2)
+    filtered = web.client.get(route, params={"q": "  title  ", "library": "ebooks"})
+    assert filtered.status_code == 200
     assert [read[1:] for read in web.repository.file_health_reads] == [
-        (None, 50, 0),
-        ("format_not_prepared", 50, 50),
+        (None, 50, 0, None, None),
+        ("format_not_prepared", 50, 50, None, None),
+        (None, 50, 0, "title", "ebooks"),
     ]
     for params in (
         # Its work fails as `multi_file_budget_exceeded`, so it is no kind here.
         {"kind": "too_many_audio_files"},
+        {"q": "a" * 129},
+        {"library": "a" * 129},
+        {"library": ""},
         {"kind": "multi_file_time_exceeded"},
         {"kind": ""},
         {"page": "0"},

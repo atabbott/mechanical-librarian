@@ -15,6 +15,10 @@ that meant it, each former name included. Removing a genre makes the names
 that meant only it unknown. Undo returns a name or genre to the shipped list,
 and a name the shipped list does not hold to unknown.
 
+Open a name to see the first four works that hold it. Show more to read the
+next four, or show fewer to return to the first four. These links open the
+works in Library. Expanding the list does not change which works Apply reaches.
+
 A change to the list writes nothing to any work. The works whose sources send a
 name it makes read otherwise are prepared again, and so are the works that hold
 one where Automatic tidies genres, so their genres are read through the changed

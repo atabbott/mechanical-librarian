@@ -347,7 +347,7 @@ GENRE_TOKEN_FORMS_SQL = (
     + " AND gn.name_digest=? GROUP BY gn.name,gn.name_key"
 )
 # The works that hold a name, by title as Names orders them: binds the
-# library, the token and the limit.
+# library, the token, the limit and the offset.
 GENRE_WORKS_SQL = (
     "WITH held AS MATERIALIZED (SELECT DISTINCT mr.report_id AS report_id,"
     "ml.connection_name AS connection_name,ml.item_id AS item_id,"
@@ -370,7 +370,7 @@ GENRE_WORKS_SQL = (
     + "),totals AS (SELECT count(*) AS total FROM held),"
     "page AS MATERIALIZED (SELECT report_id,connection_name,item_id,"
     "review_case_id,title_key FROM held "
-    "ORDER BY title_key,connection_name,item_id LIMIT :limit) "
+    "ORDER BY title_key,connection_name,item_id LIMIT :limit OFFSET :offset) "
     "SELECT totals.total,page.connection_name,page.item_id,page.review_case_id,"
     "CASE WHEN json_extract(report.document,'$.target.fields[0].state')='value' "
     "THEN json_extract(report.document,'$.target.fields[0].value') END,"
@@ -397,12 +397,17 @@ def read_genre_name_uses(
 
 
 def read_genre_works(
-    connection: sqlite3.Connection, library: str, name_token: str, limit: int
+    connection: sqlite3.Connection,
+    library: str,
+    name_token: str,
+    limit: int,
+    offset: int,
 ) -> tuple[int, tuple[GenreWork, ...]]:
     total = 0
     works: list[GenreWork] = []
     for row in connection.execute(
-        GENRE_WORKS_SQL, {"library": library, "token": name_token, "limit": limit}
+        GENRE_WORKS_SQL,
+        {"library": library, "token": name_token, "limit": limit, "offset": offset},
     ):
         total = row[0]
         if row[1] is not None:

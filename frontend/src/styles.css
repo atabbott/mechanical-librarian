@@ -1255,17 +1255,15 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 @container review-outcomes (max-width: 14rem) { .review-complete li button { grid-template-columns: minmax(0, 1fr); gap: 2px; }.review-complete li strong { white-space: normal; overflow-wrap: anywhere; } }
 @media (prefers-reduced-motion: reduce) { .variant-m-workspace .field-filmstrip { scroll-behavior: auto; }.decision-canvas, .review-complete { animation: none; } }
 
-/* Protected Activity ledger */
+/* Activity follows the same reading and focus order at every width. */
+.cm-activity-stopped { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; color:var(--notice); font-size:.85rem; font-weight:650; }
+.cm-activity-stopped button { min-height:44px; }
+.cm-activity-status-copy > a.stopped-changes-link { display:inline-flex; align-items:center; min-height:44px; }
 .cm-activity-route { display:flex; flex-direction:column; width:min(100%,82rem); margin:auto; }
-.cm-activity-route > .cm-page-heading { order:1; }
 /* The upgrade notice reads directly under the heading (#2039). */
-.cm-activity-route > .cm-upgrade-notice { order:1; width:100%; }
-.cm-activity-route > .connection-notice { order:2; }
-.cm-activity-route > .cm-write-consent, .cm-activity-route > .activity-consent-ledger { order:3; }
+.cm-activity-route > .cm-upgrade-notice { width:100%; }
 .cm-activity-route > .activity-consent-ledger { margin-bottom:1rem; }
-.cm-activity-route > .cm-activity-status { order:4; }
-.cm-activity-route > .cm-activity-ledger { order:5; }
-.cm-activity-route > .activity-command-status { order:3; margin:0 0 1rem; }
+.cm-activity-route > .activity-command-status { margin:0 0 1rem; }
 .cm-activity-route > .activity-command-status:empty { margin:0; }
 .cm-activity-route > .cm-page-heading { display:flex; align-items:end; justify-content:space-between; gap:2rem; margin-bottom:1.25rem; padding-bottom:1.25rem; border-bottom:2px solid var(--ink); }
 .cm-activity-route > .cm-page-heading > div { max-width:72ch; }.cm-activity-route > .cm-page-heading h1 { margin-bottom:.4rem; }
@@ -1297,7 +1295,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
    two flexible columns give way, the fixed ones do not, so the action never
    leaves the row or loses its word (#636). */
 @media (max-width:1199px) and (min-width:761px) { .cm-activity-columns,.cm-activity-event-group article { grid-template-columns:52px 116px minmax(0,1fr) minmax(0,1.15fr) minmax(112px,.7fr) minmax(96px,auto); gap:.65rem; padding-inline:.9rem; }.cm-activity-event-group article > button { min-width:0; padding-inline:.65rem; }.cm-activity-evidence dl { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:760px) { .cm-activity-route { display:flex; flex-direction:column; }.cm-activity-route > .cm-page-heading { order:1; align-items:start; flex-direction:column; gap:.55rem; margin-bottom:.75rem; padding-bottom:.75rem; }.cm-activity-route > .cm-activity-ledger { order:2; }.cm-activity-route > .cm-write-consent,.cm-activity-route > .activity-consent-ledger,.cm-activity-route > .cm-activity-status { order:3; }.cm-activity-route > .cm-page-heading h1 { font-size:1.65rem; }.cm-activity-status { grid-template-columns:minmax(0,1fr); gap:.75rem; padding:.9rem; }.cm-activity-status dl div { padding:.15rem .5rem; }.cm-activity-status dl div:first-child { border-left:0; }.cm-activity-waiting { grid-column:1; }.cm-activity-authority > summary { padding-top:.45rem; }.cm-activity-authority-actions { align-items:stretch; flex-direction:column; }.cm-activity-authority-actions > button { width:100%; }.cm-activity-ledger-heading { align-items:stretch; flex-direction:column; padding:1rem .9rem .75rem; }.cm-activity-range { flex-basis:auto; }.cm-activity-tools { align-items:stretch; flex-direction:column; gap:.35rem; padding:.75rem .9rem; }.cm-activity-search { width:100%; }.cm-activity-filters { min-width:0; max-width:100%; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; }.cm-activity-filter-notice { padding-inline:.9rem; }.cm-activity-pagination { align-items:stretch; flex-direction:column; padding:.75rem .9rem; }.cm-activity-pagination-summary { justify-content:space-between; }.cm-activity-pagination-nav { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto auto; }.cm-activity-page-jump { justify-content:center; }.cm-activity-page-jump input,.cm-activity-pagination button { min-height:2.75rem; } }
+@media (max-width:760px) { .cm-activity-route { display:flex; flex-direction:column; }.cm-activity-route > .cm-page-heading { align-items:start; flex-direction:column; gap:.55rem; margin-bottom:.75rem; padding-bottom:.75rem; }.cm-activity-route > .cm-page-heading h1 { font-size:1.65rem; }.cm-activity-status { grid-template-columns:minmax(0,1fr); gap:.75rem; padding:.9rem; }.cm-activity-status dl div { padding:.15rem .5rem; }.cm-activity-status dl div:first-child { border-left:0; }.cm-activity-waiting { grid-column:1; }.cm-activity-authority > summary { padding-top:.45rem; }.cm-activity-authority-actions { align-items:stretch; flex-direction:column; }.cm-activity-authority-actions > button { width:100%; }.cm-activity-ledger-heading { align-items:stretch; flex-direction:column; padding:1rem .9rem .75rem; }.cm-activity-range { flex-basis:auto; }.cm-activity-tools { align-items:stretch; flex-direction:column; gap:.35rem; padding:.75rem .9rem; }.cm-activity-search { width:100%; }.cm-activity-filters { min-width:0; max-width:100%; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; }.cm-activity-filter-notice { padding-inline:.9rem; }.cm-activity-pagination { align-items:stretch; flex-direction:column; padding:.75rem .9rem; }.cm-activity-pagination-summary { justify-content:space-between; }.cm-activity-pagination-nav { display:grid; grid-template-columns:auto auto minmax(0,1fr) auto auto; }.cm-activity-page-jump { justify-content:center; }.cm-activity-page-jump input,.cm-activity-pagination button { min-height:2.75rem; } }
 /* Narrower than any screen at ordinary text: the status strip and the recovery card inside it tighten their
    insets, so its words keep the line the column allows. */
 @container shell (max-width:15rem) {
@@ -1359,7 +1357,6 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
   .cm-activity-event-group time,.cm-activity-category,.cm-activity-work,.cm-activity-change,.cm-activity-event-group article > b,.cm-activity-event-group article > button,.cm-activity-evidence { grid-column:1; grid-row:auto; }
   .cm-activity-event-group article > button { justify-self:end; }
 }
-@media (max-width:760px) { .cm-activity-route > .connection-notice { order:4; }.cm-activity-route > .activity-command-status { order:3; } }
 @media (max-width:760px) { .cm-activity-filters button:focus-visible { outline-offset:-3px; } }
 @media (max-width:760px) { .cm-activity-route > .cm-page-heading { margin-bottom:.25rem; padding-bottom:.5rem; }.cm-activity-ledger-heading { gap:.25rem; padding:.5rem .9rem .25rem; }.cm-activity-tools { padding:.5rem .9rem .75rem; } }
 @media (prefers-reduced-motion:reduce) { .cm-activity-pulse { box-shadow:none; }.cm-activity-event-group article { scroll-behavior:auto; } }
@@ -1485,7 +1482,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .diagnostic-limitations { padding:.7rem .85rem; border:1px solid var(--notice); color:color-mix(in srgb,var(--notice) 78%,var(--ink)); background:var(--notice-soft); }
 .diagnostic-limitations li { overflow-wrap:anywhere; }
 .diagnostic-limitation { max-width:100%; padding:.8rem .9rem; border:1px solid var(--notice); color:color-mix(in srgb,var(--notice) 78%,var(--ink)); background:var(--notice-soft); line-height:1.5; overflow-wrap:anywhere; }
-.diagnostic-read-failure { padding:.8rem .9rem; border:1px solid var(--danger); color:var(--danger); background:var(--danger-soft); line-height:1.5; }
+.diagnostic-read-failure { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; padding:.8rem .9rem; border:1px solid var(--danger); color:var(--danger); background:var(--danger-soft); line-height:1.5; }
 .diagnostic-complete { color:var(--soft); font-size:.75rem; }
 .diagnostic-load-more { min-height:44px; margin-top:.8rem; padding:.55rem .8rem; color:var(--accent-strong); background:var(--surface-strong); }
 .diagnostic-route .diagnostic-list { max-width:72ch; }
@@ -2289,9 +2286,8 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
 .source-lookups-outcome[role='alert'] { color:var(--danger); }
 
 /* Library progress (#1335): Activity's card, after the status box and above
-   the Ledger (on a phone, where the Ledger comes first, after both), and the
-   line in a finished run's box at the top of Works. */
-.cm-activity-route > .activity-library-progress { order:4; min-width:0; margin:0 0 1rem; padding:1rem 1.15rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
+   Events at every width, and the line in a finished run's box at the top of Works. */
+.cm-activity-route > .activity-library-progress { min-width:0; margin:0 0 1rem; padding:1rem 1.15rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); }
 .activity-library-progress h2 { margin:0 0 .5rem; font:700 1.45rem/1.2 Georgia,'Times New Roman',serif; letter-spacing:-.015em; }
 .activity-library-progress h3 { margin:1rem 0 .35rem; color:var(--soft); font-size:.8rem; font-weight:700; }
 .activity-library-progress p { margin:0; line-height:1.45; }
@@ -2804,6 +2800,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 /* Library → File health (#1343): the kinds of finding, in the Names list,
    beside the works of the chosen one. */
 .file-health-kinds { margin-top:.75rem; }
+.file-health-picker { display:none; }
+.file-health-filters .cm-dropdown-trigger > span { overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere; }
+.file-health-results { margin:-.5rem 0 .85rem; color:var(--soft); font-size:.8rem; }
+.file-health-identity { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 .75rem; }
+.file-health-identity > div { flex:1 1 10rem; min-width:0; overflow-wrap:anywhere; }
+.file-health-locate { display:flex; flex-wrap:wrap; gap:.5rem .75rem; align-items:center; padding:.65rem; background:var(--accent-soft); border-radius:.5rem; overflow-wrap:anywhere; font-size:.8rem; line-height:1.5; }
+.file-health-locate p { margin:0; }
 .file-health-kind { font-weight:650; }
 .file-health-works > h2 { margin:0 0 .85rem; scroll-margin-top:calc(var(--sticky-top) + .5rem); overflow-wrap:anywhere; font:700 1.15rem/1.25 Georgia,"Times New Roman",serif; }
 .file-health-works > h2:focus { outline:none; }
@@ -2838,10 +2841,13 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .files-on-disk h4 ~ ul ul :is(bdi, span) { min-width:0; }
 .files-on-disk h4 ~ ul ul span { color:var(--soft); font-size:.75rem; }
 @media (max-width:760px) {
-  /* A phone shows the works under the kinds. */
-  .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; }
-  .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; }
-  .names-list.file-health-kinds li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+  /* Keep the works close, even when the library has every kind of finding. */
+  .variant-m-workspace .library-workspace.file-health .library-works { min-height:0; padding:.75rem; }
+  .variant-m-workspace .library-workspace.file-health .workspace-detail { display:block; min-height:0; padding:.75rem; }
+  .file-health .library-works-heading { flex-direction:row; flex-wrap:wrap; align-items:center; gap:0 .65rem; }
+  .file-health-filters { display:grid; gap:.5rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr)); }
+  .file-health-picker { display:block; min-width:0; }
+  .file-health-kinds { display:none; }
   .files-on-disk { margin-top:1.4rem; padding:1.1rem 0 0; border-width:1px 0 0; border-radius:0; background:transparent; }
 }
 @media (min-width:761px) and (max-width:1024px) {

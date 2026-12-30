@@ -561,7 +561,11 @@ internal identifiers.
 - History lists your choices and automatic outcomes for the case with their
   times, and a value only where the record links it exactly. An answer kept
   from an earlier read names that read's day and adds no Activity row. A
-  cover choice shows the cover chosen or kept.
+  cover choice shows the cover chosen or kept. When the reviewer was
+  unavailable, the automatic checks describe only what they checked.
+
+If more evidence fails to load, the pages already shown stay in place.
+Try again requests the missing page. History also offers its own retry.
 
 Back to work returns to that work and field in Library. There, History is under
 More; Activity holds it across works.
@@ -596,9 +600,12 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity is always in the masthead, with no badge. While a change waits for
-you, the page never says no action is needed. Pausing writes and removing a library's write
-permission are in a section you open. An upgrade's notice here and in
+Activity is always in the masthead, with no badge. It puts current status and
+write permissions before Events at every width. View stopped changes opens
+Events on changes still waiting for you from the last 90 days. Older changes can
+still count toward the total. Clear filter returns to all event types. While a
+change waits for you, the page never says no action is needed. Pausing writes
+and removing a library's write permission are in a section you open. An upgrade's notice here and in
 Attention says what it kept, asked again and set aside, and names any field
 the new version also writes, until dismissed. Questions the monthly limit
 holds offer Ask until the limit.

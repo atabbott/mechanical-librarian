@@ -298,8 +298,8 @@ Wide task surfaces use asymmetric grids. Library pairs a sticky work index with
 a flexible preview: from 1200px the index is up to 300px wide, or `10.5rem`
 where enlarged text makes that larger; from 1025px to 1199px it takes about a
 third of the workspace. Policy pairs a 230–270px chapter index with notebook
-pages, 220px from 761px to 1024px. Activity instead stacks a status and
-owner-authority strip above its full-width ledger. The common rhythm is
+pages, 220px from 761px to 1024px. Activity puts current status and
+write permissions before Events in both reading and keyboard order. The common rhythm is
 compact—`0.25rem`, `0.35rem`, `0.5rem`, `0.75rem`, `1rem`, and `1.25rem`—with
 larger space reserved for page framing rather than individual controls.
 
@@ -318,7 +318,8 @@ and the icons so a reconnect line arriving moves nothing; below a 19rem shell
 the status takes a row of its own, held open whether or not anything is in
 it—page padding becomes `1rem 1rem 4rem`, a 16px margin on both sides
 that 390px keeps (enlarged text keeps its `.75rem` there), and Library's
-workspace drops its card frame so the work sits on the page. Focused
+workspace drops its card frame so the work sits on the page. File health
+uses a labelled finding picker above the list at 760px and below. Focused
 refinements at 390px preserve controls and ledger reading order. Nothing
 assumes a viewport wider than 320px.
 

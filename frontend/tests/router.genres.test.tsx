@@ -227,6 +227,7 @@ function genresHttp(list = startingList()) {
     getGenreWorks: vi.fn<ReviewHttp['getGenreWorks']>(async (at) => {
       const held = current.unknown.names.find((name) => name.token === at.name)?.held
       const total = held ?? (at.name === token('Weird West') ? 9 : 2)
+      const offset = ((at.page ?? 1) - 1) * 4
       return {
         schema_version: 'review-genre-works-v2' as const,
         library: 'books',
@@ -248,7 +249,15 @@ function genresHttp(list = startingList()) {
             review_case_id: null,
             work_id: `library_work_${'c'.repeat(64)}`,
           },
-        ].slice(0, total),
+          ...Array.from({ length: Math.max(0, total - 2) }, (_, i) => ({
+            connection: 'primary',
+            item_id: `item-${String(i + 3)}`,
+            title: `Work ${String(i + 3)}`,
+            authors: [],
+            review_case_id: null,
+            work_id: `library_work_${hex(String(i + 3))}`,
+          })),
+        ].slice(offset, Math.min(total, offset + 4)),
         apply: null,
       }
     }),
@@ -368,6 +377,7 @@ describe('Library → Genres route (#1347)', () => {
       genreId('Horror'),
     ])
     await client.getGenreWorks({ library: 'books', name: token('Ghosts') }, signal)
+    await client.getGenreWorks({ library: 'books', name: token('Ghosts'), page: 2 }, signal)
     const change = {
       library: 'books',
       revision: 4,
@@ -383,10 +393,11 @@ describe('Library → Genres route (#1347)', () => {
       '/api/v1/library/genres/unknown?library=books&cursor=next',
       '/api/v1/library/genres/search?library=books&q=hor+ror',
       `/api/v1/library/genres/works?library=books&name=${token('Ghosts')}`,
+      `/api/v1/library/genres/works?library=books&name=${token('Ghosts')}&page=2`,
       '/api/v1/library/genres/changes',
     ])
     expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('X-ML-Work-Class')).toBe('background')
-    const posted = fetch.mock.calls[5]?.[1]
+    const posted = fetch.mock.calls[6]?.[1]
     expect(posted?.method).toBe('POST')
     expect(JSON.parse(posted?.body as string)).toEqual(change)
     const headers = new Headers(posted?.headers)
@@ -518,7 +529,7 @@ describe('Library → Genres route (#1347)', () => {
     expect(within(state.closest('p') as HTMLElement).getByText('Your change')).toBeVisible()
     expect(await screen.findByText('No work has changed. 9 still hold Weird West.')).toBeVisible()
     expect(screen.getByText('Works that hold Weird West')).toBeVisible()
-    expect(screen.getByText('5 more works')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Show 4 more works' })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Harbour Lights' })).toHaveAttribute(
       'href',
       `/library?lens=all&q=Harbour+Lights&work=library_work_${'c'.repeat(64)}`,
@@ -528,6 +539,113 @@ describe('Library → Genres route (#1347)', () => {
     const nextHeading = await screen.findByRole('heading', { level: 2, name: 'Dark Academia' })
     await waitFor(() => expect(nextHeading).toHaveFocus())
     expect(screen.getByText('On 1 work.')).toBeVisible()
+  })
+
+  it('retries a failed work list even before the name has an answer', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    http.getGenreWorks.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    renderRoute(open(`name:${token('Weird West')}`), http)
+    const failure = await screen.findByRole('alert')
+    await user.click(within(failure).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('link', { name: 'Work 4' })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Weird West' })).toHaveFocus())
+    expect(http.changeGenreList).not.toHaveBeenCalled()
+  })
+
+  it('expands a name by page, keeps earlier links on failure and returns to the first four', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    renderRoute(open(`name:${token('Weird West')}`), http)
+    const expand = await screen.findByRole('button', { name: 'Show 4 more works' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('link', { name: 'Work 5' })).toBeNull()
+    http.getGenreWorks.mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+    await user.click(expand)
+    expect(await screen.findByText('Could not load more works.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Work 4' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('link', { name: 'Work 5' })).toHaveFocus()
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Show 1 more work' }))
+    expect(await screen.findByRole('link', { name: 'Work 9' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Show fewer works' }))
+    expect(screen.queryByRole('link', { name: 'Work 5' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Work 4' })).toBeVisible()
+    expect(http.changeGenreList).not.toHaveBeenCalled()
+  })
+
+  it('keeps the open list and focus while a write takes works off the name', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    const { queryClient } = renderRoute(open(`name:${token('Weird West')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Show 4 more works' }))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Work 5' })).toHaveFocus())
+    // Work 9 no longer holds the name, and the two lists answer apart.
+    const read = http.getGenreWorks.getMockImplementation()
+    if (!read) throw new Error('the fixture answers')
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    http.getGenreWorks.mockImplementation(async (at) => {
+      if (at.page) await held
+      const page = await read(at)
+      return { ...page, total: 8, works: page.works.slice(0, 4) }
+    })
+    const keys = invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })
+    const reread = Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })))
+    await waitFor(() => expect(http.getGenreWorks).toHaveBeenCalledTimes(4))
+    expect(screen.getByRole('link', { name: 'Work 5' })).toHaveFocus()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+    release()
+    await act(() => reread)
+    expect(await screen.findByRole('button', { name: 'Show fewer works' })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Work 5' })).toHaveFocus()
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+  })
+
+  it('keeps the open links when the works behind them cannot be read again', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    const { queryClient } = renderRoute(open(`name:${token('Weird West')}`), http)
+    await user.click(await screen.findByRole('button', { name: 'Show 4 more works' }))
+    expect(await screen.findByRole('link', { name: 'Work 8' })).toBeVisible()
+    const read = http.getGenreWorks.getMockImplementation()
+    if (!read) throw new Error('the fixture answers')
+    let refused = true
+    http.getGenreWorks.mockImplementation(async (at) => {
+      if (at.page && refused) throw new ApiError(503, 'unavailable')
+      const page = await read(at)
+      return { ...page, total: 8, works: page.works.slice(0, 4) }
+    })
+    const keys = invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })
+    await act(() =>
+      Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
+    )
+    expect(await screen.findByText('Could not load more works.')).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+    refused = false
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText('Could not load more works.')).toBeNull())
+    expect(screen.getByRole('link', { name: 'Work 8' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
+  })
+
+  it('offers to read the works again when a page no longer follows the first', async () => {
+    const user = userEvent.setup()
+    const http = genresHttp()
+    renderRoute(open(`name:${token('Weird West')}`), http)
+    const expand = await screen.findByRole('button', { name: 'Show 4 more works' })
+    const read = http.getGenreWorks.getMockImplementation()
+    if (!read) throw new Error('the fixture answers')
+    http.getGenreWorks.mockImplementationOnce(async (at) => ({ ...(await read(at)), total: 8 }))
+    await user.click(expand)
+    expect(await screen.findByText('The works holding this name have changed.')).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Work 5' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Reload works' }))
+    expect(await screen.findByRole('link', { name: 'Work 5' })).toBeVisible()
+    expect(screen.queryByText('The works holding this name have changed.')).toBeNull()
   })
 
   it('changes and undoes an answer, focusing the first picker', async () => {
@@ -608,6 +726,9 @@ describe('Library → Genres route (#1347)', () => {
     )
     expect(within(await detail('Horror')).getByText('53 works')).toBeVisible()
     const names = screen.getByRole('list', { name: 'Names that mean Horror' })
+    expect(document.getElementById(names.getAttribute('aria-labelledby') ?? '')).toHaveTextContent(
+      'Names that mean Horror',
+    )
     expect(
       within(names)
         .getAllByRole('listitem')

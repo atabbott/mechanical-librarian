@@ -5,7 +5,8 @@ import { EvidencePassage } from '../components/EvidencePassage'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 
 import { MediaHealth } from '../components/MediaHealth'
 import type {
@@ -16,7 +17,7 @@ import type {
   HistoryView,
   TargetDestination,
 } from '../api/http'
-import { BuildMismatchError, CLEARED_TEXT, displayValue, isClear } from '../api/http'
+import { ApiError, BuildMismatchError, CLEARED_TEXT, displayValue, isClear } from '../api/http'
 import { humanReasons, keptFromSentence } from '../fieldReasons'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { railOffers } from '../reviewChoiceCounts'
@@ -355,9 +356,13 @@ function CoverHistoryItem({
         <ul className="diagnostic-limitations" aria-label="Policy reasons">
           {item.policyReasons.map((reason) => (
             <li key={reason}>
-              {item.matchedBookOffered && reason === 'no_confirmed_candidates'
-                ? 'No cover is confirmed for this recording'
-                : coverNoteLabel(reason)}
+              {reason === 'current_cover_kept'
+                ? item.reviewerStatus === 'completed'
+                  ? 'The checks found no reason to replace the current cover.'
+                  : 'The automatic checks kept the current cover. The reviewer did not assess its visual quality.'
+                : item.matchedBookOffered && reason === 'no_confirmed_candidates'
+                  ? 'No cover is confirmed for this recording'
+                  : coverNoteLabel(reason)}
             </li>
           ))}
         </ul>
@@ -444,6 +449,75 @@ function historyValuesMatch(previous: HistoryValueView | null, selected: History
   )
 }
 
+// Leave the sheet and any values already read in place. Only a failed next
+// page should use its cursor again. A failed refresh rereads the visible data.
+function DiagnosticRead({
+  label,
+  error,
+  loading,
+  read,
+  more,
+  shown,
+  complete,
+}: {
+  label: 'Evidence' | 'History'
+  error: Error | null
+  loading: boolean
+  read: () => Promise<unknown>
+  more?: boolean
+  shown: boolean
+  complete?: string
+}) {
+  const area = useRef<HTMLDivElement>(null)
+  const target = () =>
+    area.current?.querySelector<HTMLElement>('button, .diagnostic-complete') ??
+    area.current?.closest<HTMLElement>('.diagnostic-sheet')
+  const request = () => {
+    if (loading) return
+    // Keep Load more focused while the request is pending. A retry can
+    // replace its own button with a loading message, so hold its place.
+    if (error) retryInPlace(() => area.current, read, target)
+    else void read().then(() => focusAfterRetry(target))
+  }
+  return (
+    <div ref={area} tabIndex={-1} className="diagnostic-read">
+      {error instanceof BuildMismatchError ? (
+        <StaleBuildRead
+          lead={
+            more
+              ? 'More evidence was not loaded.'
+              : `${label} was not ${shown ? 'refreshed' : 'loaded'}.`
+          }
+        />
+      ) : error ? (
+        <div className="diagnostic-read-failure">
+          <span role="alert">
+            {more
+              ? 'Could not load more evidence.'
+              : `${label} could not be ${shown ? 'refreshed' : 'loaded'}.`}
+          </span>
+          <button type="button" aria-disabled={loading || undefined} onClick={request}>
+            Try again
+          </button>
+        </div>
+      ) : more ? (
+        <button
+          type="button"
+          className="diagnostic-load-more"
+          aria-disabled={loading || undefined}
+          onClick={request}
+        >
+          {loading ? 'Loading more…' : 'Load more evidence'}
+        </button>
+      ) : complete ? (
+        <p className="diagnostic-complete" tabIndex={-1}>
+          {complete}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 export default function DetailPage({ data }: { data: CaseDetailView }) {
   const { http } = useReviewContext()
   const search = normalizeDetailSearch(detailRoute.useSearch())
@@ -490,6 +564,13 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
         fieldObservations.length > 0 || withheldReason !== null,
     )
   const missingLineageCount = evidence.data?.pages[0]?.missingLineageCount ?? 0
+  // A page's place is refused once the evidence under it changed, so only
+  // reading the pages again can go on from there.
+  const refusedPage =
+    evidence.isFetchNextPageError &&
+    evidence.error instanceof ApiError &&
+    evidence.error.status === 400
+  const nextPage = evidence.hasNextPage && !evidence.isRefetchError
   if (!data.current)
     return (
       <section className="diagnostic-state diagnostic-limitation" data-route-focus tabIndex={-1}>
@@ -534,19 +615,16 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
         </Link>
       </nav>
       {search.subview === 'evidence' ? (
-        <section className="diagnostic-sheet evidence-sheet" aria-label="Evidence">
+        <section
+          key={`evidence-${data.id}`}
+          className="diagnostic-sheet evidence-sheet"
+          aria-label="Evidence"
+          tabIndex={-1}
+        >
           {/* The tab above names this view, so its heading is for assistive technology only. */}
           <h2 className="sr-only">Evidence</h2>
-          {evidence.isPending ? (
-            <p role="status">Loading evidence…</p>
-          ) : evidence.error instanceof BuildMismatchError ? (
-            // The shell's build notice is the alert; this names what is missing.
-            <StaleBuildRead lead="Evidence was not loaded." />
-          ) : evidence.isError ? (
-            <p className="diagnostic-read-failure" role="alert">
-              Evidence could not be loaded. Reload the page to try again.
-            </p>
-          ) : (
+          {evidence.isPending ? <p role="status">Loading evidence…</p> : null}
+          {evidence.data ? (
             <>
               {missingLineageCount ? (
                 <p className="diagnostic-limitation" role="status">
@@ -601,53 +679,48 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                     : 'Nothing from the sources for this work.'}
                 </p>
               )}
-              {evidence.hasNextPage ? (
-                <button
-                  className="diagnostic-load-more"
-                  disabled={evidence.isFetchingNextPage}
-                  onClick={() => void evidence.fetchNextPage()}
-                >
-                  Load more evidence
-                </button>
-              ) : evidenceFields.length ? (
-                <p className="diagnostic-complete">All evidence is shown.</p>
-              ) : null}
-              {sourceLedger.length ? (
-                <details className="source-ledger">
-                  <summary>Sources</summary>
-                  <ul>
-                    {sourceLedger.map((source, index) => (
-                      <li key={`${source.provider}-${source.laneKind}-${String(index)}`}>
-                        <strong>{source.provider}</strong>
-                        <span>{sourceLookupLabel(source)}</span>
-                        <b>{sourceStatusLabel(source)}</b>
-                        <p>{source.reason}</p>
-                        <small>
-                          {String(source.providerRequests)}{' '}
-                          {source.providerRequests === 1 ? 'request' : 'requests'}
-                        </small>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
             </>
-          )}
+          ) : null}
+          <DiagnosticRead
+            label="Evidence"
+            error={evidence.error}
+            loading={evidence.isFetching}
+            shown={evidence.data !== undefined}
+            more={nextPage}
+            read={() => (nextPage && !refusedPage ? evidence.fetchNextPage() : evidence.refetch())}
+            complete={evidence.data && evidenceFields.length ? 'All evidence is shown.' : ''}
+          />
+          {sourceLedger.length ? (
+            <details className="source-ledger">
+              <summary>Sources</summary>
+              <ul>
+                {sourceLedger.map((source, index) => (
+                  <li key={`${source.provider}-${source.laneKind}-${String(index)}`}>
+                    <strong>{source.provider}</strong>
+                    <span>{sourceLookupLabel(source)}</span>
+                    <b>{sourceStatusLabel(source)}</b>
+                    <p>{source.reason}</p>
+                    <small>
+                      {String(source.providerRequests)}{' '}
+                      {source.providerRequests === 1 ? 'request' : 'requests'}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
         </section>
       ) : (
-        <section className="diagnostic-sheet" aria-label="History">
+        <section
+          key={`history-${data.id}`}
+          className="diagnostic-sheet"
+          aria-label="History"
+          tabIndex={-1}
+        >
           {/* The tab above names this view, so its heading is for assistive technology only. */}
           <h2 className="sr-only">History</h2>
-          {history.isPending ? (
-            <p role="status">Loading history…</p>
-          ) : history.error instanceof BuildMismatchError ? (
-            // The shell's build notice is the alert; this names what is missing.
-            <StaleBuildRead lead="History was not loaded." />
-          ) : history.isError ? (
-            <p className="diagnostic-read-failure" role="alert">
-              History could not be loaded. Reload the page to try again.
-            </p>
-          ) : history.data.items.length ? (
+          {history.isPending ? <p role="status">Loading history…</p> : null}
+          {history.data?.items.length ? (
             <div className="diagnostic-list">
               {history.data.items.map((item, index) => (
                 <div key={index}>
@@ -660,9 +733,16 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                 </div>
               ))}
             </div>
-          ) : (
+          ) : history.data ? (
             <p>Nothing is recorded for this work yet.</p>
-          )}
+          ) : null}
+          <DiagnosticRead
+            label="History"
+            error={history.error}
+            loading={history.isFetching}
+            shown={history.data !== undefined}
+            read={() => history.refetch()}
+          />
         </section>
       )}
     </>

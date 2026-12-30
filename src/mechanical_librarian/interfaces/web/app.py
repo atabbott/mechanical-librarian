@@ -6700,6 +6700,7 @@ def _register_activity_routes(
     )
     def activity_status(
         q: str | None = Query(default=None),
+        result: Literal["stopped"] | None = Query(default=None),
         event_type: Literal[
             "all", "review", "policy", "metadata", "safety", "unknown"
         ] = Query(default="all"),
@@ -6724,6 +6725,7 @@ def _register_activity_routes(
             _field_effect_call(
                 lambda: application.activity(
                     search=q,
+                    result=result,
                     event_type=event_type,
                     range_days=range_days,
                     page=page,
@@ -7525,6 +7527,8 @@ def _register_browse_and_preparation_routes(
         request: Request,
         kind: Annotated[_FileHealthKind | None, Query()] = None,
         page: int = Query(default=1, ge=1, le=1_000_000),
+        q: str | None = Query(default=None, max_length=128),
+        library: str | None = Query(default=None, min_length=1, max_length=128),
         ml_session: str | None = Security(session_cookie),
     ) -> _FileHealthResponse | Response:
         """Read-only: works with something wrong with their files (#1343)."""
@@ -7534,7 +7538,11 @@ def _register_browse_and_preparation_routes(
             return _FileHealthResponse.model_validate(
                 _query_call(
                     lambda: application.file_health(
-                        kind, page, check_active=check_active
+                        kind,
+                        page,
+                        (q or "").strip() or None,
+                        library,
+                        check_active=check_active,
                     )
                 )
             )
@@ -8038,17 +8046,18 @@ def _register_genre_routes(
         request: Request,
         library: str = Query(min_length=1, max_length=512),
         name: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        page: int = Query(default=1, ge=1, le=1_000_000),
         ml_session: str | None = Security(session_cookie),
     ) -> _GenreWorksResponse | Response:
-        """The first works holding one name, named by its token only."""
-        _closed_query(request, ("library", "name"))
+        """Four works per page holding a name, with any Apply offer on page one."""
+        _closed_query(request, ("library", "name", "page"))
 
         def read(check_active: Callable[[], None]) -> _GenreWorksResponse:
             _require_session(application, ml_session)
             return _GenreWorksResponse.model_validate(
                 _genre_call(
                     lambda: application.genre_works(
-                        library, name, check_active=check_active
+                        library, name, page=page, check_active=check_active
                     )
                 )
             )
