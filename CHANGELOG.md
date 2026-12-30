@@ -719,6 +719,8 @@ brackets are GitHub issues.
   refusal under the button that keeps the typed key. Sign in with ChatGPT
   always ends; on a host whose sandbox cannot run, setup and Settings say so
   and the container log names the failed check (#2011).
+- Genres names the synonyms of a genre and shows more works holding a name,
+  four at a time. Looking through the list leaves Apply unchanged (#3025).
 - The Policy preview reads a field whose sources only repeat its current
   value as No change under both policies. It no longer lists such a field as
   left to you with the sources said to disagree, or counts it as affected

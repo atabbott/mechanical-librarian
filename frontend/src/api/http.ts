@@ -1779,9 +1779,9 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreSearchView>
-  /** The first works holding the name `name` stands for by its token. */
+  /** A page of works holding the name `name` stands for by its token. */
   getGenreWorks(
-    at: { library: string; name: string },
+    at: { library: string; name: string; page?: number },
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<GenreWorksView>
@@ -2477,11 +2477,12 @@ export class ReviewApiClient implements ReviewHttp {
     return await this.read(`/api/v1/library/genres/search?${p}`, signal, workClass)
   }
   async getGenreWorks(
-    at: { library: string; name: string },
+    at: { library: string; name: string; page?: number },
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
-    const p = new URLSearchParams(at)
+    const p = new URLSearchParams({ library: at.library, name: at.name })
+    if (at.page !== undefined) p.set('page', String(at.page))
     return await this.read(`/api/v1/library/genres/works?${p}`, signal, workClass)
   }
   // A change carries its idempotency key and the revision it read, so a CSRF

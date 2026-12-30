@@ -1255,6 +1255,16 @@ def test_a_name_on_more_than_200_works_is_answered_200_at_a_time(
         expect(
             page.get_by_role("button", name="Apply to 200 works", exact=True)
         ).to_be_visible()
+        links = page.locator(".genres-works").get_by_role("link")
+        expect(links).to_have_count(4)
+        page.get_by_role("button", name="Show 4 more works").click()
+        expect(links).to_have_count(8)
+        expect(links.nth(4)).to_be_focused()
+        page.get_by_role("button", name="Show fewer works").click()
+        expect(links).to_have_count(4)
+        expect(
+            page.get_by_role("button", name="Apply to 200 works", exact=True)
+        ).to_be_visible()
         assert served.errors == []
 
 

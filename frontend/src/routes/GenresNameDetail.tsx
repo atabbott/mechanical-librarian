@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
@@ -183,15 +183,65 @@ function NameAnswer({
   )
 }
 
-function NameWorks({ name, total, list }: { name: OpenName; total: number; list: GenreWork[] }) {
+// Only the first read owns the Apply offer. Expanding this list reads four
+// more works at a time without moving that offer or replacing earlier links.
+function NameWorks({
+  name,
+  library,
+  total,
+  list,
+  refresh,
+}: {
+  name: OpenName
+  library: string
+  total: number
+  list: readonly GenreWork[]
+  refresh: () => void
+}) {
+  const { http } = useReviewContext()
+  const [expanded, setExpanded] = useState(false)
+  const more = useInfiniteQuery({
+    queryKey: ['genres', 'works', library, name.token, 'more', total],
+    initialPageParam: 2,
+    queryFn: (context) =>
+      http.getGenreWorks(
+        { library, name: name.token, page: context.pageParam },
+        context.signal,
+        queryWorkClass(context),
+      ),
+    getNextPageParam: (page, _pages, pageNumber) =>
+      pageNumber * 4 < page.total ? pageNumber + 1 : undefined,
+    enabled: expanded,
+    retry: false,
+    gcTime: 0,
+  })
+  const extra = more.data?.pages.flatMap((page) => page.works) ?? []
+  const shown = expanded ? [...list, ...extra] : list
+  const changed =
+    expanded &&
+    ((more.data?.pages.some((page) => page.total !== total || !page.works.length) ?? false) ||
+      new Set(shown.map((work) => work.work_id)).size !== shown.length)
+  const remaining = total - shown.length
+  const links = useRef<HTMLOListElement>(null)
+  const action = useRef<HTMLButtonElement>(null)
+  const next = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (next.current === null || more.isFetching) return
+    const position = next.current
+    next.current = null
+    if (document.activeElement === action.current || document.activeElement === document.body) {
+      const link = links.current?.querySelectorAll('a')[position]
+      ;(link ?? action.current)?.focus()
+    }
+  }, [more.isFetching, shown.length, expanded])
   if (!total) return null
   return (
     <div className="genres-works">
       <p className="genres-note">
         <Isolates text={copy.heldBy(name.name)} />
       </p>
-      <ol className="names-work-list">
-        {list.slice(0, 4).map((work) => (
+      <ol className="names-work-list" ref={links}>
+        {(changed ? list : shown).map((work) => (
           <li key={work.work_id}>
             <Link to="/library" search={workSearch(work)}>
               <bdi>{work.title}</bdi>
@@ -208,7 +258,53 @@ function NameWorks({ name, total, list }: { name: OpenName; total: number; list:
           </li>
         ))}
       </ol>
-      {total > 4 ? <p className="genres-note">{copy.moreWorks(total - 4)}</p> : null}
+      {changed ? <p role="status">The works holding this name have changed.</p> : null}
+      {expanded && more.isError ? <p role="alert">Could not load more works.</p> : null}
+      {total > list.length ? (
+        <div className="genres-answer-actions">
+          <button
+            ref={action}
+            type="button"
+            aria-expanded={expanded}
+            aria-disabled={more.isFetching || undefined}
+            onClick={() => {
+              if (more.isFetching) return
+              if (changed) {
+                setExpanded(false)
+                refresh()
+              } else if (!expanded) {
+                next.current = list.length
+                setExpanded(true)
+              } else if (remaining > 0 || more.isError) {
+                next.current = shown.length
+                if (more.isError && !more.isFetchNextPageError) void more.refetch()
+                else void more.fetchNextPage()
+              } else setExpanded(false)
+            }}
+          >
+            {changed
+              ? 'Reload works'
+              : more.isFetching
+                ? 'Loading works…'
+                : expanded && more.isError
+                  ? 'Try again'
+                  : remaining > 0
+                    ? `Show ${copy.moreWorks(Math.min(remaining, expanded ? 4 : Math.max(4, extra.length)))}`
+                    : 'Show fewer works'}
+          </button>
+          {expanded && remaining > 0 && !changed ? (
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded(false)
+                action.current?.focus()
+              }}
+            >
+              Show fewer works
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -819,22 +915,23 @@ export function NameDetail({
           <p className="genres-note genres-held-note">
             <Isolates text={copy.stillHeld(holding, name.name)} />
           </p>
-        ) : held.isLoadingError ? (
-          <div className="covers-failure" role="alert">
-            <p>{copy.failed}</p>
-            <button
-              type="button"
-              onClick={() =>
-                // Try again goes with the failure, so focus returns to the name.
-                void held.refetch().then((again) => {
-                  if (!again.isError) focusSoon(() => titleRef.current)
-                })
-              }
-            >
-              {copy.retry}
-            </button>
-          </div>
         ) : null
+      ) : null}
+      {held.isLoadingError ? (
+        <div className="covers-failure" role="alert">
+          <p>{copy.failed}</p>
+          <button
+            type="button"
+            onClick={() =>
+              // Try again goes with the failure, so focus returns to the name.
+              void held.refetch().then((again) => {
+                if (!again.isError) focusSoon(() => titleRef.current)
+              })
+            }
+          >
+            {copy.retry}
+          </button>
+        </div>
       ) : null}
       {answering ? (
         <NameAnswer
@@ -901,7 +998,16 @@ export function NameDetail({
           })
         }}
       />
-      <NameWorks name={name} total={holding} list={held.data ? [...held.data.works] : []} />
+      {held.data ? (
+        <NameWorks
+          key={`${held.data.library}:${String(holding)}`}
+          name={name}
+          library={held.data.library}
+          total={holding}
+          list={held.data.works}
+          refresh={() => void held.refetch()}
+        />
+      ) : null}
     </div>
   )
 }

@@ -1356,7 +1356,7 @@ class FakeReviewRepository:
         return ()
 
     def read_genre_works(
-        self, library: str, name_token: str, limit: int
+        self, library: str, name_token: str, limit: int, offset: int = 0
     ) -> tuple[int, tuple[GenreWork, ...]]:
         return 0, ()
 
