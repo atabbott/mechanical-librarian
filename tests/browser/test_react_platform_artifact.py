@@ -4607,22 +4607,27 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                     ".attention-rail header p",
                     ".attention-rail header button",
                     ".attention-work-count",
-                    # The handoff's primary link keeps its words whole (#1288).
-                    ".cm-library-handoff a.library-permission-link",
+                    # Both handoff links keep their words whole (#1288).
+                    ".cm-library-handoff-action > a",
                 )
                 for word in page.evaluate(_POLICY_MID_WORD, selector)
             ]
             assert split == [], f"{where}: words split {split}"
             document = page.evaluate("() => document.documentElement.scrollWidth")
             assert document <= width, f"{where}: the page is {document}px wide"
-            link = page.locator(".cm-library-handoff a.library-permission-link")
-            assert link.evaluate("node => node.getBoundingClientRect().height") >= 44
-            expect(link).to_have_text("Review write permissions")
-            actions = page.locator(".cm-library-handoff-action > a")
-            assert actions.count() == 2
-            styles = actions.evaluate_all(
-                "nodes => nodes.map(node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; })"
-            )
+            handoff = page.locator(".cm-library-handoff")
+            assert handoff.get_by_role("link").count() == 2
+            styles = []
+            # This fixture is preparing, so both full labels stay visible at
+            # every width; settled phone labels have separate coverage (#3028).
+            for label in ("Review write permissions", "Review write activity"):
+                link = handoff.get_by_role("link", name=label, exact=True)
+                expect(link).to_have_text(label, use_inner_text=True)
+                styles.append(
+                    link.evaluate(
+                        "node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; }"
+                    )
+                )
             assert styles[0][:4] == styles[1][:4], styles
             assert all(style[4] >= 44 for style in styles), styles
 
