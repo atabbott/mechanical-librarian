@@ -166,8 +166,9 @@ These controls retry different things:
 The background-work control marks lookups waiting to retry: its popover lists
 each source and library with the reason, any lookups waiting and the next
 automatic retry, offers Retry now while lookups wait, and says what it did.
-Library and Settings show a notice only when lookups wait on you, or a source's
-lookups have waited 24 hours. A refused key is retried once the source answers
+Library shows a short source cue when lookups wait on you, or a source’s
+lookups have waited 24 hours. It opens the source details in the same popover.
+Settings keeps its source notice and Retry now. A refused key is retried once the source answers
 another lookup; otherwise fix it, then use Retry now. An entry needing an API
 key added or checked links to Settings › Metadata sources. A file-managed
 deployment shows the file instruction instead.
@@ -600,27 +601,30 @@ Retry failed works shows only while some remain.
 
 ## Activity
 
-Activity is always in the masthead, with no badge. It puts current status and
-write permissions before Events at every width. View stopped changes opens
-Events on changes still waiting for you from the last 90 days. Older changes can
-still count toward the total. Clear filter returns to all event types. While a
-change waits for you, the page never says no action is needed. Pausing writes
-and removing a library's write permission are in a section you open. An upgrade's notice here and in
+Activity is always in the masthead, with no badge. It opens Events beside
+Write permissions and Progress. Switching keeps
+the event filters. Each view keeps write status, urgent conditions and Write
+controls, which hold pause and revocation. Progress holds preparation, upgrades,
+library counts and recovery. View stopped changes clears filters and shows
+changes waiting for you from the last 90 days; older ones can still count.
+Clear filter returns to all events. Waiting changes never read as no action
+needed. An upgrade's notice in Progress and in
 Attention says what it kept, asked again and set aside, and names any field
 the new version also writes, until dismissed. Questions the monthly limit
 holds offer Ask until the limit.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or from Library's write
-handoff, and opening it grants nothing. Mechanical Librarian then checks that
-its own database is consistent (the backup check) and shows the prepared work,
+Review write permissions opens from Activity or Library and grants nothing.
+Mechanical Librarian checks its database’s consistency (the backup check) and
+shows prepared work,
 the fields each library can write and the [write plan](write-plan.md). You can
 confirm only once that check passes and you include at least one library.
 
-The libraries you include stay included through page updates and repeat checks.
+The libraries you include stay included through Activity view switches, page
+updates and repeat checks.
 A change to the libraries, their fields' write support or permission, or the
-active policy clears your choice and says why. Cancel or leaving clears it too.
+active policy clears your choice and says why. Cancel, a successful confirmation or leaving Activity clears it too.
 Confirming grants only the libraries you included. If the libraries, their
 fields, the policy or the backup check changed since, it grants nothing and
 says so. Permission belongs to the Audiobookshelf library ID it was given for.

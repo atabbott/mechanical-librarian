@@ -48,6 +48,7 @@ import type {
 import { recoverableLazy } from './chunkRecovery'
 import { DraftContext, DraftKeysContext, useDraftStore } from './sessionDraft'
 import { coverFaultCodes, isFileHealthKind } from './labels'
+import { SourceDetailsContext } from './sourceDetailsContext'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -904,6 +905,7 @@ const BrandLink = createLink((props: ComponentPropsWithRef<'a'>) => (
   <a {...props} aria-current={undefined} />
 ))
 const Shell = () => {
+  const [sourceRequest, setSourceRequest] = useState<{ opener: HTMLElement } | null>(null)
   const { store, keys } = useDraftStore()
   const draftHint = (dirty: boolean) => (dirty ? 'unsaved-draft' : undefined)
   const masthead = useRef<HTMLElement>(null)
@@ -1073,7 +1075,12 @@ const Shell = () => {
         {/* Status has a slot of its own, so a notice arriving moves nothing else. */}
         <div className="shell-status">
           <LiveStreamNotice state={streamState} />
-          <BackgroundActivity data={preparation.data} http={http} queryClient={queryClient} />
+          <BackgroundActivity
+            data={preparation.data}
+            http={http}
+            queryClient={queryClient}
+            sourceRequest={sourceRequest}
+          />
         </div>
         <div className="shell-actions">
           <ThemeControl />
@@ -1102,7 +1109,9 @@ const Shell = () => {
           <RetainingContext.Provider value={setRetaining}>
             <DraftContext.Provider value={store}>
               <DraftKeysContext.Provider value={keys}>
-                <Outlet />
+                <SourceDetailsContext.Provider value={(opener) => setSourceRequest({ opener })}>
+                  <Outlet />
+                </SourceDetailsContext.Provider>
               </DraftKeysContext.Provider>
             </DraftContext.Provider>
           </RetainingContext.Provider>

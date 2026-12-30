@@ -96,7 +96,9 @@ const SourceLookups = ({
   const live = retry.press === null || retry.press.origin === 'popover'
   return (
     <section className="source-lookups" aria-labelledby="source-lookups-heading">
-      <h3 id="source-lookups-heading">Source lookups</h3>
+      <h3 id="source-lookups-heading" tabIndex={-1}>
+        Source lookups
+      </h3>
       {ordered.length ? (
         <ul>
           {ordered.map((entry) => (
@@ -149,11 +151,9 @@ const SourceLookups = ({
       >
         {retry.status}
       </p>
-      {refusal ? (
-        <p className="source-lookups-outcome" role="alert">
-          {refusal}
-        </p>
-      ) : null}
+      <p className="source-lookups-outcome" role="alert">
+        {refusal}
+      </p>
     </section>
   )
 }
@@ -247,15 +247,35 @@ export const BackgroundActivity = ({
   data,
   http,
   queryClient,
+  sourceRequest,
 }: {
   data: PreparationView | undefined
   http: ReviewHttp
   queryClient: QueryClient
+  sourceRequest?: { opener: HTMLElement } | null
 }) => {
   const names = useLibraryName(http, Boolean(data?.libraries.length))
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const popover = useRef<HTMLElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const [previousRequest, setPreviousRequest] = useState(sourceRequest)
+  if (previousRequest !== sourceRequest) {
+    setPreviousRequest(sourceRequest)
+    if (sourceRequest) setOpen(true)
+  }
+  useLayoutEffect(() => {
+    if (!sourceRequest) return
+    opener.current = sourceRequest.opener
+    const heading = document.getElementById('source-lookups-heading')
+    heading?.focus({ preventScroll: true })
+    const panel = popover.current
+    if (heading && panel) {
+      panel.scrollTop +=
+        heading.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16
+      heading.scrollIntoView({ block: 'nearest' })
+    }
+  }, [sourceRequest])
   const shown = useRef(false)
   const throttling = data?.provider_throttling ?? null
   const retry = useProviderRetry(http, queryClient, throttling, 'popover')
@@ -279,6 +299,13 @@ export const BackgroundActivity = ({
     else if (open) shown.current = true
     if (!open && shown.current) {
       shown.current = false
+      // Clearing the final outcome also removes an otherwise empty trigger.
+      if (
+        !data?.libraries.length &&
+        !throttling?.entries.length &&
+        document.activeElement === trigger.current
+      )
+        document.getElementById('main-content')?.focus({ preventScroll: true })
       retry.clear()
     }
   })
@@ -286,6 +313,11 @@ export const BackgroundActivity = ({
   // re-renders it: as needing the owner, or as due now.
   const noticeDue = Math.min(
     nextNoticeAt(throttling?.entries ?? [], now),
+    ...(throttling?.entries ?? []).flatMap((entry) =>
+      entry.state !== 'waiting' || entry.next_retry_at === null || entry.next_retry_at * 1000 <= now
+        ? []
+        : [entry.next_retry_at * 1000],
+    ),
     ...(data?.libraries ?? []).flatMap((item) =>
       item.next_scan_at === null || item.next_scan_at * 1000 <= now
         ? []
@@ -301,7 +333,8 @@ export const BackgroundActivity = ({
     return () => clearTimeout(timer)
   }, [noticeDue, clock])
   // Idle is a state the owner can act on: Scan now and Pause stay reachable.
-  const unavailable = !data || data.libraries.length === 0
+  const unavailable =
+    !data || (data.libraries.length === 0 && !throttling?.entries.length && !retry.press)
   const runScans = runScanIds(data)
   useEffect(() => {
     if (!open || !unavailable) return
@@ -327,7 +360,7 @@ export const BackgroundActivity = ({
     })
   }
   const close = () => {
-    trigger.current?.focus()
+    ;(opener.current?.isConnected ? opener.current : trigger.current)?.focus()
     setOpen(false)
   }
   return (
@@ -361,7 +394,10 @@ export const BackgroundActivity = ({
         className="status-trigger"
         label={status.name}
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          opener.current = trigger.current
+          setOpen((value) => !value)
+        }}
       >
         <StatusIcon centre={status.centre} active={status.active} fill={status.fill} />
       </IconButton>

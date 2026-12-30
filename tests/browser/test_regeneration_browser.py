@@ -323,7 +323,7 @@ def test_the_upgrade_notice_shows_on_activity_and_in_attention_until_dismissed()
         os.utime(copy, (_TAKEN, _TAKEN))
         with _served(root) as origin, _page() as page:
             _login(page, origin)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             heading = page.get_by_role("heading", name="Activity", level=1)
             expect(heading).to_be_visible()
             notice = page.locator(".cm-upgrade-notice")
@@ -413,7 +413,7 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             assert in_rail.evaluate(_BESIDE_DISMISS), width
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             heading = page.get_by_role("heading", name="Activity", level=1)
             expect(heading).to_be_visible()
             on_activity = page.locator(".cm-upgrade-notice")
@@ -447,7 +447,7 @@ def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rai
         regenerate(path)
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             expect(
                 page.get_by_role("heading", name="Activity", level=1)
             ).to_be_visible()
@@ -565,7 +565,7 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
         with _served(root) as origin, _page() as page:
             _login(page, origin)
             _with_set_aside(page, cases, 7)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             notice = page.locator(".cm-upgrade-notice")
             expect(notice).to_contain_text(
                 "The upgrade set aside 7 things you had started. Each is listed below."
@@ -647,7 +647,7 @@ def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
             _with_set_aside(page, cases, 7, first_title=_LONG_TITLE)
-            page.goto(f"{origin}/activity")
+            page.goto(f"{origin}/activity#activity-library-progress")
             notice = page.locator(".cm-upgrade-notice")
             notice.get_by_role("button", name="Show all 7", exact=True).click()
             expect(notice.locator("li")).to_have_count(7)
@@ -1132,7 +1132,7 @@ def test_the_notice_lists_what_a_confirmed_reset_reset(
         _page(width) as page,
     ):
         _login(page, origin)
-        page.goto(f"{origin}/activity")
+        page.goto(f"{origin}/activity#activity-library-progress")
         notice = page.locator(".cm-upgrade-notice")
         expect(notice).to_have_count(1)
         listed = notice.locator(".cm-upgrade-notice-reset")

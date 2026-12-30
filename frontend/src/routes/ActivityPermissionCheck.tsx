@@ -54,36 +54,38 @@ export const ActivityPermissionCheck = ({
       : null
   return (
     <>
-      <p role="status">
-        {staleLead !== null
-          ? ''
-          : discarded
-            ? basisChangedCopy
-            : !requested
-              ? ''
-              : permissions.isFetching
-                ? 'Checking the backup and write permissions…'
-                : permissions.isError
-                  ? readinessUnavailableCopy
-                  : permission?.backup_ready === null
-                    ? 'The backup check did not finish. Check again before turning writes on.'
-                    : permission?.backup_ready === false
-                      ? 'The backup check did not pass. Check again before turning writes on.'
-                      : 'Backup checked.'}
-      </p>
-      {staleLead !== null ? (
-        <StaleBuildRead lead={staleLead} ref={checkButton} />
-      ) : (
-        // Busy, not disabled: a disabled button would drop a keyboard owner's focus to <body>.
-        <button
-          ref={checkButton}
-          type="button"
-          onClick={checking ? undefined : check}
-          aria-disabled={checking || undefined}
-        >
-          {!requested ? 'Check write permissions' : 'Check again'}
-        </button>
-      )}
+      <div className="activity-permission-check">
+        <p role="status">
+          {staleLead !== null
+            ? ''
+            : discarded
+              ? basisChangedCopy
+              : !requested
+                ? ''
+                : permissions.isFetching
+                  ? 'Checking the backup and write permissions…'
+                  : permissions.isError
+                    ? readinessUnavailableCopy
+                    : permission?.backup_ready === null
+                      ? 'The backup check did not finish. Check again before turning writes on.'
+                      : permission?.backup_ready === false
+                        ? 'The backup check did not pass. Check again before turning writes on.'
+                        : 'Backup checked.'}
+        </p>
+        {staleLead !== null ? (
+          <StaleBuildRead lead={staleLead} ref={checkButton} />
+        ) : (
+          // Busy, not disabled: a disabled button would drop a keyboard owner's focus to <body>.
+          <button
+            ref={checkButton}
+            type="button"
+            onClick={checking ? undefined : check}
+            aria-disabled={checking || undefined}
+          >
+            {!requested ? 'Check write permissions' : 'Check again'}
+          </button>
+        )}
+      </div>
       {permission ? <ActivityWritePlan plan={permission.plan} /> : null}
     </>
   )
