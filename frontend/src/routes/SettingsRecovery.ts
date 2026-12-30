@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { ContextType } from 'react'
+import { sessionRefreshedCopy } from '../api/http'
 import type { SettingsView } from '../api/http'
 import { clone, same, rebaseSettings } from '../settingsDraft'
 import { useCallback, useContext, useSyncExternalStore } from 'react'
@@ -15,6 +16,7 @@ export interface SettingsRecovery {
   conflicts: number
   buildStale: boolean
   refusal: string
+  refusedKeys: boolean
   reconciliation: 'idle' | 'checking' | 'failed' | 'stale' | 'checked'
   submitted: Document | null
   saved: boolean
@@ -25,10 +27,19 @@ const initial: SettingsRecovery = {
   conflicts: 0,
   buildStale: false,
   refusal: '',
+  refusedKeys: false,
   reconciliation: 'idle',
   submitted: null,
   saved: false,
   generation: 0,
+}
+
+// The flag remembers only that a key change was refused, never its value.
+export function settingsRefusalCopy(recovery: SettingsRecovery, hasKeyChanges: boolean) {
+  if (!recovery.refusedKeys || hasKeyChanges) return recovery.refusal
+  return recovery.refusal === sessionRefreshedCopy
+    ? 'Your session was refreshed. Make your key changes again before saving.'
+    : 'Nothing was saved. Make your key changes again before saving.'
 }
 
 export function useSettingsRecovery() {

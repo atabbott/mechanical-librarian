@@ -13,7 +13,8 @@ tab or signing out ends the draft. Keys and passwords stay out of it.
 Leaving with unsaved changes to a connection or source key asks you to
 confirm that you want to discard those changes.
 Leaving during a key save asks for confirmation. The save continues, and
-its result appears when you return.
+its result appears when you return. If the save was refused, make your key
+changes again before saving.
 
 The tray lists before and after values and offers Discard all and Save
 settings. A tray taller than a third of the window scrolls with the page.

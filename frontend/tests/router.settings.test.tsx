@@ -5591,3 +5591,87 @@ describe('Settings settlement ordering', () => {
     },
   )
 })
+
+describe.each([false, true])('refused key saves with ordinary edits: %s', (mixed) => {
+  it.each([
+    'away-422',
+    'away-csrf',
+    'returned-422',
+    'returned-csrf',
+    'stayed-422',
+    'stayed-csrf',
+  ] as const)('offers the truthful next step for %s', async (scenario) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    let reject!: (error: unknown) => void
+    http.writeSettings = vi
+      .fn<ReviewHttp['writeSettings']>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<SettingsView>((_resolve, fail) => {
+            reject = fail
+          }),
+      )
+      .mockImplementation(async (write) => ({ ...view(), document: savedDocument(write.document) }))
+    const prompt = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const { queryClient } = renderRoute('/settings', http)
+    const label = 'Audiobookshelf access key'
+    await user.click(await screen.findByRole('button', { name: `Replace ${label}` }))
+    await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-first-key')
+    if (mixed)
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://edited.invalid',
+      )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    const left = !scenario.startsWith('stayed')
+    const returned = scenario.startsWith('returned')
+    const csrf = scenario.endsWith('csrf')
+    if (left) {
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+    }
+    if (returned) {
+      await user.click(screen.getByRole('link', { name: 'Settings' }))
+      await screen.findByRole('heading', { name: 'Settings', level: 1 })
+    }
+    await act(async () =>
+      reject(csrf ? new CsrfRenewedError() : new ApiError(422, 'invalid_settings')),
+    )
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    if (left && !returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+    const copy = left
+      ? csrf
+        ? 'Your session was refreshed. Make your key changes again before saving.'
+        : 'Nothing was saved. Make your key changes again before saving.'
+      : csrf
+        ? 'Your session was refreshed. Press again.'
+        : 'Nothing was saved. Check the values and save again.'
+    const notice = await screen.findByText(copy)
+    expect(notice).toHaveAttribute('role', 'alert')
+    await waitFor(() => expect(notice).toHaveFocus())
+    expect(screen.queryByText('Settings saved and in use.')).toBeNull()
+    expect(http.writeSettings).toHaveBeenCalledOnce()
+    expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+      mixed ? 'https://edited.invalid' : '',
+    )
+    if (left) {
+      expect(screen.queryByDisplayValue('synthetic-first-key')).toBeNull()
+      if (!mixed) expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: `Replace ${label}` }))
+      await user.type(screen.getByLabelText(`Replacement ${label}`), 'synthetic-new-key')
+    } else {
+      expect(screen.getByLabelText(`Replacement ${label}`)).toHaveValue('synthetic-first-key')
+      expect(screen.queryByText(/Make your key changes again/u)).toBeNull()
+    }
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText('Settings saved and in use.')).toBeVisible()
+    expect(http.writeSettings).toHaveBeenCalledTimes(2)
+    expect(submittedSettings(http, 1).secrets[0]?.value).toBe(
+      left ? 'synthetic-new-key' : 'synthetic-first-key',
+    )
+    prompt.mockRestore()
+  })
+})

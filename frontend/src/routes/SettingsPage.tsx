@@ -1,4 +1,8 @@
-import { acceptSettingsReadback, useSettingsRecovery } from './SettingsRecovery'
+import {
+  acceptSettingsReadback,
+  settingsRefusalCopy,
+  useSettingsRecovery,
+} from './SettingsRecovery'
 import type { SettingsDraft, SettingsRecovery } from './SettingsRecovery'
 import { SettingsSecret } from './SettingsSecret'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
@@ -568,6 +572,7 @@ const SettingsEditor = ({
           status: 'failed',
           saved: false,
           refusal: refusalCopy(error, 'Nothing was saved. Check the values and save again.'),
+          refusedKeys: sent.secrets.length > 0,
         }))
         requestAnimationFrame(() => statusTarget.current?.focus())
       }
@@ -706,7 +711,7 @@ const SettingsEditor = ({
             ? null
             : 'Checking what was saved…'
           : status === 'failed'
-            ? recovery.refusal
+            ? settingsRefusalCopy(recovery, secretEdits)
             : status === 'stale'
               ? 'Settings changed elsewhere. Loading the newer values and keeping your changes.'
               : status === 'unconfirmed'
