@@ -2284,8 +2284,9 @@ the field.
    the current one. A field on Ignore still never asks, but no longer reads as
    decided by the owner.
 3. **Settled as before.** An answer with nothing left to write settles the
-   field: one already written, one whose value Audiobookshelf already holds, a
-   keep, and one the owner handed back.
+   field: one already written, one whose value Audiobookshelf already holds
+   (unless its write stopped, which asks), a keep, and one the owner handed
+   back.
 4. **The book keeps a review** for such an answer when nothing else on it needs
    the owner.
 5. **Answers an earlier upgrade dropped** are still in the record, so the next
