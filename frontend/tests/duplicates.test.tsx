@@ -456,6 +456,37 @@ describe('Library → Duplicates (#1342)', () => {
     },
   )
 
+  it.each(['nothing', 'a selection', 'a Keep without a recommendation'])(
+    'restoring the recommended Keep leaves %s to guard',
+    async (remaining) => {
+      const user = userEvent.setup()
+      const { router } = open(duplicatesHttp(duplicatesRead()))
+      const works = await list()
+      if (remaining === 'a selection') {
+        await user.click(within(works).getByRole('checkbox', { name: `Select ${harbour.title}` }))
+      } else if (remaining === 'a Keep without a recommendation') {
+        await user.click(within(works).getByRole('button', { name: /^The Cartographer/u }))
+        const other = await detail('The Cartographer')
+        await user.click(within(other).getByRole('radio', { name: 'Copy 1 Keep' }))
+        await user.click(within(works).getByRole('button', { name: /^Harbour/u }))
+      }
+      const panel = within(await detail('Harbour'))
+      const recommended = panel.getByRole('radio', { name: 'Copy 1 Keep' })
+      expect(recommended).toBeChecked()
+      await user.click(panel.getByRole('radio', { name: 'Copy 2 Keep' }))
+      expect(recommended).not.toBeChecked()
+      await user.click(recommended)
+      expect(recommended).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Works' }))
+      if (remaining === 'nothing') {
+        await waitFor(() => expect(router.state.location.search.view).toBeUndefined())
+        expect(screen.queryByRole('dialog')).toBeNull()
+      } else {
+        expect(await screen.findByRole('dialog', { name: 'Leave Duplicates?' })).toBeVisible()
+      }
+    },
+  )
+
   it('says pairs, resolved works and left-out works', async () => {
     open(
       duplicatesHttp(

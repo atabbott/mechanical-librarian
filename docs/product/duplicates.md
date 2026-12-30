@@ -211,9 +211,10 @@ folder is left out there is nothing to copy, and the note says why.
 ## Keep choices and Resolved
 
 Keep choices and selections last while Duplicates stays open. You can change
-the search, page or Match level without losing them. If you leave with choices
-or selections, you can stay or clear them and leave. Neither action moves a
-file or sends your choices to the server.
+the search, page or Match level without losing them. Choosing the recommended
+copy again undoes your choice for that work. If you still have selections or
+Keep choices when you leave, you can stay or clear them and leave. Neither
+action moves a file or sends your choices to the server.
 
 Groups are worked out each time the page reads them. The page receives at most
 the first 5,000: Same file, then Same edition, then Same work, each in title

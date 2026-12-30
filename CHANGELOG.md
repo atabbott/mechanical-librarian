@@ -635,9 +635,10 @@ brackets are GitHub issues.
 - A library whose write was stopped while SQLite was still writing its journal
   now starts again, and a partly written store is rolled back. Before, it
   refused with "database recovery state is unsupported" (#2052).
-- Duplicates shows incomplete comparisons beside the counts. If leaving
-  would clear selections or Keep choices, you can stay or clear them
-  and leave (#3021).
+- Duplicates shows incomplete comparisons beside the counts. It asks before
+  clearing selections or Keep choices when you leave. If you switch back to
+  the recommended copy and have no other choices, you can leave without a
+  prompt (#3021).
 - In Library, the line saying a work is being checked against a new Book
   matching setting, or could not be checked, now sits above the field tabs
   with the comparison notice, spaced from them, instead of touching the tabs

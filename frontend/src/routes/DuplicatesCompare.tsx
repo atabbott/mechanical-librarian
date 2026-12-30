@@ -634,7 +634,14 @@ export function DuplicatesCompare(props: {
             group={current}
             keep={keepOf(current)}
             onKeep={(member) =>
-              setKeeps((now) => ({ ...now, [current.key]: { of: members(current), keep: member } }))
+              setKeeps((now) => {
+                if (member === current.recommended) {
+                  return Object.fromEntries(
+                    Object.entries(now).filter(([key]) => key !== current.key),
+                  )
+                }
+                return { ...now, [current.key]: { of: members(current), keep: member } }
+              })
             }
             onBack={props.onBack}
             headingId={`${id}-detail`}
