@@ -48,6 +48,8 @@ function MoreMenu({ children }: { children: ReactNode }) {
       if (shift !== 0) shown.style.translate = `${String(shift)}px 0`
     }
     place()
+    // Near the bottom of the screen the page moves just enough to show the list.
+    shown.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     window.addEventListener('resize', place)
     return () => {
       window.removeEventListener('resize', place)
