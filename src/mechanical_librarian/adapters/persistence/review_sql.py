@@ -1688,7 +1688,7 @@ _RETURNED_CHANGE_SQL = (
     "AND json_extract(field_effects.document,'$.failure') "
     "IN ('authority','dependency','target_changed') "
     "AND json_extract(field_effects.document,'$.plan.authority.origin')"
-    "='automatic_policy' "
+    " IS 'automatic_policy' "
     "AND NOT EXISTS (SELECT 1 FROM field_effect_events sent "
     "WHERE sent.plan_id=field_effects.plan_id AND sent.kind='applying') "
     "AND (SELECT max(ended.rowid) FROM field_effect_events ended "

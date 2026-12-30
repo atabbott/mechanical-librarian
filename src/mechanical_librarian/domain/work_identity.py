@@ -800,6 +800,7 @@ _CLOSING_EDITION_WORDS = re.compile(
     r"|\b(?:contemporary|literal|modern|new|prose|revised|verse)\s+(?:english\s+)?"
     r"(?:abridge?ment|adaptation|translation)\W*\Z"
     r"|,\s*(?![^,]*(?:&|\b(?:and|or)\b))[^,]*\w\s+(?:abridge?ment|adaptation|translation)\W*\Z"
+    r"|\w[-–](?:adaptation|translation|variant)\W*\Z"
     r"|\b(?:abridge?ment|abridged|adapted|translated)\W*\Z",
     re.IGNORECASE | re.DOTALL,
 )

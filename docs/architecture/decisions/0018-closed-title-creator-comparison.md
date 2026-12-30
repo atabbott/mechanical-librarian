@@ -442,7 +442,9 @@ the edition, not where it is part of the book's name ("Translation Harbour",
     abridgement;
   - after a comma, one or more words before `translation`, `adaptation` or an
     abridgement, unless "and" or "or" joins them: "The Glass Harbour, Example
-    Translation"; or
+    Translation";
+  - `adaptation`, `translation` or `variant` as the last word after a dash with
+    no spaces: "The Glass Harbour-Translation"; or
   - `abridged`, `abridgement`, `abridgment`, `adapted` or `translated` as the
     last word.
 
