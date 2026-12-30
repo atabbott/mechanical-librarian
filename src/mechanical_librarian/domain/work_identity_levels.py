@@ -386,7 +386,6 @@ __all__ = [
     "creators_agree",
     "level_admission",
     "omnibus_against_volume",
-    "one_step_decoration",
     "title_and_creator",
     "title_and_creator_exact",
 ]

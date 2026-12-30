@@ -21,6 +21,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** A record found by an ebook's own ISBN can
+  now fill its empty series, description or genres when only the writing
+  differs: several labels on the title, such as "The Glass Harbour: A Novel
+  (Tide Cycle Book 2)", a series and number in front of it, or an author's
+  initials, accents or middle name. Your policy and the other checks still
+  apply, and a title that gives the record's series another number still asks
+  (#2998).
 - **Derived regeneration required.** An answer of yours that is still waiting to
   be written is no longer dropped when the book is read again and the field has
   nothing left to choose, for example after an upgrade. It is written once
@@ -570,6 +577,13 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- Settings, Policy and field drafts stay in the tab as you browse (#3022).
+- Correct a title starting with its current text (#3022).
+- On phones, a completed run leaves more room for books (#3022).
+- Policy has a section picker and a discard action (#3022).
+- Settings keeps later edits and save results on return, asks before leaving
+  a key save, and protects acknowledged saves from older reads (#3018).
+- When a work is replaced, Library clears its old drafts on your return (#3022).
 - **Derived regeneration required.** Audiobookshelf keeps the capitals it
   already has for an author, so a write that changed only capitals was never
   confirmed. Your names entry now records an author the work already has in

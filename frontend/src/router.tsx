@@ -46,6 +46,7 @@ import type {
   PreviewPostureView,
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
+import { DraftContext, DraftKeysContext, useDraftStore } from './sessionDraft'
 import { coverFaultCodes, isFileHealthKind } from './labels'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
@@ -895,6 +896,8 @@ const BrandLink = createLink((props: ComponentPropsWithRef<'a'>) => (
   <a {...props} aria-current={undefined} />
 ))
 const Shell = () => {
+  const { store, keys } = useDraftStore()
+  const draftHint = (dirty: boolean) => (dirty ? 'unsaved-draft' : undefined)
   const masthead = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
   const previousPath = useRef('')
@@ -1024,6 +1027,7 @@ const Shell = () => {
         <nav aria-label="Primary workspace">
           <Link
             to="/library"
+            aria-describedby={draftHint([...keys].some((key) => key.startsWith('field:')))}
             search={{ lens: 'all' }}
             activeOptions={{ includeSearch: false }}
             aria-current={libraryCurrent ? 'page' : undefined}
@@ -1032,6 +1036,7 @@ const Shell = () => {
           </Link>
           <Link
             to="/policy"
+            aria-describedby={draftHint(keys.has('policy'))}
             search={{ section: 'identity' }}
             activeProps={{ 'aria-current': 'page' }}
           >
@@ -1046,6 +1051,7 @@ const Shell = () => {
           </Link>
           <Link
             to="/settings"
+            aria-describedby={draftHint(keys.has('settings'))}
             search={{ group: 'connection' }}
             activeOptions={{ includeSearch: false }}
             activeProps={{ 'aria-current': 'page' }}
@@ -1053,6 +1059,9 @@ const Shell = () => {
             Settings
           </Link>
         </nav>
+        <span id="unsaved-draft" hidden>
+          Unsaved draft in this tab
+        </span>
         {/* Status has a slot of its own, so a notice arriving moves nothing else. */}
         <div className="shell-status">
           <LiveStreamNotice state={streamState} />
@@ -1083,7 +1092,11 @@ const Shell = () => {
       <main id="main-content" ref={main} tabIndex={-1} aria-busy={navigation.status !== 'idle'}>
         <Suspense fallback={<RoutePending title={title} />}>
           <RetainingContext.Provider value={setRetaining}>
-            <Outlet />
+            <DraftContext.Provider value={store}>
+              <DraftKeysContext.Provider value={keys}>
+                <Outlet />
+              </DraftKeysContext.Provider>
+            </DraftContext.Provider>
           </RetainingContext.Provider>
         </Suspense>
       </main>

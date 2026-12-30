@@ -1,12 +1,14 @@
 // The selected work's field rail: one tab per field saying where it stands, and
 // the control that shows the empty fields left out of it. Moved out of the
 // Library route under the route-size rule (#1903).
+import { useEffect, useRef } from 'react'
+import { useWorkDrafts } from '../sessionDraft'
 import type { RefObject } from 'react'
 
 import { authoredOwnerRecorded } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import { optionalChoice } from '../fieldDecisionMode'
-import { destinationLabel } from '../labels'
+import { destinationLabel, destinationPhrase } from '../labels'
 import { ownerAnswered } from '../linkPending'
 import { actionable } from '../reviewDecisionController'
 
@@ -34,17 +36,36 @@ const decidedStatus = (field: ReviewField) =>
 const fieldStatus = (field: ReviewField, pending: string | null) =>
   pending !== null && !ownerAnswered(field) ? (['pending', pending] as const) : decidedStatus(field)
 
+const centreFieldRail = (rail: HTMLElement, button: HTMLButtonElement) => {
+  const reducedMotion =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  // This is a horizontal rail adjustment, not a request to reposition the
+  // document. `scrollIntoView` can pull the selected work back to the top
+  // when the owner records a middle field.
+  const railBounds = rail.getBoundingClientRect()
+  const buttonBounds = button.getBoundingClientRect()
+  const left = Math.max(
+    0,
+    rail.scrollLeft +
+      buttonBounds.left -
+      railBounds.left -
+      (rail.clientWidth - buttonBounds.width) / 2,
+  )
+  if (typeof rail.scrollTo === 'function')
+    rail.scrollTo({ left, behavior: reducedMotion ? 'auto' : 'smooth' })
+}
+
 export function FieldFilmstrip({
   title,
   fields,
   omittedCount,
   pendingStatus,
   selectedDestination,
-  fieldRail,
-  activeFieldButton,
+  reviewCaseId,
+  advanceFocusRef,
   revealFocusDestination,
   clearRevealFocus,
-  centreFieldRail,
   onSelectField,
   onShowMore,
 }: {
@@ -57,15 +78,43 @@ export function FieldFilmstrip({
   /** What a field the owner has not answered says while no preparation has read the book link. */
   pendingStatus: string | null
   selectedDestination: string | undefined
-  fieldRail: RefObject<HTMLElement | null>
-  activeFieldButton: RefObject<HTMLButtonElement | null>
+  reviewCaseId: string
+  advanceFocusRef: RefObject<boolean>
   /** The field whose tab takes focus once it renders, after Show more. */
   revealFocusDestination: string | null
   clearRevealFocus: () => void
-  centreFieldRail: (rail: HTMLElement, button: HTMLButtonElement) => void
   onSelectField: (destination: string) => void
   onShowMore: () => void
 }) {
+  const drafts = useWorkDrafts(reviewCaseId)
+  const otherDrafts = fields.filter(
+    ({ destination }) => destination !== selectedDestination && drafts.includes(destination),
+  )
+  const activeFieldButton = useRef<HTMLButtonElement>(null)
+  const fieldRail = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const rail = fieldRail.current
+    const active = activeFieldButton.current
+    if (!rail || !active) return
+    centreFieldRail(rail, active)
+    if (!advanceFocusRef.current) return
+    advanceFocusRef.current = false
+    // The next field's choices take focus at their one Tab stop (#1290).
+    const action =
+      document.querySelector<HTMLButtonElement>('.decision-canvas [role="radio"][tabindex="0"]') ??
+      document.querySelector<HTMLButtonElement>('.decision-canvas button:not(:disabled)')
+    action?.focus({ preventScroll: true })
+    if (!action) return
+    const bounds = action.getBoundingClientRect()
+    const masthead = document.querySelector<HTMLElement>('.masthead')
+    const visibleTop = Math.max(0, masthead?.getBoundingClientRect().bottom ?? 0) + 8
+    const reveal =
+      bounds.top < visibleTop
+        ? bounds.top - visibleTop
+        : Math.max(0, bounds.bottom - window.innerHeight)
+    if (reveal) window.scrollBy({ top: reveal })
+    // A case that replaces this one in place can have other tabs (#2219).
+  }, [advanceFocusRef, selectedDestination, reviewCaseId])
   return (
     <section className="field-map" aria-label={`Fields in ${title}`}>
       <nav
@@ -109,6 +158,7 @@ export function FieldFilmstrip({
                     ? activeFieldButton
                     : undefined
               }
+              aria-describedby={drafts.includes(field.destination) ? 'unsaved-draft' : undefined}
               aria-current={selectedDestination === field.destination}
               className={!actionable(field) ? 'is-recorded' : undefined}
               onClick={() => onSelectField(field.destination)}
@@ -124,6 +174,15 @@ export function FieldFilmstrip({
           </button>
         ) : null}
       </nav>
+      {otherDrafts.length > 0 ? (
+        <div className="field-drafts">
+          {otherDrafts.map(({ destination }) => (
+            <button key={destination} type="button" onClick={() => onSelectField(destination)}>
+              Resume {destinationPhrase(destination)} draft
+            </button>
+          ))}
+        </div>
+      ) : null}
     </section>
   )
 }

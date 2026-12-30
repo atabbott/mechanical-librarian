@@ -188,7 +188,10 @@ or raw source response. Once the catalogue no longer matches, the row reads
 
 Library, the complete work list and the only place you make decisions, opens
 with its write handoff in place, so the notice never moves the works. Finished
-runs show [Library progress](library-progress.md).
+runs show [Library progress](library-progress.md). On phones a completed run
+and a routine Writes are off notice take less space above the works. Open the
+run for details or use Write permissions to review what can be written.
+Failures and interrupted writes keep their explanations.
 
 ### Counts and lenses
 
@@ -329,8 +332,10 @@ recorded.
 
 ### Entering a value and choosing again
 
-Where no proposed value fits, Enter a value takes text for a title, subtitle
-or publisher and suggests up to four cleaned forms of the current value. A
+Edit current title opens with the library title. Use current title puts it
+back in the editor. Change opens a value you already recorded. Enter a value
+starts an empty title, subtitle or publisher. The editor can suggest up to
+four cleaned forms of the current value. A
 genre field offers Choose genres over the current and proposed genres.
 Authors, and an audiobook's narrators, take up to 32 names, one per line. Series takes up
 to 16, each a name and an optional number, and offers each series a source
@@ -341,6 +346,18 @@ counts show only past a limit. Recording, or choosing Withdraw on an
 unwritten decision, keeps focus on the field
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
 [ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
+
+Leave a field, work or page and the unfinished edit stays in this tab. A dot
+marks Library and the field, and the work lists the draft. Reopen the work
+or choose Resume title draft from another field. Discard draft drops the edit.
+A new offer or decision for the field supersedes
+the old draft. When you return to Library, a confirmed replacement removes
+the old work’s drafts. A failed check keeps them. Only recording your choice
+makes a decision.
+
+Settings and Policy also keep drafts while you browse. Reloading the page,
+closing the tab or signing out ends these drafts. Keys and passwords stay
+out of the shared draft.
 
 A recorded field keeps its choices, and a new choice adds a decision, except
 while its write is in progress or once a cover write is verified.
@@ -564,6 +581,10 @@ Policy rules are in the [automation policy](automation-policy.md). Each field
 leads with its setting: Automatic, Ask me, Ignore or Not supported. Limits
 appear beside each option and in activation review.
 
+Use the section picker on a phone. Discard changes asks for confirmation.
+Returning to a draft requires a fresh preview before activation. If the active
+policy changed elsewhere, its settings replace edits to the same fields.
+
 A preview runs the draft on recorded evidence and changes nothing. Under each
 library and field are the works the draft changes, grouped as Filled, Changed,
 Left to you or No change. Each sets the current value beside both policies'
@@ -625,55 +646,10 @@ says so.
 
 ## Settings
 
-Settings has seven sections: Audiobookshelf, Libraries, Metadata sources,
-Reviewer, Background work, Access and diagnostics, and Appearance, each its own
-`?group=` URL value. A message naming Settings → Reviewer, Audiobookshelf,
-Libraries or Background work links there. A section index sits beside the page
-above 760 pixels, a selector below.
-
-The page edits one draft of all settings; each section counts its changes,
-indirect ones too. While anything is unsaved, a bottom tray shared with Policy
-lists before and after values and offers Discard all and Save settings. A tray
-taller than a third of the window scrolls with the page. Save settings checks
-every value and goes to the first that needs fixing. An Audiobookshelf
-endpoint with no `http://` or `https://`, or that names no host, is refused
-and nothing is saved. "Settings saved and
-in use." appears once, above the page's end and the tray. If
-settings changed elsewhere, saving loads them under your draft. An edit to a
-value changed in both places takes the newer, and the tray counts these.
-In a file-managed deployment the page names `/data/config.json` and offers no
-edits ([configuration](../reference/configuration.md),
-[ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md)).
-
-Secrets show only as `Configured · ····xxxx` or `Not configured`; a secret
-under eight characters shows none of them. Turning a source off keeps its key,
-turns its covers off and removes it from its libraries. On again, its covers
-turn on and every library it serves is ticked, whichever it had before. Saving
-scans each library that gained a source, or when preparation resumes if it is
-paused. A source just added starts the same way. Each source that is on lists
-its libraries as tick boxes, the same choice as Sources under Libraries.
-
-Each library lists its languages by name, the first marked Preferred, with
-buttons to move, remove or add one, up to eight.
-
-Reviewer key checks and tests apply at once, outside Save settings. Services
-holds one key each; Remove first names the tasks it turns off. Tasks
-gives each one model: off, a lab family with its prices, or an OpenRouter
-model with its picker; under a monthly limit, its estimate
-([ADR-0120](../architecture/decisions/0120-limit-what-the-reviewer-spends.md)).
-Replacing a key keeps every
-choice ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
-A service paused for credit offers Check again.
-
-In Access and diagnostics, Sign out other browsers and, in store mode, Owner
-password sign out every other browser at once
-([deployment](../operations/deployment.md#owner-sessions)); Delete restore
-point shows only while one is kept.
-
-The foot names the running build, licence and source.
-
-In Appearance, Theme (Follow system, Light or Dark) applies at once and stays
-in this browser, in a file-managed deployment too.
+[Editing settings](settings.md) covers the section picker, pending changes,
+save and recovery, provider keys, library assignments and browser preferences.
+If the initial read fails, Settings explains what happened and offers the
+relevant next step.
 
 ## Words and values
 

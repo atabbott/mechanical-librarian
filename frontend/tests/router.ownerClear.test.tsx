@@ -248,8 +248,11 @@ describe('clearing a field', () => {
     const user = userEvent.setup()
     const title = owner(field('title', 'A Book', textControl('A Book', false)))
     const panel = await open(title, 'title')
-    await user.click(within(panel).getByRole('button', { name: 'Enter a value' }))
-    expect(within(panel).getByRole('textbox', { name: 'Your value for Title' })).toHaveValue('')
+    await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+    const titleInput = within(panel).getByRole('textbox', { name: 'Your value for Title' })
+    expect(titleInput).toHaveValue('A Book')
+    await user.clear(titleInput)
+    expect(titleInput).toHaveValue('')
     expect(within(panel).queryByRole('button', { name: /^Clear/u })).toBeNull()
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
     expect(within(panel).getByRole('alert')).toHaveTextContent('Enter a title.')
@@ -320,7 +323,7 @@ describe('clearing a field', () => {
     const panel = await open(http, destination)
     await user.click(
       within(panel).getByRole('button', {
-        name: destination === 'title' ? 'Enter a value' : 'Change',
+        name: destination === 'title' ? 'Edit current title' : 'Change',
       }),
     )
     const input = within(panel).getByRole('textbox')
@@ -1474,11 +1477,11 @@ describe('names the store keeps apart (#1523)', () => {
   })
 })
 
-describe('the trigger says Change when the form opens holding a value (#1523)', () => {
+describe('the trigger names the edit when the form opens holding a value (#1523)', () => {
   it.each([
     ['subtitle', textControl('A Quiet Subtitle', true), 'A Quiet Subtitle', 'Change'],
     ['subtitle', textControl(null, true), null, 'Enter a value'],
-    ['title', textControl('A Book', false), 'A Book', 'Enter a value'],
+    ['title', textControl('A Book', false), 'A Book', 'Edit current title'],
     ['narrators', namesControl(['Ada Reader'], true), ['Ada Reader'], 'Change'],
     ['narrators', namesControl([], true), [], 'Enter names'],
   ] as const)('%s opening with %j reads %s', async (destination, ownerControl, current, label) => {

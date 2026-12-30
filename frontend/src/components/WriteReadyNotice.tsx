@@ -79,6 +79,17 @@ export const WriteReadyNotice = () => {
   // named as held (#1286).
   const offFor = writesOffSentence(data, holding, names.name)
   const preparing = Boolean(preparation?.active)
+  // Only a routine, settled handoff can be shortened. In particular, keep
+  // the reason and scope visible for paused, held and lapsed permissions.
+  const simpleOff =
+    consent.state === 'off' &&
+    !preparing &&
+    !holding.length &&
+    !consent.lapsed &&
+    !consent.blocked &&
+    !data.paused &&
+    !connectionUnavailable &&
+    works !== undefined
   // Prepared changes ready to write wait for Resume writes while paused, and
   // Activity offers Resume writes only beside a library holding permission,
   // as its write card says (#2260).
@@ -113,7 +124,7 @@ export const WriteReadyNotice = () => {
               : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
   return (
     <section
-      className={`cm-library-handoff is-${consent.state}`}
+      className={`cm-library-handoff is-${consent.state}${simpleOff ? ' is-routine' : ''}`}
       aria-labelledby="library-handoff-title"
       aria-live="polite"
     >
@@ -125,11 +136,15 @@ export const WriteReadyNotice = () => {
         {consent.state === 'off' || consent.state === 'complete' ? (
           <Link
             className="button-primary"
+            aria-label="Review write permissions"
             to="/activity"
             search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
             hash="activity-consent"
           >
-            Review write permissions
+            <span className="handoff-long">Review write permissions</span>
+            <span className="handoff-short" aria-hidden="true">
+              Write permissions
+            </span>
           </Link>
         ) : (
           <Button variant="primary" type="button" disabled>
@@ -140,8 +155,15 @@ export const WriteReadyNotice = () => {
                 : 'Writes on'}
           </Button>
         )}
-        <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>
-          Review write activity
+        <Link
+          aria-label="Review write activity"
+          to="/activity"
+          search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
+        >
+          <span className="handoff-long">Review write activity</span>
+          <span className="handoff-short" aria-hidden="true">
+            Write activity
+          </span>
         </Link>
       </div>
       {consent.blocked ? <p className="cm-library-handoff-reason">{consent.blocked}</p> : null}

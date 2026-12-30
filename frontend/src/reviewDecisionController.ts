@@ -1,6 +1,7 @@
 import { invalidateBackgroundQueries } from './queryWork'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DraftContext } from './sessionDraft'
 
 import {
   AmbiguousMutationError,
@@ -265,6 +266,7 @@ interface Entry {
 // A command stays with the work it was made on: the owner may open another
 // before its answer arrives (#2527).
 interface Sent {
+  draftToken: string | undefined
   caseId: string
   command: DecisionCommand
   // The work's fields as the owner saw them, for the next one to open.
@@ -281,7 +283,11 @@ interface ControllerPage {
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
-  onRecorded?: (caseId: string, destination: string) => Promise<void> | void
+  onRecorded?: (
+    caseId: string,
+    destination: string,
+    draftToken: string | undefined,
+  ) => Promise<void> | void
   onStale: (command: DecisionCommand) => Promise<void> | void
   // What a choice refused because the book link changed says, for this work.
   linkNotice?: string
@@ -292,6 +298,7 @@ const sameCommand = (left: DecisionCommand, right: DecisionCommand) =>
 export const useReviewDecisionController = (page: ControllerPage) => {
   const { reviewCaseId, fields, checking = false, linkPending = false } = page
   const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
   // What each case last said here, and whether it says a refusal.
   const [statuses, setStatuses] = useState<
     Readonly<Record<string, DecisionStatus & { alert: boolean }>>
@@ -440,14 +447,17 @@ export const useReviewDecisionController = (page: ControllerPage) => {
     mutationFn: ({ caseId, command }: Sent) =>
       submitDecisionCase(queryClient, caseId, () => http.recordDecision(caseId, command)),
     retry: false,
-    onSuccess: async ({ acknowledgement, confirmed: refreshed }, { caseId, command, order }) => {
+    onSuccess: async (
+      { acknowledgement, confirmed: refreshed },
+      { caseId, command, order, draftToken },
+    ) => {
       // What this decision caused, straight from its own response, before
       // anything waits. The echo is published before this response is written,
       // so it may already have arrived and be waiting on exactly this token
       // (#635, #641).
       endDecisionEcho(queryClient, caseId, acknowledgement.invalidation_sequences)
       converge(caseId)
-      await page.onRecorded?.(caseId, command.destination)
+      await page.onRecorded?.(caseId, command.destination, draftToken)
       const pin = following.current.get(command.idempotencyKey)
       if (!refreshed) {
         halt(caseId)
@@ -710,6 +720,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
       .mutateAsync({
         caseId: reviewCaseId,
         command,
+        draftToken: drafts?.fieldDraftToken(reviewCaseId, command.destination),
         order: fields.map((field) => field.destination),
       })
       .catch(() => undefined)
