@@ -27,9 +27,17 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Route,
+    expect,
+    sync_playwright,
+)
 
 from tests.browser.cohort_page import serve_cohort as _serve_cohort
+from tests.browser.fidelity_cohort import LIBRARY_WORKS, rich_payload
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"
@@ -104,6 +112,12 @@ def _detail(page: Page) -> Any:
 
 def _search(url: str) -> dict[str, list[str]]:
     return parse_qs(urlsplit(url).query)
+
+
+def _listed(work_id: str, title: str) -> dict[str, object]:
+    """A Library row, without a review case, for a work the names list."""
+    caseless = next(work for work in LIBRARY_WORKS if work["review_case_id"] is None)
+    return {**caseless, "work_id": work_id, "title": title}
 
 
 def _rendered(locator: Any) -> list[str]:
@@ -250,9 +264,27 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
         row = next(at for at in opened if "work" in at)
         assert set(row) == {"lens", "q", "work"}
         assert row["work"][0].startswith("library_work_")
-        links.nth(hrefs.index(next(h for h in hrefs if "work=" in h))).click()
+        at = hrefs.index(next(href for href in hrefs if "work=" in href))
+        title = links.nth(at).inner_text()
+        # The cohort's Library does not list the names' works, and an answer
+        # without the work takes it out of the address. So the search is held,
+        # and answered with the work's row (#2960).
+        searches: list[Route] = []
+        page.route(
+            lambda url: "/api/v1/library?" in url and "&q=" in url,
+            lambda route: searches.append(route),
+        )
+        links.nth(at).click()
         page.wait_for_url(lambda url: "work=library_work_" in url)
-        assert "view" not in _search(page.url)
+        expect(page.locator(".library-works")).to_be_visible()
+        assert _search(page.url) == row
+        assert searches
+        answer = rich_payload(searches[0].request.url)
+        answer["items"] = [_listed(row["work"][0], title)]
+        for search_read in searches:
+            search_read.fulfill(json=answer)
+        expect(page.get_by_role("heading", name=title, level=2)).to_be_visible()
+        assert _search(page.url) == row
     finally:
         context.close()
 

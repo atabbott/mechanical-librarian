@@ -3959,6 +3959,50 @@ describe('Library route', () => {
   })
 
   it.each([
+    ['its new answer lists', false],
+    ['only a retry of its failed read lists', true],
+  ])('opens a linked work an earlier answer to its search lacks and %s', async (_name, fails) => {
+    const [listed] = library.works
+    if (!listed) throw new Error('library fixture requires one work')
+    const added = { ...listed, id: 'added', workId: 'library_work_added', title: 'Added Book' }
+    delete added.reviewCaseId
+    const held = () => {
+      let resolve!: (view: LibraryView) => void
+      let reject!: (error: Error) => void
+      const promise = new Promise<LibraryView>((accept, refuse) => {
+        resolve = accept
+        reject = refuse
+      })
+      return { promise, resolve, reject }
+    }
+    let answer = held()
+    const getLibrary = vi.fn(async () => library)
+    const http: ReviewHttp = { ...createHttp(), getLibrary }
+    const { router, queryClient } = renderRoute('/library?lens=all&q=Added+Book', http)
+    await screen.findByRole('button', { name: /^A Book\./u })
+    await router.navigate({ to: '/policy', search: { section: 'identity' } })
+    await queryClient.invalidateQueries({ queryKey: ['library'] })
+    getLibrary.mockImplementation(() => answer.promise)
+
+    // The search was answered before the work was listed, and is being read again.
+    const search = { lens: 'all', q: 'Added Book', work: 'library_work_added' } as const
+    await router.navigate({ to: '/library', search })
+    await screen.findByRole('button', { name: /^A Book\./u })
+    expect(router.state.location.search).toEqual(search)
+
+    if (fails) {
+      const failed = answer
+      answer = held()
+      await act(async () => failed.reject(new Error('offline')))
+      expect(router.state.location.search).toEqual(search)
+      await act(async () => void queryClient.refetchQueries({ queryKey: ['library', 'all'] }))
+    }
+    await act(async () => answer.resolve({ ...library, works: [added] }))
+    expect(await screen.findByRole('heading', { name: 'Added Book' })).toBeVisible()
+    expect(router.state.location.search).toEqual(search)
+  })
+
+  it.each([
     ['candidates', 'Matches found'],
     ['no_match', 'No match'],
     ['rate_limited', 'Limiting requests'],

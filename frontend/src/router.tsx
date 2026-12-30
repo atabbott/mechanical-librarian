@@ -1187,6 +1187,7 @@ const LibraryWorksRoute = ({ showListing }: { showListing: ShowLibraryListing })
       retained={query.isPlaceholderData}
       onRailRetaining={setRailRetaining}
       pending={query.isPending}
+      fetching={query.isFetching}
       failed={query.isError}
       error={query.error}
       retry={() => query.refetch()}

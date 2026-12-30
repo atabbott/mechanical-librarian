@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from mechanical_librarian.application.reviewer_contracts import (
 from mechanical_librarian.domain import description_advice as domain
 from tests.support.description_wording import reword
 from tests.support.reviewer_answer_volume import (
+    ITEMS,
     KEY,
     MODEL,
     TASKS,
@@ -108,6 +110,40 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
         assert volume.daily() == [(task, 4, stopped) for task, _, stopped in daily]
     assert volume.kept_rows() == rows
     assert "reviewer_answer_store" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("workers", [1, 2], ids=["in_turn", "at_once"])
+def test_two_works_with_the_same_covers_pay_for_one_cover_question(
+    volume: _Volume, workers: int
+) -> None:
+    """Prepared at once, the second work waits for the first one's answer
+    rather than ask about the same pictures (#3016)."""
+    volume.reports = {
+        item: _report(item, "One shared description.", (1, 2)) for item in ITEMS
+    }
+    volume.prices = dict.fromkeys(TASKS, 1_000)
+    second = threading.Event()
+
+    def before_answer(task: str) -> None:
+        # The first cover question is answered once a second one is sent, or
+        # after the time the other worker has to send it.
+        if task == "cover_observation" and workers > 1:
+            if volume.counts[task] == 1:
+                second.wait(3)
+            else:
+                second.set()
+
+    volume.before_answer = before_answer
+    with volume.composed(kept=True, workers=workers):
+        pass
+    assert volume.published()["cover_observation"] == 2
+    assert volume.taken()["cover_observation"] == 1
+    assert volume.pictures == [2]
+    with sqlite3.connect(volume.database) as connection:
+        assert connection.execute(
+            "SELECT questions,reported FROM reviewer_spending "
+            "WHERE task='cover_observation'"
+        ).fetchall() == [(1, 1_000)]
 
 
 def _first_read_and_regeneration(volume: _Volume) -> list[tuple[object, ...]]:

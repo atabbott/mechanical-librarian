@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Two books prepared at the same time that share cover pictures no longer ask
+  the reviewer about those pictures twice. The second waits for the first
+  answer and uses it, or asks by itself where the first request failed (#3016).
+- Opening a work from Names, Genres or File health keeps that work open when
+  Library still shows an earlier answer to the same search. It used to open
+  Library with no work chosen if the work was newer than that answer (#2960).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel
