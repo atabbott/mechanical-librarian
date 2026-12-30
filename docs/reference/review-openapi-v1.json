@@ -20581,6 +20581,23 @@
           },
           {
             "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "stopped",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            }
+          },
+          {
+            "in": "query",
             "name": "event_type",
             "required": false,
             "schema": {

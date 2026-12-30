@@ -82,10 +82,8 @@ _CONTENT_OVERFLOW = """
 """
 
 
-def _activity_surface_order(
-    page: Page, *, width: int, semantic: list[str], visual: list[str]
-) -> None:
-    """Keep Activity's semantic order separate from its responsive layout."""
+def _activity_surface_order(page: Page, *, width: int, expected: list[str]) -> None:
+    """The current action comes before Events in both reading and visual order."""
     page.set_viewport_size({"width": width, "height": 844})
     order = page.evaluate(
         """() => {
@@ -105,8 +103,8 @@ def _activity_surface_order(
         }"""
     )
     assert order is not None
-    assert order["dom"] == semantic
-    assert order["visual"] == visual
+    assert order["dom"] == expected
+    assert order["visual"] == expected
 
 
 # The same measurement, reported as the node that lost rather than as the
@@ -766,37 +764,23 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                     timeout=8_000
                 )
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
-                consent_semantic = [
-                    "cm-page-heading",
-                    "cm-activity-ledger",
-                    "cm-write-consent is-off",
-                    "activity-command-status",
-                    "cm-activity-status",
-                ]
-                _activity_surface_order(
-                    page,
-                    width=1440,
-                    semantic=consent_semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "cm-write-consent is-off",
-                        "activity-command-status",
-                        "cm-activity-status",
-                        "cm-activity-ledger",
-                    ],
-                )
-                _activity_surface_order(
-                    page,
-                    width=390,
-                    semantic=consent_semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "cm-activity-ledger",
-                        "cm-write-consent is-off",
-                        "activity-command-status",
-                        "cm-activity-status",
-                    ],
-                )
+                for width in (1440, 390):
+                    _activity_surface_order(
+                        page,
+                        width=width,
+                        expected=[
+                            "cm-page-heading",
+                            "cm-write-consent is-off",
+                            "activity-command-status",
+                            "cm-activity-status",
+                            "cm-activity-ledger",
+                        ],
+                    )
+                # On a phone the owner can start reviewing permissions
+                # before scrolling through any per-library field breakdown.
+                expect(
+                    page.get_by_role("button", name="Review write permissions")
+                ).to_be_in_viewport(ratio=1)
                 page.set_viewport_size({"width": 1440, "height": 900})
                 _fits_every_width(page, ".cm-write-consent")
                 _fits_every_width(page, ".cm-activity-status")
@@ -884,37 +868,18 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                 )
                 page.reload()
                 page.locator(".connection-notice").wait_for(timeout=8_000)
-                semantic = [
-                    "cm-page-heading",
-                    "cm-activity-ledger",
-                    "activity-command-status",
-                    "cm-activity-status",
-                    "connection-notice is-paused",
-                ]
-                _activity_surface_order(
-                    page,
-                    width=1440,
-                    semantic=semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "connection-notice is-paused",
-                        "activity-command-status",
-                        "cm-activity-status",
-                        "cm-activity-ledger",
-                    ],
-                )
-                _activity_surface_order(
-                    page,
-                    width=390,
-                    semantic=semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "cm-activity-ledger",
-                        "activity-command-status",
-                        "cm-activity-status",
-                        "connection-notice is-paused",
-                    ],
-                )
+                for width in (1440, 390):
+                    _activity_surface_order(
+                        page,
+                        width=width,
+                        expected=[
+                            "cm-page-heading",
+                            "connection-notice is-paused",
+                            "activity-command-status",
+                            "cm-activity-status",
+                            "cm-activity-ledger",
+                        ],
+                    )
 
 
 _BASIS_CHANGED = "Your library settings changed. Check write permissions again."
@@ -994,40 +959,19 @@ def test_a_permission_draft_survives_other_tabs_until_its_consent_basis_changes(
                 fiction.check()
                 # Open, the panel paints below the heading and the card it
                 # belongs to at every width, never above the page heading.
-                semantic = [
-                    "cm-page-heading",
-                    "cm-activity-ledger",
-                    "cm-write-consent is-off",
-                    "activity-consent-ledger",
-                    "activity-command-status",
-                    "cm-activity-status",
-                ]
-                _activity_surface_order(
-                    watcher,
-                    width=1440,
-                    semantic=semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "cm-write-consent is-off",
-                        "activity-consent-ledger",
-                        "activity-command-status",
-                        "cm-activity-status",
-                        "cm-activity-ledger",
-                    ],
-                )
-                _activity_surface_order(
-                    watcher,
-                    width=390,
-                    semantic=semantic,
-                    visual=[
-                        "cm-page-heading",
-                        "cm-activity-ledger",
-                        "cm-write-consent is-off",
-                        "activity-consent-ledger",
-                        "activity-command-status",
-                        "cm-activity-status",
-                    ],
-                )
+                for width in (1440, 390):
+                    _activity_surface_order(
+                        watcher,
+                        width=width,
+                        expected=[
+                            "cm-page-heading",
+                            "cm-write-consent is-off",
+                            "activity-consent-ledger",
+                            "activity-command-status",
+                            "cm-activity-status",
+                            "cm-activity-ledger",
+                        ],
+                    )
                 watcher.set_viewport_size({"width": 1440, "height": 900})
                 _fits_every_width(watcher, ".activity-consent-ledger")
 

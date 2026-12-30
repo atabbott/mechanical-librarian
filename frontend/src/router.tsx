@@ -293,9 +293,12 @@ export const normalizeActivitySearch = (search: Record<string, unknown>): Activi
   // second pass agrees with the first.
   const unrecognised =
     search.filter === 'unrecognised' ||
+    (search.result !== undefined && search.result !== 'stopped') ||
     (search.eventType !== undefined && eventType === 'all' && search.eventType !== 'all')
+  const stopped = search.result === 'stopped' && !unrecognised
   return {
-    eventType,
+    eventType: stopped ? 'all' : eventType,
+    ...(stopped ? { result: 'stopped' as const } : {}),
     rangeDays,
     pageSize,
     page,
@@ -380,7 +383,7 @@ const safetyQuery = (http: ReviewHttp) =>
     staleTime: 15_000,
     retry: false,
   })
-const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
+export const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
   queryOptions({
     queryKey: [
       'activity',
@@ -389,6 +392,7 @@ const activityQuery = (http: ReviewHttp, search: ActivitySearch) =>
       search.rangeDays,
       search.page,
       search.pageSize,
+      search.result ?? null,
     ] as const,
     queryFn: (queryContext) =>
       http.getActivity(search, queryContext.signal, queryWorkClass(queryContext)),

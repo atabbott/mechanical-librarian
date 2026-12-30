@@ -392,11 +392,27 @@ def test_a_stopped_write_counts_in_activity_status_and_the_word(
     _stop_rounds(effects, exhausted, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS)
     with _served(effects.repository, tmp_path, ("primary", "books")) as client:
         activity = _get(client, "/api/v1/activity")
+        waiting = _get(client, "/api/v1/activity", result="stopped", range_days=90)
+        assert client.get("/api/v1/activity?result=other").status_code == 422
+        assert not _get(client, "/api/v1/activity", result="stopped", q="absent")[
+            "events"
+        ]
         status = _get(client, "/api/v1/operations/status")
         word = client.get("/health/owner")
     incidents = cast("list[dict[str, object]]", status["incidents"])
     stopped = [item for item in incidents if item["cause"] == "write_stopped"]
     assert activity["owner_action_required"] == 1
+    changes = cast("list[dict[str, object]]", waiting["events"])
+    assert len(changes) == 1
+    assert changes[0]["note"] == "retry_stopped"
+    assert cast("dict[str, object]", waiting["ledger"])["total"] == 1
+    (tmp_path / "removed").mkdir()
+    with _served(
+        effects.repository, tmp_path / "removed", ("primary", "other")
+    ) as client:
+        removed = _get(client, "/api/v1/activity", result="stopped")
+        assert removed["owner_action_required"] == 0
+        assert not removed["events"]
     assert len(stopped) == 1
     assert word.status_code == 503
     assert word.text == "needs_owner\n"

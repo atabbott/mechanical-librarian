@@ -409,8 +409,8 @@ _OWNER_ACTION_FAILURES = (
     # owner again (#1355).
     "matching_changed",
 )
-_OWNER_ACTION_COUNT_SQL = (
-    "SELECT count(*) FROM field_effects effect JOIN field_effect_authorities authority "
+_OWNER_ACTION_FROM_SQL = (
+    " FROM field_effects effect JOIN field_effect_authorities authority "
     "ON authority.decision_id=effect.decision_id AND authority.current=1 "
     "JOIN current_review_case_lineages lineage "
     "ON lineage.connection_name=effect.connection_name "
@@ -432,8 +432,12 @@ _CONFIGURED_EFFECT_SQL = (
     "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
     "AND json_extract(configured.value,'$[1]')=effect.library_name))"
 )
+_OWNER_ACTION_COUNT_SQL = "SELECT count(*)" + _OWNER_ACTION_FROM_SQL
+_CONFIGURED_OWNER_ACTION_FROM_SQL = (
+    _OWNER_ACTION_FROM_SQL + " AND " + _CONFIGURED_EFFECT_SQL
+)
 _CONFIGURED_OWNER_ACTION_COUNT_SQL = (
-    _OWNER_ACTION_COUNT_SQL + " AND " + _CONFIGURED_EFFECT_SQL
+    "SELECT count(*)" + _CONFIGURED_OWNER_ACTION_FROM_SQL
 )
 # The changes only preparation moves: unsent ones, and stopped ones that would
 # otherwise be tried again. While preparation is paused, Activity's status says
@@ -6603,6 +6607,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -6613,6 +6618,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         def noted() -> dict[str, object]:
             projection = self._field_effect_activity_page_once(
                 search=search,
+                stopped_in=stopped_in,
                 event_type=event_type,
                 occurred_after=occurred_after,
                 page=page,
@@ -7311,12 +7317,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
         page_size: int,
     ) -> dict[str, object]:
         """Return a bounded page, reusing only an exact-current projection."""
+        if stopped_in is not None:
+            # Being stopped for the owner depends on today's case, authority
+            # and configured libraries. History facts cannot stand in for it.
+            return self._field_effect_activity_page_uncached(
+                search=search,
+                stopped_in=stopped_in,
+                event_type=event_type,
+                occurred_after=occurred_after,
+                page=page,
+                page_size=page_size,
+            )[0]
         if self._activity_facts is not None:
             self._activity_fact_request_steps()
             result = self._activity_fact_page(
@@ -7400,6 +7418,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         *,
         search: str | None,
+        stopped_in: tuple[tuple[str, str], ...] | None = None,
         event_type: str,
         occurred_after: int,
         page: int,
@@ -7414,6 +7433,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ]:
         """Return one exact, bounded page from the durable owner activity ledgers."""
         _validate_activity_query(search, event_type, occurred_after, page, page_size)
+        stopped_libraries = _configured_libraries(stopped_in)
         document_limit = 12_582_912
         scalar_limit = 512
         # The selected page and its joined report documents are validated
@@ -7439,6 +7459,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         if event_type != "all":
             where.append("event_type=?")
             parameters.append(event_type)
+        if stopped_libraries is not None:
+            # Rank only the latest event of the plans the status counts,
+            # applying the same restriction before search and pagination.
+            where.append(
+                "source_kind='field_effect' AND change_id IN (SELECT effect.plan_id"
+                + _CONFIGURED_OWNER_ACTION_FROM_SQL
+                + ")"
+            )
+            parameters.extend([stopped_libraries, stopped_libraries])
         predicate = " AND ".join(where)
 
         try:

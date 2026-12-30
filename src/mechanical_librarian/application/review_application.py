@@ -2475,6 +2475,7 @@ class ReviewApplication:
         self,
         *,
         search: str | None = None,
+        result: Literal["stopped"] | None = None,
         event_type: str = "all",
         range_days: int = 30,
         page: int = 1,
@@ -2483,6 +2484,7 @@ class ReviewApplication:
         def project(application: ContinuousGuardedApplication) -> dict[str, object]:
             return application.activity(
                 search=search,
+                result=result,
                 event_type=event_type,
                 range_days=range_days,
                 page=page,
