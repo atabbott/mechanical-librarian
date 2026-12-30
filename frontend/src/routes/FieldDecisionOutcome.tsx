@@ -50,9 +50,12 @@ export function SettledFieldContext({
   // an earlier decision holds in Preview says so in the server's words, and
   // "No source offered" shows only where none did.
   const held = field.classificationCause === 'held_in_preview'
+  // An answer asked again says why in the header, once, and the value it is
+  // asked over stands here with its pin (#3013).
+  const askedAgain = actionable && !field.pin && Boolean(field.askedAgain)
   const reasonShown = field.pin
     ? Boolean(field.earlierAutomaticValue)
-    : actionable ||
+    : (actionable && !askedAgain) ||
       held ||
       Boolean(field.earlierAutomaticValue) ||
       (!ownerEntry && !offeredAnotherValue(field))
@@ -73,7 +76,7 @@ export function SettledFieldContext({
           )}
         </p>
       ) : null}
-      {!actionable || field.pin ? (
+      {!actionable || field.pin || askedAgain ? (
         <ContextValue field={field} expanded={expanded} toggle={toggle} pin={pin} />
       ) : null}
     </>

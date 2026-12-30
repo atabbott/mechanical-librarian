@@ -10974,6 +10974,18 @@
             ],
             "title": "Kept From"
           },
+          "kept_unoffered": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Unoffered"
+          },
           "kind": {
             "enum": [
               "human_decision_recorded",

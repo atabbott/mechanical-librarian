@@ -196,6 +196,10 @@ def test_each_formatted_copy_is_left_out_only_when_absent() -> None:
             assert predicate is not None
             assert predicate(None) is True
             assert predicate("<p>Words.</p>") is False
+    # So does a History row say only that its review offered no choice (#3013).
+    unoffered = _HistoryDecisionItem.model_fields["kept_unoffered"].exclude_if
+    assert unoffered is not None
+    assert (unoffered(None), unoffered(True)) == (True, False)
     bare = _ActivityEvidence(label="New value", value="Words.")
     assert bare.model_dump(mode="json") == {"label": "New value", "value": "Words."}
     shown = _ActivityEvidence(

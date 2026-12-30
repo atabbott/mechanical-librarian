@@ -40,62 +40,26 @@ from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.proposal_evidence import _claim
 from tests.support.provider_recovery_rail import (
     _automatic_series_fields,
-    _automatic_series_report,
-    _series_provider,
 )
 from tests.support.question_outcomes import regenerate_store
 from tests.support.refused_identities import PROVIDER
+from tests.support.title_group_books import (
+    ASKED,
+    asking_store,
+    checked_answers,
+    title_group_book,
+)
 
-_ASKED = title_profile("Ask", "ask")
 _SERIES_IGNORED = MetadataPolicyProfile.create(
     "Series ignored",
-    dict(_ASKED.options),
-    dict(_ASKED.destinations) | {"series": "ignore"},
+    dict(ASKED.options),
+    dict(ASKED.destinations) | {"series": "ignore"},
 )
 
 
-def _book(
-    *,
-    titles: tuple[str, str] = ("Plain Work", "Other Work"),
-    series: tuple[str, str] = ("Tawny Order", "Elder Realm"),
-) -> MetadataReport:
-    """One book whose two sources each state a title and a series."""
-    return _automatic_series_report(
-        *(
-            _series_provider(
-                name,
-                f"{name}-1",
-                name,
-                (
-                    _claim(
-                        name,
-                        f"{name}-1",
-                        ClaimKind.SERIES,
-                        membership,
-                        scope=ClaimScope.WORK,
-                        order=0,
-                    ),
-                    _claim(
-                        name,
-                        f"{name}-1",
-                        ClaimKind.SERIES_SEQUENCE,
-                        "3",
-                        scope=ClaimScope.WORK,
-                        order=1,
-                    ),
-                ),
-                current_title=title,
-            )
-            for name, title, membership in zip(
-                ("hardcover", "open_library"), titles, series, strict=True
-            )
-        )
-    )
-
-
 _OTHER_CHOICES = {
-    "title": _book(titles=("Plain Work", "Third Work")),
-    "series": _book(series=("Tawny Order", "Distant Shore")),
+    "title": title_group_book(titles=("Plain Work", "Third Work")),
+    "series": title_group_book(series=("Tawny Order", "Distant Shore")),
 }
 
 
@@ -110,13 +74,6 @@ def _before_2986(monkeypatch: pytest.MonkeyPatch, before: bool) -> Iterator[None
         yield
 
 
-def _store(tmp_path: Path) -> OwnerStore:
-    store = OwnerStore(tmp_path, None)
-    store.repository.enter_shadow_preview(1, ())
-    activate_policy(store, _ASKED, MetadataPolicyProfile.builtin(), "ebooks")
-    return store
-
-
 def _choose(store: OwnerStore, destination: str) -> HumanDecision:
     proposal = next(
         value for value in store.case.proposals if value["destination"] == destination
@@ -125,18 +82,6 @@ def _choose(store: OwnerStore, destination: str) -> HumanDecision:
         "accept",
         proposal["result"]["alternatives"][0]["value"],
         destination=destination,
-    )
-
-
-def _checked(store: OwnerStore) -> dict[str, str]:
-    """What the check did with each field's answer on the current case."""
-    return dict(
-        store.repository._connection.execute(
-            "SELECT record.destination,outcome.outcome FROM carry_outcomes outcome "
-            "JOIN human_decisions record ON record.decision_id=outcome.answer_id "
-            "WHERE outcome.review_case_id=? ORDER BY outcome.episode",
-            (store.case.review_case_id,),
-        ).fetchall()
     )
 
 
@@ -155,20 +100,22 @@ def test_an_answer_is_asked_again_only_when_its_own_choices_changed(
     whose own choices changed is asked. An answer kept over all three fields
     is read the same way while its own case is stored; an upgrade removes
     that case, so there it is carried only where nothing changed."""
-    store = _store(tmp_path)
-    store.publish(_book())
+    store = asking_store(tmp_path)
+    store.publish(title_group_book())
     first = store.case.review_case_id
     with _before_2986(monkeypatch, before):
         for field in ("title", "series"):
             _choose(store, field)
     if across == "upgrade":
         store = regenerate_store(store)
-    book = _OTHER_CHOICES.get(changed) or rewritten(_book(), publisher="Elsewhere")
+    book = _OTHER_CHOICES.get(changed) or rewritten(
+        title_group_book(), publisher="Elsewhere"
+    )
     store.publish(book)
     assert store.case.review_case_id != first
 
     unreadable = before and across == "upgrade" and changed != "neither"
-    assert _checked(store) == {
+    assert checked_answers(store) == {
         field: "question_changed" if field == changed or unreadable else "carried"
         for field in ("title", "series")
     }
@@ -179,7 +126,10 @@ def test_an_answer_is_asked_again_only_when_its_own_choices_changed(
     if changed == "neither":
         store = regenerate_store(store)
         store.publish(rewritten(_OTHER_CHOICES["title"], publisher="Elsewhere"))
-        assert _checked(store) == {"title": "question_changed", "series": "carried"}
+        assert checked_answers(store) == {
+            "title": "question_changed",
+            "series": "carried",
+        }
         assert_record_recomputes(store.repository._connection)
     store.close()
 
@@ -189,14 +139,14 @@ def test_a_waiting_title_on_ignore_does_not_wait_for_a_series_asked_again(
 ) -> None:
     """A title choice not yet written is carried after Title is set to Ignore
     (#2721), whatever became of the series choice beside it."""
-    store = _store(tmp_path)
-    store.publish(_book())
+    store = asking_store(tmp_path)
+    store.publish(title_group_book())
     for field in ("title", "series"):
         _choose(store, field)
-    activate_policy(store, title_profile("Ignored", "ignore"), _ASKED, "ebooks")
+    activate_policy(store, title_profile("Ignored", "ignore"), ASKED, "ebooks")
     store.publish(_OTHER_CHOICES["series"])
 
-    assert _checked(store) == {"title": "carried", "series": "question_changed"}
+    assert checked_answers(store) == {"title": "carried", "series": "question_changed"}
     assert_record_recomputes(store.repository._connection)
     store.close()
 
@@ -204,11 +154,11 @@ def test_a_waiting_title_on_ignore_does_not_wait_for_a_series_asked_again(
 def _level_book(
     series: tuple[str, str] = ("Tawny Order", "Elder Realm"),
 ) -> MetadataReport:
-    """`_book` with a third record, refused for its second author, that only
+    """`title_group_book` with a third record, refused for its second author, that only
     `title_and_creator` admits: it states the title the library holds and no
     series, so that level changes what the title offers and not the series."""
     title = "Current title"
-    base = _book(titles=("Plain Work", title), series=series)
+    base = title_group_book(titles=("Plain Work", title), series=series)
     claim = LocalClaim.create(
         kind=ClaimKind.TITLE,
         observed=title,
@@ -282,33 +232,33 @@ def test_a_changed_book_matching_level_still_asks_again(
     whose carried row names a case already at the new level, or, after an
     upgrade removed the answered case, a later case than the one that keeps the
     old level. At the same level it is carried on every path."""
-    store = _store(tmp_path)
+    store = asking_store(tmp_path)
     _change(store, WorkIdentityLevel.IDENTIFIER, 0)
     store.publish(_level_book())
     first = store.case.review_case_id
     _choose(store, "series")
     if path == "returned_case":
         store.publish(_level_book(series=("Tawny Order", "Distant Shore")))
-        assert _checked(store) == {"series": "question_changed"}
+        assert checked_answers(store) == {"series": "question_changed"}
     elif path == "ignored_between":
-        activate_policy(store, _SERIES_IGNORED, _ASKED, "ebooks")
+        activate_policy(store, _SERIES_IGNORED, ASKED, "ebooks")
     elif path == "ignored_after_upgrade":
         store = regenerate_store(store)
-        activate_policy(store, _SERIES_IGNORED, _ASKED, "ebooks")
+        activate_policy(store, _SERIES_IGNORED, ASKED, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere"))
-        assert _checked(store) == {"series": "carried"}
+        assert checked_answers(store) == {"series": "carried"}
     if widened:
         _change(store, WorkIdentityLevel.TITLE_AND_CREATOR, 5)
     if path == "ignored_between":
         store.publish(rewritten(_level_book(), publisher="Elsewhere"))
-        assert _checked(store) == {"series": "carried"}
-        activate_policy(store, _ASKED, _SERIES_IGNORED, "ebooks")
+        assert checked_answers(store) == {"series": "carried"}
+        activate_policy(store, ASKED, _SERIES_IGNORED, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
     elif path == "ignored_after_upgrade":
         # Read on Ignore at the new level too: the first reading keeps the old.
         store.publish(rewritten(_level_book(), publisher="Still Ignored"))
-        assert _checked(store) == {"series": "carried"}
-        activate_policy(store, _ASKED, _SERIES_IGNORED, "ebooks")
+        assert checked_answers(store) == {"series": "carried"}
+        activate_policy(store, ASKED, _SERIES_IGNORED, "ebooks")
         store.publish(rewritten(_level_book(), publisher="Elsewhere Again"))
     elif path == "returned_case":
         store.publish(_level_book())
@@ -316,7 +266,9 @@ def test_a_changed_book_matching_level_still_asks_again(
         store.publish(rewritten(_level_book(), publisher="Elsewhere"))
 
     assert (store.case.review_case_id == first) is (path == "returned_case")
-    assert _checked(store) == {"series": "question_changed" if widened else "carried"}
+    assert checked_answers(store) == {
+        "series": "question_changed" if widened else "carried"
+    }
     assert_record_recomputes(store.repository._connection)
     store.close()
 
@@ -327,16 +279,16 @@ def test_a_book_matching_level_that_changes_nothing_asks_nothing(
     """The level counts only where it changed another field's choices since the
     reading that last carried the answer: title choices a source changed
     before that, at the earlier level, ask nothing."""
-    store = _store(tmp_path)
+    store = asking_store(tmp_path)
     _change(store, WorkIdentityLevel.IDENTIFIER, 0)
-    store.publish(_book())
+    store.publish(title_group_book())
     _choose(store, "series")
     store.publish(_OTHER_CHOICES["title"])
-    assert _checked(store) == {"series": "carried"}
+    assert checked_answers(store) == {"series": "carried"}
     _change(store, WorkIdentityLevel.TITLE_AND_CREATOR, 5)
     store.publish(rewritten(_OTHER_CHOICES["title"], publisher="Elsewhere"))
 
-    assert _checked(store) == {"series": "carried"}
+    assert checked_answers(store) == {"series": "carried"}
     assert_record_recomputes(store.repository._connection)
     store.close()
 
@@ -346,14 +298,14 @@ def test_a_waiting_series_on_ignore_is_carried_at_another_level(
 ) -> None:
     """Ignore offers nothing to compare, so a choice waiting there is carried
     although Book matching and the title choices both changed."""
-    store = _store(tmp_path)
+    store = asking_store(tmp_path)
     _change(store, WorkIdentityLevel.IDENTIFIER, 0)
-    store.publish(_book())
+    store.publish(title_group_book())
     _choose(store, "series")
-    activate_policy(store, _SERIES_IGNORED, _ASKED, "ebooks")
+    activate_policy(store, _SERIES_IGNORED, ASKED, "ebooks")
     _change(store, WorkIdentityLevel.TITLE_AND_CREATOR, 5)
     store.publish(_OTHER_CHOICES["title"])
 
-    assert _checked(store) == {"series": "carried"}
+    assert checked_answers(store) == {"series": "carried"}
     assert_record_recomputes(store.repository._connection)
     store.close()

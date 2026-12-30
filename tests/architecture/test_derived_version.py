@@ -294,6 +294,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # (#2999), and a series the book's own title names fills an empty field
     # (#3000).
     85: ("e24230d81844f4e80ff16dfaae662db3b85e9cecbdf7b2e18943f867391edc10", 2992),
+    # An owner's answer still to be written is carried to a review that offers
+    # no choice, and its field asks again where it cannot be (#3013).
+    86: ("801e0d7c9f94e860b1be3ae75adad6a036d3ef64bdf8f9970c6179954c2d0f4d", 3013),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

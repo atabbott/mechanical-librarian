@@ -267,18 +267,41 @@ def test_the_notice_counts_its_first_new_cases_and_a_second_regeneration_superse
             _CONFIGURED
         ) == RegenerationNotice(2, 2, _SECOND_FINISHED, 0, 1, 0, False)
 
-        # Negative control: a field with nothing to answer on is not asked
-        # again in the notice's count (contract R1), read on the derived fact.
+        # A field with nothing to choose from is asked again in the notice's
+        # count only where a write was lost (contract R1, #3013), read on the
+        # derived fact.
         connection = store.repository._connection
         connection.execute(
             "UPDATE review_case_field_facts SET has_owner_decision_actions=0 "
             "WHERE review_case_id=? AND destination='title'",
             (first_case,),
         )
-        notice = _notices(store).read_regeneration_notice(_CONFIGURED)
-        assert notice is not None and notice.asked_again == 0
+        for outcome, asked in (("target_changed", 1), ("question_changed", 0)):
+            _overwrite_outcome(connection, first_case, outcome)
+            notice = _notices(store).read_regeneration_notice(_CONFIGURED)
+            assert notice is not None and notice.asked_again == asked
     finally:
         store.close()
+
+
+def _overwrite_outcome(
+    connection: sqlite3.Connection, case_id: str, outcome: str
+) -> None:
+    """The title's check on one case with another outcome, which no writer can
+    leave behind it."""
+    guards = connection.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' "
+        "AND tbl_name='carry_outcomes'"
+    ).fetchall()
+    for name, _ in guards:
+        connection.execute("DROP TRIGGER " + name)
+    connection.execute(
+        "UPDATE carry_outcomes SET outcome=? WHERE review_case_id=? "
+        "AND destination='title'",
+        (outcome, case_id),
+    )
+    for _, sql in guards:
+        connection.execute(sql)
 
 
 def _discovery(store: OwnerStore, at: int) -> Any:

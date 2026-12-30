@@ -53,7 +53,11 @@ const copy = { anyOf: [{ type: 'string' }, { type: 'null' }] }
 const copies = {
   _ActivityEvidence: closed({ formatted: copy }, []),
   _HistoryAutomaticItem: closed({ previous_formatted: copy, selected_formatted: copy }, []),
-  _HistoryDecisionItem: closed({ previous_formatted: copy, selected_formatted: copy }, []),
+  // And whether a kept answer's review offered no choice (#3013).
+  _HistoryDecisionItem: closed(
+    { kept_unoffered: copy, previous_formatted: copy, selected_formatted: copy },
+    [],
+  ),
   _HistoryDescriptionItem: closed({ formatted: copy, visible_text: copy }, []),
   // And a connection's optional browser address (#2876).
   TargetSettings: closed({ browser_address: copy }, []),
