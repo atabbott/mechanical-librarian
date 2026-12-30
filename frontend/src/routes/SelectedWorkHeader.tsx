@@ -45,7 +45,18 @@ function MoreMenu({ children }: { children: ReactNode }) {
         Math.max(gap, header?.left ?? 0),
         Math.min(root.clientWidth - gap, header?.right ?? Infinity),
       )
-      if (shift !== 0) shown.style.translate = `${String(shift)}px 0`
+      const trigger = button.current?.getBoundingClientRect()
+      const masthead = document.querySelector<HTMLElement>('.masthead')
+      const clearance =
+        masthead && getComputedStyle(masthead).position === 'sticky'
+          ? masthead.getBoundingClientRect().bottom
+          : 0
+      const above = trigger ? trigger.top - gap / 4 - box.height : -Infinity
+      const lift =
+        box.bottom > root.clientHeight && above >= Math.max(gap, header?.top ?? 0, clearance)
+          ? above - box.top
+          : 0
+      if (shift !== 0 || lift !== 0) shown.style.translate = `${String(shift)}px ${String(lift)}px`
     }
     place()
     window.addEventListener('resize', place)

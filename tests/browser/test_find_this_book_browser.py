@@ -947,13 +947,15 @@ def test_more_stays_on_screen_with_text_at_200_percent(
         page.close()
 
 
-# Whether the list's own left and right edges are what is painted: a box alone would
-# not show that an ancestor cuts the list off.
+# All four painted edges matter: a box alone would not show that an ancestor
+# or the viewport cuts the list off.
 _LIST_EDGES_PAINTED = """list => {
   const box = list.getBoundingClientRect()
   const at = (x, y) => list.contains(document.elementFromPoint(x, y))
   const y = box.top + box.height / 2
+  const x = box.left + box.width / 2
   return at(box.left + 0.5, y) && at(box.right - 0.5, y)
+    && at(x, box.top + 0.5) && at(x, box.bottom - 0.5)
 }"""
 
 
@@ -977,6 +979,54 @@ def test_more_stays_on_screen_on_a_work_with_no_find_this_book(
         box = menu.bounding_box()
         assert box is not None
         assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert box["y"] >= 0 and box["y"] + box["height"] <= 700, box
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 800])
+def test_more_opens_above_near_viewport_bottom_and_resets_on_resize(
+    browser: Browser, width: int
+) -> None:
+    page = _page(browser, _Served(view=_view(offered=False)), width=width, height=1200)
+    try:
+        _open_case(page)
+        more = _actions(page).get_by_role("button", name="More for this work")
+        more.click()
+        menu = page.locator(".work-more-list")
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+        trigger = more.bounding_box()
+        assert trigger is not None
+        # Derive the short viewport from this engine's font metrics, leaving
+        # the trigger visible but too little space for the list underneath.
+        height = int(trigger["y"] + trigger["height"]) + 8
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_function(
+            """() => document.querySelector('.work-more-list').getBoundingClientRect().bottom
+              <= document.querySelector('.work-more > button').getBoundingClientRect().top"""
+        )
+        trigger = more.bounding_box()
+        box = menu.bounding_box()
+        assert trigger is not None and box is not None
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
+        assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+        workspace = page.locator(".workspace-detail").bounding_box()
+        page.keyboard.press("Escape")
+        more.click()
+        assert page.locator(".workspace-detail").bounding_box() == workspace
+        assert menu.evaluate(_LIST_EDGES_PAINTED)
+        page.set_viewport_size({"width": width, "height": 1200})
+        page.wait_for_function(
+            """() => document.querySelector('.work-more-list').getBoundingClientRect().top
+              > document.querySelector('.work-more > button').getBoundingClientRect().top"""
+        )
+        box = menu.bounding_box()
+        assert box is not None
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert box["y"] >= 0 and box["y"] + box["height"] <= 1200, box
         assert menu.evaluate(_LIST_EDGES_PAINTED), box
     finally:
         page.close()
