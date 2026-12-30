@@ -298,20 +298,27 @@ export const runScanIds = (data: PreparationView | undefined) =>
     ? data.presentation.now?.scan_ids
     : undefined
 
-/**
- * How much of the ring is drawn: the works checked over the libraries the
- * popover's lines count, held between one fifth and nine tenths so it shows
- * from the first work and the turning gap stays visible to the last.
- */
-export const ringFill = (data: PreparationView | undefined) => {
+/** The works checked, and all works, over the libraries the popover's lines count. */
+export const runWorks = (data: PreparationView | undefined) => {
   const scans = runScanIds(data)
   const counted = (data?.libraries ?? []).filter((item) =>
     scans
       ? item.scan_id !== null && scans.includes(item.scan_id)
       : item.state === 'queued' || item.state === 'discovering' || item.state === 'processing',
   )
-  const total = counted.reduce((sum, item) => sum + item.total, 0)
-  const checked = counted.reduce((sum, item) => sum + item.checked, 0)
+  return {
+    total: counted.reduce((sum, item) => sum + item.total, 0),
+    checked: counted.reduce((sum, item) => sum + item.checked, 0),
+  }
+}
+
+/**
+ * How much of the ring is drawn: the works that run has checked, held between
+ * one fifth and nine tenths so it shows from the first work and the turning
+ * gap stays visible to the last.
+ */
+export const ringFill = (data: PreparationView | undefined) => {
+  const { total, checked } = runWorks(data)
   return Math.min(0.9, Math.max(0.2, total > 0 ? checked / total : 0))
 }
 

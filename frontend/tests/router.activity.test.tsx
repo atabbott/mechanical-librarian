@@ -4751,7 +4751,7 @@ const renderDraft = async (history: ActivityView = permissionHistory) => {
   const stream = createLiveStream()
   const rendered = renderRoute('/activity', http, stream)
   await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
-  await user.click(await screen.findByRole('checkbox'))
+  await user.click(await screen.findByRole('checkbox', { name: /fiction/i }))
   expect(screen.getByRole('button', { name: 'Confirm write permissions' })).toBeEnabled()
   return { ...rendered, http, stream, user }
 }
@@ -7480,14 +7480,15 @@ it('announces changing write counts politely without including the review action
   const http = { ...createHttp(), getActivity: vi.fn(async () => current) }
   const { queryClient } = renderRoute('/activity', http)
   const summary = await screen.findByRole('region', { name: 'Writes off' })
-  const live = summary.querySelector('[aria-live="polite"]')
+  const live = summary.querySelector('[aria-live]')
+  await waitFor(() => expect(live).toHaveAttribute('aria-live', 'polite'))
   expect(live).toHaveTextContent('1 waiting for permission.')
   expect(live).toHaveAttribute('aria-atomic', 'true')
   const review = within(summary).getByRole('button', { name: 'Review write permissions' })
   expect(live?.contains(review)).toBe(false)
   current = { ...current, waiting: { ...current.waiting, awaiting_permission: 2 } }
   await act(() => queryClient.invalidateQueries({ queryKey: ['activity'] }))
-  expect(live).toHaveTextContent('2 waiting for permission.')
+  await waitFor(() => expect(live).toHaveTextContent('2 waiting for permission.'))
   expect(live).not.toHaveTextContent('Review write permissions')
 })
 
@@ -7589,4 +7590,225 @@ it.each([
   expect(router.state.location.search.page).toBe(1)
   expect(screen.queryByRole('searchbox', { name: 'Search activity' })).toBeNull()
   expect(http.activityCommand).not.toHaveBeenCalled()
+})
+
+describe('the review of the separated Activity views (#3024)', () => {
+  const view = (name: string) =>
+    within(screen.getByRole('group', { name: 'Activity views' })).getByRole('button', { name })
+  const heldPermission = {
+    connection: 'primary',
+    library: 'already-enabled',
+    prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+  }
+  const besideHeld = (rest: Partial<ActivityView> = {}): ActivityView => ({
+    ...permissionHistory,
+    configured_libraries: [...permissionHistory.configured_libraries, heldPermission],
+    consented_libraries: [heldPermission],
+    enabled_libraries: [heldPermission],
+    capabilities: [
+      ...permissionHistory.capabilities,
+      {
+        connection: 'primary',
+        library: 'already-enabled',
+        state: 'allowed',
+        destinations: [{ destination: 'title', state: 'allowed', consented: true, prepared: 0 }],
+      },
+    ],
+    ...rest,
+  })
+
+  it('waits for the owner to check again after a selection cleared on another view, then says what failed', async () => {
+    const { http, queryClient, user } = await renderDraft()
+    await user.click(view('Events'))
+    const changed = besideHeld()
+    vi.mocked(http.getActivity).mockResolvedValue(changed)
+    await act(() => queryClient.invalidateQueries({ queryKey: ['activity'] }))
+    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue({
+      ...permissionReadiness(changed),
+      backup_ready: false,
+    })
+    await user.click(view('Write permissions'))
+    const review = await screen.findByRole('region', { name: 'Write permissions' })
+    expect(within(review).getByRole('status')).toHaveTextContent(basisChanged)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+
+    await user.click(within(review).getByRole('button', { name: 'Check write permissions' }))
+    expect(
+      await within(review).findByText(
+        'The backup check did not pass. Check again before turning writes on.',
+      ),
+    ).toBeVisible()
+    expect(within(review).queryByText(basisChanged)).toBeNull()
+  })
+
+  it.each([
+    [false, 'Writes on'],
+    [true, 'Writes paused'],
+  ] as const)(
+    'does not say permission is unavailable once every field has it, paused=%s',
+    async (paused, heading) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      const complete = {
+        ...permissionHistory,
+        paused,
+        configured_libraries: [heldPermission],
+        consented_libraries: [heldPermission],
+        enabled_libraries: [heldPermission],
+        capabilities: besideHeld().capabilities.slice(1),
+      }
+      vi.mocked(http.getActivity).mockResolvedValue(complete)
+      vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
+        permissionReadiness(complete),
+      )
+      renderRoute('/activity', http)
+      await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+      expect(await screen.findByText('Backup checked.')).toBeVisible()
+      expect(screen.getByRole('region', { name: heading })).toBeVisible()
+      expect(screen.queryByText('No field can be given permission yet.')).toBeNull()
+    },
+  )
+
+  it('says on Progress that preparation stopped and how to resume it', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getPreparation).mockResolvedValue({
+      ...idlePreparation,
+      active: true,
+      recovery_required: true,
+    })
+    renderRoute('/activity', http)
+    await user.click(await screen.findByRole('link', { name: /^Preparation stopped/ }))
+    const notice = await screen.findByRole('region', { name: 'Preparation stopped' })
+    expect(notice).toHaveTextContent(
+      'Restart Mechanical Librarian to resume preparation. Prepared works can still be reviewed.',
+    )
+    expect(screen.queryByText('Preparing libraries')).toBeNull()
+  })
+
+  const fictionRun = {
+    ...idlePreparation,
+    active: true,
+    libraries: [
+      {
+        connection: 'primary',
+        library: 'fiction',
+        state: 'processing',
+        total: 2_000,
+        checked: 1_200,
+        blocked: 0,
+        scan_id: null,
+        next_scan_at: null,
+        discovery_failure: null,
+      },
+    ],
+  } as unknown as PreparationView
+
+  it('says on Progress how far running preparation has got', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getPreparation).mockResolvedValue(fictionRun)
+    renderRoute('/activity', http)
+    await user.click(await screen.findByRole('link', { name: /^Preparing libraries/ }))
+    const line = await screen.findByText('Preparing libraries', { selector: 'strong' })
+    expect(line.parentElement).toHaveTextContent(
+      'Preparing libraries · 1,200 of 2,000 works checked',
+    )
+  })
+
+  it.each([
+    ['paused', { paused: true }],
+    [
+      'held by a connection check',
+      {
+        connections: [
+          {
+            connection: 'primary',
+            state: 'checking',
+            code: null,
+            affected: 3,
+            next_check_at: null,
+            updated_at: 1,
+          },
+        ],
+      },
+    ],
+  ])('does not say libraries are being prepared while preparation is %s', async (_name, rest) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getPreparation).mockResolvedValue({
+      ...fictionRun,
+      ...rest,
+    } as unknown as PreparationView)
+    renderRoute('/activity', http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    expect(screen.queryByRole('link', { name: /^Preparing libraries/ })).toBeNull()
+    await user.click(view('Progress'))
+    await screen.findByRole('region', { name: 'Library progress' })
+    expect(screen.queryByText('Preparing libraries', { selector: 'strong' })).toBeNull()
+  })
+
+  it.each([409, 503])(
+    'keeps the selection, and shows the failure in Write controls, when Pause fails with %i after the view changed',
+    async (status) => {
+      const { http, user } = await renderDraft(besideHeld())
+      await user.click(view('Events'))
+      await openActivityAuthority(user)
+      let fail!: () => void
+      vi.mocked(http.activityCommand).mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = () => reject(new ApiError(status, 'refused'))
+          }),
+      )
+      await user.click(screen.getByRole('button', { name: 'Pause writes' }))
+      await user.click(view('Progress'))
+      const controls = () => document.querySelector('.cm-activity-authority')
+      expect(controls()).not.toHaveAttribute('open')
+      await act(async () => fail())
+      const alert = await within(controls() as HTMLElement).findByRole('alert')
+      await waitFor(() => expect(alert).toHaveFocus())
+      expect(alert).not.toBeEmptyDOMElement()
+      expect(controls()).toHaveAttribute('open')
+      await user.click(view('Write permissions'))
+      expect(await screen.findByRole('checkbox', { name: /fiction/ })).toBeChecked()
+      expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('returns focus to Events when Back closes the view that held it, and not on arrival', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+    vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
+      permissionReadiness(permissionHistory),
+    )
+    const { router } = renderRoute('/activity', http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    expect(document.getElementById('activity-ledger-title')).not.toHaveFocus()
+    await user.click(view('Write permissions'))
+    ;(await screen.findByRole('checkbox')).focus()
+    act(() => router.history.back())
+    await waitFor(() => expect(document.getElementById('activity-ledger-title')).toHaveFocus())
+  })
+
+  it('announces nothing by a library’s internal name while Settings is still read', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+    let settle!: () => void
+    vi.mocked(http.getSettings).mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          settle = () => reject(new ApiError(503, 'unavailable'))
+        }),
+    )
+    renderRoute('/activity', http)
+    const live = (await screen.findByRole('region', { name: 'Writes off' })).querySelector(
+      '[aria-live]',
+    )
+    expect(live).toHaveAttribute('aria-live', 'off')
+    await act(async () => settle())
+    await waitFor(() => expect(live).toHaveAttribute('aria-live', 'polite'))
+  })
 })
