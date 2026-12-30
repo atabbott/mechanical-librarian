@@ -2145,11 +2145,20 @@ def _markup_only_synopsis(value: object) -> bool:
 
 
 def _eligible_ebook_synopsis(value: object) -> TypeGuard[str]:
-    """Automatic-only whole-value catalogue marker rejection; retain source bytes."""
-    return plain_audiobook_synopsis(value) and re.fullmatch(
-        r"(?:\(duplicate\)|[0-9]+ pages\s*;\s*[0-9]+ cm)",
-        canonical_text(TargetDestination.DESCRIPTION, value),
-    ) is None
+    """Automatic-only whole-value marker rejection; retain source bytes.
+
+    A source's own placeholder is no description, on an ebook as on an
+    audiobook (#3015).
+    """
+    return (
+        plain_audiobook_synopsis(value)
+        and not recognized_synopsis_placeholder(value)
+        and re.fullmatch(
+            r"(?:\(duplicate\)|[0-9]+ pages\s*;\s*[0-9]+ cm)",
+            canonical_text(TargetDestination.DESCRIPTION, value),
+        )
+        is None
+    )
 
 
 def _description_source_refusal(evidence: _AutomaticWorkEvidence) -> str | None:
