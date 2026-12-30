@@ -861,12 +861,15 @@ _NOT_WITHDRAWN_SQL = " AND NOT " + review_sql._withdrawn_automatic_sql(
     "rc.review_case_id", "result.destination", "c"
 )
 # The record's answer settled nothing on its own case and asked nothing
-# elsewhere either, nor did a withdrawal beside Automatic's decision ask:
-# the reason's arm, then the clear's.
+# elsewhere either, whether or not its write was lost (#3013), nor did a
+# withdrawal beside Automatic's decision ask: the reason's arm, then the
+# clear's.
 _RECORD_ANSWER_STEPS = (
     (
         " OR "
         + review_sql._record_asks_sql()
+        + " OR "
+        + review_sql.lost_answer_asks_sql()
         + " OR "
         + review_sql._WITHDRAWN_ASKS_SQL
         + ")",

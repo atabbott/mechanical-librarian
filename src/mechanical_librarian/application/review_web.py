@@ -105,6 +105,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_text,
     owner_value_suggestions,
     pinned_field_fingerprint,
+    policy_ignored_proposal,
     preserved_description,
     series_enterable,
     series_writable,
@@ -441,6 +442,9 @@ class CurrentReviewCaseSnapshot:
     # again, and the earlier answer's source, outcome, value, the target
     # field its case showed and the day it was given (contract #2039 3.2).
     asked_again_answers: tuple[str, ...] = ()
+    # Those whose answer still had a value to write, lost on a field that
+    # offers no choice: asked all the same (#3013).
+    lost_answer_destinations: tuple[str, ...] = ()
     # The cover asked again here names an earlier choice whose preview the
     # earlier-choice route serves (#2154, Q2 B).
     earlier_cover_picture: bool = False
@@ -1655,6 +1659,8 @@ def _classify_field(
     # A choice no offered value answers is optional too: neither the choice
     # nor an abstention asks about it, while a pause still does (#2252).
     offer = dict(snapshot.offer_rules).get(destination)
+    # An answer whose write was lost asks with nothing to choose (#3013).
+    lost_answer = _lost_answer_asks(snapshot, proposal)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1712,6 +1718,7 @@ def _classify_field(
             )
             and bool(actions)
         )
+        or lost_answer
         or not repeated
         and (
             (
@@ -1808,7 +1815,7 @@ def _classify_field(
         # asks it again here, ahead of Automatic's abstention or decision
         # (ADR-0108, Attention; contract #2039 3.2).
         asked_again=destination in snapshot.asked_again_destinations
-        and bool(actions)
+        and (bool(actions) or lost_answer)
         and not _automatic_settles(snapshot, destination),
     )
     decided = classify(has_human_decision=other_human or own_answer)
@@ -1948,10 +1955,12 @@ def _other_human(
     return (
         decision is not None
         # With nothing to choose, an answer from elsewhere settles its field
-        # unless Automatic's decision does, under an open Resume (C2b-18).
+        # unless Automatic's decision does, under an open Resume (C2b-18), or
+        # its write was lost (#3013).
         or (
             _record_answered_elsewhere(snapshot, destination)
             and not actions
+            and destination not in snapshot.lost_answer_destinations
             and automatic_decision is None
         )
         # A field the question check left waiting reads as the owner's
@@ -2013,6 +2022,17 @@ def _record_answered_elsewhere(
         and destination not in snapshot.own_answer_destinations
         and all(row[0] != destination for row in snapshot.pins)
     )
+
+
+def _lost_answer_asks(
+    snapshot: CurrentReviewCaseSnapshot, proposal: dict[str, object]
+) -> bool:
+    """Whether the field asks again over the owner's answer that was still to
+    be written and could not be carried here, though the case offers no choice
+    (#3013). A field on Ignore is never asked."""
+    return proposal[
+        "destination"
+    ] in snapshot.lost_answer_destinations and not policy_ignored_proposal(proposal)
 
 
 def _owner_authored(selection: object) -> bool:
@@ -2568,7 +2588,10 @@ class InspectCurrentReviewCase:
         # availability is a separate exact-proposal contract; an empty
         # action list is context-only, never an implied choice envelope.
         has_owner_action = (
-            bool(actions) or cover_preparation_available or pin_state == "changed"
+            bool(actions)
+            or cover_preparation_available
+            or pin_state == "changed"
+            or _lost_answer_asks(snapshot, proposal)
         )
         needs_attention = classification.needs_attention and has_owner_action
         # A pinned field sits where it would sit without the pin (#1346).

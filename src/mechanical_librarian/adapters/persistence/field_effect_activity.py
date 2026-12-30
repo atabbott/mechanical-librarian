@@ -126,6 +126,8 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     asked_again_reason_sql,
     asked_again_sql,
     asked_again_unsettled_sql,
+    lost_answer_sql,
+    result_ignored_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _AUTOMATIC_POSTURE_SQL,
@@ -6765,8 +6767,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "JOIN review_case_field_facts asked_field "
                 "ON asked_field.review_case_id=current.review_case_id "
                 "AND asked_field.destination=asked.destination "
-                "AND asked_field.has_owner_decision_actions=1 "
-                "WHERE event.event_id IN ("
+                "JOIN review_cases asked_case "
+                "ON asked_case.review_case_id=current.review_case_id "
+                "WHERE (asked_field.has_owner_decision_actions=1 OR ("
+                + lost_answer_sql("asked", "current.review_case_id")
+                + " AND NOT "
+                + result_ignored_sql("asked_case", "asked.destination")
+                + ")) AND event.event_id IN ("
                 + ",".join("?" for _ in decisions)
                 + ") AND decision.decision_id="
                 "COALESCE((SELECT asked_decision.carried_from FROM human_decisions "

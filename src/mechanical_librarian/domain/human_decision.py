@@ -7,7 +7,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from typing import Final, Literal, Mapping, Self, cast
+from typing import Final, Iterable, Literal, Mapping, Self, cast
 
 from mechanical_librarian.domain.decision_question import (
     DecisionQuestion,
@@ -315,6 +315,14 @@ def decision_actions(proposal: Mapping[str, object]) -> tuple[HumanDecisionActio
     # ``reject`` remains readable historical state. A retain-current choice is
     # meaningful only beside an eligible alternative.
     return ("keep_current", "accept") if eligible else ()
+
+
+def offers_choice(offer: Iterable[Mapping[str, object]], destination: str) -> bool:
+    """Whether ``offer`` gives the owner a choice on the field."""
+    return any(
+        proposal.get("destination") == destination and bool(decision_actions(proposal))
+        for proposal in offer
+    )
 
 
 def preserved_description(proposal: Mapping[str, object]) -> bool:
@@ -1434,18 +1442,18 @@ class HumanDecision:
             or original.application == "settled"
         )
         question = None if proposal is None else case_question(case, offer, destination)
-        ignored = proposal is not None and policy_ignored_proposal(proposal)
+        unoffered = proposal is not None and not decision_actions(proposal)
         if (
             question is None
             or question.target_part != expected.target_part
-            or (question.offer_part != expected.offer_part and not ignored)
-            or (ignored and settled)
+            or (question.offer_part != expected.offer_part and not unoffered)
+            or (unoffered and settled)
         ):
             raise HumanDecisionError("stale")
         assert proposal is not None
-        if ignored:
-            # Ignore offers nothing to choose again, so the choice the owner
-            # made in its own offer is written as it stands (#2721).
+        if unoffered:
+            # With nothing to choose again, as on Ignore (#2721), the choice
+            # the owner made in its own offer is written as it stands (#3013).
             _require_projectable(destination, original.selected_value)
         elif not settled:
             _require_owner_medium(case, proposal, original.outcome)
@@ -1797,9 +1805,10 @@ class HumanDecision:
             self.carried_from is not None
             and self.outcome in VALUE_OUTCOMES
             and self.destination not in _UNBOUND_OFFER_DESTINATIONS
-            and policy_ignored_proposal(proposal)
+            and not decision_actions(proposal)
         ):
-            # A waiting choice carried onto a field now on Ignore (#2721).
+            # A waiting choice carried onto a field that offers no choice, as
+            # on Ignore (#2721, #3013).
             _require_projectable(self.destination, self.selected_value)
         else:
             _validate_retained_decision_action(

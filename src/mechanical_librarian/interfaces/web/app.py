@@ -1758,6 +1758,11 @@ class _HistoryDecisionItem(_ClosedModel):
     kind: Literal["human_decision_recorded", "human_decision_carried"]
     # A carried answer's root original's day: the choice it kept (v10).
     kept_from: _Instant | None
+    # Whether it was carried to a review that offers no choice on the field, so
+    # no line says the same choices were offered; left out where not (#3013).
+    kept_unoffered: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     occurred_at: _Instant
     outcome: _HumanDecisionOutcome
     previous_value: _ProposedValue | None

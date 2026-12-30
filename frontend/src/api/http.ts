@@ -1235,6 +1235,8 @@ export type HistoryItemView = (
       selectedFormatted?: string | null
       // A carried answer's root original's day: the choice it kept (#2039).
       keptFrom?: number | null
+      // It was carried to a review that offered no choice on the field (#3013).
+      keptUnoffered?: boolean
     }
   | {
       category: 'automatic'
@@ -4267,6 +4269,7 @@ const mapHistoryItem = (item: HistoryDto['items'][number], index: number): Histo
       selectedValue: item.selected_value,
       ...mapHistoryFormatted(item),
       ...(item.kept_from === null ? {} : { keptFrom: item.kept_from }),
+      ...(item.kept_unoffered ? { keptUnoffered: true } : {}),
     }
   if (item.schema_version === 'automatic-decision-history-event-v1')
     return {

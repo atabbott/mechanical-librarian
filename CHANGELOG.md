@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- **Derived regeneration required.** An answer of yours that is still waiting to
+  be written is no longer dropped when the book is read again and the field has
+  nothing left to choose, for example after an upgrade. It is written once
+  writing is allowed. If Audiobookshelf has another value by then, the field
+  asks you again. Answers an earlier upgrade dropped this way are picked up too
+  (#3013).
 - **Derived regeneration required.** Ebooks and audiobooks now share the
   automatic rules that had no reason to differ (#2992):
   - On audiobooks, Automatic fills an empty cover and, with "Year only for

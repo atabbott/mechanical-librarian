@@ -297,6 +297,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # A source's own placeholder is never an ebook's description (#3015;
     # deterministic-shadow-decision-policy-v47).
     86: ("c84a16a3b9e440eff7d744032e028a7e67b5a230099f60f1b4fe75b6cb1765e4", 3015),
+    # An owner's answer still to be written is carried to a review that offers
+    # no choice, and its field asks again where it cannot be (#3013).
+    87: ("5eaa30264efc04a2532e988f82560601f9c0fa55e25067a69c4e04c8348e974c", 3013),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

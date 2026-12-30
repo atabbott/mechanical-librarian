@@ -70,7 +70,7 @@ from mechanical_librarian.adapters.persistence.proposal_sets import (
     _validate_proposal_row,
 )
 from mechanical_librarian.adapters.persistence.question_check_runner import (
-    ignored_choice_waits,
+    waiting_choice_keeps_case,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ASKED_BESIDE_PROPOSAL_SQL,
@@ -89,6 +89,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _TERMINAL_LIBRARY_SEARCH_SQL,
     _pin_record_sql,
     _terminal_library_sql,
+    lost_answer_asks_sql,
     record_asked_again_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -312,11 +313,11 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             pin_changed = not actionable and self._work_pin_changed(
                 ReviewCase.create(proposal_set, report), lineage
             )
-            # So does an owner's choice not yet written on a field now on
-            # Ignore, which the case's question check then writes (#2721).
+            # So does an owner's choice not yet written, which the case's
+            # question check then writes or asks again (#2721, #3013).
             pin_changed = pin_changed or (
                 not actionable
-                and ignored_choice_waits(
+                and waiting_choice_keeps_case(
                     self._connection, ReviewCase.create(proposal_set, report), lineage
                 )
             )
@@ -740,7 +741,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
 
         Such a case is kept only for its work's recent write (#1523), for a
         pin whose value changed (ADR-0105) or for an owner's choice still to
-        be written on a field on Ignore (#2721).
+        be written (#2721, #3013).
         """
         try:
             row = self._connection.execute(
@@ -1326,7 +1327,9 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 + " THEN 1 ELSE 0 END AS pin_changed,"
                 # Why the record's earlier answer asks the field, where it
                 # does (`_record_asks_sql`), as the case page says it.
-                "(SELECT CASE WHEN result.has_owner_decision_actions=1 THEN "
+                "(SELECT CASE WHEN result.has_owner_decision_actions=1 OR "
+                + lost_answer_asks_sql("asked_case")
+                + " THEN "
                 + record_asked_again_sql(
                     "asked_case", "rc.review_case_id", "result.destination"
                 )

@@ -127,8 +127,8 @@ from mechanical_librarian.domain.human_decision import (
     case_target_part,
     chosen_value_fingerprint,
     description_unrestorable,
+    offers_choice,
     pinned_field_fingerprint,
-    policy_ignored_proposal,
     target_value,
 )
 from mechanical_librarian.domain.owner_link import OwnerLinkAction, OwnerLinkScope
@@ -1222,19 +1222,15 @@ class SQLiteDecisionRepository(ConnectionScoped):
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)
         previous, authored, automatic = self._replacement_authorities(decision, case)
-        # A choice carried onto a field now on Ignore keeps the question it
+        # A choice carried onto a field that offers none keeps the question it
         # was given against, so a later case that offers the field again
-        # compares that offer (#2721).
-        ignored = any(
-            proposal.get("destination") == decision.destination
-            and policy_ignored_proposal(proposal)
-            for proposal in offer
-        )
+        # compares that offer (#2721, #3013).
+        offered = offers_choice(offer, decision.destination)
         self._insert_owner_decision(
             decision,
             case,
             offer,
-            (expected.offer_part, expected.target_part) if ignored else None,
+            None if offered else (expected.offer_part, expected.target_part),
         )
         self._close_replaced_authorities(
             decision, previous, authored, automatic, pin=None
@@ -2154,6 +2150,12 @@ class SQLiteDecisionRepository(ConnectionScoped):
             ).fetchone()
         )
         value["kept_from"] = None if root is None else int(root[0])
+        if (
+            root is not None
+            and decision.destination != "cover"
+            and not offers_choice(case.proposals, decision.destination)
+        ):
+            value["kept_unoffered"] = True
         value["previous_value"] = (
             {"kind": kind, "value": previous} if previous is not None else None
         )

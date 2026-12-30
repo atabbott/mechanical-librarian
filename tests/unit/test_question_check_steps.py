@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 import pytest
 
@@ -82,15 +83,12 @@ def test_step_3_a_different_offer_is_a_changed_question() -> None:
     assert _check(DecisionQuestion("b" * 64, _SEEN)) == QuestionStep("question_changed")
 
 
-@pytest.mark.parametrize(
-    "question, actionable",
-    [(None, True), (_ASKED, False)],
-    ids=["field_absent", "not_actionable"],
-)
-def test_step_5_a_field_absent_or_not_actionable_is_a_changed_question(
-    question: DecisionQuestion | None, actionable: bool
+@pytest.mark.parametrize("written", (None, ("Plain Work",)), ids=("waiting", "done"))
+def test_step_5_a_field_the_case_does_not_have_is_a_changed_question(
+    written: tuple[str, ...] | None,
 ) -> None:
-    assert _check(question, actionable) == QuestionStep("question_changed")
+    assert _check(None, written=written) == QuestionStep("question_changed")
+    assert _check(None, False, written=written) == QuestionStep("question_changed")
 
 
 def test_an_answer_without_halves_never_matches() -> None:
@@ -278,31 +276,68 @@ def test_every_outcome_is_reached() -> None:
     assert reached == set(CARRY_OUTCOMES)
 
 
-def test_a_waiting_choice_on_a_field_now_on_ignore_is_carried() -> None:
-    """Ignore offers no choice and a new offer; only the library value must be
-    the one the owner saw (#2721)."""
-    changed = DecisionQuestion("b" * 64, _SEEN)
+_SETTLED = DecisionQuestion("b" * 64, _SEEN)
 
-    def ignored(question: DecisionQuestion = changed, **changes) -> QuestionStep:
-        return check_question(
-            dataclasses.replace(_ANSWER, **changes),
-            question,
-            False,
-            ignored=True,
-        )
 
-    assert ignored() == QuestionStep("carried")
-    assert ignored(outcome="owner_entered") == QuestionStep("carried")
-    assert ignored(DecisionQuestion("b" * 64, "c" * 64)) == QuestionStep(
+def _unoffered(question: DecisionQuestion = _SETTLED, **changes) -> QuestionStep:
+    """The check where the new case offers no choice on the field."""
+    return _check(question, False, **changes)
+
+
+@pytest.mark.parametrize("outcome", ("accept", "owner_entered"))
+def test_a_waiting_choice_is_carried_where_nothing_is_offered(outcome: str) -> None:
+    """With no choice to compare, as on Ignore (#2721) or where every source
+    agrees (#3013), only the library value must be the one the owner saw. One
+    already holding their choice leaves nothing to write."""
+    chosen = value_target_part("title", ("Plain Work",))
+    answer: dict[str, Any] = {"outcome": outcome, "chosen_target_digest": chosen}
+    assert _unoffered(**answer) == QuestionStep("carried")
+    # The same offer again, still without a choice.
+    assert _check(_ASKED, False, **answer) == QuestionStep("carried")
+    # Written by the owner in the library meanwhile.
+    assert _unoffered(DecisionQuestion("b" * 64, chosen), **answer) == QuestionStep(
+        "question_changed"
+    )
+    assert _unoffered(DecisionQuestion("b" * 64, "c" * 64), **answer) == QuestionStep(
         "target_changed"
     )
-    assert ignored(plan="stopped") == QuestionStep("asked_again")
-    # Steps 0 to 2 come first.
-    assert ignored(plan="in_flight") == QuestionStep("deferred")
-    assert ignored(carry_eligible=False) == QuestionStep("asked_again")
-    # Nothing is left to write for a written value or a keep.
-    written = ignored(written=("Plain Work",))
-    assert written == QuestionStep("question_changed")
-    assert ignored(outcome="keep_current") == QuestionStep("question_changed")
-    # Without Ignore the changed offer is asked again, as before.
-    assert _check(changed, False) == QuestionStep("question_changed")
+    # A choice offered in another question is compared, as before.
+    assert _check(_SETTLED, **answer) == QuestionStep("question_changed")
+
+
+def test_a_choice_that_cannot_be_written_asks_again_where_nothing_is_offered() -> None:
+    """Every outcome but `question_changed` says the write was lost (#3013)."""
+    assert _unoffered(plan="stopped") == QuestionStep("asked_again")
+    assert _unoffered(offer_digest=None) == QuestionStep("asked_again")
+    assert _unoffered(carry_eligible=False) == QuestionStep("asked_again")
+    # Going back on an earlier write cannot be carried without its question.
+    assert _unoffered(outcome="keep_current", corrective=True) == QuestionStep(
+        "asked_again"
+    )
+    # Steps 0 and 2 come first.
+    assert _unoffered(resume="open") == QuestionStep("resume_pending")
+    assert _unoffered(plan="in_flight") == QuestionStep("deferred")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"written": ("Plain Work",)},
+        {"outcome": "keep_current"},
+        {"outcome": "reject_candidate"},
+        {"handed_back": True},
+        {"handed_back": True, "carry_eligible": False},
+        {"written": ("Plain Work",), "carry_eligible": False},
+    ),
+    ids=("written", "keep", "reject", "handed_back", "withdrawn", "written_retired"),
+)
+def test_an_answer_with_nothing_to_write_settles_a_field_that_offers_nothing(
+    changes: dict,
+) -> None:
+    assert _unoffered(**changes) == QuestionStep("question_changed")
+
+
+def test_a_failed_resume_hands_the_field_back_where_nothing_is_offered() -> None:
+    assert _unoffered(resume="failed") == QuestionStep(
+        "question_changed", close_resume=True
+    )
