@@ -308,6 +308,9 @@ body is refused before parsing.
   description stands; the field's `change_written` is true while the refusal
   waits only for that scan, because nothing of the change is still to be
   written. A pin is refused with
+  `409 answer_changed` when the owner's decision on the case is not the
+  `expected_decision_id` the request sends, null for none, so a page never pins
+  a choice made since in another tab, and with
   `409 already_pinned` when the field is already pinned at this value; an
   unpin is refused with `409 not_pinned`, and a withdrawal with `409 pinned`
   while the field is pinned.
@@ -355,7 +358,8 @@ on return, as any case does after a policy change. An automatic
 decision writes only in the Automatic posture, and one from an earlier policy
 generation no longer decides its field. Confirming Automatic requeues every
 complete current work to projection, so the field is decided again from what
-Preview showed, and so is a work first prepared in Preview.
+Preview showed, and so is a work first prepared in Preview. Works of a library
+Settings no longer lists are left alone, and requeued when it is added back.
 A queued write whose authority is withdrawn only for now waits rather than
 going stale, and a waiting write holds no other write back. An automatic write
 waits outside Automatic and while automatic decisions are paused or suspended

@@ -13,7 +13,6 @@ import {
 import type {
   ActivityCommandPath,
   ActivityEventView,
-  ActivityLibraryView,
   ActivitySearch,
   ActivityView,
 } from '../api/http'
@@ -26,7 +25,14 @@ import { Dropdown } from '../components/Dropdown'
 import { useRouteReadyFocus } from '../focus'
 import { destinationLabel, writeHoldReasons, writeHoldSubject } from '../labels'
 import { useLibraryName } from '../libraryNames'
-import { consentBasis, readWriteConsent, writesEnabled, writesOffSentence } from '../writeConsent'
+import {
+  confirmedReadiness,
+  consentBasis,
+  preparedChanges,
+  readWriteConsent,
+  writesEnabled,
+  writesOffSentence,
+} from '../writeConsent'
 import {
   activityQuery,
   activityRoute,
@@ -309,7 +315,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     queryKey: ['activity-permissions', permissionRequest],
     queryFn: async (context): Promise<PermissionCheck> => {
       const [readiness, policy] = await Promise.all([
-        http.getActivityPermissionReadiness(context.signal, queryWorkClass(context)),
+        confirmedReadiness(
+          () => http.getActivityPermissionReadiness(context.signal, queryWorkClass(context)),
+          context.signal,
+        ),
         http.getPolicyState(context.signal, queryWorkClass(context)),
       ])
       return {
@@ -401,8 +410,32 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [query.isFetching])
+  // A library with nothing prepared when it was checked can't be ticked. Once
+  // Activity shows its first prepared change, the check runs again by itself,
+  // once for each library until the owner presses it (#2995).
+  const recounted = useRef(new Set<string>())
+  useEffect(() => {
+    if (!draft || permissionRequest === null || permissions.isFetching) return
+    if (query.dataUpdatedAt <= draft.checkedAt) return
+    const empty = new Set(
+      draft.check.configured_libraries
+        .filter((item) => preparedChanges(item) === 0)
+        .map((item) => item.library),
+    )
+    const prepared = data.configured_libraries
+      .filter((item) => preparedChanges(item) > 0 && empty.has(item.library))
+      .map((item) => item.library)
+      .filter((library) => !recounted.current.has(library))
+    if (!prepared.length) return
+    const frame = requestAnimationFrame(() => {
+      for (const library of prepared) recounted.current.add(library)
+      setPermissionRequest(++nextPermissionRequest.current)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [data, draft, permissionRequest, permissions.isFetching, query.dataUpdatedAt])
   const checkPermissions = () => {
     openingPermissionCheck.current = false
+    recounted.current.clear()
     setDiscarded(null)
     setPermissionRequest(++nextPermissionRequest.current)
   }
@@ -508,10 +541,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabled = data.enabled_libraries
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
-  // What permission would write, as the review's library line says: a change
-  // an earlier version decided is never written, so it offers nothing (#1261).
-  const preparedCount = (library: ActivityLibraryView) =>
-    (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
   const consentCandidates = configured.filter((item) =>
     (capability(item.library)?.destinations ?? []).some(
       (destination) => destination.state === 'allowed' && !destination.consented,
@@ -523,7 +552,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       permission?.backup_ready === true &&
       !connection &&
       ['allowed', 'partially_allowed'].includes(state) &&
-      preparedCount(item) > 0
+      preparedChanges(item) > 0
     )
   })
   const selectableNames = new Set(selectable.map((item) => item.library))

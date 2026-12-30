@@ -466,7 +466,9 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
     def enter_shadow_preview(
         self, updated_at: int, libraries: tuple[str, ...]
     ) -> str: ...
-    def activate_qualified_automatic(self, updated_at: int) -> str: ...
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...]
+    ) -> str: ...
 
     def list_shadow_sample(self, limit: int) -> tuple[tuple[str, int, bool], ...]: ...
 
@@ -1362,7 +1364,12 @@ class PolicyNotebook:
         if type(updated_at) is not int or updated_at < 0:
             raise MetadataPolicyApplicationError("automatic posture is invalid")
         try:
-            if self._repository.activate_qualified_automatic(updated_at) != "automatic":
+            if (
+                self._repository.activate_qualified_automatic(
+                    updated_at, self._libraries
+                )
+                != "automatic"
+            ):
                 raise ValueError
             return self.shadow_state()
         except MetadataPolicyApplicationError:

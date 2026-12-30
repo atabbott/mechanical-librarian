@@ -132,7 +132,8 @@ export function FieldDecisionCanvas({
   coverPrepareFailure: ReturnType<typeof useCoverPrepareFailure>
   ownerCommand: string | null
   setOwnerCommand: (key: string | null) => void
-  ownerNotice: { caseId: string; destination: string; text: string } | null
+  /** `choice` when it answers a press of a card, and is said under the cards. */
+  ownerNotice: { caseId: string; destination: string; text: string; choice?: boolean } | null
   automaticHandling: ReturnType<typeof useAutomaticHandling>
   retryButton: Ref<HTMLButtonElement>
   reloading: boolean
@@ -497,6 +498,8 @@ export function FieldDecisionCanvas({
     ownerNotice?.caseId === selectedReviewCaseId && ownerNotice.destination === selected.destination
       ? ownerNotice.text
       : ''
+  const cardNotice = ownerNotice?.choice && choicesShown ? staleNotice : ''
+  const controlNotice = cardNotice ? '' : staleNotice
 
   return (
     <article
@@ -671,6 +674,7 @@ export function FieldDecisionCanvas({
       {/* What went wrong with a choice is said right under the choices, where
           the owner pressed, never at the foot below the source values. */}
       {choiceStatus.offerChanged ? <p role="status">{choiceStatus.text}</p> : null}
+      {cardNotice ? <p role="status">{cardNotice}</p> : null}
       {choiceFailure ? recovery : null}
       {choiceFailure ? (
         <p ref={failureLine} tabIndex={-1} className="decision-failure" role="alert">
@@ -686,7 +690,7 @@ export function FieldDecisionCanvas({
           disabled={controller.recording || controller.reloadRequired || controller.checking}
           progress={selectedProgress}
           status={
-            staleNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
+            controlNotice || (ownerStatusShown ? controller.statusFor(selected.destination) : '')
           }
           failed={controller.failed}
           submit={(outcome, value) => {
@@ -717,7 +721,7 @@ export function FieldDecisionCanvas({
                 (controller.messageFor(selected.destination) ?? '')
               : selected.ownerControl
                 ? ''
-                : staleNotice
+                : controlNotice
           }
           alert={
             pinStatusShown &&

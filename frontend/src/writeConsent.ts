@@ -278,3 +278,26 @@ export const consentBasis = (
     policyId,
   ])
 }
+
+// What permission would write in a library: a change an earlier version
+// decided is never written, so it offers nothing (#1261).
+export const preparedChanges = (
+  library: Pick<ActivityPermissionReadinessView['configured_libraries'][number], 'prepared'>,
+) => (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
+
+// A save that lands while the backup is read leaves it neither confirmed nor
+// refused, so the check asks again before it says so (#2990).
+const BACKUP_ASK_AGAIN_MS = [500, 1000, 2000]
+export const confirmedReadiness = async (
+  read: () => Promise<ActivityPermissionReadinessView>,
+  signal: AbortSignal,
+) => {
+  let readiness = await read()
+  for (const wait of BACKUP_ASK_AGAIN_MS) {
+    if (readiness.backup_ready !== null) break
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    signal.throwIfAborted()
+    readiness = await read()
+  }
+  return readiness
+}

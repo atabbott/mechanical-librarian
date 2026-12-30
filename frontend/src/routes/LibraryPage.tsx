@@ -244,6 +244,7 @@ export default function LibraryPage({
     caseId: string
     destination: string
     text: string
+    choice?: boolean
   } | null>(null)
   const headingFocus = useRef<string | null>(null)
   const noticeMovedOwner = useCallback((caseId: string, destination: string, text: string) => {
@@ -597,9 +598,10 @@ export default function LibraryPage({
       staleCover.clear(caseId)
     },
     onStale: async (command) => {
-      if (ownerOutcome(command.outcome)) {
+      if (ownerOutcome(command.outcome) || command.destination !== 'cover') {
         // The owner stays on the work: the refused command is said on the case
-        // that replaced theirs, with focus on its field (M4).
+        // that replaced theirs, with focus on its field (M4). A choice among
+        // covers opens the new comparison instead (#2949).
         const predecessor = selectedReviewCaseId
         setMovingFrom(predecessor)
         setSuccessorPending(predecessor)
@@ -611,6 +613,7 @@ export default function LibraryPage({
             caseId: successor,
             destination: command.destination,
             text: 'Not recorded. The work changed. Review it again.',
+            choice: !ownerOutcome(command.outcome),
           })
           // A pin pressed in the No change panel has no tab: the owner stays
           // on their field and the panel says it on the successor.
@@ -1045,6 +1048,9 @@ export default function LibraryPage({
           }
         : {}),
       ...(authoredDescription ? { authoredDescription } : {}),
+      ...(outcome === 'pin'
+        ? { expectedDecisionId: field.humanDecision?.decision_id ?? null }
+        : {}),
     })
     return idempotencyKey
   }

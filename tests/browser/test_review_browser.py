@@ -12430,6 +12430,49 @@ def test_the_previous_title_chosen_after_the_library_changed_is_refused():
         _said_nothing_false_while_moving(page)
 
 
+@pytest.mark.parametrize("press", ("card", "keep_current", "number_key"))
+def test_a_card_pressed_on_a_page_that_missed_an_update_says_so(press):
+    """The page hears no update, so its card answers a replaced case. The
+    owner stays on the field of the case that replaced it and reads that
+    nothing was recorded; a card there then records (#2949)."""
+    said = "Not recorded. The work changed. Review it again."
+    with _owner_page(
+        genre_fixture=("Fantasy",),
+        genre_current=("Drama",),
+        owner_write=True,
+        owner_library_change=True,
+    ) as (page, origin, case_id):
+        page.route("**/api/v1/updates**", lambda route: route.abort())
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
+        cards = page.locator(".decision-canvas").get_by_role("radio")
+        proposed = cards.filter(has_text="Fantasy")
+        expect(proposed).to_be_enabled()
+
+        def answer() -> int:
+            with page.expect_response(
+                lambda response: response.url.endswith("/decisions")
+            ) as answered:
+                if press == "card":
+                    proposed.click()
+                elif press == "keep_current":
+                    cards.filter(has_text="Drama").click()
+                else:
+                    proposed.focus()
+                    page.keyboard.press("2")
+            return answered.value.status
+
+        assert answer() == 409
+        page.wait_for_url(lambda url: "preview=" in url and case_id not in url)
+        assert "field=genres" in page.url
+        notice = page.locator(".decision-canvas").get_by_text(said, exact=True)
+        expect(notice).to_have_count(1)
+        expect(notice).to_be_visible()
+        expect(page.locator(".decision-canvas > header h3")).to_be_focused()
+        expect(cards.and_(page.locator('[aria-checked="true"]'))).to_have_count(0)
+        assert answer() == 200
+        expect(page.get_by_text(said, exact=True)).to_have_count(0)
+
+
 @pytest.mark.parametrize("named", (False, True), ids=("unnamed", "named"))
 @pytest.mark.parametrize(
     "library_last", (False, True), ids=("library-first", "library-last")

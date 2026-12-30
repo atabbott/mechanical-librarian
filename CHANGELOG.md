@@ -21,6 +21,17 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A pin pressed in one tab no longer lands on a newer choice made in another. It
+  is refused, and the page says your choice for the field changed (#3017).
+- A card, Keep current value or a number key pressed on a page that missed an
+  update no longer drops your choice without a word. You stay on the field, on
+  the work's current review, and it says nothing was recorded (#2949).
+- Write permissions no longer shows "Backup not confirmed" because the service
+  saved something of its own during the check. If the check is interrupted it
+  asks again by itself, and it checks again when a library gets its first
+  prepared change (#2990, #2995).
+- Adding back a library is no longer refused when you removed it before turning
+  Automatic on. Its books are decided in Automatic once it is added (#2953).
 - **Derived regeneration required.** A record found by an ebook's own ISBN can
   now fill its empty series, description or genres when only the writing
   differs: several labels on the title, such as "The Glass Harbour: A Novel

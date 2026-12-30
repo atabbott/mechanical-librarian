@@ -135,6 +135,7 @@ _DECISION: Row = {
             "offer_changed",
             "pin_change_waiting",
             "already_pinned",
+            "answer_changed",
             "not_pinned",
             "pinned",
             "restore_unavailable",

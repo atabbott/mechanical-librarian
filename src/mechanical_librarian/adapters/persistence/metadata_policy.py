@@ -184,7 +184,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         supersede_retired_waiting_effects: Callable[
             [tuple[tuple[str, str, str, str], ...], bool, int], int
         ],
-        requeue_current_case_projections: Callable[[int], None],
+        requeue_current_case_projections: Callable[[int, tuple[str, ...] | None], None],
         documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection, binding)
@@ -321,8 +321,14 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             raise
 
     @local_operation
-    def activate_qualified_automatic(self, updated_at: int) -> str:
-        """Confirm Preview only when every requested automatic option is sealed."""
+    def activate_qualified_automatic(
+        self, updated_at: int, libraries: tuple[str, ...] | None = None
+    ) -> str:
+        """Confirm Preview only when every requested automatic option is sealed.
+
+        Only the works of ``libraries``, the names Settings lists, are decided
+        again; None decides every library's.
+        """
         if type(updated_at) is not int or updated_at < 0:
             raise MetadataReportError("automatic posture request is invalid")
         transaction = self._transaction("activate_qualified_automatic")
@@ -368,7 +374,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             # outcome under this generation, the one Preview showed (#1573).
             # A projection that commits after this reads the Automatic posture
             # in its own transaction, so no current work misses its decision.
-            self._requeue_current_case_projections(updated_at)
+            self._requeue_current_case_projections(updated_at, libraries)
             transaction.commit()
             return "automatic"
         except (

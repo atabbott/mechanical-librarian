@@ -43,6 +43,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     make_failed_cover_answers_due,
     make_failed_preparation_work_due,
     recover_stranded_preparation_work,
+    request_confirmed_decisions,
     request_matching_check,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
@@ -948,6 +949,11 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             request_matching_check(
                 self._connection, level, updated_at=updated_at, libraries=configured
             )
+        request_confirmed_decisions(
+            self._connection,
+            [(connection, library) for connection, library, _ in surviving],
+            updated_at,
+        )
         if clear_pause and bool(paused[0]):
             self._request_pending_description_scans(configured, updated_at)
             self._request_scans_waiting_for_resume(configured, updated_at)

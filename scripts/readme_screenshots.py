@@ -13,6 +13,7 @@ again.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -68,6 +70,7 @@ COVERS = "/library?lens=all&view=covers&tab=decide"
 # Each wait is bounded, so one stall stops the capture with a named reason.
 # A whole run in the browser tier takes about 80 s of the 180 s it may take.
 PREPARATION_SECONDS = 120
+PERMISSION_SECONDS = 60
 WRITES_SECONDS = 60
 ATTENTION_SECONDS = 30
 ACTION_MILLISECONDS = 30_000
@@ -218,6 +221,56 @@ def _wait_for_writes(page: Page, origin: str) -> None:
     raise CaptureError("The demo library's writes did not finish")
 
 
+def _tickable(answer: dict[str, Any], library: str) -> bool:
+    """Whether Activity's permission answer lets the library be ticked."""
+
+    prepared = next(
+        (
+            item["prepared"] or {}
+            for item in answer["configured_libraries"]
+            if item["library"] == library
+        ),
+        {},
+    )
+    return (
+        answer["backup_ready"] is True
+        and prepared.get("total", 0) > prepared.get("stale_manifest", 0)
+        and any(
+            item["library"] == library
+            and item["state"] in ("allowed", "partially_allowed")
+            for item in answer["capabilities"]
+        )
+    )
+
+
+def _wait_for_permission(page: Page, origin: str, library: str) -> None:
+    """Wait until the library can be given write permission.
+
+    The first preparation ends before the backup is read, the connection's
+    permissions are known and the first change is prepared, and the page reads
+    all three when it opens. The answer names the demo's libraries and counts,
+    and nothing private, so a failure prints it.
+    """
+
+    deadline = time.monotonic() + PERMISSION_SECONDS
+    said = "no answer"
+    while time.monotonic() < deadline:
+        response = page.request.get(origin + "/api/v1/activity/permission-readiness")
+        said = f"status {response.status}"
+        if response.ok:
+            answer = response.json()
+            if _tickable(answer, library):
+                return
+            said = json.dumps(
+                {
+                    key: answer[key]
+                    for key in ("backup_ready", "capabilities", "configured_libraries")
+                }
+            )
+        time.sleep(1)
+    raise CaptureError(f"{library} could not be given write permission: {said}")
+
+
 def _settled_step(page: Page, title: str) -> None:
     """Wait until a setup step's heading has taken the focus.
 
@@ -264,14 +317,9 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.reload()
     page.get_by_text("Preparation complete").first.wait_for()
     page.get_by_role("button", name="Close").click()
+    _wait_for_permission(page, shots.origin, "books")
     shots.open(page, "/activity#activity-consent")
-    books = page.get_by_role("checkbox", name="Books")
-    # The service reads its backup again every 30 seconds, and a page opened in
-    # that moment shows it as not confirmed until the page asks again.
-    if books.is_disabled():
-        page.reload()
-        shots.settle(page)
-    books.check()
+    page.get_by_role("checkbox", name="Books").check()
     page.get_by_role("button", name="Confirm write permissions").click()
     _wait_for_writes(page, shots.origin)
     shots.state = page.context.storage_state()

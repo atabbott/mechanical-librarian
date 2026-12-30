@@ -4566,9 +4566,11 @@ it.each([false, null, 'error'] as const)(
         new ApiError(503, 'unavailable'),
       )
     else
-      vi.mocked(http.getActivityPermissionReadiness).mockResolvedValueOnce(
-        permissionReadiness(permissionHistory, outcome),
-      )
+      // An unread backup is asked for three times more before it is said (#2990).
+      for (let ask = 0; ask < (outcome === null ? 4 : 1); ask += 1)
+        vi.mocked(http.getActivityPermissionReadiness).mockResolvedValueOnce(
+          permissionReadiness(permissionHistory, outcome),
+        )
     vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
       permissionReadiness(permissionHistory),
     )
@@ -4582,8 +4584,11 @@ it.each([false, null, 'error'] as const)(
           : outcome === null
             ? 'The backup check did not finish. Check again before turning writes on.'
             : 'The check before giving permission did not run, so none was given. Try again.',
+        {},
+        { timeout: 6000 },
       ),
     ).toBeVisible()
+    expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(outcome === null ? 4 : 1)
     expect(screen.getByRole('button', { name: 'Confirm write permissions' })).toBeDisabled()
     // Every check that has run reads Check again, whatever it found (#1765).
     expect(screen.queryByRole('button', { name: 'Retry permission check' })).toBeNull()
@@ -4593,6 +4598,61 @@ it.each([false, null, 'error'] as const)(
     expect(http.activityCommand).not.toHaveBeenCalled()
   },
 )
+
+it('asks again by itself while the backup is being read (#2990)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+  vi.mocked(http.getActivityPermissionReadiness)
+    .mockResolvedValueOnce(permissionReadiness(permissionHistory, null))
+    .mockResolvedValue(permissionReadiness(permissionHistory))
+  renderRoute('/activity', http)
+  await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+  await waitFor(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce())
+  expect(await screen.findByText('Checking the backup and write permissions…')).toBeVisible()
+  expect(await screen.findByText('Backup checked.')).toBeVisible()
+  expect(screen.getByRole('checkbox')).toBeEnabled()
+  expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
+})
+
+it('checks again once Activity shows the first prepared change (#2995)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const none = { automatic: 0, human: 0, total: 0, stale_manifest: 0 }
+  const empty = {
+    ...permissionHistory,
+    configured_libraries: permissionHistory.configured_libraries.map((item) => ({
+      ...item,
+      prepared: none,
+    })),
+  }
+  vi.mocked(http.getActivity).mockResolvedValue(empty)
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(permissionReadiness(empty))
+  const { queryClient } = renderRoute('/activity', http)
+  await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+  await screen.findByText('Backup checked.')
+  expect(screen.getByRole('checkbox')).toBeDisabled()
+  const refresh = () =>
+    act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['activity'] })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+  // Nothing new: the check is not repeated.
+  await refresh()
+  expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+  vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+  // A check that still counts nothing is not repeated on every update.
+  await refresh()
+  await waitFor(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2))
+  await refresh()
+  expect(http.getActivityPermissionReadiness).toHaveBeenCalledTimes(2)
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(
+    permissionReadiness(permissionHistory),
+  )
+  await user.click(screen.getByRole('button', { name: 'Check again' }))
+  await waitFor(() => expect(screen.getByRole('checkbox')).toBeEnabled())
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+})
 
 describe('write-permission readiness on an earlier build (#1742)', () => {
   const reloadName = 'Reload'

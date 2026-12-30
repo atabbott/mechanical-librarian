@@ -117,6 +117,8 @@ OWNER_ACTS: Final = (
     "save_policy",
     "retry_policy",
     "hand_back",
+    "confirm_automatic",
+    "confirm_automatic",
 )
 ACTS: Final = (
     *OWNER_ACTS,
@@ -193,6 +195,8 @@ class PreparationStoreModel:
     # Libraries given the source by a save whose scan is not checked yet: at
     # once, or at Resume when the save was made while paused (#1495).
     gained: set[str] = field(default_factory=set)
+    # Cases projected since Automatic was last confirmed.
+    decided: set[str] = field(default_factory=set)
     paused: bool = False
     healthy: bool = False
     sources: int = 0
@@ -567,9 +571,12 @@ class PreparationStoreModel:
         assert action.review_case_id is not None
         store = cast(SQLiteMetadataReportRepository, repository)
         store.reconcile_case_level(action.review_case_id, self.now)
+        automatic = store.shadow_posture() == "automatic"
         outcome = store.persist_shadow_outcome(
             action.review_case_id, self.now, staged_action=action
         )
+        if automatic and outcome != "stale":
+            self.decided.add(action.review_case_id)
         return "stale" if outcome == "stale" else "complete"
 
     def _probe_connection(self, _connection: str) -> None:
@@ -781,6 +788,17 @@ class PreparationStoreModel:
             if error.condition != "processing":
                 raise
 
+    def _do_confirm_automatic(self, _choice: int) -> None:
+        """Turn Automatic on, or go back to Preview, as Settings does."""
+        names = tuple(sorted(library.name for library in self.document.libraries))
+        if self.root.shadow_posture() == "automatic":
+            self.root.enter_shadow_preview(self.now, names)
+            self.decided.clear()
+            return
+        transition = self.root.metadata_policy_transition()
+        if transition is not None and transition.state == "completed":
+            self.root.activate_qualified_automatic(self.now, names)
+
     def _do_retry_policy(self, _choice: int) -> None:
         """Retry the books the last policy save skipped, as its notice offers."""
         transition = self.root.metadata_policy_transition()
@@ -914,24 +932,29 @@ class PreparationStoreModel:
         self._require_next_start()
 
     def _require_current_policy(self) -> None:
-        """The last policy save finished, and no book in Review is under another."""
+        """The last policy save finished, no book in Review is under another, and
+        Automatic, once confirmed, has decided each of them."""
         transition = self.root.metadata_policy_transition()
         if transition is not None and transition.state == "processing":
             raise self._failure(f"a policy save never finished: {transition}")
         # What a case was proposed under is the contract; no public read names it.
         cases = self.root._connection.execute(
             "SELECT current.library_name,current.item_id,"
-            "json_extract(proposal.document,'$.resolved_policy_id') "
+            "json_extract(proposal.document,'$.resolved_policy_id'),"
+            "current.review_case_id "
             "FROM current_review_packages current JOIN proposal_sets proposal "
             "ON proposal.proposal_set_id=current.proposal_set_id "
             "WHERE current.review_case_id IS NOT NULL"
         ).fetchall()
         configured = {library.name for library in self.document.libraries}
-        for library, item, policy in cases:
+        automatic = self.root.shadow_posture() == "automatic"
+        for library, item, policy, case_id in cases:
             if library in configured and policy != self.root.current_resolved_policy_id(
                 library
             ):
                 raise self._failure(f"{item} is in Review under a replaced policy")
+            if automatic and library in configured and case_id not in self.decided:
+                raise self._failure(f"{item} was never decided in Automatic")
 
     def _states(self) -> dict[str, PipelineProgress | None]:
         progresses, _paused = self.process.pipeline.status()

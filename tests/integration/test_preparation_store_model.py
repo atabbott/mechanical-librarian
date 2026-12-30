@@ -319,6 +319,49 @@ def test_automatic_confirmed_with_a_library_waiting_for_resume(
         model.close()
 
 
+@pytest.mark.parametrize(
+    "back",
+    (
+        pytest.param((Step(4, "save_library", 1),), id="while_running"),
+        pytest.param(
+            (Step(4, "pause"), Step(5, "save_library", 1), Step(6, "resume")),
+            id="while_paused",
+        ),
+        pytest.param(
+            (*_prepared(4), Step(5, "restart"), Step(6, "save_library", 1)),
+            id="after_a_restart",
+        ),
+    ),
+)
+def test_a_library_added_back_is_decided_in_automatic_confirmed_without_it(
+    tmp_path: Path, back: tuple[Step, ...]
+) -> None:
+    """Confirming projected a removed library's books too, which opened its
+    closed scan again: the save that added the library back was refused. It is
+    left alone, and its books are decided when it is enrolled (#2953)."""
+    model = PreparationStoreModel(tmp_path / "store.sqlite3")
+    books = (
+        "SELECT DISTINCT stage FROM review_preparation_work WHERE library_name=?",
+        ("fiction",),
+    )
+    try:
+        for step in (
+            *_TWO_PREPARED,
+            Step(2, "save_library", 1),
+            Step(3, "confirm_automatic"),
+        ):
+            model.play(step)
+        assert model.root.shadow_posture() == "automatic"
+        assert model.root._connection.execute(*books).fetchall() == [("complete",)]
+        for step in back:
+            model.play(step)
+        assert model.root._connection.execute(*books).fetchall() == [("projection",)]
+        # Settling requires every current case to be decided in Automatic.
+        model.settle()
+    finally:
+        model.close()
+
+
 def _policies_of_books(model: PreparationStoreModel, library: str) -> set[str]:
     """The policies a library's books, none with a case, are proposed under."""
     works = model.root._connection.execute(
