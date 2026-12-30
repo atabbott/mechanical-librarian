@@ -80,6 +80,14 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
         )
         assert works["total"] == 1
         assert works["works"][0]["item_id"] == "item-0"
+        _, _, _, beyond = live.call(
+            "GET",
+            f"/api/v1/library/genres/works?library={LIBRARY}"
+            f"&name={name_token(SENTINEL)}&page=2",
+        )
+        assert beyond["total"] == 1
+        assert beyond["works"] == []
+        assert beyond["apply"] is None
         # No token carries the name's text.
         for token in (unknown["token"],):
             assert SENTINEL.lower() not in token.lower()
@@ -99,6 +107,12 @@ def test_the_reads_answer_the_library_list_by_token(tmp_path: Path) -> None:
         (f"/api/v1/library/genres/search?library={LIBRARY}&q=%20", 422, "invalid"),
         (
             f"/api/v1/library/genres/works?library={LIBRARY}&name={SENTINEL}",
+            422,
+            "invalid",
+        ),
+        (
+            f"/api/v1/library/genres/works?library={LIBRARY}"
+            f"&name={name_token(SENTINEL)}&page=0",
             422,
             "invalid",
         ),

@@ -25526,7 +25526,7 @@
     },
     "/api/v1/library/genres/works": {
       "get": {
-        "description": "The first works holding one name, named by its token only.",
+        "description": "Four works per page holding a name, with any Apply offer on page one.",
         "operationId": "library_genre_works_api_v1_library_genres_works_get",
         "parameters": [
           {
@@ -25548,6 +25548,18 @@
               "pattern": "^[0-9a-f]{64}$",
               "title": "Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
             }
           }
         ],

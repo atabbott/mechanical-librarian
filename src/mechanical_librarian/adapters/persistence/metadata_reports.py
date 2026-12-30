@@ -2229,11 +2229,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise MetadataReportError("review library is unavailable") from error
 
     def read_genre_works(
-        self, library: str, name_token: str, limit: int
+        self, library: str, name_token: str, limit: int, offset: int = 0
     ) -> tuple[int, tuple[GenreWork, ...]]:
         try:
             with self.browse_observation():
-                return read_genre_works(self._connection, library, name_token, limit)
+                return read_genre_works(
+                    self._connection, library, name_token, limit, offset
+                )
         except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
 

@@ -8038,17 +8038,18 @@ def _register_genre_routes(
         request: Request,
         library: str = Query(min_length=1, max_length=512),
         name: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        page: int = Query(default=1, ge=1, le=1_000_000),
         ml_session: str | None = Security(session_cookie),
     ) -> _GenreWorksResponse | Response:
-        """The first works holding one name, named by its token only."""
-        _closed_query(request, ("library", "name"))
+        """Four works per page holding a name, with any Apply offer on page one."""
+        _closed_query(request, ("library", "name", "page"))
 
         def read(check_active: Callable[[], None]) -> _GenreWorksResponse:
             _require_session(application, ml_session)
             return _GenreWorksResponse.model_validate(
                 _genre_call(
                     lambda: application.genre_works(
-                        library, name, check_active=check_active
+                        library, name, page=page, check_active=check_active
                     )
                 )
             )

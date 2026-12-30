@@ -2063,11 +2063,12 @@ class ReviewApplication:
         library: str,
         token: str,
         *,
+        page: int = 1,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         genres = self._require_genre_lists()
         return self._browse_serialized(
-            lambda: genres.works(self._library_labels(), library, token),
+            lambda: genres.works(self._library_labels(), library, token, page),
             check_active,
         )
 

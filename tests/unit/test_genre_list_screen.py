@@ -166,6 +166,14 @@ def test_search_and_a_names_works(tmp_path: Path) -> None:
             "item-2",
             "item-3",
         ]
+        rest = service.works(LABELS, LIBRARY, name_token("Werewolves"), page=2)
+        assert rest["total"] == 6
+        assert rest["apply"] is None
+        remaining = cast("list[dict[str, object]]", rest["works"])
+        assert [work["item_id"] for work in remaining] == ["item-4", "item-5"]
+        beyond = service.works(LABELS, LIBRARY, name_token("Werewolves"), page=3)
+        assert beyond["total"] == 6
+        assert beyond["works"] == []
         assert (
             service.works(LABELS, LIBRARY, name_token("Werewolf Romance"))["total"] == 0
         )
