@@ -395,7 +395,7 @@ choice even if a proposed value equals the current title. The current title is
 kept when two or more sources state it and outnumber every other; your file and
 two sources state it, one found by the book's own ISBN, and one source
 disagrees; or no other title is offered, nor given by its ISBN. The last two
-are for ebooks, and still ask when a record is of another edition. Automatic records the conflict
+are for ebooks, and still ask when a record that agrees is of another edition. Automatic records the conflict
 without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
