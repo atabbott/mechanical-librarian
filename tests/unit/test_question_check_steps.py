@@ -287,8 +287,8 @@ def _unoffered(question: DecisionQuestion = _SETTLED, **changes) -> QuestionStep
 @pytest.mark.parametrize("outcome", ("accept", "owner_entered"))
 def test_a_waiting_choice_is_carried_where_nothing_is_offered(outcome: str) -> None:
     """With no choice to compare, as on Ignore (#2721) or where every source
-    agrees (#3013), only the library value must be one the owner knew: the
-    value they saw, or the one they chose."""
+    agrees (#3013), only the library value must be the one the owner saw. One
+    already holding their choice leaves nothing to write."""
     chosen = value_target_part("title", ("Plain Work",))
     answer: dict[str, Any] = {"outcome": outcome, "chosen_target_digest": chosen}
     assert _unoffered(**answer) == QuestionStep("carried")
@@ -296,7 +296,7 @@ def test_a_waiting_choice_is_carried_where_nothing_is_offered(outcome: str) -> N
     assert _check(_ASKED, False, **answer) == QuestionStep("carried")
     # Written by the owner in the library meanwhile.
     assert _unoffered(DecisionQuestion("b" * 64, chosen), **answer) == QuestionStep(
-        "carried"
+        "question_changed"
     )
     assert _unoffered(DecisionQuestion("b" * 64, "c" * 64), **answer) == QuestionStep(
         "target_changed"

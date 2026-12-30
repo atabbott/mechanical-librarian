@@ -207,8 +207,9 @@ def _check_unoffered(
 
     A choice not yet written is written all the same: there is no offer to
     compare, so only the value in the library must still be the one the
-    owner saw, or already the one they chose. An answer with nothing left to
-    write settles the field."""
+    owner saw. An answer with nothing left to write settles the field: also
+    one whose value the library already holds, since a carried row would wait
+    for a write that never comes."""
     if question is None or not answer.write_owed:
         return QuestionStep("question_changed")
     if (
@@ -217,10 +218,9 @@ def _check_unoffered(
         or answer.offer_digest is None
     ):
         return QuestionStep("asked_again")
-    if question.target_part in {
-        answer.seen_target_digest,
-        answer.chosen_target_digest,
-    }:
+    if question.target_part == answer.chosen_target_digest:
+        return QuestionStep("question_changed")
+    if question.target_part == answer.seen_target_digest:
         return QuestionStep("carried")
     return QuestionStep("target_changed")
 

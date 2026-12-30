@@ -230,13 +230,57 @@ def test_a_lost_answer_is_settled_by_keeping_the_library_title(
 def test_a_waiting_answer_the_library_already_holds_is_not_asked(
     tmp_path: Path, kind: str, across: str
 ) -> None:
+    """It has nothing to write, so it is settled and never counted as a
+    prepared change, until the library holds another title."""
     store = asking_store(tmp_path)
-    value = str(_answer(store, kind).selected_value["value"])
-    store = _again(store, _agreed(value), across)
+    decision = _answer(store, kind)
+    value = str(decision.selected_value["value"])
+    for publisher in ("Second", "Third"):
+        store = _again(store, _agreed(value, publisher), across)
+        assert checked_answers(store) == {"title": "question_changed"}
+        assert _title(store)["classification"] == "human_recorded"
+        assert not _in_attention(store)
+        assert _waiting(store) == []
+        assert store.repository.pending_field_effect_decision_counts() == ()
+        assert_record_recomputes(store.repository._connection)
 
+    store = _again(store, _agreed("Moved Name", "Fourth"), across)
+    assert checked_answers(store) == {"title": "target_changed"}
+    assert _in_attention(store)
+    assert _waiting(store) == []
+
+    # Back at the title the owner saw, the answer waits to be written again.
+    store = _again(store, _agreed(publisher="Fifth"), across)
     assert checked_answers(store) == {"title": "carried"}
-    assert _title(store)["classification"] == "human_recorded"
     assert not _in_attention(store)
+    assert [item.selected_value for item in _waiting(store)] == [
+        decision.selected_value
+    ]
+    store.close()
+
+
+@_ACROSS
+@_KINDS
+def test_a_waiting_answer_whose_write_stopped_asks_again(
+    tmp_path: Path, kind: str, across: str
+) -> None:
+    """The library held another title when the write was sent, so the write
+    stopped for the owner. It asks although the seen title is back."""
+    store = asking_store(tmp_path)
+    decision = _answer(store, kind)
+    # Unseeded, the fake library does not hold the title the plan replaces.
+    stopped = store.service.apply(store.plan(decision, seed=False).plan.plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "target_changed")
+    store = _again(store, _agreed(), across)
+
+    assert _offers_nothing(store)
+    assert checked_answers(store) == {"title": "asked_again"}
+    assert _title(store)["classification"] == "needs_attention"
+    assert _in_attention(store)
+    assert _note(store, decision) == "asked_again"
+    assert _waiting(store) == []
+    assert store.patches == []
+    assert_record_recomputes(store.repository._connection)
     store.close()
 
 

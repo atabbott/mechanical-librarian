@@ -574,7 +574,8 @@ a case that asks the record's cover answer again. An owner
 | --- | --- | --- |
 | Same question, answer unwritten | no (carried) | no; the owner's value writes once under consent |
 | Same question, answer written or a refusal | no (carried as `settled`) | no |
-| No choice offered, answer unwritten, value in Audiobookshelf the one the owner saw or chose (#3013) | no (carried) | no; the owner's value writes once under consent |
+| No choice offered, answer unwritten, value in Audiobookshelf the one the owner saw (#3013) | no (carried) | no; the owner's value writes once under consent |
+| No choice offered, answer unwritten, Audiobookshelf already holds the chosen value (#3013) | no | no; nothing to write |
 | No choice offered, answer unwritten, any other value (#3013) | yes, `asked_again`; never on Ignore | no, until Resume |
 | Choices changed, field set to Automatic | yes, `asked_again` | no, until Resume |
 | Choices changed, field under Ask me or in Preview | yes | no |
@@ -2274,16 +2275,17 @@ the field.
 
 1. **Kept.** Where the new review offers no choice on a field, an answer still
    to be written is carried as it stands, as on Ignore (#2721), when
-   Audiobookshelf holds the value the owner saw or the one they chose. It is
-   written once, when writing is allowed. It keeps its own question, so a later
-   review that offers choices again compares those.
+   Audiobookshelf holds the value the owner saw. It is written once, when
+   writing is allowed. It keeps its own question, so a later review that
+   offers choices again compares those.
 2. **Asked again.** Where Audiobookshelf holds another value, or the write
    stopped or was retired, the field asks again although it offers no choice.
    It names the earlier answer and why, and the owner enters a value or pins
    the current one. A field on Ignore still never asks, but no longer reads as
    decided by the owner.
 3. **Settled as before.** An answer with nothing left to write settles the
-   field: one already written, a keep, and one the owner handed back.
+   field: one already written, one whose value Audiobookshelf already holds, a
+   keep, and one the owner handed back.
 4. **The book keeps a review** for such an answer when nothing else on it needs
    the owner.
 5. **Answers an earlier upgrade dropped** are still in the record, so the next
