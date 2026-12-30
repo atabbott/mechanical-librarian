@@ -311,7 +311,9 @@ def _automatic_no_change_inputs(
             "preserve_exact",
             "isbn",
         )
-    if scenario in {"formatted_isbn", "formatted_isbn13", "unmatched_isbn"}:
+    # Prefer ISBN-13 writes this ISBN-10 as the source's ISBN-13 (#2992), so
+    # only Use the ISBN as recorded keeps it.
+    if scenario in {"formatted_isbn", "unmatched_isbn"}:
         isbn10 = LocalClaim.create(
             kind=ClaimKind.ISBN,
             observed="0-306-40615-2",
@@ -352,7 +354,7 @@ def _automatic_no_change_inputs(
                 ),
             ),
             "isbn_form",
-            "prefer_isbn13" if scenario == "formatted_isbn13" else "preserve_exact",
+            "preserve_exact",
             "isbn",
         )
     raise AssertionError(f"unknown automatic no-change scenario: {scenario}")

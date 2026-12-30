@@ -19,6 +19,7 @@ import {
   offeredAnotherValue,
   ownerContext,
   selectedAutomaticLanguageForm,
+  selectedAutomaticYear,
   automaticGenresOnNoCard,
 } from '../fieldReasons'
 import { clearedSentence, destinationLabel, isolated } from '../labels'
@@ -290,15 +291,16 @@ export function RecordedOutcome({
   )
   const selectedProposed =
     (decision.outcome === 'accept' || decision.outcome === 'candidate') && proposed >= 0
-  const context = selectedAutomaticLanguageForm(field)
-    ? field.choiceContexts.find((item) => item.recommendation === 'recommended')
-    : selectedProposed
-      ? choiceContext(
-          field,
-          field.choiceContexts.filter((item) => item.selection === 'proposed')[proposed]
-            ?.alternativeId ?? null,
-        )
-      : choiceContext(field, null)
+  const context =
+    selectedAutomaticLanguageForm(field) || selectedAutomaticYear(field)
+      ? field.choiceContexts.find((item) => item.recommendation === 'recommended')
+      : selectedProposed
+        ? choiceContext(
+            field,
+            field.choiceContexts.filter((item) => item.selection === 'proposed')[proposed]
+              ?.alternativeId ?? null,
+          )
+        : choiceContext(field, null)
   const combinedTags = combinedAutomaticTags(field, mediaKind)
   const evidenceId = `recorded-evidence-${field.destination}`
   const valueId = `recorded-value-${field.destination}`
@@ -343,6 +345,9 @@ export function RecordedOutcome({
       {closed ? <p>{closed}</p> : null}
       {selectedAutomaticLanguageForm(field) ? (
         <p>Automatic chose this way of writing the same language.</p>
+      ) : null}
+      {selectedAutomaticYear(field) ? (
+        <p>Automatic writes only the year, as Policy says for audiobooks.</p>
       ) : null}
       {combinedTags ? (
         <p>Automatic combined the sources’ tags and kept the existing ones.</p>

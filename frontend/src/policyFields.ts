@@ -20,7 +20,8 @@ export const operationScopeLabels = {
   none: 'No automatic effect',
   fill: 'Fill empty only',
   fill_or_replace: 'Fill empty or replace',
-  fill_or_respell: 'Fill empty or respell the same language',
+  fill_or_respell:
+    'Fill empty, respell the same language or replace one that two sources contradict',
   preserve: 'Keep the current value',
   add: 'Add only',
   replace: 'Replace',
@@ -107,7 +108,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: "Audiobooks use the date the work was first published, and ebooks the edition's date.",
     options: ['year', 'full_date'],
     optionLabels: {
-      year: 'Ask me about audiobook dates',
+      year: 'Year only for audiobooks',
       full_date: 'Full date when the source gives one',
     },
     chapter: 'publication',
@@ -178,7 +179,7 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'description_fill',
     label: 'Description',
-    meaning: "Use one source's description. Audiobooks keep useful text they already have.",
+    meaning: "Use one source's description. Automatic keeps useful text a book already has.",
     options: ['safe_plain_text', 'google_visible_text', 'replace_safe_plain_text'],
     optionLabels: {
       safe_plain_text: 'Fill empty with plain text',
@@ -256,9 +257,9 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     transformation:
       'writes the display name of the language the evidence names, such as English; keeps a current value already spelled that way',
     effect:
-      "Automatic writes the language's name into an empty or unknown field, and respells the same language written another way",
+      "Automatic writes the language's name into an empty or unknown field, respells the same language written another way, and replaces a language that two sources contradict",
     fallback:
-      'keeps the current form when a language has no name, and never writes a different or unknown language',
+      'keeps the current form when a language has no name, and never writes an unknown language',
   },
   'subtitle:fill_empty': {
     admitted: "one supported subtitle attested by the book's own metadata",
@@ -276,13 +277,14 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
   'subtitle:replace_descriptive': {
     admitted: 'a supported descriptive subtitle for this audiobook work',
     transformation: 'replaces only a recognized whole-field promotion',
-    effect: 'fills an empty Subtitle or replaces an award, bestseller or adaptation announcement',
+    effect: 'replaces a subtitle that is only an award, bestseller or adaptation announcement',
     fallback: 'keeps real descriptive text, and never clears a subtitle because sources lack one',
   },
   'date_precision:year': {
     admitted: 'the already-produced exact candidate and its policy/audit context',
     transformation: 'records the option without reducing the candidate',
-    effect: 'Automatic writes only the selected publication date or year',
+    effect:
+      'Automatic writes only the selected publication date or year. Audiobooks get the year alone',
     fallback:
       "audiobooks need a confirmed original publication date. A recording's release date is not used",
   },
@@ -400,7 +402,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
       'safe complete text from an applicable source; catalogue placeholders are excluded from automatic ebook fills and retained for explicit choice',
     transformation:
       'uses the preferred applicable source; equal sources use stable source-record order, never text length',
-    effect: 'fills an empty Description and keeps existing text',
+    effect: 'fills an empty Description or one that is only a placeholder, and keeps useful text',
     fallback:
       'makes no change when the source text is unsafe or incomplete, or the sources disagree about the work',
   },

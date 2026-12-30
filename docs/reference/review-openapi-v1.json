@@ -15190,9 +15190,6 @@
                   "$ref": "#/components/schemas/_ImprintEbookQualification"
                 },
                 {
-                  "$ref": "#/components/schemas/_SubtitleReplaceEbookQualification"
-                },
-                {
                   "$ref": "#/components/schemas/_SeriesEditEbookQualification"
                 },
                 {
@@ -15330,9 +15327,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/_ImprintEbookQualification"
-                },
-                {
-                  "$ref": "#/components/schemas/_SubtitleReplaceEbookQualification"
                 },
                 {
                   "$ref": "#/components/schemas/_SeriesEditEbookQualification"
@@ -19079,7 +19073,10 @@
             "type": "string"
           },
           "option": {
-            "const": "fill_empty",
+            "enum": [
+              "fill_empty",
+              "replace_descriptive"
+            ],
             "title": "Option",
             "type": "string"
           }
@@ -19093,59 +19090,6 @@
           "option"
         ],
         "title": "_SubtitleFillQualification",
-        "type": "object"
-      },
-      "_SubtitleReplaceEbookQualification": {
-        "additionalProperties": false,
-        "properties": {
-          "automatic_available": {
-            "const": false,
-            "title": "Automatic Available",
-            "type": "boolean"
-          },
-          "candidate_sha256": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Candidate Sha256",
-            "type": "string"
-          },
-          "disposition": {
-            "const": "not_qualified",
-            "title": "Disposition",
-            "type": "string"
-          },
-          "field": {
-            "const": "subtitle",
-            "title": "Field",
-            "type": "string"
-          },
-          "operation_scope": {
-            "enum": [
-              "none",
-              "fill",
-              "fill_or_replace",
-              "fill_or_respell",
-              "preserve",
-              "add",
-              "replace"
-            ],
-            "title": "Operation Scope",
-            "type": "string"
-          },
-          "option": {
-            "const": "replace_descriptive",
-            "title": "Option",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation_scope",
-          "candidate_sha256",
-          "automatic_available",
-          "disposition",
-          "field",
-          "option"
-        ],
-        "title": "_SubtitleReplaceEbookQualification",
         "type": "object"
       },
       "_SubtitleSplitQualification": {

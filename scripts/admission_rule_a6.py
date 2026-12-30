@@ -524,9 +524,9 @@ def table_for(version: str) -> Table | None:
     replace an ebook's language that no source names (#2256), which is its own
     table, and leaves an ebook's several series to the owner (#2932). v41
     refuses a chosen description only (#2899), v42 only removes the
-    owner-link gate v28 added (#2893), and v43, v44 and the checkout's v45
-    change only how Automatic reads genres (#1347, #2983), so all five keep the
-    v40 table.
+    owner-link gate v28 added (#2893), v43, v44 and v45 change only how
+    Automatic reads genres (#1347, #2983), and the checkout's v46 changes only
+    rules outside these clauses (#2992), so all six keep the v40 table.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -540,7 +540,7 @@ def table_for(version: str) -> Table | None:
         return "v23"
     if number in {38, 39}:
         return "v38"
-    if 40 <= number <= 45:
+    if 40 <= number <= 46:
         return "v40"
     return None
 

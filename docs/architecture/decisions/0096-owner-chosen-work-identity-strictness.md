@@ -576,3 +576,12 @@ fields. Everything else a wider level admits is still only offered until
 - **Versions.** The decision policy moves to
   `deterministic-shadow-decision-policy-v41`, and stored review cases are
   regenerated when the container starts.
+
+## Amendment: a "Sequel to" line is a catalogue note (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+A description under 100 characters that opens with "Sequel to" or "The sequel
+to" joins the notes of the #2899 amendment. It is never chosen or recommended
+automatically, on either media and at every level. The owner can still choose
+it.

@@ -254,14 +254,6 @@ _CURRENT_VALUE_REFUSAL_TEXT = {
     "candidate_credit_prefixed": 'The current value starts with a credit label such as "Narrated by", so it is never confirmed for you.',
     "candidate_promotional_title": 'The current title carries an announcement such as "Now a Major Motion Picture", so it is never confirmed for you.',
 }
-# An audiobook's regional language tag is never respelled for you (#1496), so
-# the field says why instead of "no more specific reason is known" (#1593).
-_AUDIOBOOK_LANGUAGE_REGION_TEXT = (
-    "The current value names the same language with a region. Dropping the "
-    "region is never done for you on audiobooks; choose the plain language "
-    "yourself if you want it."
-)
-
 # The same reason leaves out a cover and an unconfirmed narrator credit. The
 # cover keeps its own words, so only the credit is named (#2326).
 _NARRATORS_UNCONFIRMED_TEXT = "No source confirms narrators for this recording."
@@ -4331,12 +4323,6 @@ def _automatic_withheld(
     if outcome is None:
         message = "Automatic has no record for this field."
     elif (
-        destination == "language"
-        and "language_display_name" in field.get("notices", ())
-        and (outcome.policy_option or "").endswith("audiobook_language_replace")
-    ):
-        message = _AUDIOBOOK_LANGUAGE_REGION_TEXT
-    elif (
         not field["proposed_values"]
         and outcome.reason_code in _CURRENT_VALUE_REFUSAL_TEXT
     ):
@@ -4608,6 +4594,24 @@ def _level_admitted(
     }
 
 
+def _recommendation_reason(
+    alternative: dict[str, object],
+    result: dict[str, object],
+    automatic_decision: dict[str, object] | None,
+) -> str:
+    """Why Automatic's choice is recommended. An audiobook's date may be
+    written as its year, so the card holds more than is written (#2992)."""
+    offered = cast("dict[str, object]", alternative["value"]).get("value")
+    selected = (automatic_decision or {}).get("selected_value")
+    if (
+        result.get("destination") == "publishedDate"
+        and type(selected) is dict
+        and selected.get("value") != offered
+    ):
+        return "Your settings write this date as its year."
+    return "Your settings choose this value."
+
+
 def _choice_contexts(
     alternatives: list[dict[str, object]],
     result: dict[str, object],
@@ -4738,9 +4742,11 @@ def _choice_contexts(
                 "limitations": _choice_limitations(alternative, result),
                 "rationale": _choice_rationale(rows),
                 "recommendation": "recommended" if recommended else "no_recommendation",
-                "recommendation_reason": (
-                    "Your settings choose this value." if recommended else ""
-                ),
+                "recommendation_reason": _recommendation_reason(
+                    alternative, result, automatic_decision
+                )
+                if recommended
+                else "",
                 "selection": "proposed",
                 "match_basis": "title_and_author"
                 if alternative_id in level_admitted

@@ -104,6 +104,8 @@ requires no companion action; all other combination rules remain in force.
 ## Same-name series membership (#1075)
 
 A supported series may have the same name as the book whose title is preserved.
+[ADR-0097](0097-keep-the-bibliographic-combination-gate.md)'s #3000 amendment
+adds a name that is part of that title.
 The bounded exception applies only to the series name when the title is
 preserved (a KEEP title or, since #1253, a work-route title masked for want of a
 cleanup or a title set to Ignore) and a candidate fills missing, null or empty

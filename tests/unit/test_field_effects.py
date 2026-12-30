@@ -9708,6 +9708,98 @@ def test_complete_source_authors_add_keeps_every_credit_through_guarded_effect(
     )
 
 
+def test_prefer_isbn13_writes_an_ebooks_isbn10_as_its_isbn13(effects):
+    """The rewrite reaches a guarded write and reads back after reopen (#2992)."""
+    from tests.support.proposal_evidence import isbn10_report
+
+    report = isbn10_report()
+    decisions = _automatic_decisions(
+        effects, report, "isbn_form", "prefer_isbn13", qualified=True
+    )
+    decision = next(value for value in decisions if value.destination == "isbn")
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.decision_value == {"kind": "text", "value": "9780306406157"}
+    effects.repository.grant_field_effect_consents(
+        "primary", (report.target.library,), ("isbn",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="isbn",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    result = service.apply(operation.plan.plan_id)
+    assert result.state == "verified"
+    assert result.plan.desired_value == "9780306406157"
+    effects.repository.close()
+    effects.repository = open_repository(effects.database_path, create=False)
+    assert PersistedFieldEffectAuthority(effects.repository).resolve(
+        decision
+    ).decision_value == {"kind": "text", "value": "9780306406157"}
+
+
+@pytest.mark.parametrize("source", ("2025", "2025-02", "2025-02-03"))
+def test_year_fills_an_empty_audiobook_date_with_the_works_year(effects, source):
+    """Year writes only the year of the work's first publication (#2992)."""
+    from tests.support.audiobook_reports import synthetic_audiobook_original_date_report
+
+    report = synthetic_audiobook_original_date_report(source=source)
+    decisions = _automatic_decisions(
+        effects, report, "date_precision", "year", qualified=True
+    )
+    decision = next(
+        value for value in decisions if value.destination == "publishedDate"
+    )
+    assert decision.policy_option == "year:audiobook_publisheddate_fill"
+    authority = PersistedFieldEffectAuthority(effects.repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.decision_value == {"kind": "text", "value": "2025"}
+    effects.repository.grant_field_effect_consents(
+        "primary", ("audio",), ("publishedDate",), 5
+    )
+    service = effects.persisted_service(effects.repository, effects.target, authority)
+    operation = service.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination="publishedDate",
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    effects.target.seed(operation.plan)
+    result = service.apply(operation.plan.plan_id)
+    assert result.state == "verified"
+    assert result.plan.desired_value == "2025"
+
+
+def test_year_keeps_a_populated_audiobook_date(effects):
+    """A date the book already has is never replaced under Year (#2992)."""
+    from tests.support.audiobook_reports import synthetic_audiobook_original_date_report
+
+    report = synthetic_audiobook_original_date_report("2020", "2025-02-03")
+    decisions = _automatic_decisions(
+        effects, report, "date_precision", "year", qualified=True
+    )
+    assert not [value for value in decisions if value.destination == "publishedDate"]
+
+
 @pytest.mark.parametrize("source", ("2025", "2025-02", "2025-02-03"))
 def test_original_work_date_precision_reaches_current_guarded_effect(effects, source):
     from tests.support.audiobook_reports import synthetic_audiobook_original_date_report

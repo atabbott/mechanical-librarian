@@ -96,8 +96,10 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalResult,
     ProposalSet,
     ProposalValueKind,
-    case_series_names,
+    bibliographic_tokens,
     canonical_target_fields,
+    case_series_names,
+    contains_exact_component,
     level_evidence,
     level_fill_evidence,
     malformed_identifier,
@@ -218,8 +220,9 @@ def _automatic_work_evidence(
     (#1355, S10); the live derivation passes no level.
     """
 
-    if result.destination is TargetDestination.DESCRIPTION and _target_empty(
-        report, TargetDestination.DESCRIPTION
+    if result.destination is TargetDestination.DESCRIPTION and (
+        _target_empty(report, TargetDestination.DESCRIPTION)
+        or _ebook_description_missing(report)
     ):
         return _fill_evidence(report, result, retained_claims, level, "description")
 
@@ -377,6 +380,25 @@ def _competes_for_empty_genres(
 def _target_empty(report: MetadataReport, destination: TargetDestination) -> bool:
     return any(
         field.destination is destination and field.state in EMPTY_TARGET_STATES
+        for field in report.target.fields
+    )
+
+
+def _missing_synopsis(value: object) -> bool:
+    """Whether a text holds no description: a placeholder, or cut off."""
+    return cut_off_synopsis(value) or synopsis_missing(value, None)
+
+
+def _ebook_description_missing(report: MetadataReport) -> bool:
+    """Whether an ebook's description is a placeholder or a cut-off text.
+
+    It is filled as an empty one is, so it needs the same proven record
+    (#1311, #2992).
+    """
+    return report.audio is None and any(
+        field.destination is TargetDestination.DESCRIPTION
+        and field.state is TargetFieldState.VALUE
+        and _missing_synopsis(field.value)
         for field in report.target.fields
     )
 
@@ -1090,7 +1112,13 @@ def _project_at(
         if reason is not None:
             return _abstain(field, option, target, current, reason)
     if field == "subtitle" and destination == "automatic":
-        reason = _automatic_subtitle_abstention(report, candidate)
+        reason = (
+            # Marketing copy is never a subtitle, on either medium; it stays
+            # a choice (#1317, #2992).
+            "no_candidate"
+            if candidate is not None and marketing_copy(candidate.value.value)
+            else _automatic_subtitle_abstention(report, candidate)
+        )
         # A value that only restates the series is never written for the
         # owner, filled or replaced; it stays a choice (#1616).
         if (
@@ -1293,11 +1321,22 @@ def _unprojectable_preview(
         or (
             field == "isbn_form"
             and (
-                proposal.media_kind != "audiobook"
+                # Prefer ISBN-13 may write an ebook's ISBN-10 as its ISBN-13
+                # (#2992); `_isbn` keeps it otherwise.
+                (proposal.media_kind != "audiobook" and not (
+                    option == "prefer_isbn13" and is_isbn10(current)
+                ))
                 or any(alt.value.value == current for alt in result.alternatives)
             )
         )
-        or (field == "description_fill" and option != "replace_safe_plain_text" and proposal.media_kind != "audiobook")
+        or (
+            # An ebook's placeholder or cut-off description is missing text, as
+            # an audiobook's is; any other is kept (#2992).
+            field == "description_fill"
+            and option != "replace_safe_plain_text"
+            and proposal.media_kind != "audiobook"
+            and not _missing_synopsis(current)
+        )
         or (field == "asin" and proposal.media_kind != "audiobook")
         or (
             field in {"genres", "tags"}
@@ -1314,15 +1353,20 @@ def _unprojectable_preview(
     if (
         field == "subtitle"
         and option == "replace_descriptive"
-        and (
-            proposal.media_kind != "audiobook"
-            or (
-                target.state is TargetFieldState.VALUE
-                and not promotional_announcement(current)
-            )
-        )
+        and target.state is TargetFieldState.VALUE
+        and not promotional_announcement(current)
     ):
         return _preserved(field, option, target, current)
+    # An ebook's empty subtitle is filled under Fill empty alone, as the
+    # ebook record names only that and replace (#2992).
+    if (
+        field == "subtitle"
+        and option == "replace_descriptive"
+        and destination == "automatic"
+        and proposal.media_kind != "audiobook"
+        and target.state is not TargetFieldState.VALUE
+    ):
+        return _abstain(field, option, target, current, "automatic_unqualified")
     return None
 
 
@@ -1337,19 +1381,23 @@ def _description_fill_preview(
     current: object,
 ) -> RichFieldPreview:
     """The whole description-fill decision, the #1317 rules included."""
-    if proposal.media_kind != "audiobook" or target.state is not TargetFieldState.VALUE:
+    ebook = proposal.media_kind != "audiobook"
+    if target.state is not TargetFieldState.VALUE or (
+        ebook and option == "replace_safe_plain_text"
+    ):
         return _description(
             field, option, target, result, retained_claims, automatic_work
         )
     cut_off = cut_off_synopsis(current)
     if (
-        not plain_audiobook_synopsis(current)
+        not ebook
+        and not plain_audiobook_synopsis(current)
         and not _markup_only_synopsis(current)
         and not cut_off
     ):
         return _abstain(field, option, target, current, "target_state_unusable")
     if automatic_work is not None:
-        refusal = _description_source_refusal(automatic_work, retained_claims)
+        refusal = _description_source_refusal(automatic_work)
         if refusal is not None:
             return _abstain(field, option, target, current, refusal)
     # A placeholder incumbent is missing knowledge under either option
@@ -1367,6 +1415,8 @@ def _description_fill_preview(
             current, projection.desired_value
         ):
             return projection
+        if ebook:
+            return _preserved(field, option, target, current)
         return _abstain(field, option, target, current, "target_state_unusable")
     # "Replace safe plain text" drops a boilerplate header the same
     # synopsis follows; comparison already reads past it (#1317).
@@ -1758,6 +1808,25 @@ def _corroborating_subtitle_references(
     return _subtitle_corroboration(report, candidate)[0]
 
 
+def _title_holds_the_one_series(
+    report: MetadataReport, result: ProposalResult
+) -> bool:
+    """Whether one series is offered, no source disagrees with it, and the
+    current title states its name (#3000)."""
+    title = canonical_target_fields(report.target.fields)[TargetDestination.TITLE].value
+    if (
+        result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        or result.reasons != ("no_safe_bibliographic_combination",)
+        or len(result.alternatives) != 1
+        or type(title) is not str
+    ):
+        return False
+    offered = cast("tuple[TargetSeries, ...]", result.alternatives[0].value.value)
+    return len(offered) == 1 and contains_exact_component(
+        bibliographic_tokens(title), bibliographic_tokens(offered[0].name)
+    )
+
+
 def _automatic_series_abstention(
     report: MetadataReport,
     result: ProposalResult,
@@ -1781,6 +1850,8 @@ def _automatic_series_abstention(
             for claim in source.claims
         ):
             return "series_membership_incomplete"
+        if _title_holds_the_one_series(report, result):
+            return "series_repeats_title"
         return (
             "series_conflicting_membership"
             if result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
@@ -2081,35 +2152,12 @@ def _eligible_ebook_synopsis(value: object) -> TypeGuard[str]:
     ) is None
 
 
-def _description_source_refusal(
-    evidence: _AutomaticWorkEvidence, retained_claims: dict[str, _RetainedClaim],
-) -> str | None:
-    """Preserve complete-source safety and conflicts before marker filtering."""
-    if evidence.audiobook:
-        cut_off: list[str] = []
-        complete: list[str] = []
-        for source in evidence.sources:
-            for claim in source.claims:
-                if claim.kind is not ClaimKind.DESCRIPTION or claim.state is FieldState.ABSENT:
-                    continue
-                retained = retained_claims[claim.reference]
-                if not ordinary_provider_description_source_is_safe(
-                    claim, source,
-                    audiobook_work=type(retained.provider) is ProviderObservation
-                    and retained.provider.authority in {"audnexus", "audible_catalog"},
-                ):
-                    return "description_quality_floor_not_met"
-                if type(claim.value) is str and claim.value.rstrip().endswith(DESCRIPTION_VISIBLE_CUTOFFS):
-                    cut_off.append(claim.value)
-                else:
-                    complete.append(cast(str, claim.value))
-        # A cut-off copy vetoes the field only while no other safe source
-        # holds the complete text it opens (#1317).
-        if any(
-            not any(description_extends(text, other) for other in complete)
-            for text in cut_off
-        ):
-            return "description_quality_floor_not_met"
+def _description_source_refusal(evidence: _AutomaticWorkEvidence) -> str | None:
+    """Refuse a source record holding two descriptions.
+
+    An unsafe or cut-off source is left out of the candidates instead, on both
+    media, so another source may still fill (#1317, #2992).
+    """
     for source in evidence.sources:
         descriptions = {canonical_text(TargetDestination.DESCRIPTION, claim.value) for claim in source.claims if claim.kind is ClaimKind.DESCRIPTION and claim.state is FieldState.VALID and type(claim.value) is str}
         if len(descriptions) > 1:
@@ -2122,7 +2170,7 @@ def _automatic_description_candidate(
     evidence: _AutomaticWorkEvidence,
     retained_claims: dict[str, _RetainedClaim],
 ) -> tuple[ProposalAlternative | None, tuple[str, ...], str | None]:
-    refusal = _description_source_refusal(evidence, retained_claims)
+    refusal = _description_source_refusal(evidence)
     if refusal is not None:
         return None, (), refusal
     candidates: list[tuple[ProposalAlternative, tuple[str, ...]]] = []
@@ -2447,6 +2495,41 @@ def _audiobook_isbn_refusal(report: MetadataReport) -> str:
     return "source_value_absent"
 
 
+def is_isbn10(value: object) -> bool:
+    """Whether a value is a valid ISBN written in its ten-character form."""
+    return (
+        type(value) is str
+        and isbn_family(value) is not None
+        and len(re.sub(r"[\s-]", "", value)) == 10
+    )
+
+
+def isbn13_of_current(
+    report: MetadataReport, result: ProposalResult, current: object
+) -> tuple[ProposalAlternative, str] | None:
+    """The ISBN-13 an accepted source states for an ebook's current ISBN-10.
+
+    The alternative is the same ISBN, and every record it cites is accepted for
+    this edition. The file stating the ISBN-13 is not enough: a source has to
+    state it (#2992).
+    """
+    family = isbn_family(cast("str", current))
+    retained = _retained_claims(report)
+    for alternative in result.alternatives:
+        value = alternative.value.value
+        if type(value) is not str or isbn_family(value) != family:
+            continue
+        written = select_isbn_representation(report, alternative, "prefer_isbn13")
+        if written is not None and any(
+            claim.provider is not None
+            and getattr(claim.claim, "value", None) == written
+            for reference in alternative.evidence_references
+            if (claim := retained.get(reference)) is not None
+        ):
+            return alternative, written
+    return None
+
+
 def _isbn(
     field: str,
     option: str,
@@ -2454,6 +2537,24 @@ def _isbn(
     result: ProposalResult,
     report: MetadataReport,
 ) -> RichFieldPreview:
+    if target.state is TargetFieldState.VALUE and is_isbn10(target.value) and report.audio is None:
+        rewrite = isbn13_of_current(report, result, target.value)
+        if rewrite is None:
+            return _preserved(field, option, target, target.value)
+        alternative, value = rewrite
+        return RichFieldPreview(
+            field,
+            option,
+            target.state.value,
+            target.value,
+            "projected",
+            value,
+            VERIFIED_MANIFESTATION_ISBN_REASON,
+            False,
+            None,
+            alternative.alternative_id,
+            alternative.evidence_references,
+        )
     if (
         target.state in _EMPTY or malformed_identifier(target)
     ) and result.reasons not in _ELECTED_ISBN_REASONS:
@@ -2716,14 +2817,31 @@ def project_f20_automatic_decision_value(
             raise RichMetadataPreviewError("rich automatic projection is invalid")
         return {"kind": "text", "value": candidate_value["value"]}
     if field == "subtitle":
-        if candidate_value["kind"] != "text" or type(candidate_value["value"]) is not str:
+        value = candidate_value["value"]
+        if (
+            candidate_value["kind"] != "text"
+            or type(value) is not str
+            # Marketing copy is never a subtitle (#2992), and Replace descriptive
+            # replaces only a promotional one.
+            or marketing_copy(value)
+            or (
+                option == "replace_descriptive"
+                and current_value not in (None, "", value)
+                and not promotional_announcement(current_value)
+            )
+        ):
             raise RichMetadataPreviewError("rich automatic projection is invalid")
-        return {"kind": "text", "value": candidate_value["value"]}
+        return {"kind": "text", "value": value}
     if field == "description_fill":
         if (
-            current_value is not None
-            or candidate_value["kind"] != "text"
+            candidate_value["kind"] != "text"
             or not _eligible_ebook_synopsis(candidate_value["value"])
+            # A placeholder, or a cut-off text the value completes, holds
+            # nothing to keep (#2992).
+            or (
+                current_value is not None
+                and not synopsis_missing(current_value, candidate_value["value"])
+            )
         ):
             raise RichMetadataPreviewError("rich automatic projection is invalid")
         return {"kind": "text", "value": candidate_value["value"]}
@@ -2883,6 +3001,8 @@ __all__ = [
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
     "SourcelessGenreTidy",
+    "is_isbn10",
+    "isbn13_of_current",
     "select_isbn_representation",
     "series_claim_pairs",
     "sourceless_genre_tidy",

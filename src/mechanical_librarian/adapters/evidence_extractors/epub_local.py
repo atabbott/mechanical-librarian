@@ -39,6 +39,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 )
 from mechanical_librarian.domain.identifiers import Fingerprint
 from mechanical_librarian.domain.metadata_report import normalize_file_title
+from mechanical_librarian.domain.written_form import front_matter_heading
 
 _PACKAGE_FIELDS = {
     EpubPackageField.TITLE: EpubInspectionField.TITLE,
@@ -652,8 +653,11 @@ def rear_facts(
             if is_ancestor and not admitted_cue:
                 continue
             if element.semantics & {"title", "fulltitle"} and not bibliographic_label:
-                # A title this product cannot keep is left out (#2522).
-                canonical = normalize_file_title(value)
+                # A title this product cannot keep is left out (#2522), and so
+                # is a heading that names a page and not the book (#2250).
+                canonical = (
+                    None if front_matter_heading(value) else normalize_file_title(value)
+                )
                 field = None if canonical is None else EpubInspectionField.TITLE
             elif element.semantics & {"contributor"} and not any(
                 credit[0] is opening.OpeningField.CONTRIBUTOR for credit in credits

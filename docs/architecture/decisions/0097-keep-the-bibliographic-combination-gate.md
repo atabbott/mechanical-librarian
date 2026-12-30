@@ -268,6 +268,46 @@ collection refuses too. A number that is not whole stays with the owner. For
 this rule only, AI labels checked against public sources and one test on
 unseen books replace the owner labels of Decision 6 and ADR-0092.
 
+## Amendment: a series the book's own title names (#3000)
+
+- Status: accepted (accepted by the owner on 2026-12-29)
+
+A series may fill an empty field beside a title that names it when the name is
+part of the book's own title, as "Tide Cycle" is in "Tide Cycle and the Glass
+Harbour". All of these must hold:
+
+- the current title is kept, set to Ignore or masked, as for #1099;
+- the name and another word stand in the title before any bracket, quotation
+  mark, colon, comma, dash or full stop, or only a leading "the", "a" or "an"
+  sets the title and the name apart;
+- the title is not the name with a volume number, or with only words for a kind
+  of book, the whole series or a set of it ("Tide Cycle 2", "a Tide Cycle
+  Novel", "The Complete Tide Cycle"), and the name is not cut short with "...";
+- the record that gives the series names it in its own title too;
+- no other series can be taken, so a series that was filled stays filled.
+
+A subtitle or number repeated in the title, a new title and a filled series
+field are refused as before. The kept title beside the series no longer asks.
+
+This is the first relaxation of Decision 4, more narrowly. Automatic still needs
+a record proven to be this book. The words are fixed lists, so a label outside
+them that no mark sets apart reads as part of the title. "Mystery",
+"Adventure" and "Thriller" count as the title's own when the title opens with
+the name ("The Harbour Mystery"). A straight single quote reads as an
+apostrophe.
+
+Decision 5 said that a relaxation is never built as a formed combination. This
+one is, as the same-name rule already is, because it lifts one clause for one
+field and every other field keeps its own rule. For this rule only, a replay
+over a full library copy, with every series it fills checked by AI against
+public sources, replaces the owner labels of Decision 6 and ADR-0092.
+
+One series still held back while the current title states its name says so
+(`series_repeats_title`), where it used to say that the sources disagree.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v71`.
+**Derived regeneration required**; no clean rebuild.
+
 ## Alternatives considered
 
 ### Admit the lowest-identifier alternative

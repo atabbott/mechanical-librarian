@@ -13,6 +13,8 @@ from mechanical_librarian.domain.field_value_comparison import (
     CATALOGUE_NOTE_OPENINGS,
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
+    SEQUEL_NOTE_LENGTH,
+    SEQUEL_NOTE_OPENINGS,
     contributor_credit_prefixed,
     one_text_form,
     promotional_announcement,
@@ -46,7 +48,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v45"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v46"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -82,6 +84,8 @@ _NOT_A_SYNOPSIS_RULE = {
     "catalogue_note_refused": True,
     "catalogue_note_openings": list(CATALOGUE_NOTE_OPENINGS),
     "catalogue_note_shorter_than": CATALOGUE_NOTE_LENGTH,
+    "sequel_note_openings": list(SEQUEL_NOTE_OPENINGS),
+    "sequel_note_shorter_than": SEQUEL_NOTE_LENGTH,
     "mostly_quoted_praise_refused": True,
     "praise_quote_block": "balanced_double_quoted_span_and_dash_attribution",
     "praise_attribution_ends": ["line_end", "next_quote", "full_stop_after_word"],
@@ -107,7 +111,10 @@ _RULE_TABLE = {
             "(duplicate)",
             "ascii_integer_pages_semicolon_ascii_integer_cm",
         ],
-        "empty_target_only": True,
+        # A placeholder, or a cut-off text its extension completes, is
+        # treated as empty; other text a book has is kept (#2992).
+        "empty_target_only": False,
+        "empty_equivalent_incumbent": "synopsis_missing",
         "minimum_length": None,
         "source_record_tiebreak": ["provider", "candidate_identity"],
         "safety_identity_and_source_conflict_precede_fitness": True,
@@ -160,7 +167,9 @@ _RULE_TABLE = {
             "synopsis",
         ],
         "header_led_incumbent_replaceable_under": "replace_safe_plain_text",
-        "cut_off_source_vetoes_unless_another_safe_source_extends_it": True,
+        # An unsafe or cut-off source is left out rather than refusing the
+        # field, so another safe source still fills it (#2992).
+        "unsafe_or_cut_off_source_left_out": True,
         "cut_off_incumbent_replaceable_only_by_its_extension": True,
         "language_gate": "stated_source_language_else_marketplace",
         "preserve_other_safe_plain_incumbents": True,
@@ -233,6 +242,8 @@ _RULE_TABLE = {
         "gated_alternative_stays_choosable": True,
     },
     "audiobook_subtitle": {
+        # Marketing copy is refused as an ebook subtitle too (#2992).
+        "media": ["audiobook", "ebook"],
         "marketing_copy_refused": True,
         "marketing_copy": [
             "whole_value_announcement",
@@ -297,6 +308,9 @@ _RULE_TABLE = {
         "selected_manifestation_binding": "associated_work_only",
     },
     "audiobook_title_series_strip": {
+        # An ebook title loses its series label only where the series is kept
+        # too (#2992). Only an audiobook's split writes the subtitle.
+        "media": ["audiobook", "ebook"],
         "identity": "audiobook_title_replace",
         "label_carried_by": "elected_automatic_subtitle_split",
         "removed_segment": "either_side_of_one_contiguous_kept_run",
@@ -326,7 +340,9 @@ _RULE_TABLE = {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
         "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
-        "language_replacement_without_local_evidence": "ebook_and_every_source_names_it_and_two_independent_providers_on_the_book_isbn",
+        # An audiobook's witnesses are the sources confirmed for its
+        # recording, Audible and Audnexus counting once (#2992).
+        "language_replacement_without_local_evidence": "every_source_names_it_and_two_independent_providers_on_the_book_isbn_or_its_recording",
         "proposal_evidence_sufficiency_required_for": ["authors", "title"],
         "same_candidate_provider_correlation_required_for": ["title"],
         "source_evidence_report_only_destinations": sorted(

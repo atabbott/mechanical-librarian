@@ -11,7 +11,7 @@ from typing import Final, Mapping
 
 # Retained wire name: SHA-256 of the canonical current authority object only.
 F20_QUALIFICATION_CANDIDATE_SHA256: Final = (
-    "99a158c00b299aa80e0ea2fd641d12ba38fc893bdd486b7fd4b9bd19503aa8ab"
+    "f38fbb39f0a978dc4b806f17d13affa1e750a93102d43d0f5d2a5acc9ab7d132"
 )
 F20_RICH_FIELDS: Final = (
     "subtitle",
@@ -27,6 +27,7 @@ F20_OPTION_DISPOSITIONS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "subtitle:fill_empty": "passing_automatic",
         "subtitle:corroborated_split": "not_qualified",
+        "subtitle:replace_descriptive": "passing_automatic",
         "series:primary_narrative": "passing_automatic",
         "series:source_order": "passing_automatic",
         "series:all_qualified": "passing_automatic",
@@ -49,6 +50,7 @@ F20_OPTION_DISPOSITIONS: Final[Mapping[str, str]] = MappingProxyType(
 F20_PASSING_AUTOMATIC_OPTIONS: Final[frozenset[str]] = frozenset(
     {
         "subtitle:fill_empty",
+        "subtitle:replace_descriptive",
         "series:primary_narrative",
         "series:source_order",
         "series:all_qualified",

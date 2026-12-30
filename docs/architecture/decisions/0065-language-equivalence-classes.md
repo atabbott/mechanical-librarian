@@ -232,6 +232,28 @@ Proposal policy `fixed-conservative-v66`, decision policy
 `deterministic-shadow-decision-policy-v40` and derived version 73 carry the
 change.
 
+## Amendment: the same language rules on audiobooks (#2992)
+
+Status: accepted (accepted by the owner on 2026-12-29) (#2992)
+
+Two sentences above change:
+
+- Now, in "Automatic respelling": "`replace` stays unpermitted, so that
+  respelling and any different language stay the owner's. Ebooks respell
+  regional tags automatically."
+- Becomes: "Since #2992 `replace` is permitted, so Automatic writes that
+  respelling on both media. A different language is replaced only under the
+  #2256 rule."
+- Now, in the #2256 amendment: "A difference in script only, a value that
+  cannot be read, and an audiobook still ask."
+- Becomes: "A difference in script only and a value that cannot be read still
+  ask."
+
+An audiobook's language is replaced under the four conditions of the #2256
+amendment, with one difference. The book's own ISBN proves an ebook's record;
+an audiobook's must be confirmed for the recording. Audible and Audnexus count
+as one source, because Audnexus repeats Audible's record.
+
 ## Alternatives considered
 
 ### Preserve one alternative per representation

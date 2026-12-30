@@ -726,9 +726,12 @@ def mostly_quoted_praise(value: object) -> bool:
 
 
 # A catalogue's note about the edition, as sources open one. Only a short text
-# is such a note: a full synopsis can open the same way (#2899).
+# is such a note: a full synopsis can open the same way (#2899). A line that only
+# places the book after another is shorter still (#2992).
 CATALOGUE_NOTE_OPENINGS: Final = ("originally published", "includes an excerpt")
 CATALOGUE_NOTE_LENGTH: Final = 200
+SEQUEL_NOTE_OPENINGS: Final = ("sequel to", "the sequel to")
+SEQUEL_NOTE_LENGTH: Final = 100
 _LEADING_PUNCTUATION: Final = re.compile(r"\A[\W_]+")
 
 
@@ -736,18 +739,26 @@ def catalogue_note(value: object) -> bool:
     """Whether a description is a short note on the edition, not a synopsis.
 
     It opens with "Originally published" or "Includes an excerpt" and is
-    shorter than ``CATALOGUE_NOTE_LENGTH`` characters, a heading such as
-    "Synopsis" and any punctuation before it aside. The owner may still choose it. Pure,
-    and never raises (#2899).
+    shorter than ``CATALOGUE_NOTE_LENGTH`` characters, or with "Sequel to" and
+    is shorter than ``SEQUEL_NOTE_LENGTH``, a heading such as "Synopsis" and
+    any punctuation before it aside. The owner may still choose it. Pure, and
+    never raises (#2899, #2992).
     """
     if type(value) is not str:
         return False
     text = _LEADING_PUNCTUATION.sub(
         "", " ".join(_synopsis_after_header(value).split()).casefold()
     )
-    return len(text) < CATALOGUE_NOTE_LENGTH and any(
-        text.startswith(opening) and not text[len(opening) :][:1].isalnum()
-        for opening in CATALOGUE_NOTE_OPENINGS
+    return any(
+        len(text) < length
+        and any(
+            text.startswith(opening) and not text[len(opening) :][:1].isalnum()
+            for opening in openings
+        )
+        for openings, length in (
+            (CATALOGUE_NOTE_OPENINGS, CATALOGUE_NOTE_LENGTH),
+            (SEQUEL_NOTE_OPENINGS, SEQUEL_NOTE_LENGTH),
+        )
     )
 
 

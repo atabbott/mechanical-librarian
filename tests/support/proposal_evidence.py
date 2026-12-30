@@ -1289,3 +1289,32 @@ def _narrator(provider: str, candidate: str) -> ProviderClaim:
         scope=ClaimScope.WORK,
         role="narrator",
     )
+
+
+def isbn10_report(
+    provider_values: tuple[str, ...] = ("9780306406157",),
+    local: tuple[str, str] | None = ("0306406152", "valid_isbn_10"),
+) -> MetadataReport:
+    """An ebook whose current ISBN is an ISBN-10, beside one source's ISBNs."""
+    claims = tuple(
+        _claim(
+            "catalogue",
+            "edition-1",
+            ClaimKind.ISBN,
+            value,
+            scope=ClaimScope.EDITION,
+            applicability="ebook",
+            order=index,
+        )
+        for index, value in enumerate(provider_values)
+    )
+    return _report(
+        fields=_fields(
+            isbn=TargetField(
+                TargetDestination.ISBN, TargetFieldState.VALUE, "0306406152"
+            )
+        ),
+        local_claims=() if local is None else (_local_isbn(*local),),
+        providers=(_provider("catalogue", "edition-1", claims),),
+        covers=(_exact_edition_cover(),),
+    )
