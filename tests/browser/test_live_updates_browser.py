@@ -91,7 +91,7 @@ def _activity_surface_order(page: Page, *, width: int, expected: list[str]) -> N
           if (root === null) return null;
           const name = (node) => node.className;
           const children = [...root.children].filter((node) =>
-            node.matches('.cm-page-heading, .cm-activity-ledger, .cm-write-consent, .activity-consent-ledger, .cm-activity-status, .connection-notice, .activity-command-status')
+            node.matches('.cm-page-heading, .cm-activity-ledger, .activity-write-summary, .activity-consent-ledger, .cm-activity-status, .connection-notice, .activity-command-status')
           );
           return {
             dom: children.map(name),
@@ -759,7 +759,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.goto(f"{origin}/activity")
                 page.get_by_role("heading", name="Activity", exact=True).wait_for()
-                page.locator(".cm-write-consent").wait_for(timeout=8_000)
+                page.locator(".activity-write-summary").wait_for(timeout=8_000)
                 page.get_by_role("button", name="Review write permissions").wait_for(
                     timeout=8_000
                 )
@@ -770,9 +770,9 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                         width=width,
                         expected=[
                             "cm-page-heading",
-                            "cm-write-consent is-off",
+                            "activity-write-summary",
                             "activity-command-status",
-                            "cm-activity-status",
+                            "cm-activity-status is-compact",
                             "cm-activity-ledger",
                         ],
                     )
@@ -782,7 +782,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                     page.get_by_role("button", name="Review write permissions")
                 ).to_be_in_viewport(ratio=1)
                 page.set_viewport_size({"width": 1440, "height": 900})
-                _fits_every_width(page, ".cm-write-consent")
+                _fits_every_width(page, ".activity-write-summary")
                 _fits_every_width(page, ".cm-activity-status")
                 page.get_by_role("button", name="Review write permissions").click()
                 page.get_by_text(
@@ -875,8 +875,9 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                         expected=[
                             "cm-page-heading",
                             "connection-notice is-paused",
+                            "activity-write-summary",
                             "activity-command-status",
-                            "cm-activity-status",
+                            "cm-activity-status is-compact",
                             "cm-activity-ledger",
                         ],
                     )
@@ -965,11 +966,10 @@ def test_a_permission_draft_survives_other_tabs_until_its_consent_basis_changes(
                         width=width,
                         expected=[
                             "cm-page-heading",
-                            "cm-write-consent is-off",
+                            "activity-write-summary",
                             "activity-consent-ledger",
                             "activity-command-status",
-                            "cm-activity-status",
-                            "cm-activity-ledger",
+                            "cm-activity-status is-compact",
                         ],
                     )
                 watcher.set_viewport_size({"width": 1440, "height": 900})
@@ -1037,7 +1037,7 @@ def test_a_permission_draft_survives_other_tabs_until_its_consent_basis_changes(
                 expect(entry).to_have_count(1)
                 assert entry.evaluate(
                     "node => node.closest('details') === null"
-                    " && node.closest('.cm-activity-status') !== null"
+                    " && node.closest('.activity-write-summary') !== null"
                 )
                 _fits_every_width(watcher, ".cm-activity-status")
                 entry.click()

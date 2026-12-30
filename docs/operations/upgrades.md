@@ -349,8 +349,8 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
-Activity shows a notice until you dismiss it. When an upgrade reset records,
-the notice lists them first, under "The upgrade reset:". It counts the answers the latest
+Events links to the upgrade notice in Activity’s Progress view. Until dismissed,
+it lists any reset records first under "The upgrade reset:". It counts the answers the latest
 run kept and asked again, and lists what every run since you last dismissed it
 set aside: each Resume request it closed,
 with its work and field; a policy change it stopped; and each description chosen before 0.40.0 and each Put back or

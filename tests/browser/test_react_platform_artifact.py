@@ -857,6 +857,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             if path == "/activity":
                 stage[0] = "activity:compact-initial-geometry"
                 expect(page.locator(".cm-page-heading")).to_be_focused()
+                page.get_by_role("button", name="Progress", exact=True).click()
                 recovery = page.get_by_role("region", name="Source retries")
                 expected_recovery = {
                     "Waiting to retry": "2 sources",
@@ -891,6 +892,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     recovery.get_by_role("button", name="Retry", exact=False).count()
                     == 0
                 )
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_ledger = page.locator(".cm-activity-ledger")
                 prior_viewport = page.viewport_size
                 assert prior_viewport is not None
@@ -1284,7 +1286,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         page.get_by_role("button", name=wanted_control).click()
                     for width in (1440, 1024, 390):
                         page.set_viewport_size({"width": width, "height": 900})
+                        page.get_by_role("button", name="Progress", exact=True).click()
                         expect(recovery).to_be_visible()
+                        page.get_by_role("button", name="Events", exact=True).click()
                         assert (
                             page.evaluate("() => document.documentElement.scrollWidth")
                             <= width
@@ -1329,6 +1333,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert page.evaluate(
                     "() => matchMedia('(prefers-reduced-motion: reduce)').matches"
                 )
+                page.get_by_role("button", name="Progress", exact=True).click()
                 assert (
                     recovery.evaluate("node => getComputedStyle(node).animationName")
                     == "none"
@@ -1353,6 +1358,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     .get_by_role("checkbox")
                 )
                 spoken.check()
+                page.get_by_role("button", name="Events", exact=True).click()
                 page.get_by_role("heading", name="Events", exact=True).wait_for()
                 page.get_by_label("Search activity").wait_for()
                 for width, height in ((1440, 900), (390, 844)):
@@ -1410,6 +1416,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 )
                 # The history controls above refetch Activity without changing
                 # its consent basis, so the reviewed draft and its tick survive.
+                page.get_by_role("button", name="Write permissions", exact=True).click()
                 expect(page.locator(".activity-consent-library")).to_have_count(3)
                 expect(spoken).to_be_checked()
                 expect(
@@ -3437,6 +3444,28 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         page.route("**/*", fulfill)
         page.goto("https://react-platform.invalid/library?lens=all")
+        cue = page.get_by_role("button", name=re.compile("View source details"))
+        expect(cue).to_contain_text("10,215 lookups delayed")
+        for width in (1440, 390, 320):
+            page.set_viewport_size({"width": width, "height": 900})
+            cue.click()
+            sources = page.get_by_role("region", name="Source lookups", exact=True)
+            expect(sources.get_by_role("listitem")).to_have_count(4)
+            expect(sources.get_by_role("heading")).to_be_focused()
+            expect(sources.get_by_role("heading")).to_be_in_viewport()
+            assert sources.get_by_role("listitem").first.evaluate(
+                """node => {
+                    const row = node.getBoundingClientRect();
+                    const panel = node.closest('.preparation-popover').getBoundingClientRect();
+                    return row.top >= panel.top && row.bottom <= panel.bottom;
+                }"""
+            )
+            expect(sources.get_by_role("button", name="Retry now")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(cue).to_be_focused()
+            assert page.evaluate("() => document.documentElement.scrollWidth") <= width
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.goto("https://react-platform.invalid/settings?group=providers")
         notice = page.get_by_role("region", name="Source lookups waiting to retry")
         entries = notice.get_by_role("listitem")
         expect(entries).to_have_count(3)
@@ -3532,8 +3561,14 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         for attempt in range(5):
             for via in ("remedy", "nav"):
                 page.goto("https://react-platform.invalid/library?lens=all")
+                page.get_by_role(
+                    "button", name=re.compile("View source details")
+                ).click()
+                source_entries = page.get_by_role(
+                    "region", name="Source lookups", exact=True
+                ).get_by_role("listitem")
                 link = (
-                    entries.nth(1).get_by_role("link")
+                    source_entries.nth(1).get_by_role("link")
                     if via == "remedy"
                     else page.get_by_role("navigation").get_by_role(
                         "link", name="Settings", exact=True
@@ -3559,7 +3594,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
                 color_scheme="dark" if dark else "light",
                 reduced_motion="reduce" if dark else "no-preference",
             )
-            for route in ("/library?lens=all", "/settings?group=providers"):
+            for route in ("/settings?group=providers",):
                 page.goto(f"https://react-platform.invalid{route}")
                 expect(entries).to_have_count(3)
                 expect(page.locator("html")).to_have_attribute("data-theme", scheme)
@@ -3616,7 +3651,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         widened = False
         for dark in (False, True):
             page.emulate_media(color_scheme="dark" if dark else "light")
-            page.goto("https://react-platform.invalid/library?lens=all")
+            page.goto("https://react-platform.invalid/settings?group=providers")
             expect(entries).to_have_count(3)
             set_root_text(page, "200%")
             for width in (390, 320):
@@ -4542,7 +4577,7 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                 has_text=re.compile(r"works?$")
             ).wait_for()
             expect(page.locator(".cm-library-handoff h2")).to_have_text(
-                "20 works are in Library. Writes are off."
+                "20 works are in Library. Writes are off"
             )
             page.evaluate(_TWO_FRAMES)
 
@@ -4572,39 +4607,29 @@ def test_library_toolbar_is_one_and_selection_never_moves_the_workspace() -> Non
                     ".attention-rail header p",
                     ".attention-rail header button",
                     ".attention-work-count",
-                    # The handoff's primary link keeps its words whole (#1288).
-                    ".cm-library-handoff a.button-primary",
+                    # Both handoff links keep their words whole (#1288).
+                    ".cm-library-handoff-action > a",
                 )
                 for word in page.evaluate(_POLICY_MID_WORD, selector)
             ]
             assert split == [], f"{where}: words split {split}"
             document = page.evaluate("() => document.documentElement.scrollWidth")
             assert document <= width, f"{where}: the page is {document}px wide"
-            # The primary-styled link reads as the primary button beside it would
-            # (#1288): same type, no underline, a full target.
-            parity = page.locator(".cm-library-handoff a.button-primary").evaluate(
-                """link => {
-                  const twin = document.createElement('button');
-                  twin.className = 'button-primary';
-                  twin.textContent = link.textContent;
-                  link.after(twin);
-                  const read = node => {
-                    const style = getComputedStyle(node);
-                    return [style.fontSize, style.fontWeight, style.fontFamily, style.lineHeight];
-                  };
-                  const result = {
-                    same: JSON.stringify(read(link)) === JSON.stringify(read(twin)),
-                    link: read(link), button: read(twin),
-                    underline: getComputedStyle(link).textDecorationLine,
-                    height: link.getBoundingClientRect().height,
-                  };
-                  twin.remove();
-                  return result;
-                }"""
-            )
-            assert parity["same"], f"{where}: primary link type {parity}"
-            assert parity["underline"] == "none", f"{where}: {parity}"
-            assert parity["height"] >= 44, f"{where}: {parity}"
+            handoff = page.locator(".cm-library-handoff")
+            assert handoff.get_by_role("link").count() == 2
+            styles = []
+            # This fixture is preparing, so both full labels stay visible at
+            # every width; settled phone labels have separate coverage (#3028).
+            for label in ("Review write permissions", "Review write activity"):
+                link = handoff.get_by_role("link", name=label, exact=True)
+                expect(link).to_have_text(label, use_inner_text=True)
+                styles.append(
+                    link.evaluate(
+                        "node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.fontFamily, s.textDecorationLine, node.getBoundingClientRect().height]; }"
+                    )
+                )
+            assert styles[0][:4] == styles[1][:4], styles
+            assert all(style[4] >= 44 for style in styles), styles
 
         for dark in (False, True):
             page.emulate_media(
@@ -5992,7 +6017,7 @@ def test_insets_and_columns_never_cut_a_word_short() -> None:
             page.set_viewport_size({"width": width, "height": 900})
             page.goto(
                 "https://react-platform.invalid/activity"
-                "?eventType=all&rangeDays=30&page=1&pageSize=25"
+                "?eventType=all&rangeDays=30&page=1&pageSize=25#activity-library-progress"
             )
             page.wait_for_load_state("networkidle")
             expect(page.locator(".activity-recovery")).to_be_visible()
@@ -6265,10 +6290,10 @@ def test_write_permission_panel_fits_a_phone_at_200_percent_text() -> None:
         page.route("**/api/v1/activity?*", writes_off)
         failures = []
         page.goto("https://react-platform.invalid/activity")
-        entry = page.locator(".cm-write-consent").get_by_role(
+        entry = page.locator(".activity-write-summary").get_by_role(
             "button", name="Review write permissions"
         )
-        for surface in (".cm-write-consent", "#activity-consent"):
+        for surface in (".activity-write-summary", "#activity-consent"):
             if surface == "#activity-consent":
                 page.set_viewport_size({"width": 390, "height": 844})
                 entry.click()
@@ -6320,6 +6345,10 @@ def _open_write_permissions(page: Page) -> None:
     page.goto("https://react-platform.invalid/activity")
     page.get_by_role("button", name="Review write permissions").first.click()
     page.get_by_role("heading", name="Write permissions", exact=True).wait_for()
+    page.get_by_text("Backup checked.", exact=True).wait_for()
+    controls = page.get_by_role("button", name=re.compile("^View fields for "))
+    for _ in range(controls.count()):
+        controls.first.click()
     page.locator(".write-plan-field").first.wait_for()
     page.evaluate(_TWO_FRAMES)
 
@@ -6881,7 +6910,7 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
             )
             _serve_cohort(page)
             progress(page, "two_libraries")
-            page.goto(activity)
+            page.goto(activity + "#activity-library-progress")
             card = page.get_by_role("region", name="Library progress")
             expect(card).to_contain_text("1,840 of 2,026 works settled")
             ledger = page.locator(".cm-activity-ledger")
@@ -6893,15 +6922,15 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
             ).to_be_visible()
             expect(card.get_by_role("listitem")).to_have_count(6)
             mine = card.bounding_box()
-            ledger_box = ledger.bounding_box()
             status = page.locator(".cm-activity-status").bounding_box()
-            assert mine is not None and ledger_box is not None and status is not None
+            assert mine is not None and status is not None
             assert mine["y"] >= status["y"] + status["height"] - 1, (width, mine)
-            assert mine["y"] + mine["height"] <= ledger_box["y"] + 1, (width, mine)
-            assert ledger.evaluate(
-                """events => !!(document.querySelector('.activity-library-progress')
-                    .compareDocumentPosition(events) & Node.DOCUMENT_POSITION_FOLLOWING)"""
-            )
+            expect(ledger).to_have_count(0)
+            page.get_by_role("button", name="Events", exact=True).click()
+            expect(ledger).to_be_visible()
+            expect(card).to_have_count(0)
+            page.get_by_role("button", name="Progress", exact=True).click()
+            expect(card).to_be_visible()
             _fits_its_container(page, ".activity-library-progress", width)
             no_sideways_scroll(page, width)
             page.close()
@@ -6917,7 +6946,7 @@ def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
                 )
                 _serve_cohort(page)
                 progress(page, state)
-                page.goto(activity)
+                page.goto(activity + "#activity-library-progress")
                 card = page.get_by_role("region", name="Library progress")
                 expect(card).to_contain_text(words)
                 _fits_its_container(page, ".activity-library-progress", width)

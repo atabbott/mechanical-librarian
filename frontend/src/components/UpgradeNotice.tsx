@@ -270,11 +270,17 @@ export const UpgradeNotice = ({
   http,
   focusAfterDismiss,
   brief = false,
+  progressLink = false,
+  onProgress,
+  preparationState,
   showAllKept = SHOW_ALL_KEPT_NOTICE,
 }: {
   http: ReviewHttp
   /** One sentence, so the notice takes one line where width allows (the Attention rail): the added fields when an upgrade added any, else the first. */
   brief?: boolean
+  progressLink?: boolean
+  onProgress?: () => void
+  preparationState?: 'active' | 'stopped'
   /** The surface's heading, which takes focus when a dismissal removes the notice. */
   focusAfterDismiss?: RefObject<HTMLElement | null>
   showAllKept?: boolean
@@ -318,6 +324,39 @@ export const UpgradeNotice = ({
   const keptDay = useKeptUntil(restorePoint.data?.deletes_at ?? null)
   const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
   const names = useLibraryName(http, !!notice && untitled)
+  if (progressLink && (notice || preparationState))
+    return (
+      <Link
+        className="activity-progress-cue"
+        onClick={(event) => {
+          if (
+            !onProgress ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey ||
+            event.button !== 0
+          )
+            return
+          event.preventDefault()
+          onProgress()
+        }}
+        from="/activity"
+        to="/activity"
+        search={(current) => current}
+        hash="activity-library-progress"
+      >
+        {preparationState === 'stopped'
+          ? 'Preparation stopped · View progress'
+          : preparationState === 'active'
+            ? notice
+              ? notice.preparing
+                ? 'Preparing after upgrade · View progress'
+                : 'View preparation and upgrade details'
+              : 'Preparing libraries · View progress'
+            : 'View upgrade details'}
+      </Link>
+    )
   if (!notice) return null
   const copy = upgradeNoticeCopy
   const counted = noticeSentences(notice, showAllKept) ?? []

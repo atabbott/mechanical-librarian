@@ -1,15 +1,22 @@
 # Write plan
 
-Before you allow writes, Activity's permission review shows what would be
+Before you allow writes, Activity’s Write permissions view shows what would be
 written. The plan is computed when you check write permissions and when you
 download it. It is never stored, and reading it grants nothing.
 
-## In the panel
+## In Write permissions
 
 The lead says how many changes are prepared so far, and that permission also
 covers changes prepared after you give it. Under each field of each
-library, the field's changes are grouped as chosen by you or chosen
+library, the field’s changes are grouped as chosen by you or chosen
 automatically, each group with its count.
+
+Each library and field shows By you, Automatic and Prepared counts from the
+checked plan. These are separate from the live Waiting for permission total.
+View fields opens a library independently of selecting it for permission.
+The closed row still names included fields, exclusions and holds, including
+fields with no prepared change yet. Libraries start closed above 25 changes;
+smaller plans start open. Only the library checkbox selects permission.
 
 A row names the work and its authors, the current value beside the new one,
 and why: your choice, or the policy setting and option that chose it, followed

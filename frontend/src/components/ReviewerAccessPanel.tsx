@@ -627,7 +627,7 @@ function TaskWords({
         </p>
         <p>
           Advice is written to your library only with your write permission.{' '}
-          <a href="/activity">Review write permissions in Activity</a>.
+          <a href="/activity#activity-consent">Review write permissions in Activity</a>.
         </p>
         <p>{settingsLimitLine(task, view.description_daily_requests)}</p>
         {reached}

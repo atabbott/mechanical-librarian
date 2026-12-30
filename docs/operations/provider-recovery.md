@@ -114,8 +114,9 @@ only when an item is prepared.
 
 After fixing a dormant cause (a key, a permission, a setting), press
 **Retry now** in the popover of the status icon in the workspace header, which
-lists every source and library with lookups waiting. Library and Settings show
-the same command in a notice only when a source needs you: nothing will retry
+lists every source and library with lookups waiting. Library opens that popover
+from a short source cue; Settings keeps the command in its notice. They appear
+only when a source needs you: nothing will retry
 it unless you act, its key is missing or refused, or its lookups have waited
 24 hours without recovering. Either place offers it only while some lookups
 wait, since with none it has nothing to retry. Time spent waiting for a daily quota does not
@@ -229,7 +230,7 @@ other provider closes as `stale` without a request.
 
 ## What Activity shows
 
-Activity shows each scope's phase: waiting, checking, retrying items,
+Activity’s Progress view shows each scope’s phase: waiting, checking, retrying items,
 recovered, dormant (configuration or authentication) or exhausted, with scope
 or item counts and the next eligible time. The next eligible time is when a
 retry may start, not an estimate of when it will finish. The reason shown is

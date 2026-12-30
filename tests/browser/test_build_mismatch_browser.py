@@ -419,7 +419,7 @@ def test_the_reload_a_confirm_re_read_focuses_is_scrolled_into_view(
             "Backup checked.",
             exact=True,
         ).wait_for()
-        readiness = review.locator(":scope > p[role='status']")
+        readiness = review.locator(".activity-permission-check > p[role='status']")
         expect(readiness).to_have_text("Backup checked.")
         shown = readiness.bounding_box()
         assert shown is not None and shown["height"] > 1, shown
