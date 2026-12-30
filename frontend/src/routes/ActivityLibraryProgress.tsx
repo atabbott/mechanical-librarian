@@ -18,7 +18,13 @@ const libraryProgressHash = 'activity-library-progress'
 const headingId = 'activity-library-progress-heading'
 const heading = () => document.getElementById(headingId)
 
-export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
+export const ActivityLibraryProgress = ({
+  http,
+  withinView = false,
+}: {
+  http: ReviewHttp
+  withinView?: boolean
+}) => {
   // Under Library's key, so a live Library update refreshes it as it does
   // Library's own counts.
   const query = useQuery({
@@ -37,7 +43,7 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
   // refused still shows where the counts will be.
   const shown = query.data === undefined || query.data.totals.all > 0
   useEffect(() => {
-    if (hash !== libraryProgressHash) {
+    if (withinView || hash !== libraryProgressHash) {
       arrived.current = false
       return
     }
@@ -53,11 +59,11 @@ export const ActivityLibraryProgress = ({ http }: { http: ReviewHttp }) => {
     return () => {
       cancelAnimationFrame(frame)
     }
-  }, [hash, query.isPending, shown])
+  }, [hash, query.isPending, shown, withinView])
   if (!shown) return null
   return (
     <section
-      id={libraryProgressHash}
+      id={withinView ? undefined : libraryProgressHash}
       ref={section}
       tabIndex={-1}
       className="activity-library-progress"

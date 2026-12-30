@@ -302,11 +302,11 @@ describe('upgrade notice placement', () => {
   const brief = '3 of your answers are asked again after the upgrade.'
 
   it('reads directly under the Activity heading', async () => {
-    renderRoute('/activity', httpWith(notice(12, 3)))
+    renderRoute('/activity#activity-library-progress', httpWith(notice(12, 3)))
     const text = await screen.findByText(sentence)
     const section = text.closest('section')
     expect(section).toHaveClass('cm-upgrade-notice')
-    const heading = section?.previousElementSibling
+    const heading = document.querySelector('header.cm-page-heading')
     expect(heading?.matches('header.cm-page-heading')).toBe(true)
     expect(within(heading as HTMLElement).getByRole('heading', { level: 1 })).toHaveTextContent(
       'Activity',
@@ -340,7 +340,7 @@ describe('upgrade notice placement', () => {
     http.dismissUpgradeNotice = vi.fn(async () => {
       current = null
     })
-    const { router, queryClient } = renderRoute('/activity', http)
+    const { router, queryClient } = renderRoute('/activity#activity-library-progress', http)
     await screen.findByText(sentence)
     await user.click(screen.getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(screen.queryByText(sentence)).toBeNull())
@@ -357,7 +357,7 @@ describe('upgrade notice placement', () => {
 
   it('a dismissal on Activity moves focus to the Activity heading', async () => {
     const user = userEvent.setup()
-    renderRoute('/activity', httpWith(notice(12, 3)))
+    renderRoute('/activity#activity-library-progress', httpWith(notice(12, 3)))
     await screen.findByText(sentence)
     await user.click(screen.getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(screen.queryByText(sentence)).toBeNull())
@@ -383,7 +383,7 @@ describe('upgrade notice placement', () => {
     http.dismissUpgradeNotice = vi.fn(
       () => new Promise<void>((resolve) => (answer = () => resolve())),
     )
-    renderRoute('/activity', http)
+    renderRoute('/activity#activity-library-progress', http)
     await screen.findByText(sentence)
     await user.click(screen.getByRole('button', { name: 'Dismiss' }))
     const [elsewhere] = screen.getAllByRole('link')
@@ -406,6 +406,7 @@ describe('upgrade notice placement', () => {
     await act(async () =>
       router.navigate({
         to: '/activity',
+        hash: 'activity-library-progress',
         search: { eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 },
       }),
     )
@@ -474,7 +475,7 @@ describe('what the upgrade set aside (#2155)', () => {
   }
 
   it('lists each group with its works on Activity, then the other lines', async () => {
-    renderRoute('/activity', fullHttp())
+    renderRoute('/activity#activity-library-progress', fullHttp())
     const lead = await screen.findByText(`${summary} ${counts}`)
     const section = sectionOf(lead)
     // The restore point is read beside the notice. A lapsed permission is
@@ -541,7 +542,7 @@ describe('what the upgrade set aside (#2155)', () => {
   it('shows five works of a group until the owner asks for all of them', async () => {
     const user = userEvent.setup()
     const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
-    renderRoute('/activity', httpWith(setAside(items)))
+    renderRoute('/activity#activity-library-progress', httpWith(setAside(items)))
     const button = await screen.findByRole('button', { name: 'Show all 7' })
     const section = sectionOf(button)
     expect(section.querySelectorAll('li')).toHaveLength(5)
@@ -557,7 +558,7 @@ describe('what the upgrade set aside (#2155)', () => {
     const items = Array.from({ length: 7 }, (_, index) =>
       item('resume_closed', index + 1, { review_case_id: `case-${String(index + 1)}` }),
     )
-    renderRoute('/activity', httpWith(setAside(items)))
+    renderRoute('/activity#activity-library-progress', httpWith(setAside(items)))
     await user.click(await screen.findByRole('button', { name: 'Show all 7' }))
     const sixth = screen.getByRole('link', { name: /^Work 6, / })
     await waitFor(() => expect(sixth).toHaveFocus())
@@ -567,7 +568,7 @@ describe('what the upgrade set aside (#2155)', () => {
 
   it('links an untitled work with a case to its field, with the untitled words', async () => {
     renderRoute(
-      '/activity',
+      '/activity#activity-library-progress',
       httpWith(
         setAside([
           item('description_asked', 2, { title: null, review_case_id: 'case-2' }),
@@ -586,7 +587,7 @@ describe('what the upgrade set aside (#2155)', () => {
     const items = Array.from({ length: 5_000 }, (_, index) =>
       item('cover_asked', index + 1, { review_case_id: `case-${String(index + 1)}` }),
     )
-    renderRoute('/activity', httpWith(setAside(items)))
+    renderRoute('/activity#activity-library-progress', httpWith(setAside(items)))
     const button = await screen.findByRole('button', { name: 'Show all 5,000' })
     const section = sectionOf(button)
     await user.click(button)
@@ -596,7 +597,10 @@ describe('what the upgrade set aside (#2155)', () => {
 
   it('counts in Show all the works it will show, never the run total', async () => {
     const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
-    renderRoute('/activity', httpWith(setAside(items, { set_aside_total: 1_200 })))
+    renderRoute(
+      '/activity#activity-library-progress',
+      httpWith(setAside(items, { set_aside_total: 1_200 })),
+    )
     expect(await screen.findByRole('button', { name: 'Show all 7' })).toBeVisible()
   })
 
@@ -644,7 +648,7 @@ describe('what the upgrade set aside (#2155)', () => {
   it('says the restore point while one is kept, and reads it only while a notice shows', async () => {
     const kept = httpWith(notice(0, 0))
     kept.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
-    renderRoute('/activity', kept)
+    renderRoute('/activity#activity-library-progress', kept)
     expect(
       await screen.findByText('A copy of the database from before the latest upgrade is kept.', {
         exact: false,
@@ -717,7 +721,7 @@ describe('what the upgrade set aside (#2155)', () => {
       expect(formatDate(deletesAt, new Date()).includes(String(withYear ? 2027 : 2026))).toBe(
         withYear,
       )
-      renderRoute('/activity', keeping(deletesAt))
+      renderRoute('/activity#activity-library-progress', keeping(deletesAt))
       const line = await screen.findByText(kept(deletesAt, false), { exact: false })
       expect(line.textContent).toBe(
         `${kept(deletesAt)} Delete it in Settings once you are satisfied.`,
@@ -743,7 +747,7 @@ describe('what the upgrade set aside (#2155)', () => {
       ['the day has passed', at(2026, 2, 1)],
       ['the day has come', now.getTime() / 1000],
     ])('says it is kept, with no day, when %s', async (_, deletesAt) => {
-      renderRoute('/activity', keeping(deletesAt))
+      renderRoute('/activity#activity-library-progress', keeping(deletesAt))
       const line = await screen.findByText(
         'A copy of the database from before the latest upgrade is kept.',
         { exact: false },

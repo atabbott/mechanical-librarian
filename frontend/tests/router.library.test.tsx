@@ -17754,8 +17754,13 @@ describe('library provider throttling notice (#1282)', () => {
     libraries: [],
     provider_throttling: { generation: 4, retry, entries, answered: [] },
   })
-  const notice = () => screen.findByRole('region', { name: 'Source lookups waiting to retry' })
-  const container = () => document.querySelector<HTMLElement>('.provider-throttle-notice')
+  const notice = async () => {
+    const existing = screen.queryByRole('region', { name: 'Source lookups' })
+    if (existing) return existing
+    fireEvent.click(await screen.findByRole('button', { name: /View source details/ }))
+    return screen.findByRole('region', { name: 'Source lookups' })
+  }
+  const container = () => document.querySelector<HTMLElement>('.source-lookups')
   const freezeNoon = () => {
     vi.useFakeTimers({ toFake: ['Date'], now: noon })
     onTestFinished(() => {
@@ -17783,7 +17788,7 @@ describe('library provider throttling notice (#1282)', () => {
     ])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
     expect(await within(shown).findByRole('button', { name: 'Retry now' })).toBeVisible()
-    expect(within(shown).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(shown).getAllByRole('listitem')).toHaveLength(2)
   })
 
   it('states each library and source once with its reason, count, timing and remedy', async () => {
@@ -17826,14 +17831,21 @@ describe('library provider throttling notice (#1282)', () => {
     }
     renderRoute('/library?lens=all', http)
     const items = await within(await notice()).findAllByRole('listitem')
-    expect(within(await notice()).queryByText(/Audible/u)).toBeNull()
-    expect(within(await notice()).queryByText(/Hardcover · Second shelf/u)).toBeNull()
+    expect(within(await notice()).getByText(/Audible/u)).toBeVisible()
+    expect(within(await notice()).getByText(/Hardcover · Second shelf/u)).toBeVisible()
     const day = new Intl.DateTimeFormat(undefined, {
       weekday: 'short',
       day: 'numeric',
       month: 'short',
     }).format(tomorrow)
-    expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual([
+    expect(
+      items
+        .filter((item) => item.classList.contains('needs-you'))
+        .map(
+          (item) =>
+            `${item.querySelector('strong')?.textContent ?? ''}: ${item.querySelector('span')?.textContent ?? ''}`,
+        ),
+    ).toEqual([
       `Google Books · Synthetic ebooks: Limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
       'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. Retried once the source answers another lookup. Otherwise fix the source, then retry.',
       `Open Library · Synthetic audiobooks with a long library name: Did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
@@ -17844,11 +17856,13 @@ describe('library provider throttling notice (#1282)', () => {
     ])
     // Only the first two entries carry a remedy, each one link to Metadata sources.
     expect(
-      items.map((item) =>
-        within(item)
-          .queryAllByRole('link')
-          .map((link) => [link.textContent, link.getAttribute('href')]),
-      ),
+      items
+        .filter((item) => item.classList.contains('needs-you'))
+        .map((item) =>
+          within(item)
+            .queryAllByRole('link')
+            .map((link) => [link.textContent, link.getAttribute('href')]),
+        ),
     ).toEqual([
       [['Add a Google Books API key', '/settings?group=providers']],
       [['Check the source\u2019s API key', '/settings?group=providers']],
@@ -17880,30 +17894,24 @@ describe('library provider throttling notice (#1282)', () => {
     else expect(region.querySelector('.provider-throttle-file')).toBeNull()
   })
 
-  it('keeps an empty notice mounted without content or a region, and its live regions only with a projection', async () => {
+  it('omits an empty cue and opens sources when the first entry arrives', async () => {
     let current: PreparationView = { ...throttled([]), provider_throttling: null }
     const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => current) }
     const { queryClient } = renderRoute('/library?lens=all', http)
     await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
-    await waitFor(() => expect(container()).not.toBeNull())
-    const empty = container()
-    if (!empty) throw new Error('the notice container is not mounted')
-    expect(empty).toHaveClass('is-empty')
-    expect(empty).toBeEmptyDOMElement()
-    // Empty, it is no landmark: no region role and no label (#1282 R3 F4).
-    expect(empty).not.toHaveAttribute('aria-label')
-    expect(screen.queryByRole('region', { name: 'Source lookups waiting to retry' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull()
     current = throttled([])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
-    await waitFor(() => expect(within(empty).getByRole('status')).toBeEmptyDOMElement())
-    expect(within(empty).getByRole('alert')).toBeEmptyDOMElement()
-    expect(empty).toHaveClass('is-empty')
-    expect(empty).not.toHaveAttribute('aria-label')
-    expect(within(empty).queryByRole('list')).toBeNull()
-    // The label returns with the first entry, on the same element.
+    expect(screen.queryByRole('button', { name: /View source details/ })).toBeNull()
     current = throttled([entry()])
     await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
-    expect(await notice()).toBe(empty)
+    const cue = await screen.findByRole('button', { name: /214 lookups delayed/ })
+    expect(await notice()).toBeVisible()
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Source lookups' })).toHaveFocus(),
+    )
+    fireEvent.keyDown(screen.getByRole('heading', { name: 'Source lookups' }), { key: 'Escape' })
+    expect(cue).toHaveFocus()
   })
 
   it('re-renders a passed wait as due without another preparation read, on one timer (#1282 R3 F1)', async () => {
@@ -18013,7 +18021,8 @@ describe('library provider throttling notice (#1282)', () => {
     await act(() => vi.advanceTimersByTimeAsync(91_000))
     const items = await within(await notice()).findAllByRole('listitem')
     expect(items.map((item) => item.querySelector('strong')?.textContent)).toEqual([
-      'Inventaire · Synthetic ebooks:',
+      'Inventaire · Synthetic ebooks',
+      'Google Books · Synthetic ebooks',
     ])
     expect(icon).toHaveAccessibleName(
       'Preparation idle. A source needs you. Source lookups are waiting to retry.',
@@ -18121,10 +18130,10 @@ describe('library provider throttling notice (#1282)', () => {
     const status = within(region).getByRole('status')
     const alert = within(region).getByRole('alert')
     // Both are mounted, empty, in the Retry now block and after the control.
-    const block = button.closest('.provider-throttle-retry')
+    const block = button.closest('.source-lookups')
     for (const outcome of [status, alert]) {
       expect(outcome).toBeEmptyDOMElement()
-      expect(outcome.closest('.provider-throttle-retry')).toBe(block)
+      expect(outcome.closest('.source-lookups')).toBe(block)
       expect(
         button.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
@@ -18134,10 +18143,10 @@ describe('library provider throttling notice (#1282)', () => {
     )
     await user.click(button)
     await waitFor(() => expect(status).toHaveTextContent('Every waiting lookup is retrying now.'))
-    expect(status).toHaveClass('provider-throttle-outcome', 'provider-throttle-status')
+    expect(status).toHaveClass('source-lookups-outcome')
     await user.click(button)
     await waitFor(() => expect(alert).toHaveTextContent('Retry now was already pressed elsewhere.'))
-    expect(alert).toHaveClass('provider-throttle-outcome', 'provider-throttle-refusal')
+    expect(alert).toHaveClass('source-lookups-outcome')
     expect(status).toBeEmptyDOMElement()
   })
 
@@ -18239,8 +18248,9 @@ describe('library provider throttling notice (#1282)', () => {
     await user.click(button)
     await waitFor(() => expect(within(region).queryByRole('button')).toBeNull())
     expect(document.activeElement).not.toBe(document.body)
-    const main = document.getElementById('main-content')
-    expect(document.activeElement).toBe(main?.querySelector('[data-route-focus]') ?? main)
+    expect(within(region).getByRole('status')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Preparation idle' })).toHaveFocus()
     expect(within(region).getByRole('status')).toHaveTextContent(
       'Every waiting lookup is retrying now.',
     )
@@ -20072,12 +20082,12 @@ describe('Library progress in the finished run box', () => {
     if (!line) throw new Error('no progress line')
     // The run's box has read the counts, so Activity's card mounts with them.
     await user.click(within(line).getByRole('link', { name: 'Open in Activity' }))
-    const card = await screen.findByRole('region', { name: 'Library progress' })
+    expect(await screen.findByRole('region', { name: 'Library progress' })).toBeVisible()
     expect(router.state.location.hash).toBe('activity-library-progress')
-    await waitFor(() => expect(card).toHaveFocus())
+    await waitFor(() => expect(document.getElementById('activity-library-progress')).toHaveFocus())
     // Route-ready focus has had its frames and leaves the card focused.
     await new Promise((resolve) => window.setTimeout(resolve, 150))
-    expect(card).toHaveFocus()
+    expect(document.getElementById('activity-library-progress')).toHaveFocus()
   })
 
   it('groups the Works count beside the heading the same way', async () => {

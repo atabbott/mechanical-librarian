@@ -263,10 +263,10 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
     await waitFor(() => expect(heading).toHaveFocus())
   })
 
-  it('is hidden when there are no libraries', async () => {
+  it('is hidden when there are no libraries or source lookups', async () => {
     const http = {
       ...createHttp(),
-      getPreparation: vi.fn(async () => preparation([entry()], { libraries: [] })),
+      getPreparation: vi.fn(async () => preparation([], { libraries: [] })),
     }
     renderActivity(http)
     await screen.findByText('Library')

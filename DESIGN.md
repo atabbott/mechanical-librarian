@@ -294,8 +294,9 @@ Wide task surfaces use asymmetric grids. Library pairs a sticky work index with
 a flexible preview: from 1200px the index is up to 300px wide, or `10.5rem`
 where enlarged text makes that larger; from 1025px to 1199px it takes about a
 third of the workspace. Policy pairs a 230–270px chapter index with notebook
-pages, 220px from 761px to 1024px. Activity puts current status and
-write permissions before Events in both reading and keyboard order. The common rhythm is
+pages, 220px from 761px to 1024px. Activity opens Events, with Write permissions and Progress in the same segmented
+control as Library uses. Only the selected view’s body is mounted; compact write
+status and urgent controls remain available. The common rhythm is
 compact—`0.25rem`, `0.35rem`, `0.5rem`, `0.75rem`, `1rem`, and `1.25rem`—with
 larger space reserved for page framing rather than individual controls.
 
@@ -550,7 +551,7 @@ event. At compact widths both surfaces preserve document order rather than
 compressing their desktop columns. A Policy field says what Automatic does on
 ebooks and on audiobooks ("Not offered." for one that has nothing), unless
 neither does, when the setting's "Automatic not offered" says it once; its
-disclosures sit side by side as underlined links. Curation's own settings (Current covers, Description advice and Book matching) sit on the same field grid: each row's name is level with its control's first line, controls start at the Setting column, and the section's Save sits under its controls, quiet until something changed. Activity's six counts sit in
+disclosures sit side by side as underlined links. Curation's own settings (Current covers, Description advice and Book matching) sit on the same field grid: each row's name is level with its control's first line, controls start at the Setting column, and the section's Save sits under its controls, quiet until something changed. Activity’s Progress counts sit in
 two rows of three beside its status (fewer a row when enlarged text leaves no
 room), its status pill is level with the title, the ledger heading shares a row
 with its date range, and the pager appears only when there is more than one

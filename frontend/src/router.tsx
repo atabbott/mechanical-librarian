@@ -47,6 +47,7 @@ import type {
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
 import { coverFaultCodes, isFileHealthKind } from './labels'
+import { SourceDetailsContext } from './sourceDetailsContext'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -899,6 +900,7 @@ const BrandLink = createLink((props: ComponentPropsWithRef<'a'>) => (
   <a {...props} aria-current={undefined} />
 ))
 const Shell = () => {
+  const [sourceRequest, setSourceRequest] = useState<{ opener: HTMLElement } | null>(null)
   const masthead = useRef<HTMLElement>(null)
   const main = useRef<HTMLElement>(null)
   const previousPath = useRef('')
@@ -1060,7 +1062,12 @@ const Shell = () => {
         {/* Status has a slot of its own, so a notice arriving moves nothing else. */}
         <div className="shell-status">
           <LiveStreamNotice state={streamState} />
-          <BackgroundActivity data={preparation.data} http={http} queryClient={queryClient} />
+          <BackgroundActivity
+            data={preparation.data}
+            http={http}
+            queryClient={queryClient}
+            sourceRequest={sourceRequest}
+          />
         </div>
         <div className="shell-actions">
           <ThemeControl />
@@ -1087,7 +1094,9 @@ const Shell = () => {
       <main id="main-content" ref={main} tabIndex={-1} aria-busy={navigation.status !== 'idle'}>
         <Suspense fallback={<RoutePending title={title} />}>
           <RetainingContext.Provider value={setRetaining}>
-            <Outlet />
+            <SourceDetailsContext.Provider value={(opener) => setSourceRequest({ opener })}>
+              <Outlet />
+            </SourceDetailsContext.Provider>
           </RetainingContext.Provider>
         </Suspense>
       </main>

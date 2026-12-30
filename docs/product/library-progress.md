@@ -38,8 +38,8 @@ offers Reload.
 
 ## On Activity
 
-While Library has works, Activity has a Library progress card after the status
-box and above Events. It shows the linked line for the whole library. With
+While Library has works, Activity’s Progress view has a Library progress card
+after the operational status. It shows the linked line for the whole library. With
 two or more libraries, "By library" repeats the line for each one under its
 name. "Fields that need you" lists each field with works that need you, most
 first, such as "Cover 120 works". These rows are plain text, because Library
@@ -48,8 +48,8 @@ has no filter by library or field.
 While the counts load, the card says "Counting works…" and the line reads `…`.
 A failed read says "Library progress could not be loaded." with Try again, and
 a tab from an earlier build offers Reload. A link to
-`/activity#activity-library-progress` moves focus to the card once it has
-loaded. The card follows Library's live updates, so its counts move as works
+`/activity#activity-library-progress` opens Progress and focuses its start, keeping the view switch and notices
+above the counts. The card follows Library's live updates, so its counts move as works
 are decided.
 
 ## New since your last visit

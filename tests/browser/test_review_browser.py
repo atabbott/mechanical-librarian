@@ -1158,7 +1158,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Waiting for permission", exact=True)
+                    page.get_by_text(re.compile(r"\d+ waiting for permission\."))
                 ).to_have_count(1)
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
                 page.get_by_role("button", name="Review write permissions").click()
@@ -1167,13 +1167,13 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     exact=True,
                 ).wait_for()
                 page.get_by_role(
-                    "heading", name="3 prepared changes are ready. Writes are off."
+                    "heading", name="Writes are off.", exact=True
                 ).wait_for()
                 expect(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Waiting for permission", exact=True)
+                    page.get_by_text(re.compile(r"\d+ waiting for permission\."))
                 ).to_have_count(1)
                 expect(
                     page.get_by_role("button", name="Confirm write permissions")
@@ -1192,6 +1192,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 for calm in ("No action needed", "No action is required."):
                     expect(page.get_by_text(calm, exact=True)).to_have_count(0)
                 assert activity_requests >= 1
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_search = page.get_by_role("searchbox", name="Search activity")
                 activity_search.click()
                 activity_search.press_sequentially("ab")
@@ -1241,6 +1242,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_role("option", name="50 per page").click()
                 expect(rows).to_be_focused()
                 page.set_viewport_size({"width": 1440, "height": 900})
+                page.get_by_role("button", name="Events", exact=True).click()
                 activity_search = page.get_by_role("searchbox", name="Search activity")
                 search_node = activity_search.element_handle()
                 assert search_node is not None
@@ -14374,7 +14376,7 @@ def test_completed_work_remains_browsable_during_explained_provider_waits(
                 expect(page.get_by_role("main")).to_contain_text(
                     "Prepared synthetic work 0000"
                 )
-                page.goto(origin + "/activity")
+                page.goto(origin + "/activity#activity-library-progress")
                 recovery = page.get_by_role("region", name="Source retries")
                 expect(recovery).to_contain_text(
                     "Too many requests at once; Request quota used up; Did not answer"
@@ -15029,7 +15031,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         else:
             # With nothing waiting, the write card states the lapse and the
             # status copy is hidden rather than restating it (#1765).
-            card = page.locator(".cm-write-consent")
+            card = page.locator(".activity-write-summary")
             expect(card).to_contain_text(sentence)
             expect(
                 card.get_by_text(

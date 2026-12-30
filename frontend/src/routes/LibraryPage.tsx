@@ -1,3 +1,4 @@
+import { SourceDetailsCue } from '../components/SourceDetails'
 import {
   invalidateBackgroundQueries,
   prefetchBackgroundQuery,
@@ -34,7 +35,6 @@ import {
   libraryRoute,
   librarySummaryQuery,
   PreparationNotice,
-  ProviderThrottleNotice,
   usePreparation,
   useReviewContext,
 } from '../router'
@@ -1173,7 +1173,7 @@ export default function LibraryPage({
         <WriteReadyNotice />
       </header>
       <PreparationNotice routeIdentity={routeIdentity} />
-      <ProviderThrottleNotice />
+      <SourceDetailsCue />
       <FirstReviewGuide
         first={attention.isPlaceholderData ? undefined : attentionItems[0]}
         onOpen={selectFromQueue}

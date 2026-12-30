@@ -113,7 +113,7 @@ export const WriteReadyNotice = () => {
               : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
   return (
     <section
-      className={`cm-library-handoff is-${consent.state}`}
+      className={`cm-library-handoff is-${consent.state}${consent.state === 'off' && !consent.lapsed && !consent.blocked ? ' is-compact' : ''}`}
       aria-labelledby="library-handoff-title"
       aria-live="polite"
     >
@@ -124,7 +124,7 @@ export const WriteReadyNotice = () => {
       <div className="cm-library-handoff-action">
         {consent.state === 'off' || consent.state === 'complete' ? (
           <Link
-            className="button-primary"
+            className="library-permission-link"
             to="/activity"
             search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
             hash="activity-consent"
