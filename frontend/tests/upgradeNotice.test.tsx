@@ -366,6 +366,40 @@ describe('upgrade notice placement', () => {
     expect(document.activeElement).toHaveAttribute('data-route-focus')
   })
 
+  it('keeps dismissal focus when route animation frames run after the interaction', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 1
+    const requestFrame = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        const frame = nextFrame++
+        frames.set(frame, callback)
+        return frame
+      })
+    const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((frame) => {
+      frames.delete(frame)
+    })
+    try {
+      const user = userEvent.setup()
+      renderRoute('/activity#activity-library-progress', httpWith(notice(12, 3)))
+      await screen.findByText(sentence)
+      expect(frames.size).toBeGreaterThan(0)
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+      await waitFor(() => expect(screen.queryByText(sentence)).toBeNull())
+      const heading = screen.getByRole('heading', { level: 1, name: 'Activity' }).closest('header')
+      expect(heading).toHaveFocus()
+      await act(async () => {
+        const pending = [...frames.values()]
+        frames.clear()
+        for (const callback of pending) callback(0)
+      })
+      expect(heading).toHaveFocus()
+    } finally {
+      requestFrame.mockRestore()
+      cancelFrame.mockRestore()
+    }
+  })
+
   it('a dismissal in the Attention rail moves focus to the Attention heading', async () => {
     const user = userEvent.setup()
     renderRoute('/library?lens=all&attention=open', httpWith(notice(12, 3)))

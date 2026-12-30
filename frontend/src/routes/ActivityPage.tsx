@@ -442,10 +442,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         : view === 'progress'
           ? 'activity-library-progress'
           : 'activity-ledger-title'
-    const frame = requestAnimationFrame(() => {
-      document.getElementById(target)?.focus({ preventScroll: true })
-    })
-    return () => cancelAnimationFrame(frame)
+    // The selected view is already mounted. Focus it before an interaction
+    // can move focus elsewhere; a delayed frame could undo that newer action.
+    // The shell and route-ready callbacks preserve focus moved into this view.
+    document.getElementById(target)?.focus({ preventScroll: true })
   }, [view, router])
   useEffect(() => {
     if (!consentOpen) return
