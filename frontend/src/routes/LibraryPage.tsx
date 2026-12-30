@@ -625,7 +625,7 @@ export default function LibraryPage({
           if (tabbed) headingFocus.current = successor
           await navigate({
             replace: true,
-            resetScroll: !tabbed,
+            resetScroll: false,
             search: (current) =>
               current.preview === predecessor
                 ? {
