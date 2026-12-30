@@ -1013,11 +1013,38 @@ def test_more_opens_above_near_viewport_bottom_and_resets_on_resize(
         assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
         assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
         assert menu.evaluate(_LIST_EDGES_PAINTED), box
-        workspace = page.locator(".workspace-detail").bounding_box()
-        page.keyboard.press("Escape")
-        more.click()
-        assert page.locator(".workspace-detail").bounding_box() == workspace
-        assert menu.evaluate(_LIST_EDGES_PAINTED)
+        geometry = """node => { const box = node.getBoundingClientRect(); return {
+          x: box.x + scrollX, y: box.y + scrollY, width: box.width, height: box.height,
+          scrollX, scrollY, viewportY: box.y
+        } }"""
+        workspace = page.locator(".workspace-detail")
+        for activation in ("keyboard", "click"):
+            before = workspace.evaluate(geometry)
+            page.keyboard.press("Escape")
+            expect(menu).to_be_hidden()
+            expect(more).to_be_focused()
+            assert workspace.evaluate(geometry) == before
+            if activation == "keyboard":
+                page.keyboard.press("Enter")
+            else:
+                more.click()
+            expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+            reopened = workspace.evaluate(geometry)
+            # Keyboard reopening must not scroll or move the workspace. A
+            # Playwright click may scroll its target into view, so compare
+            # document-space geometry independently from viewport scrolling.
+            if activation == "keyboard":
+                assert reopened == before
+            assert {k: before[k] for k in ("x", "y", "width", "height")} == {
+                k: reopened[k] for k in ("x", "y", "width", "height")
+            }
+            trigger = more.bounding_box()
+            box = menu.bounding_box()
+            assert trigger is not None and box is not None
+            assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+            assert box["y"] >= 0 and box["y"] + box["height"] <= height, box
+            assert box["y"] + box["height"] <= trigger["y"], (box, trigger)
+            assert menu.evaluate(_LIST_EDGES_PAINTED), box
         page.set_viewport_size({"width": width, "height": 1200})
         page.wait_for_function(
             """() => document.querySelector('.work-more-list').getBoundingClientRect().top
