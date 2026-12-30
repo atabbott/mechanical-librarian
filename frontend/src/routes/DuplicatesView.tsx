@@ -12,6 +12,7 @@ import {
   count,
   formatLabel,
   linksIn,
+  members,
   pageOf,
   searchFold,
   tierLabel,
@@ -22,7 +23,7 @@ import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { routeFailureCopy } from '../routeFailure'
 import { libraryRoute, usePreparation, useReviewContext } from '../router'
-import { DuplicatesCompare, type Keeps, type Picked } from './DuplicatesCompare'
+import { DuplicatesCompare, type Choice, type Keeps, type Picked } from './DuplicatesCompare'
 
 // Library's Duplicates view (#1342): every work held more than once, read only.
 // The owner moves the copies he does not want out of the library folder; this
@@ -117,11 +118,23 @@ function Coverage({ read }: { read: DuplicatesRead }) {
   if (!(unfinished(read) || read.left_out || read.no_main_file || read.unread_files)) return null
   return (
     <div className="dup-coverage">
-      <strong>{unfinished(read) ? 'Comparison incomplete' : 'Some items were not compared'}</strong>
+      <strong>{unfinished(read) ? 'Comparison incomplete' : 'Left out of the comparison'}</strong>
       {read.left_out ? (
         <span>
           {read.left_out.toLocaleString('en-US')} {read.left_out === 1 ? 'item is' : 'items are'} in
           folders Mechanical Librarian can’t see.
+        </span>
+      ) : null}
+      {read.no_main_file ? (
+        <span>
+          {read.no_main_file.toLocaleString('en-US')}{' '}
+          {read.no_main_file === 1 ? 'item has' : 'items have'} no main file.
+        </span>
+      ) : null}
+      {read.unread_files ? (
+        <span>
+          {read.unread_files.toLocaleString('en-US')} {read.unread_files === 1 ? 'file' : 'files'}{' '}
+          could not be read.
         </span>
       ) : null}
       <button
@@ -255,6 +268,32 @@ const matches = (group: DuplicateGroup, q: string) => {
     .every((word) => text.includes(word))
 }
 
+function useDuplicateChoices(result: DuplicatesRead | undefined) {
+  const [keeps, setKeeps] = useState<Keeps>({})
+  const [picked, setPicked] = useState<Picked>({})
+  // Only a fresh result for the level where a choice was made can retire it.
+  // Search and paging hide groups, as can the 5,000-group response limit.
+  const changed = Object.keys(keeps).length > 0 || Object.keys(picked).length > 0
+  const [previous, setPrevious] = useState(result)
+  if (result && result !== previous) {
+    setPrevious(result)
+    if (changed) {
+      const byKey = new Map(result.groups.map((g) => [g.key, g]))
+      const current = ([key, choice]: [string, Choice]) => {
+        if (choice.match !== result.match) return true
+        const group = byKey.get(key)
+        if (!group) return result.groups.length === 5000
+        if (choice.of !== members(group)) return false
+        if ('keep' in choice) return choice.keep !== group.recommended
+        return group.recommended !== null || keeps[key]?.of === choice.of
+      }
+      setKeeps(Object.fromEntries(Object.entries(keeps).filter(current)))
+      setPicked(Object.fromEntries(Object.entries(picked).filter(current)))
+    }
+  }
+  return { keeps, setKeeps, picked, setPicked, changed }
+}
+
 export default function DuplicatesView() {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
@@ -268,10 +307,9 @@ export default function DuplicatesView() {
     queryFn: (context) => http.getDuplicates(match, context.signal, queryWorkClass(context)),
     retry: false,
   })
-  // Keep choices and the selection, per group key and its copies, held here
-  // so they outlast a Match switch: the same copies make the same key.
-  const [keeps, setKeeps] = useState<Keeps>({})
-  const [picked, setPicked] = useState<Picked>({})
+  const { keeps, setKeeps, picked, setPicked, changed } = useDuplicateChoices(
+    read.isSuccess && !read.isPlaceholderData ? read.data : undefined,
+  )
   const phone = useSyncExternalStore(subscribePhone, isPhone, () => false)
   // The search box works as Works' does: each keystroke filters at once and
   // the address follows, so Back and a shared link keep the search (#2194).
@@ -310,7 +348,7 @@ export default function DuplicatesView() {
     })
   const heading = (
     <header className="library-header">
-      <LeaveDuplicates changed={Object.keys(keeps).length > 0 || Object.keys(picked).length > 0} />
+      <LeaveDuplicates changed={changed} />
       <div className="library-title">
         <h1 data-route-focus tabIndex={-1}>
           Library
@@ -416,6 +454,7 @@ export default function DuplicatesView() {
         <>
           {compactDetail ? notice : null}
           <DuplicatesCompare
+            match={match}
             groups={groups}
             all={all}
             open={open}

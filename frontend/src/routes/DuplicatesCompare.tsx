@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 
-import type { DuplicateGroup, DuplicateMember } from '../api/http'
+import type { DuplicateGroup, DuplicateMember, DuplicatesMatch } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { ListPager } from '../components/ListControls'
 import {
@@ -12,6 +12,7 @@ import {
   foldersToMove,
   formatLabel,
   linksIn,
+  members,
   storedFiles,
   tierLabel,
 } from '../duplicates'
@@ -363,17 +364,20 @@ function Detail(props: {
   )
 }
 
-// A choice or selection holds only while the group has the same copies: the
-// group's key names its members, so a changed set is a new key and starts over.
-const members = (group: DuplicateGroup) => group.members.map((m) => m.key).join('\n')
+// A group can be absent at another Match level without losing its copies.
+export interface Choice {
+  of: string
+  match: DuplicatesMatch
+}
 
 /** Each group's Keep choice, with the copies it was made among. */
-export type Keeps = Readonly<Record<string, { of: string; keep: string }>>
+export type Keeps = Readonly<Record<string, Choice & { keep: string }>>
 /** Each selected group, with the copies it was selected with. */
-export type Picked = Readonly<Record<string, string>>
+export type Picked = Readonly<Record<string, Choice>>
 type Update<T> = (next: T | ((now: T) => T)) => void
 
 export function DuplicatesCompare(props: {
+  match: DuplicatesMatch
   /** The groups that match the search, in list order. */
   groups: readonly DuplicateGroup[]
   /** Every group of the result, those the search hides too. */
@@ -419,7 +423,7 @@ export function DuplicatesCompare(props: {
     const chosen = keeps[g.key]
     return chosen?.of === members(g) ? chosen.keep : g.recommended
   }
-  const isPicked = (g: DuplicateGroup) => picked[g.key] === members(g) && keepOf(g) !== null
+  const isPicked = (g: DuplicateGroup) => picked[g.key]?.of === members(g) && keepOf(g) !== null
   // Select all and the count act on the whole result, every page included, so
   // a batch never leaves out a work the owner cannot see (#2194).
   const eligible = groups.filter((g) => keepOf(g) !== null)
@@ -441,7 +445,9 @@ export function DuplicatesCompare(props: {
     setPicked((now): Picked => {
       const keys = new Set(list.map((g) => g.key))
       const others = Object.entries(now).filter(([key]) => !keys.has(key))
-      const added = on ? list.map((g): [string, string] => [g.key, members(g)]) : []
+      const added = on
+        ? list.map((g) => [g.key, { of: members(g), match: props.match }] as const)
+        : []
       return Object.fromEntries([...others, ...added])
     })
 
@@ -640,7 +646,10 @@ export function DuplicatesCompare(props: {
                     Object.entries(now).filter(([key]) => key !== current.key),
                   )
                 }
-                return { ...now, [current.key]: { of: members(current), keep: member } }
+                return {
+                  ...now,
+                  [current.key]: { of: members(current), match: props.match, keep: member },
+                }
               })
             }
             onBack={props.onBack}
