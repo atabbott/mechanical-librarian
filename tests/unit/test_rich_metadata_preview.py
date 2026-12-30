@@ -3744,9 +3744,17 @@ def test_prefer_isbn13_writes_an_ebooks_isbn10_as_its_sources_isbn13() -> None:
     (
         (("0306406152",), ("0306406152", "valid_isbn_10")),
         (("9780140328721",), ("0306406152", "valid_isbn_10")),
+        # The only ISBN on offer is another edition's, so nothing but the
+        # comparison with the current one refuses it.
+        (("9780140328721",), ("9780140328721", "valid_isbn_13")),
         (("0306406152",), ("9780306406157", "valid_isbn_13")),
     ),
-    ids=("no_isbn13", "other_family", "isbn13_only_in_the_file"),
+    ids=(
+        "no_isbn13",
+        "other_family",
+        "other_family_offered_alone",
+        "isbn13_only_in_the_file",
+    ),
 )
 def test_prefer_isbn13_keeps_an_isbn10_no_source_gives_as_isbn13(
     provider_values, local
@@ -4662,17 +4670,21 @@ def test_an_audiobook_credit_or_fragment_candidate_misses_the_floor(
     )
 
 
-def test_an_ebook_credit_line_candidate_is_not_held_to_the_audiobook_floor() -> None:
+@pytest.mark.parametrize(
+    "summary",
+    ("Narrated by Example Narrator", "N/A", "No description available.", "Unabridged"),
+)
+def test_an_ebook_placeholder_candidate_misses_the_floor(summary: str) -> None:
+    """A source's own placeholder is no description on an ebook either (#3015)."""
     from tests.support.ebook_synopsis import synopsis_report as ebook_synopsis_report
 
-    _, fields = _target_work_preview(
-        ebook_synopsis_report(summaries=("Narrated by Example Narrator",))
-    )
+    _, fields = _target_work_preview(ebook_synopsis_report(summaries=(summary,)))
 
     field = fields["description_fill"]
-    assert (field.outcome, field.desired_value) == (
-        "projected",
-        "Narrated by Example Narrator",
+    assert (field.outcome, field.reason, field.desired_value) == (
+        "abstain",
+        "description_quality_floor_not_met",
+        None,
     )
 
 

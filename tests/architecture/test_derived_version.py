@@ -294,6 +294,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # (#2999), and a series the book's own title names fills an empty field
     # (#3000).
     85: ("e24230d81844f4e80ff16dfaae662db3b85e9cecbdf7b2e18943f867391edc10", 2992),
+    # A source's own placeholder is never an ebook's description (#3015;
+    # deterministic-shadow-decision-policy-v47).
+    86: ("c84a16a3b9e440eff7d744032e028a7e67b5a230099f60f1b4fe75b6cb1765e4", 3015),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

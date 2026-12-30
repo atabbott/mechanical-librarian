@@ -575,10 +575,10 @@ placeholder, from one source record tied
 to this exact work, whose text the description adviser also reads
 ([Empty fields](#empty-fields)). A local or embedded description can be
 inspected but never
-fills automatically. The text must be plain, must not consist of a catalogue
-marker such as `(duplicate)` or a page and size line, and must not be mostly
-quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even the only one. Of several, the fixed order Hardcover, Google
+fills automatically. The text must be plain, must not consist of a
+placeholder such as "N/A", a catalogue marker such as `(duplicate)` or a page
+and size line, and must not be mostly quoted praise. A text ending at a visible
+cutoff ("...", "…" or "--") is dropped, even the only one. Of several, the fixed order Hardcover, Google
 Books, Open Library chooses, even with one unavailable. If one comes
 from a source outside that order, Automatic abstains. Texts never combine.
 

@@ -17,6 +17,8 @@ from tests.support.ebook_synopsis import publish_synopsis_preview, synopsis_repo
     [
         ("(duplicate)",),
         ("294 pages;22 cm", "(duplicate)"),
+        ("N/A",),
+        ("No description available.", "Chapter 1"),
     ],
 )
 def test_placeholders_never_create_automatic_authority(tmp_path, summaries):
@@ -68,7 +70,7 @@ def test_concise_source_election_reopens_exact_bytes(tmp_path):
         "A sequel to Synthetic Voyage.",
         "Short.",
         "294 pp.;22 cm",
-        "Chapter 1",
+        "Chapter 1 opens on a hidden city.",
     ],
 )
 def test_closed_fitness_negative_controls(value):
@@ -83,6 +85,7 @@ def test_closed_fitness_negative_controls(value):
     "summaries",
     [
         ("(duplicate)", "A voyage begins."),
+        ("N/A", "A voyage begins."),
     ],
 )
 def test_mixed_sources_select_useful_text(tmp_path, summaries):
@@ -211,6 +214,8 @@ def test_owner_placeholder_choice_attention_and_finality(tmp_path, mode, keep):
     [
         ("(duplicate)", None),
         ("294 pages;22 cm", None),
+        ("N/A", None),
+        ("N/A", "No description available."),
         ("Useful.", "Existing.\n\nParagraph."),
         ("<p>Unsafe</p>", None),
         ("Cut off...", None),
