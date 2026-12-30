@@ -605,10 +605,22 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const commandStatusRef = useRef<HTMLParagraphElement>(null)
   const pageHeading = useRef<HTMLElement>(null)
   useEffect(() => {
-    if (!mutation.isError || !status) return
-    commandStatusRef.current?.focus({ preventScroll: true })
-    commandStatusRef.current?.scrollIntoView({ block: 'center' })
-  }, [mutation.isError, status])
+    const target = commandStatusRef.current
+    if (!status || !target) return
+    // A native disabled command can drop focus to body while it runs. On
+    // success, recover only that lost focus, never a newer choice or a status
+    // inside controls closed by switching views. Consent has its own handoff.
+    if (
+      !mutation.isError &&
+      (!mutation.isSuccess ||
+        mutation.variables.path === 'activity/consent' ||
+        document.activeElement !== document.body ||
+        target.closest('details:not([open]), [hidden]'))
+    )
+      return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center' })
+  }, [mutation.isError, mutation.isSuccess, mutation.variables?.path, status])
   const selectedGrants = selectable.flatMap((library) => {
     const name = library.library
     return selected.has(name)

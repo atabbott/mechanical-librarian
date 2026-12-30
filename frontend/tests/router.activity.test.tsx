@@ -7383,9 +7383,14 @@ it('switches genuine Activity views, keeps a current permission draft and preser
   expect(http.activityCommand).not.toHaveBeenCalled()
 })
 
-it.each([false, true])(
-  'keeps permission selections and subsequent view focus after a write pause toggle from paused=%s',
-  async (paused) => {
+it.each([
+  [false, 'body'],
+  [true, 'body'],
+  [false, 'elsewhere'],
+  [true, 'closed view'],
+] as const)(
+  'keeps permission selections and command focus after paused=%s with focus on %s',
+  async (paused, focus) => {
     const user = userEvent.setup()
     const enabled = {
       connection: 'primary',
@@ -7414,22 +7419,50 @@ it.each([false, true])(
     vi.mocked(http.getActivity).mockImplementation(async () => current)
     vi.mocked(http.getActivityConsent).mockImplementation(async () => consentOf(current))
     vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue(permissionReadiness(current))
-    vi.mocked(http.activityCommand).mockImplementation(async () => {
-      current = { ...current, paused: !paused }
-      // The command answers 204; the subsequent Activity read supplies state.
-      return undefined
-    })
+    let finish!: () => void
+    vi.mocked(http.activityCommand).mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => {
+            current = { ...current, paused: !paused }
+            // The command answers 204; the subsequent Activity read supplies state.
+            resolve(undefined)
+          }
+        }),
+    )
     renderRoute('/activity', http)
     await screen.findByRole('heading', { name: 'Activity' })
     const views = screen.getByRole('group', { name: 'Activity views' })
     await user.click(within(views).getByRole('button', { name: 'Write permissions' }))
     await user.click(await screen.findByRole('checkbox', { name: /fiction/ }))
-    await user.click(within(views).getByRole('button', { name: 'Events' }))
+    await user.click(within(views).getByRole('button', { name: paused ? 'Events' : 'Progress' }))
     await openActivityAuthority(user)
-    await user.click(
-      screen.getByRole('button', { name: paused ? 'Resume writes' : 'Pause writes' }),
+    const command = screen.getByRole('button', { name: paused ? 'Resume writes' : 'Pause writes' })
+    if (paused) {
+      command.focus()
+      await user.keyboard('{Enter}')
+    } else await user.click(command)
+    await waitFor(() => expect(command).toBeDisabled())
+    // Chromium drops focus when native disabled is applied; jsdom needs that
+    // transition explicitly. A newer focus choice must still win.
+    command.blur()
+    expect(document.body).toHaveFocus()
+    const elsewhere = screen.getByRole('link', { name: 'Settings' })
+    if (focus === 'elsewhere') elsewhere.focus()
+    if (focus === 'closed view') {
+      await user.click(within(views).getByRole('button', { name: 'Progress' }))
+      expect(document.querySelector('.cm-activity-authority')).not.toHaveAttribute('open')
+      ;(document.activeElement as HTMLElement).blur()
+    }
+    await act(async () => finish())
+    await waitFor(() =>
+      expect(document.querySelector('.cm-activity-authority button')).not.toBeDisabled(),
     )
-    await screen.findByText('The change was made.')
+    const outcome = screen.getByText('The change was made.')
+    if (focus === 'body') expect(outcome).toHaveFocus()
+    else if (focus === 'elsewhere') expect(elsewhere).toHaveFocus()
+    else expect(document.body).toHaveFocus()
+    await user.click(within(views).getByRole('button', { name: 'Events' }))
     await user.click(within(views).getByRole('button', { name: 'Progress' }))
     expect(document.getElementById('activity-library-progress')).toHaveFocus()
     await user.click(within(views).getByRole('button', { name: 'Write permissions' }))
