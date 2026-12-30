@@ -590,8 +590,9 @@ export default function LibraryPage({
         })
       }
     },
-    onRecorded: (caseId, destination) => {
-      drafts?.forgetFieldDrafts(caseId, destination)
+    onRecorded: (caseId, destination, draftToken) => {
+      if (drafts?.fieldDraftToken(caseId, destination) === draftToken)
+        drafts?.forgetFieldDrafts(caseId, destination)
       if (destination !== 'cover') return
       staleCover.clear(caseId)
     },

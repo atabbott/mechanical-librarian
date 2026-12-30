@@ -2738,3 +2738,122 @@ it('bounds entry requests to one at a time and one per distinct drafted case', a
   expect(http.getCaseSuccessor).toHaveBeenCalledTimes(2)
   expect(http.recordDecision).not.toHaveBeenCalled()
 })
+
+describe('Owner draft acknowledgement lifetime', () => {
+  it.each(['in_progress', 'unavailable'] as const)(
+    'retains same-authority text while %s blocks its editor',
+    async (block) => {
+      const user = userEvent.setup()
+      let field = enteredTitle
+      const http = owner(() => [field])
+      const { router, queryClient } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      await user.click(within(panel).getByRole('button', { name: 'Change' }))
+      await user.type(within(panel).getByRole('textbox'), ' Draft')
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      field = {
+        ...enteredTitle,
+        ownerControl: control({
+          ...entry,
+          withdraw: block === 'in_progress' ? 'in_progress' : 'available',
+          entry: block === 'unavailable' ? null : entry.entry,
+        }),
+      }
+      await act(() =>
+        queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+      )
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      await waitFor(() => expect(http.getCaseDetail).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('textbox', { name: 'Your value for Title' })).toBeNull()
+      expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+        'Unsaved draft in this tab',
+      )
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      field = enteredTitle
+      await act(() =>
+        queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+      )
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      expect(await screen.findByDisplayValue('The Silent Orchard Draft')).toBeVisible()
+      expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true])(
+    'clears only the submitted draft on a late decision reply (newer draft: %s)',
+    async (newer) => {
+      const user = userEvent.setup()
+      let field = contextTitle
+      const http = owner(() => [field])
+      const record = http.recordDecision
+      let release!: () => void
+      http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async (id, command) => {
+        field = enteredTitle
+        const answer = await record(id, command)
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return answer
+      })
+      const { router, queryClient } = renderRoute(
+        '/library?lens=all&preview=case-1&field=title',
+        http,
+      )
+      const panel = await screen.findByRole('region', { name: 'Your value for Title' })
+      await user.click(within(panel).getByRole('button', { name: 'Edit current title' }))
+      await user.clear(within(panel).getByRole('textbox'))
+      await user.type(within(panel).getByRole('textbox'), 'The Silent Orchard')
+      await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
+      await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      if (newer) {
+        await act(() =>
+          queryClient.invalidateQueries({ queryKey: detailQuery(http, 'case-1').queryKey }),
+        )
+        await act(() =>
+          router.navigate({
+            to: '/library',
+            search: { lens: 'all', preview: 'case-1', field: 'title' },
+          }),
+        )
+        const restored = await screen.findByRole('region', { name: 'Your value for Title' })
+        await user.click(await within(restored).findByRole('button', { name: 'Change' }))
+        await user.type(within(restored).getByRole('textbox'), ' Newer')
+      }
+      await act(async () => release())
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (newer)
+        expect(screen.getByRole('link', { name: 'Library' })).toHaveAccessibleDescription(
+          'Unsaved draft in this tab',
+        )
+      else expect(screen.getByRole('link', { name: 'Library' })).not.toHaveAccessibleDescription()
+      await user.click(screen.getByRole('link', { name: 'Activity' }))
+      await screen.findByRole('heading', { name: 'Activity' })
+      await act(() =>
+        router.navigate({
+          to: '/library',
+          search: { lens: 'all', preview: 'case-1', field: 'title' },
+        }),
+      )
+      if (newer) expect(await screen.findByDisplayValue('The Silent Orchard Newer')).toBeVisible()
+      else expect(await screen.findByRole('button', { name: 'Change' })).toBeVisible()
+      expect(http.recordDecision).toHaveBeenCalledOnce()
+    },
+  )
+})

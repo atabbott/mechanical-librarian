@@ -54,7 +54,7 @@ export function useOwnerDraft(ownerKey: string, field: ReviewField) {
     field.ownerControl?.[draft.editor.mode]
       ? draft.editor
       : null
-  const dirty = editor !== null && changed(editor)
+  const dirty = draft?.authority === authority && changed(draft.editor)
   useDraftIndicator(key, dirty)
   useLayoutEffect(() => {
     if (dirty) store?.values.set(key, draft)

@@ -2,7 +2,7 @@ import { invalidateBackgroundQueries } from '../queryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import {
   AmbiguousMutationError,
@@ -56,7 +56,7 @@ import {
 } from '../policyFields'
 import type { FieldDefinition } from '../policyFields'
 import { policyGroups, policyImpactTotals, policyPreviewRows } from '../policyImpact'
-import { useDraftIndicator, useSessionDraft } from '../sessionDraft'
+import { DraftContext, useDraftIndicator, useSessionDraft } from '../sessionDraft'
 import { rebasePolicyDraft } from '../policyDraft'
 
 // Focus moves to a chapter a frame late, once it is laid out. A control the
@@ -107,6 +107,7 @@ const Check = () => (
 
 export default function PolicyPage({ data }: { data: PolicyCritical }) {
   const { http, queryClient } = useReviewContext()
+  const drafts = useContext(DraftContext)
   const search = policyRoute.useSearch()
   const navigate = useNavigate({ from: '/policy' })
   const activeChapter = search.section
@@ -325,6 +326,13 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
           expected_active_generation: preview.active_generation,
         },
       })) as PolicyActivationView
+      // Only the activated document is finished; another mount may already
+      // have a newer edit. No failed or uncertain outcome reaches this point.
+      const current = drafts?.values.get('policy') as { draft: PolicyDraft } | undefined
+      if (JSON.stringify(current?.draft) === JSON.stringify(draft)) {
+        drafts?.values.delete('policy')
+        drafts?.mark('policy', false)
+      }
       setActivatedTransitionId(result.transition?.transition_id)
       setStage('activated')
       setStatus({

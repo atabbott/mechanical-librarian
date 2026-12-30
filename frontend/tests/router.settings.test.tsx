@@ -5675,3 +5675,94 @@ describe.each([false, true])('refused key saves with ordinary edits: %s', (mixed
     prompt.mockRestore()
   })
 })
+
+describe('Settings acknowledgement and committed reads', () => {
+  it.each([
+    [4, true],
+    [5, true],
+    [5, false],
+  ] as const)(
+    'preserves later edits under committed revision %s (returned before reply: %s)',
+    async (revision, returned) => {
+      const user = userEvent.setup()
+      const http = createHttp()
+      let latest = view()
+      http.getSettings = vi.fn(async () => latest)
+      let done!: (value: SettingsView) => void
+      http.writeSettings = vi.fn(
+        () =>
+          new Promise<SettingsView>((resolve) => {
+            done = resolve
+          }),
+      )
+      const { queryClient } = renderRoute('/settings', http)
+      const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://submitted.invalid')
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      const acknowledged = { ...view(), document: savedDocument(submittedSettings(http).document) }
+      await user.clear(endpoint)
+      await user.type(endpoint, 'https://later.invalid')
+      await user.type(
+        screen.getByRole('textbox', { name: 'Browser address' }),
+        'https://independent.invalid',
+      )
+      latest =
+        revision === 4
+          ? acknowledged
+          : {
+              ...acknowledged,
+              document: {
+                ...acknowledged.document,
+                revision,
+                connections: [
+                  {
+                    ...document.connections[0],
+                    adapter: 'audiobookshelf',
+                    name: 'home',
+                    endpoint: 'https://elsewhere.invalid',
+                  },
+                ],
+              },
+            }
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await waitFor(() =>
+        expect(queryClient.getQueryData<SettingsView>(['settings'])?.document.revision).toBe(
+          revision,
+        ),
+      )
+      if (returned) {
+        await user.click(screen.getByRole('link', { name: 'Settings' }))
+        expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+          'https://later.invalid',
+        )
+        expect(screen.queryByText(/Settings changed elsewhere/u)).toBeNull()
+      }
+      await act(async () => done(acknowledged))
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+      if (!returned) await user.click(screen.getByRole('link', { name: 'Settings' }))
+      expect(await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })).toHaveValue(
+        revision === 4 ? 'https://later.invalid' : 'https://elsewhere.invalid',
+      )
+      expect(screen.getByRole('textbox', { name: 'Browser address' })).toHaveValue(
+        'https://independent.invalid',
+      )
+      expect(
+        await screen.findByText(
+          revision === 4
+            ? /Earlier changes saved/u
+            : /1 of your edits now shows the newer saved value/u,
+        ),
+      ).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Save settings' }))
+      expect(submittedSettings(http, 1).expected_revision).toBe(revision)
+      expect(submittedSettings(http, 1).document.connections[0]?.endpoint).toBe(
+        revision === 4 ? 'https://later.invalid' : 'https://elsewhere.invalid',
+      )
+      await act(async () =>
+        done({ ...latest, document: savedDocument(submittedSettings(http, 1).document) }),
+      )
+    },
+  )
+})

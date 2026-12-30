@@ -4647,3 +4647,96 @@ describe('Policy safety lines say what is true', () => {
     },
   )
 })
+
+it.each(['success', 'returned', 'newer', 'refused', 'uncertain'] as const)(
+  'reconciles the Policy draft after an off-route %s activation',
+  async (outcome) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let active = await http.getPolicyState()
+    let reviewed: PolicyDraft | undefined
+    http.getPolicyState = vi.fn(async () => active)
+    http.policyCommand = async <T,>(path: string) =>
+      ({ policy_id: path === 'drafts' ? 'policy-draft' : 'policy-valid' }) as T
+    http.previewPolicy = vi.fn<ReviewHttp['previewPolicy']>(
+      async (draft): Promise<PolicyPreviewView> => {
+        reviewed = draft
+        return {
+          active_policy_id: 'policy-1',
+          policy_id: 'policy-draft',
+          schema_version: 'metadata-policy-preview-v1',
+          active_generation: 1,
+          libraries: [],
+          rich_qualification: [],
+        }
+      },
+    )
+    let finish!: () => void
+    http.activatePolicy = vi.fn<ReviewHttp['activatePolicy']>(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      if (outcome === 'refused') throw new ApiError(422, 'policy_validation')
+      if (outcome === 'uncertain') throw new AmbiguousMutationError()
+      if (!reviewed) throw new Error('No reviewed policy')
+      active = { ...active, policy_id: 'policy-draft', profile: reviewed }
+      return {
+        schema_version: 'metadata-policy-activation-v2',
+        policy_id: 'policy-draft',
+        transition: null,
+      }
+    })
+    const { queryClient } = renderRoute('/policy?section=identity', http)
+    const title = await screen.findByRole('region', { name: 'Title and subtitle' })
+    await user.click(within(title).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
+    await user.click(await screen.findByRole('button', { name: 'Review activation' }))
+    await user.click(screen.getByRole('button', { name: 'Activate policy' }))
+    await waitFor(() => expect(http.activatePolicy).toHaveBeenCalledOnce())
+    await user.click(screen.getByRole('link', { name: 'Library' }))
+    await screen.findByRole('heading', { name: 'Library', level: 1 })
+    if (outcome === 'newer') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const newerTitle = await screen.findByRole('region', { name: 'Title and subtitle' })
+      await user.click(within(newerTitle).getByRole('button', { name: 'Ask me' }))
+      const authors = screen.getByRole('region', { name: 'Authors and narrators' })
+      await user.click(within(authors).getByRole('button', { name: 'Ignore' }))
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+    }
+    if (outcome === 'returned') {
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      await screen.findByRole('region', { name: 'Title and subtitle' })
+    }
+    await act(async () => finish())
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+    const link = screen.getByRole('link', { name: 'Policy' })
+    if (outcome === 'success' || outcome === 'returned')
+      await waitFor(() => expect(link).not.toHaveAccessibleDescription())
+    else expect(link).toHaveAccessibleDescription('Unsaved draft in this tab')
+    if (outcome === 'returned') {
+      expect(screen.getByRole('button', { name: 'Validate and preview' })).toBeDisabled()
+      expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull()
+      await user.click(screen.getByRole('link', { name: 'Library' }))
+      await screen.findByRole('heading', { name: 'Library', level: 1 })
+      await user.click(screen.getByRole('link', { name: 'Policy' }))
+      const restored = await screen.findByRole('region', { name: 'Title and subtitle' })
+      expect(within(restored).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).not.toHaveAccessibleDescription()
+    }
+    if (outcome === 'newer') {
+      await user.click(link)
+      const authors = await screen.findByRole('region', { name: 'Authors and narrators' })
+      expect(within(authors).getByRole('button', { name: 'Ignore' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('link', { name: 'Policy' })).toHaveAccessibleDescription(
+        'Unsaved draft in this tab',
+      )
+    }
+  },
+)

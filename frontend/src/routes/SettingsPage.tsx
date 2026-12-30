@@ -369,12 +369,13 @@ export default function SettingsPage() {
         }
         reloadEnded={reconciliation === 'failed' || reconciliation === 'stale'}
         onSaved={async (value, submitted) => {
-          const kept = await acceptReadback(value, submitted)
+          const { kept, rebased, conflicts } = await acceptReadback(value, submitted)
           setRecovery((current) => ({
             ...current,
             reconciliation: 'idle',
-            status: kept ? 'continued' : 'idle',
-            saved: !kept,
+            status: rebased ? 'rebased' : kept ? 'continued' : 'idle',
+            conflicts,
+            saved: !kept && !rebased,
             generation: current.generation + (kept ? 0 : 1),
           }))
         }}
@@ -514,11 +515,7 @@ const SettingsEditor = ({
     // route. Keep the live controls mounted and the caret where it was.
     setSession(readback)
     setSecrets({})
-    setRebaseOutcome({
-      status: same(readback.draft, readback.base) ? 'idle' : 'continued',
-      conflicts: 0,
-    })
-  } else if (view.document.revision !== base.revision) {
+  } else if (!saving && view.document.revision !== base.revision) {
     const [merged, count] = rebaseSettings(base, draft, view.document)
     const kept = !same(draft, base)
     // A pending secret follows the key's newer presence: a value becomes a set

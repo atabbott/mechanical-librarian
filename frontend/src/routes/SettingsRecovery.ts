@@ -93,16 +93,23 @@ export async function acceptSettingsReadback(
   )
   const current = drafts?.values.get('settings') as SettingsDraft | undefined
   const base = clone(value.document)
-  let draft = base
-  if (current?.authority === value.authority && !same(current.draft, submitted)) {
+  const acknowledged = clone(reply.document)
+  let draft = acknowledged
+  if (current?.authority === reply.authority && !same(current.draft, submitted)) {
     // Both the server's normalisation and later keystrokes descend from the
     // submitted document. Only here does the owner's edit take precedence.
-    draft = rebaseSettings(submitted, base, { ...current.draft, revision: base.revision })[0]
+    draft = rebaseSettings(submitted, acknowledged, {
+      ...current.draft,
+      revision: acknowledged.revision,
+    })[0]
   }
+  const rebased = value.document.revision > reply.document.revision
+  let conflicts = 0
+  if (rebased) [draft, conflicts] = rebaseSettings(acknowledged, draft, base)
   const kept = !same(draft, base)
   drafts?.values.set('settings', { base, draft, authority: value.authority })
   drafts?.mark('settings', kept)
   queryClient.setQueryData(['settings'], value)
   queryClient.setQueryData(['appearance'], { reduced_motion: value.document.reduced_motion })
-  return kept
+  return { kept, rebased, conflicts }
 }

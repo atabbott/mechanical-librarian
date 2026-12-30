@@ -28,6 +28,9 @@ export function useDraftStore() {
     notify() {
       for (const listener of this.listeners) listener()
     },
+    fieldDraftToken(caseId: string, destination: string) {
+      return JSON.stringify(this.values.get(`field:${caseId}:${destination}`))
+    },
     // A decision can finish while the editor is off screen. A superseded
     // case can no longer be reached, even through the work list.
     forgetFieldDrafts(caseId: string, destination?: string) {
